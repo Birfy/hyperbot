@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -12,6 +15,7 @@ import { DockerComputerBackend } from "../../apps/server/dist/docker-computer.js
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
 import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
 import { Store } from "../../apps/server/dist/store.js";
+import { FileArtifactStore } from "../../apps/server/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
@@ -25,14 +29,16 @@ const runFile = promisify(execFile);
 const fixtureUrl = "http://127.0.0.1:8765";
 const server = `
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
-        path = urlsplit(self.path).path
-        if path in {"/download", "/scheduled-download"}:
+        url = urlsplit(self.path)
+        path = url.path
+        downloads = {"/download": "report.bin", "/scheduled-download": "scheduled-report.bin", "/webhook-download": "webhook-report.bin"}
+        if path in downloads:
             data = bytes(range(256)) * 513
-            filename = "report.bin" if path == "/download" else "scheduled-report.bin"
+            filename = downloads[path]
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -44,8 +50,28 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        cookie = self.headers.get("Cookie", "[empty]")
         with open("/home/desktop/browser-observed", "a") as output:
-            print(self.path, self.headers.get("Cookie", "[empty]"), file=output)
+            print(path if path == "/review-sign-in" else self.path, cookie, file=output)
+        if path == "/review-sign-in":
+            if parse_qs(url.query).get("code") != ["fixture-review-code"]:
+                self.send_error(403)
+                return
+            self.send_response(303)
+            self.send_header("Set-Cookie", "fixture_review=granted; Max-Age=3600; Path=/; SameSite=Lax")
+            self.send_header("Location", "/review")
+            self.end_headers()
+            return
+        if path == "/review":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            if "fixture_review=granted" in cookie:
+                self.wfile.write(b"<!doctype html><title>Reviewed report</title><h1>Authenticated report</h1>")
+            else:
+                self.wfile.write(b"""<!doctype html><title>Report sign-in</title><h1>Enter the fixture code</h1>
+                    <form action="/review-sign-in"><label>Code <input name="code" autofocus></label><button>Sign in</button></form>""")
+            return
         self.send_response(200)
         if path == "/set":
             self.send_header("Set-Cookie", "fixture=alpha; Max-Age=3600; Path=/; SameSite=Lax")
@@ -217,7 +243,8 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   });
 });
 
-test("a signed connector event and weekday schedule drive the same two-desktop delivery through Agent Core", { timeout: 150_000 }, async (t) => {
+test("signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
+  { timeout: 150_000 }, async (t) => {
   const repository = { owner: "fixture-owner", repo: "morning-report" };
   const readRepo = "GITHUB_GET_A_REPOSITORY";
   const trigger = "GITHUB_COMMIT_EVENT";
@@ -229,6 +256,12 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
   let download = { path: "download", name: "report.bin" };
   let reviewerId;
   let staged;
+  const reportTitle = "晨报摘要";
+  const reportPreference = `晨报标题使用：${reportTitle}`;
+  const privateNote = "PRIVATE_REVIEWER_NOTE";
+  const scoutNote = "SCOUT_MEMORY_ONLY";
+  const reportName = "晨报.md";
+  const reportText = (title) => `# ${title}\n\n- 已核对测试仓库与附件。\n`;
   const requests = [];
   const model = createServer(async (request, response) => {
     const chunks = [];
@@ -247,13 +280,24 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
       else if (!results.has("export")) reply = call("export", "computer_export_file", { path: `Downloads/${download.name}` });
       else reply = call("delegate", "delegate", { bot_id: reviewerId, instruction: "在接手电脑上准备附件", summary: "已下载二进制报告",
         artifact_ids: [results.get("export").match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
-    } else if (!results.has("stage")) {
-      const input = body.messages.findLast(({ role, content }) => role === "user" && content.includes("input_artifacts")).content;
-      const { input_artifacts: [file] } = JSON.parse(input);
-      reply = call("stage", "computer_stage_artifact", { artifact_id: file.id });
     } else {
-      staged = results.get("stage");
-      reply = { role: "assistant", content: "接手 Bot 的电脑已准备好附件。" };
+      const input = body.messages.find(({ role, content }) => role === "user" && typeof content === "string"
+        && content.includes('"input_artifacts"'));
+      const context = input ? JSON.parse(input.content) : {};
+      if (!results.has("stage")) {
+        reply = call("stage", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
+      } else if (!results.has("review")) {
+        staged = results.get("stage");
+        reply = call("review", "computer_input", { type: "open_url", url: `${fixtureUrl}/review` });
+      } else if (download.name === "report.bin" && !results.has("human")) {
+        reply = call("human", "computer_request_takeover", { reason: "登录测试资料页后交还电脑。" });
+      } else if (!results.has("briefing")) {
+        const notes = context.bot_notes ?? [];
+        const title = notes.find((note) => note.startsWith("晨报标题使用："))?.split("：")[1] ?? "缺少标题偏好";
+        reply = call("briefing", "save_text_artifact", { name: reportName, text: reportText(title), format: "markdown" });
+      } else {
+        reply = { role: "assistant", content: "晨报已完成。" };
+      }
     }
     modelReply(response, body, reply, { id: `desktop-file-${requests.length}`, model: "desktop-file-fixture" });
   });
@@ -264,7 +308,17 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "desktop-file-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",
   }, "Hyperbot worker listening at ");
-  const store = new Store(":memory:");
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-morning-report-"));
+  const database = join(directory, "hyperbot.sqlite");
+  const seed = new Store(database);
+  const scout = seed.createBot("数据 Bot", "读取仓库并导出原始报告。");
+  const reviewer = seed.createBot("简报 Bot", "核对获准附件并交付晨报。");
+  seed.addMemory(reviewer.id, reportPreference, { visibility: "shared", pinned: true });
+  seed.addMemory(reviewer.id, privateNote, { pinned: true });
+  seed.addMemory(scout.id, scoutNote, { visibility: "shared", pinned: true });
+  seed.close();
+  reviewerId = reviewer.id;
+  const store = new Store(database);
   const backend = new DockerComputerBackend(image, cli);
   const linkState = randomBytes(32).toString("base64url");
   store.connections.saveLink(randomUUID(), linkState, localAdmin, "github", authConfigId, connectedAccountId, Date.now() + 300_000);
@@ -299,31 +353,39 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
   const api = createApi({
     store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
-    connector, clock: () => now, schedulePollMs: 25,
+    connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
   });
   const names = [];
   t.after(async () => {
-    try { await api.close(); } finally { await Promise.all(names.map(cleanDesktop)); }
+    try { await api.close(); }
+    finally {
+      await Promise.all([rm(directory, { recursive: true, force: true }), ...names.map(cleanDesktop)]);
+    }
   });
   const address = await api.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(address, accessToken);
-  const scout = await owner.createBot("Scout", "Download and export the report.");
-  const reviewer = await owner.createBot("Reviewer", "Stage the selected input artifact.");
-  reviewerId = reviewer.id;
   const [alpha, beta] = await Promise.all([scout, reviewer].map(({ id }) => owner.botComputer(id)));
   names.push(...[alpha, beta].map(({ id }) => `hyperbot-computer-${id}`));
   const [first, second] = names;
-  await owner.wakeComputer(scout.id);
-  await startFixture(first);
-  const group = await owner.createGroup("Artifact handoff");
+  await Promise.all([scout, reviewer].map(({ id }) => owner.wakeComputer(id)));
+  await Promise.all([first, second].map(startFixture));
+  const group = await owner.createGroup("晨报群");
   for (const bot of [scout, reviewer]) await owner.addGroupMember(group.id, "bot", bot.id);
   const viewer = await owner.createUser("Viewer");
-  const reader = await owner.createApplication("Group viewer", ["groups"]);
+  const reader = await owner.createApplication("Group viewer", ["groups", "computers"]);
   const other = new HyperbotClient(address, await owner.issueAppCredential(reader.id, viewer.id));
   await owner.addGroupMember(group.id, "user", viewer.id);
+  const members = await other.listGroupMembers(group.id);
+  assert.deepEqual(new Set(members.map(({ kind, id }) => `${kind}:${id}`)), new Set([
+    `user:${localAdmin.userId}`, `user:${viewer.id}`, `bot:${scout.id}`, `bot:${reviewer.id}`,
+  ]));
+  assert.deepEqual(new Set((await owner.listMemories(reviewer.id)).map(({ text }) => text)), new Set([reportPreference, privateNote]));
   await owner.setBotTool(scout.id, "computer_input", true);
   await owner.setBotTool(scout.id, "computer_export_file", true);
   await owner.setBotTool(reviewer.id, "computer_stage_artifact", true);
+  await owner.setBotTool(reviewer.id, "computer_input", true);
+  await owner.setBotTool(reviewer.id, "computer_request_takeover", true);
+  await owner.setBotTool(reviewer.id, "save_text_artifact", true);
   const [account] = await owner.listConnections();
   await owner.grantConnection(account.id, { botId: scout.id, groupId: group.id, tool: readRepo, fixedArguments: repository });
   const target = { botId: scout.id, groupId: group.id, handoffBotId: reviewer.id, instruction: "检查提交并下载报告，交给审阅 Bot" };
@@ -333,6 +395,7 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
   const schedule = await owner.createSchedule({
     ...target, name: "Weekday report", cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
   });
+  const webhook = await owner.createWebhook({ ...target, name: "通用晨报 Webhook", payloadFields: ["message"] });
   const eventId = "fixture-commit-1";
   const event = JSON.stringify({
     id: eventId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
@@ -390,12 +453,71 @@ test("a signed connector event and weekday schedule drive the same two-desktop d
     ["report.bin", "application/octet-stream", bytes.length, false]);
   await assert.rejects(other.downloadArtifact(artifact.id), { status: 404 });
   assert.deepEqual(await other.listInputArtifacts(childId), []);
-  const importApproval = await approveFor(childId, "computer_stage_artifact");
-  assert.deepEqual(importApproval.parameters, { artifact_id: artifact.id });
-  assert.deepEqual(importApproval.inputArtifact, { id: artifact.id, name: artifact.name });
-  await owner.resolveAction(importApproval.id, { decision: "approve" });
-  const final = await owner.waitForRun(parent.id, undefined, AbortSignal.timeout(25_000));
-  assert.equal(final.state, "succeeded", worker.diagnostics());
+  let reconnectFrom;
+  async function expectComposioDuplicate() {
+    const duplicate = await deliver();
+    assert.equal(duplicate.status, 200);
+    assert.deepEqual(await duplicate.json(), { runId: parent.id, duplicate: true });
+  }
+  async function reviewerVisited() {
+    const log = await docker("exec", second, "cat", "/home/desktop/browser-observed").catch(() => "");
+    return log.split("\n").filter((line) => line === "/review fixture_review=granted").length;
+  }
+  async function acceptReport(parentId, reviewId, source, challenge = false) {
+    const previousVisits = await reviewerVisited();
+    const importApproval = await approveFor(reviewId, "computer_stage_artifact");
+    assert.deepEqual(importApproval.parameters, { artifact_id: source.id });
+    assert.deepEqual(importApproval.inputArtifact, { id: source.id, name: source.name });
+    await owner.resolveAction(importApproval.id, { decision: "approve" });
+
+    if (challenge) {
+      const takeover = await approveFor(reviewId, "computer_request_takeover");
+      assert.equal(takeover.kind, "takeover");
+      assert((await owner.listActions()).some(({ id }) => id === takeover.id));
+      assert.equal((await owner.getRun(reviewId)).state, "waiting_user");
+      await assert.rejects(other.takeOverComputer(reviewer.id, { actionId: takeover.id }), { status: 404 });
+      const ownerLease = await owner.takeOverComputer(reviewer.id, { actionId: takeover.id });
+      assert.deepEqual([ownerLease.computerId, (await owner.botComputer(reviewer.id)).runId], [beta.id, reviewId]);
+      assert.equal((await owner.botComputer(reviewer.id)).state, "takeover");
+      reconnectFrom = (await other.groupChat(group.id)).eventCursor;
+
+      const before = requests.length;
+      await expectComposioDuplicate();
+      await eventually("Reviewer desktop did not show the login fixture", async () =>
+        (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n").includes("/review [empty]"));
+      const loginFrame = await screenshot(await owner.computerFrame(reviewer.id));
+      await owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "text", text: "fixture-review-code" });
+      await owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "key", keys: ["Enter"] });
+      await eventually("Human input did not finish the login on the reviewer's browser", async () =>
+        (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n").includes("/review fixture_review=granted"));
+      await eventually("Authenticated page was not visible", async () =>
+        !(await screenshot(await owner.computerFrame(reviewer.id))).equals(loginFrame));
+      assert.equal(requests.length, before);
+      assert.equal((await owner.getRun(reviewId)).state, "waiting_user");
+      await owner.returnComputer(reviewer.id, ownerLease.token);
+      await assert.rejects(owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "key", keys: ["Enter"] }), { status: 409 });
+    }
+
+    await eventually(`Reviewer browser did not use its authorized profile for ${reviewId}`,
+      async () => await reviewerVisited() > previousVisits);
+    const approval = await approveFor(reviewId, "save_text_artifact");
+    assert.deepEqual(approval.parameters, { name: reportName, text: reportText(reportTitle), format: "markdown" });
+    await owner.resolveAction(approval.id, { decision: "approve" });
+    const final = await owner.waitForRun(parentId, undefined, AbortSignal.timeout(25_000));
+    assert.deepEqual([final.state, final.output, final.childRunId], ["succeeded", "晨报已完成。", reviewId], worker.diagnostics());
+    const [briefing] = await owner.listArtifacts(reviewId);
+    assert.deepEqual([briefing.runId, briefing.name, briefing.mediaType, briefing.published], [reviewId, reportName, "text/markdown", false]);
+    await assert.rejects(other.downloadArtifact(briefing.id), { status: 404 });
+    const published = await owner.publishArtifact(briefing.id);
+    assert.equal(published.published, true);
+    assert.deepEqual(await owner.publishArtifact(briefing.id), published);
+    const readable = await other.downloadArtifact(briefing.id);
+    assert.equal(readable.headers.get("content-type")?.split(";")[0], "text/markdown");
+    assert.equal(await readable.text(), reportText(reportTitle));
+    return { final, briefing };
+  }
+
+  const { briefing } = await acceptReport(parent.id, childId, artifact, true);
   const path = `/tmp/hyperbot-inputs/${childId}/${artifact.id}/report.bin`;
   assert(staged?.endsWith(path));
   assert.match(await docker("exec", second, "sha256sum", path), new RegExp(`^${hash} `));
@@ -420,13 +542,30 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   assert.deepEqual((await other.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
     .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId]]);
-  for (let replay = 0; replay < 2; replay++) {
-    const duplicate = await deliver();
-    assert.equal(duplicate.status, 200);
-    assert.deepEqual(await duplicate.json(), { runId: parent.id, duplicate: true });
-  }
+  await expectComposioDuplicate();
   assert.equal((await owner.groupChat(group.id)).runs.length, 2);
 
+  const replay = [];
+  assert(Number.isSafeInteger(reconnectFrom));
+  for await (const event of other.groupEvents(group.id, reconnectFrom, AbortSignal.timeout(10_000))) {
+    replay.push(event);
+    if (event.type === "group.message.created" && event.message.artifacts?.some(({ id }) => id === briefing.id)) break;
+  }
+  assert(replay.every(({ id }) => id > reconnectFrom));
+  assert.equal(new Set(replay.map(({ id }) => id)).size, replay.length);
+  assert.equal(replay.filter((event) => event.type === "group.run.state_changed"
+    && event.run.id === childId && event.run.parentRunId === parent.id && event.run.state === "succeeded").length, 1);
+  assert.equal(replay.filter((event) => event.type === "group.message.created"
+    && event.message.authorId === reviewer.id && event.message.runId === childId).length, 1);
+  assert.equal(replay.filter((event) => event.type === "group.artifact.published" && event.artifact.id === briefing.id).length, 1);
+  const quote = await other.postGroupMessage(group.id, { input: "引用已交付的晨报。", artifactIds: [briefing.id] }, randomUUID());
+  assert.deepEqual(quote.runs, []);
+  assert.deepEqual(quote.message.artifacts?.map(({ id }) => id), [briefing.id]);
+
+  const handback = requests.find(({ messages }) => messages.some(({ role, content }) => role === "tool"
+    && JSON.stringify(content).includes("The user handed the computer back")));
+  assert(handback, "The Worker did not resume the Agent Core execution after handback");
+  assert.match(JSON.stringify(handback.messages), /data:image\/png;base64,/);
   download = { path: "scheduled-download", name: "scheduled-report.bin" };
   now += 60_000;
   let occurrence;
@@ -434,21 +573,52 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     [occurrence] = await owner.scheduleHistory(schedule.id);
     return occurrence?.status === "enqueued";
   });
-  const scheduledExport = await approveFor(occurrence.runId, "computer_export_file");
-  assert.deepEqual(scheduledExport.parameters, { path: "Downloads/scheduled-report.bin" });
-  await verifyDownload("scheduled-report.bin");
-  await owner.resolveAction(scheduledExport.id, { decision: "approve" });
-  const nextChild = await handoffOf(occurrence.runId);
-  const [nextArtifact] = await owner.listArtifacts(occurrence.runId);
-  assert.equal(nextArtifact.name, "scheduled-report.bin");
-  const scheduledImport = await approveFor(nextChild, "computer_stage_artifact");
-  assert.deepEqual(scheduledImport.parameters, { artifact_id: nextArtifact.id });
-  await owner.resolveAction(scheduledImport.id, { decision: "approve" });
-  const next = await owner.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(25_000));
-  assert.deepEqual([next.state, next.triggerSource, next.groupId], ["succeeded", "schedule", group.id], worker.diagnostics());
-  assert(staged?.includes(nextChild));
-  await owner.publishArtifact(nextArtifact.id);
+  async function completeRerun(runId, triggerSource) {
+    const approval = await approveFor(runId, "computer_export_file");
+    assert.deepEqual(approval.parameters, { path: `Downloads/${download.name}` });
+    await verifyDownload(download.name);
+    await owner.resolveAction(approval.id, { decision: "approve" });
+    const reviewId = await handoffOf(runId);
+    const [file] = await owner.listArtifacts(runId);
+    assert.equal(file.name, download.name);
+    const { final } = await acceptReport(runId, reviewId, file);
+    assert.deepEqual([final.triggerSource, final.groupId], [triggerSource, group.id]);
+    assert(staged?.includes(reviewId));
+    return reviewId;
+  }
+  const nextChild = await completeRerun(occurrence.runId, "schedule");
+
+  download = { path: "webhook-download", name: "webhook-report.bin" };
+  const webhookBody = JSON.stringify({ message: "Report available from a generic webhook" });
+  const genericId = "fixture-generic-report";
+  function sendGeneric(valid = true) {
+    const timestamp = String(Math.floor(Date.now() / 1_000));
+    const signature = createHmac("sha256", webhook.secret).update(`${timestamp}\n${genericId}\n`).update(webhookBody).digest("hex");
+    return fetch(new URL(`/v1/hooks/${webhook.rule.id}`, address), { method: "POST", body: webhookBody, headers: {
+      "content-type": "application/json", "x-hyperbot-event-id": genericId, "x-hyperbot-timestamp": timestamp,
+      "x-hyperbot-signature": `v1=${valid ? signature : "0".repeat(64)}`,
+    } });
+  }
+  assert.equal((await sendGeneric(false)).status, 401);
+  const generic = await sendGeneric();
+  assert.equal(generic.status, 202);
+  const { runId: genericRunId } = await generic.json();
+  const genericChild = await completeRerun(genericRunId, "webhook");
+  const genericReplay = await sendGeneric();
+  assert.equal(genericReplay.status, 200);
+  assert.deepEqual(await genericReplay.json(), { runId: genericRunId, duplicate: true });
   assert.deepEqual((await other.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
-    .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId], [reviewer.id, nextChild]]);
-  assert.deepEqual(repositoryReads, [repository.repo, repository.repo]);
+    .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId], [reviewer.id, nextChild], [reviewer.id, genericChild]]);
+  assert.equal((await owner.groupChat(group.id)).runs.length, 6);
+  const reviewContexts = requests.flatMap(({ messages, tools }) => {
+    if (tools?.some(({ function: tool }) => tool.name === "delegate")) return [];
+    return messages.filter(({ role, content }) => role === "user" && typeof content === "string"
+      && content.includes('"input_artifacts"')).map(({ content }) => JSON.parse(content));
+  });
+  assert.equal(new Set(reviewContexts.map(({ input_artifacts: [file] }) => file.id)).size, 3);
+  assert(reviewContexts.every(({ handoff }) => handoff.fromBotId === scout.id));
+  assert(reviewContexts.every(({ bot_notes }) => bot_notes.includes(reportPreference)));
+  assert(reviewContexts.every(({ bot_notes }) => !bot_notes.includes(privateNote) && !bot_notes.includes(scoutNote)));
+
+  assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
 });
