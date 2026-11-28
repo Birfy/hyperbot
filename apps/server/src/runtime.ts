@@ -2,6 +2,7 @@ import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, 
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import type { ContextBuilder } from "./context.js";
+import type { AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
@@ -180,6 +181,7 @@ export class Queue {
     private registry: ToolRegistry,
     private artifacts: ArtifactStore,
     private concurrency = 2,
+    private agentState?: AgentStateBridge,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -230,7 +232,7 @@ export class Queue {
   }
 
   private async dispatch(): Promise<void> {
-    if (this.stopping || !this.store.hasOutstandingWork()) return;
+    if (this.stopping || (this.agentState && !this.agentState.ready()) || !this.store.hasOutstandingWork()) return;
     for (const pause of this.store.expireToolPauses(Date.now())) {
       this.offered.delete(pause.runId);
       this.trackControl(pause.runId, this.discard(pause.runId, pause.continuation, pause.workerId ?? undefined));
@@ -314,6 +316,11 @@ export class Queue {
         return;
       }
       const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted;
+      const durableOutput = this.agentState && !pause && !run.groupId ? this.store.completedAgentReply(run) : undefined;
+      if (durableOutput) {
+        this.store.finish(run.id, "succeeded", durableOutput, null);
+        return;
+      }
       const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted ? error.code : "execution_failed";
       this.report(error, run.id, code);
@@ -343,12 +350,24 @@ export class Queue {
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
     const notes = new Set(this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)));
-    return this.runtime.execute({
+    const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
       ...modelHistory,
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
-    }, target);
+    };
+    if (!this.agentState || run.groupId || tools.length) return this.runtime.execute(request, target);
+    const scope = this.store.toolScope(run.id);
+    if (!scope) throw new Error("Agent state authorization was removed");
+    const connection = this.agentState.open(run, scope.userId);
+    try {
+      const result = await this.runtime.execute({ ...request, agentHost: connection.grant }, target);
+      const output = this.store.completedAgentReply(run);
+      if (!output || !("output" in result) || result.output !== output) throw new Error("PersistentAgent result differs from its committed reply");
+      return { protocol: 1, runId: run.id, output };
+    } finally {
+      connection.close();
+    }
   }
 
   private currentTools(run: Run): ToolOffer[] {

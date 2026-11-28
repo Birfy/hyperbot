@@ -52,6 +52,7 @@ const app = createApi({
   compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts, connector, computers,
   maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
+  persistentAgent: process.env.HYPERBOT_PERSISTENT_AGENT === "1",
 });
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };

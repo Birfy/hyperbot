@@ -279,6 +279,15 @@ export interface RunContext {
   modelHistory: ContextModelInput;
 }
 
+export interface AgentHostGrant {
+  url: string;
+  token: string;
+  executionId: string;
+  principalId: string;
+  principalName: string;
+  receivedAt: string;
+}
+
 export interface ExecutionRequest extends ContextModelInput {
   protocol: 1;
   runId: string;
@@ -288,6 +297,7 @@ export interface ExecutionRequest extends ContextModelInput {
   handoff?: { fromBotId: string; output: string };
   inputArtifacts?: ArtifactReference[];
   tools?: ToolDefinition[];
+  agentHost?: AgentHostGrant;
 }
 
 export interface WorkerToolCall {

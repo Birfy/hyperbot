@@ -310,3 +310,21 @@ export function migrateContextSnapshots(db: Sqlite): void {
     PRAGMA user_version = 14;
   `));
 }
+
+export function migrateAgentState(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE agent_events (
+      event_id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), execution_id TEXT NOT NULL,
+      local_seq INTEGER NOT NULL, type TEXT NOT NULL, proposal TEXT NOT NULL, UNIQUE (run_id, execution_id, local_seq)
+    ) STRICT;
+    CREATE TABLE agent_windows (
+      run_id TEXT NOT NULL REFERENCES runs(id), attempt INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+      expires_at INTEGER, PRIMARY KEY (run_id, attempt, key)
+    ) STRICT;
+    CREATE TABLE agent_model_calls (
+      run_id TEXT NOT NULL REFERENCES runs(id), execution_id TEXT NOT NULL, call_id TEXT NOT NULL, usage TEXT,
+      PRIMARY KEY (run_id, execution_id, call_id)
+    ) STRICT;
+    PRAGMA user_version = 15;
+  `));
+}

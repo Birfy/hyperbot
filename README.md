@@ -140,6 +140,10 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 任务发起人可用 `runContext(runId, attempt?)` 查看保留的来源、策略、预算和重建后的模型历史。快照随任务持久化。重启或切换策略后，旧快照仍按当时的选择从完整会话重建。
 
+### Agent Core 活动窗口
+
+设置 `HYPERBOT_PERSISTENT_AGENT=1` 可为没有 Hyperbot 工具的私聊及直接任务启用 Jiuwen PersistentAgent。窗口按运行隔离，工作进程通过限于当前执行租约的回环接口，将窗口、关键事件和模型用量写入基座 SQLite。回复已提交后，即使工作进程连接断开或基座重启，基座也能据此完成原任务。群聊和配置了 Hyperbot 工具的任务由现有 Agent Core ReAct 执行路径处理。
+
 ## 接入外部 Webhook
 
 应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。指定群时，还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。

@@ -8,6 +8,7 @@ import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
 import { ContextBuilder } from "./context.js";
+import { AgentStateBridge, AgentStateConflict, InvalidAgentState, agentStateEndpoint } from "./agent-state.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
@@ -38,6 +39,7 @@ interface Options {
   schedulePollMs?: number;
   maxActiveRuns?: number;
   contextTokenBudget?: number;
+  persistentAgent?: boolean;
   tools?: ToolRegistry;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
@@ -45,15 +47,16 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  maxActiveRuns, contextTokenBudget = 12_000, connector, computers, artifacts = new MemoryArtifactStore(),
+  maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector, computers, artifacts = new MemoryArtifactStore(),
   tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories), ...(computers ? [new DesktopTools(store, computers)] : [])],
     [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]) }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
+  const agentState = persistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
   const queue = new Queue(store, runtime, new ContextBuilder(compressor, contextTokenBudget), memories, retriever, (error, runId, code) => {
     const details = { runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" };
     if (code === "context_compressor_fallback") app.log.warn(details, "Context compressor fell back to recent turns");
     else app.log.error(details, "Job execution failed");
-  }, tools, artifacts, maxActiveRuns);
+  }, tools, artifacts, maxActiveRuns, agentState);
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
@@ -64,7 +67,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   }
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "no-store");
-    if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback) return;
+    if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback || request.routeOptions.config.agentStateCallback) return;
     const principal = authorize(request.headers.authorization);
     if (!principal) {
       reply.header("WWW-Authenticate", "Bearer");
@@ -85,6 +88,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     clearInterval(taskTimer);
     await Promise.all([queue.stop(), computers?.stopMaintenance()]);
   });
+  app.addHook("onListen", async () => { if (agentState) queue.wake(); });
   app.addHook("onClose", async () => {
     store.close();
   });
@@ -96,6 +100,17 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerTaskApi(app, store, tools, artifacts, () => queue.wake());
   registerComputerApi(app, store, computers, () => queue.wake());
   registerMemoryApi(app, store, memories);
+  if (agentState) app.post(agentStateEndpoint, { config: { agentStateCallback: true }, bodyLimit: 1_600_000 }, async (request, reply) => {
+    if (!request.ip || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)) return issue(reply, 404, "not_found");
+    try {
+      const result = agentState.apply(request.headers.authorization, request.body);
+      return result === undefined ? issue(reply, 401, "invalid_execution_grant") : { value: result };
+    } catch (error) {
+      if (error instanceof InvalidAgentState) return issue(reply, 400, "invalid_agent_state");
+      if (error instanceof AgentStateConflict) return issue(reply, 409, "agent_state_conflict");
+      throw error;
+    }
+  });
   if (connector) {
     registerConnectionApi(app, store, connector);
     registerConnectorTriggerApi(app, store, connector, () => queue.wake());
@@ -107,6 +122,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       "run-events", "run-cancel", "actions", "artifacts",
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
+      ...(agentState && principal.scopes.includes("bots") ? ["persistent-agent"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff", "handoff-retry", "group-artifacts"] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),

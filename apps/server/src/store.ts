@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
-  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots } from "./database.js";
+  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState } from "./database.js";
+import { AgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
@@ -70,6 +71,7 @@ function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactRef
 export class Store implements MemoryStore {
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
+  private readonly agentState: AgentState;
   readonly access: AccessStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
@@ -84,10 +86,11 @@ export class Store implements MemoryStore {
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs, migrateContextSnapshots];
+      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
+    this.agentState = new AgentState(this.db);
     this.access = new AccessStore(this.db);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
@@ -633,7 +636,12 @@ export class Store implements MemoryStore {
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
         AND NOT ${hasHandoffChild}
       `);
-      for (const run of stale) this.settle(run, "interrupted", null, "host_restarted");
+      for (const run of stale) {
+        const lease = this.db.get<{ id: string }>("SELECT id FROM run_leases WHERE run_id = ?", run.id);
+        const output = lease && !run.groupId && this.authorized(run) ? this.agentState.completedReply(run.id, lease.id) : undefined;
+        if (output) this.settle(run, "succeeded", output, null);
+        else this.settle(run, "interrupted", null, "host_restarted");
+      }
       this.db.prepare("DELETE FROM run_leases").run();
     });
   }
@@ -686,6 +694,23 @@ export class Store implements MemoryStore {
         .run(claim.leaseId, claim.id, run.attempt ?? 0, new Date().toISOString(), JSON.stringify(snapshot));
       return true;
     });
+  }
+
+  agentStateOperation(claim: ClaimedRun, body: unknown): unknown {
+    return this.db.transaction(() => {
+      const run = this.runRecord(claim.id);
+      if (!run || run.state !== "running" || run.groupId || !this.authorized(run)
+        || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
+      return this.agentState.apply(claim, body);
+    });
+  }
+
+  completedAgentReply(claim: ClaimedRun): string | undefined {
+    return this.agentState.completedReply(claim.id, claim.leaseId);
+  }
+
+  runCreatedAt(runId: string): string | undefined {
+    return this.db.get<{ at: string }>("SELECT at FROM events WHERE run_id = ? ORDER BY id LIMIT 1", runId)?.at;
   }
 
   runContext(run: Run, attempt?: number): RunContext | undefined {
