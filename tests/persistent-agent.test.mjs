@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -100,9 +100,30 @@ test("native PersistentAgent commits its window and output before the Worker res
     assert.equal(delta, "First segment", worker.diagnostics());
     assert.equal((await client.getRun(active.id)).state, "running");
     const [grant] = grants;
-    const probe = await fetch(grant.url, { method: "POST", headers: { "content-type": "application/json",
-      authorization: `Bearer ${grant.token}` }, body: JSON.stringify({ operation: "get", key: "pa:another-bot:another-run:state" }) });
+    const callback = (body) => fetch(grant.url, { method: "POST", headers: { "content-type": "application/json",
+      authorization: `Bearer ${grant.token}` }, body: JSON.stringify(body) });
+    const probe = await callback({ operation: "get", key: "pa:another-bot:another-run:state" });
     assert.equal(probe.status, 400);
+    assert.deepEqual(await probe.json(), { error: "invalid_agent_state" });
+
+    const identity = { agent_id: bot.id, execution_id: grant.executionId, local_seq: 10_000,
+      namespace_id: "hyperbot", request_id: active.id, session_id: active.id, source_ref: active.id };
+    const event = { ...identity, event_id: "evt_" + createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
+      event_type: "progress.updated", schema_version: 1, occurred_at: new Date().toISOString(), visibility: "progress",
+      correlation_refs: [], payload: { text: "Checkpoint validation" } };
+    const invalid = await callback({ operation: "record", event: { ...event, event_type: "execution.final" } });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: "invalid_agent_state" });
+    const committed = await callback({ operation: "record", event });
+    assert.deepEqual(await committed.json(), { value: null });
+    const retried = await callback({ event: Object.fromEntries(Object.entries(event).reverse()), operation: "record" });
+    assert.deepEqual(await retried.json(), { value: null });
+    const conflict = await callback({ operation: "record", event: { ...event, payload: { text: "Different content" } } });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "agent_state_conflict" });
+    const history = await callback({ operation: "read", executionId: grant.executionId });
+    assert.equal(history.status, 200);
+    assert.deepEqual((await history.json()).value.filter((stored) => stored.event_id === event.event_id), [event]);
     assert.deepEqual(requests[0].tools.map(({ function: tool }) => tool.name), ["search_session_history"]);
   } finally { release.resolve(); }
 

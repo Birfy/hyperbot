@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentHostGrant } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 import type { ClaimedRun, Store } from "./store.js";
 import { value } from "./http.js";
+import type { AgentHostEvent, AgentHostRequest, AgentHostWindowRequest } from "./worker-protocol.js";
 
 declare module "fastify" {
   interface FastifyContextConfig { agentStateCallback?: boolean }
@@ -13,18 +15,6 @@ export class InvalidAgentState extends Error {}
 export class AgentStateConflict extends Error {}
 
 export const agentStateEndpoint = "/internal/v1/agent-state";
-const eventTypes = new Set(["participation.decided", "execution.started", "progress.updated", "reply.delta", "model.completed",
-  "tool.intent", "tool.completed", "window.switched", "output.proposed", "execution.paused", "execution.final"]);
-
-function identifier(input: unknown): string {
-  if (typeof input !== "string" || !/^[A-Za-z0-9_.:\-]{1,128}$/.test(input)) throw new InvalidAgentState();
-  return input;
-}
-
-function asRecord(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new InvalidAgentState();
-  return input as Record<string, unknown>;
-}
 
 function encoded(input: unknown, maximum: number): string {
   const json = JSON.stringify(input);
@@ -35,15 +25,13 @@ function encoded(input: unknown, maximum: number): string {
 export class AgentState {
   constructor(private db: Sqlite) {}
 
-  apply(run: ClaimedRun, request: unknown): unknown {
-    switch (value(request, "operation")) {
-      case "record": return this.record(run, asRecord(value(request, "event")));
-      case "read": return this.events(run.id, identifier(value(request, "executionId")));
-      case "admit": return this.admit(run, identifier(value(request, "modelCallId")));
-      case "report": return this.report(run, identifier(value(request, "modelCallId")), asRecord(value(request, "usage")));
-      case "get": case "put": case "reserve": case "scan": case "delete": case "deletePrefix":
-        return this.window(run, asRecord(request));
-      default: throw new InvalidAgentState();
+  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" }>): unknown {
+    switch (request.operation) {
+      case "record": return this.record(run, request.event);
+      case "read": return this.events(run.id, request.executionId);
+      case "admit": return this.admit(run, request.modelCallId);
+      case "report": return this.report(run, request.modelCallId, request.usage);
+      default: return this.window(run, request);
     }
   }
 
@@ -91,28 +79,26 @@ export class AgentState {
     return output.trim() && output.length <= 64_000 ? output : undefined;
   }
 
-  private record(run: ClaimedRun, event: Record<string, unknown>): null {
-    const { event_id, event_type, local_seq, payload } = event;
-    if (typeof local_seq !== "number" || !Number.isSafeInteger(local_seq) || local_seq < 1
-      || typeof event_type !== "string" || !eventTypes.has(event_type) || event.schema_version !== 1) throw new InvalidAgentState();
+  private record(run: ClaimedRun, event: AgentHostEvent): null {
+    const { event_id, event_type, local_seq } = event;
     const identity = { agent_id: run.botId, execution_id: run.leaseId, local_seq, namespace_id: "hyperbot",
       request_id: run.id, session_id: run.id, source_ref: run.id };
     const id = "evt_" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-    if (event_id !== id || Object.entries(identity).some(([field, expected]) => event[field] !== expected)) throw new InvalidAgentState();
+    if (event_id !== id || Object.entries(identity).some(([field, expected]) => Reflect.get(event, field) !== expected)) throw new InvalidAgentState();
     const json = encoded(event, 262_144);
     const prior = this.db.get<{ proposal: string }>("SELECT proposal FROM agent_events WHERE event_id = ?", id);
     if (prior) {
-      if (prior.proposal !== json) throw new AgentStateConflict();
+      if (!isDeepStrictEqual(JSON.parse(prior.proposal), event)) throw new AgentStateConflict();
       return null;
     }
     if (event_type === "execution.final") {
       if (this.db.get("SELECT 1 FROM agent_events WHERE run_id = ? AND execution_id = ? AND type = 'execution.final'", run.id, run.leaseId)) {
         throw new AgentStateConflict();
       }
-      if (value(payload, "status") === "completed") {
+      if (event.payload.status === "completed") {
         const state = this.db.get(`SELECT 1 FROM agent_windows WHERE run_id = ? AND attempt = ? AND key = ?
           AND (expires_at IS NULL OR expires_at > ?)`, run.id, run.attempt ?? 0, `pa:${run.botId}:${run.id}:state`, Date.now());
-        if (!state || !this.replyForOutputs(run, run.leaseId, value(payload, "output_refs"))) throw new AgentStateConflict();
+        if (!state || !this.replyForOutputs(run, run.leaseId, event.payload.output_refs)) throw new AgentStateConflict();
       }
     }
     this.db.prepare("INSERT INTO agent_events VALUES (?, ?, ?, ?, ?, ?)").run(id, run.id, run.leaseId, local_seq, event_type, json);
@@ -132,14 +118,18 @@ export class AgentState {
     const json = encoded(usage, 4_096);
     const existing = this.db.get<{ usage: string | null }>("SELECT usage FROM agent_model_calls WHERE run_id = ? AND execution_id = ? AND call_id = ?",
       run.id, run.leaseId, callId);
-    if (!existing || (existing.usage !== null && existing.usage !== json)) throw new AgentStateConflict();
+    if (!existing) throw new AgentStateConflict();
+    if (existing.usage !== null) {
+      if (!isDeepStrictEqual(JSON.parse(existing.usage), usage)) throw new AgentStateConflict();
+      return null;
+    }
     this.db.prepare("UPDATE agent_model_calls SET usage = ? WHERE run_id = ? AND execution_id = ? AND call_id = ?")
       .run(json, run.id, run.leaseId, callId);
     return null;
   }
 
-  private window(run: ClaimedRun, request: Record<string, unknown>): unknown {
-    const key = typeof request.key === "string" && request.key.length <= 512 ? request.key : "";
+  private window(run: ClaimedRun, request: AgentHostWindowRequest): unknown {
+    const { key } = request;
     if (!key.startsWith(`pa:${run.botId}:${run.id}:`)) throw new InvalidAgentState();
     const identity = [run.id, run.attempt ?? 0] as const;
     const match = "run_id = ? AND attempt = ? AND key = ?";
@@ -155,16 +145,12 @@ export class AgentState {
       case "delete": return Number(this.db.prepare(`DELETE FROM agent_windows WHERE ${match}`).run(...identity, key).changes);
       case "deletePrefix": return Number(this.db.prepare(`DELETE FROM agent_windows WHERE ${prefix}`).run(...identity, key, key).changes);
       case "put": case "reserve": {
-        const data = asRecord(request.data);
-        if ((data.encoding !== "text" && data.encoding !== "base64") || typeof data.data !== "string") throw new InvalidAgentState();
-        const ttl = request.expiresIn;
-        if (ttl != null && (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86_400)) throw new InvalidAgentState();
+        const { data, expiresIn } = request;
         const onConflict = request.operation === "put" ? "UPDATE SET value = excluded.value, expires_at = excluded.expires_at" : "NOTHING";
         const result = this.db.prepare(`INSERT INTO agent_windows VALUES (?, ?, ?, ?, ?) ON CONFLICT DO ${onConflict}`)
-          .run(...identity, key, encoded({ encoding: data.encoding, data: data.data }, 1_500_000), ttl == null ? null : Date.now() + ttl * 1_000);
+          .run(...identity, key, encoded(data, 1_500_000), expiresIn == null ? null : Date.now() + expiresIn * 1_000);
         return result.changes === 1;
       }
-      default: throw new InvalidAgentState();
     }
   }
 }

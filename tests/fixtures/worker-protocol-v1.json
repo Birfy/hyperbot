@@ -610,5 +610,592 @@
       "error": "worker_timeout"
     },
     "valid": false
+  },
+  {
+    "name": "commit candidate output",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "output.proposed",
+        "payload": {
+          "output_id": "message-001",
+          "target_ref": "group-001",
+          "share_mode": "message",
+          "text": "Summary",
+          "file_ref": null,
+          "file_path": null,
+          "file_size": null,
+          "dependency_refs": []
+        }
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "commit completed execution",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.final",
+        "payload": {
+          "status": "completed",
+          "output_refs": [
+            "message-001"
+          ]
+        }
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "commit paused execution",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.paused",
+        "payload": {
+          "reason": "awaiting_confirmation",
+          "intercepted": [
+            {
+              "tool_call_id": "action-001",
+              "tool_name": "system_ask_user",
+              "arguments": "Choose an item."
+            }
+          ]
+        }
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "reject incomplete event envelope",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "event_type": "execution.final",
+        "payload": {}
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "reject wrong payload for final event",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.final",
+        "payload": {
+          "output_id": "message-001",
+          "target_ref": "group-001",
+          "share_mode": "message",
+          "text": "Summary",
+          "file_ref": null,
+          "file_path": null,
+          "file_size": null,
+          "dependency_refs": []
+        }
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "reject unsafe local sequence",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "record",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 9007199254740992,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.final",
+        "payload": {
+          "status": "completed",
+          "output_refs": [
+            "message-001"
+          ]
+        }
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "read execution events",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "read",
+      "executionId": "exec-001"
+    },
+    "valid": true
+  },
+  {
+    "name": "reject external parameters on execution read",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "read",
+      "executionId": "exec-001",
+      "runId": "another-run"
+    },
+    "valid": false
+  },
+  {
+    "name": "admit a model call",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "admit",
+      "modelCallId": "model-001"
+    },
+    "valid": true
+  },
+  {
+    "name": "report measured usage",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "report",
+      "modelCallId": "model-001",
+      "usage": {
+        "status": "known",
+        "input_tokens": 24,
+        "output_tokens": 7
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "report unknown usage",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "report",
+      "modelCallId": "model-001",
+      "usage": {
+        "status": "unknown",
+        "reason": "No usage in stream"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "reject a fake measurement",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "report",
+      "modelCallId": "model-001",
+      "usage": {
+        "status": "known",
+        "input_tokens": 24
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "request frozen group context",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "group"
+    },
+    "valid": true
+  },
+  {
+    "name": "window lookup",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "get",
+      "key": "pa:bot-001:run-001:state"
+    },
+    "valid": true
+  },
+  {
+    "name": "window scan",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "scan",
+      "key": "pa:bot-001:run-001:state"
+    },
+    "valid": true
+  },
+  {
+    "name": "window deletion",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "delete",
+      "key": "pa:bot-001:run-001:state"
+    },
+    "valid": true
+  },
+  {
+    "name": "window prefix deletion",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "deletePrefix",
+      "key": "pa:bot-001:run-001:state"
+    },
+    "valid": true
+  },
+  {
+    "name": "window update",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "put",
+      "key": "pa:bot-001:run-001:state",
+      "data": {
+        "encoding": "text",
+        "data": "{}"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "window reservation",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "reserve",
+      "key": "pa:bot-001:run-001:state",
+      "data": {
+        "encoding": "text",
+        "data": "{}"
+      },
+      "expiresIn": 90
+    },
+    "valid": true
+  },
+  {
+    "name": "reject invalid expiry",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "reserve",
+      "key": "pa:bot-001:run-001:state",
+      "data": {
+        "encoding": "text",
+        "data": "{}"
+      },
+      "expiresIn": 86401
+    },
+    "valid": false
+  },
+  {
+    "name": "commit acknowledgement",
+    "schema": "HostCommitReply",
+    "value": {
+      "value": null
+    },
+    "valid": true
+  },
+  {
+    "name": "reject missing acknowledgement",
+    "schema": "HostCommitReply",
+    "value": {},
+    "valid": false
+  },
+  {
+    "name": "admission result",
+    "schema": "HostBooleanReply",
+    "value": {
+      "value": false
+    },
+    "valid": true
+  },
+  {
+    "name": "reject numeric admission",
+    "schema": "HostBooleanReply",
+    "value": {
+      "value": 0
+    },
+    "valid": false
+  },
+  {
+    "name": "window deletion count",
+    "schema": "HostDeleteReply",
+    "value": {
+      "value": 0
+    },
+    "valid": true
+  },
+  {
+    "name": "reject negative deletion count",
+    "schema": "HostDeleteReply",
+    "value": {
+      "value": -1
+    },
+    "valid": false
+  },
+  {
+    "name": "existing checkpoint",
+    "schema": "HostWindowReply",
+    "value": {
+      "value": {
+        "encoding": "text",
+        "data": "{}"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "absent checkpoint",
+    "schema": "HostWindowReply",
+    "value": {
+      "value": null
+    },
+    "valid": true
+  },
+  {
+    "name": "invalid checkpoint encoding",
+    "schema": "HostWindowReply",
+    "value": {
+      "value": {
+        "encoding": "json",
+        "data": "{}"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "checkpoint prefix scan",
+    "schema": "HostScanReply",
+    "value": {
+      "value": {
+        "pa:bot-001:run-001:state": {
+          "encoding": "text",
+          "data": "{}"
+        }
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "reject checkpoint list instead of map",
+    "schema": "HostScanReply",
+    "value": {
+      "value": [
+        {
+          "encoding": "text",
+          "data": "{}"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "replay execution events",
+    "schema": "HostHistoryReply",
+    "value": {
+      "value": [
+        {
+          "schema_version": 1,
+          "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "namespace_id": "hyperbot",
+          "agent_id": "bot-001",
+          "session_id": "run-001",
+          "request_id": "run-001",
+          "execution_id": "exec-001",
+          "source_ref": "run-001",
+          "local_seq": 2,
+          "occurred_at": "2026-11-29T01:25:00.018923Z",
+          "visibility": "candidate",
+          "correlation_refs": [],
+          "event_type": "output.proposed",
+          "payload": {
+            "output_id": "message-001",
+            "target_ref": "group-001",
+            "share_mode": "message",
+            "text": "Summary",
+            "file_ref": null,
+            "file_path": null,
+            "file_size": null,
+            "dependency_refs": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "namespace_id": "hyperbot",
+          "agent_id": "bot-001",
+          "session_id": "run-001",
+          "request_id": "run-001",
+          "execution_id": "exec-001",
+          "source_ref": "run-001",
+          "local_seq": 2,
+          "occurred_at": "2026-11-29T01:25:00.018923Z",
+          "visibility": "candidate",
+          "correlation_refs": [],
+          "event_type": "execution.final",
+          "payload": {
+            "status": "completed",
+            "output_refs": [
+              "message-001"
+            ]
+          }
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "reject invalid event on replay",
+    "schema": "HostHistoryReply",
+    "value": {
+      "value": [
+        {
+          "schema_version": 1,
+          "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "namespace_id": "hyperbot",
+          "agent_id": "bot-001",
+          "session_id": "run-001",
+          "request_id": "run-001",
+          "execution_id": "exec-001",
+          "source_ref": "run-001",
+          "local_seq": 2,
+          "occurred_at": "2026-11-29T01:25:00.018923Z",
+          "visibility": "candidate",
+          "correlation_refs": [],
+          "event_type": "execution.final",
+          "payload": {
+            "status": "done"
+          }
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "frozen child group context",
+    "schema": "HostGroupReply",
+    "value": {
+      "value": {
+        "groupId": "group-001",
+        "name": "Team",
+        "source": {
+          "id": "msg-001",
+          "groupId": "group-001",
+          "authorKind": "user",
+          "authorId": "user-001",
+          "authorName": "Ada",
+          "source": "chat",
+          "text": "",
+          "mentionedBotIds": [
+            "bot-001"
+          ],
+          "at": "2026-11-29T01:25:00.018Z",
+          "runId": null
+        },
+        "messages": []
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "reject group message without mentions",
+    "schema": "HostGroupReply",
+    "value": {
+      "value": {
+        "groupId": "group-001",
+        "name": "Team",
+        "source": {
+          "id": "msg-001"
+        },
+        "messages": []
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "host lease revoked error",
+    "schema": "HostError",
+    "value": {
+      "error": "invalid_execution_grant"
+    },
+    "valid": true
+  },
+  {
+    "name": "reject unknown host error",
+    "schema": "HostError",
+    "value": {
+      "error": "unknown_error"
+    },
+    "valid": false
+  },
+  {
+    "name": "binary checkpoint reply",
+    "schema": "HostWindowReply",
+    "value": {
+      "value": {
+        "encoding": "base64",
+        "data": "YQ=="
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "reject malformed binary checkpoint",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "put",
+      "key": "pa:bot-001:run-001:state",
+      "data": {
+        "encoding": "base64",
+        "data": "YQ="
+      }
+    },
+    "valid": false
   }
 ]

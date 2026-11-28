@@ -1,4 +1,4 @@
-import type { ExecutionRequest, NativeToolResume, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { ExecutionRequest, GroupMessage, NativeToolResume, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import schema from "@hyperbot/contracts/worker-protocol-v1.json" with { type: "json" };
 import { Ajv2020 } from "ajv/dist/2020.js";
 
@@ -9,6 +9,50 @@ type Continuation = RunEnvelope & { continuation: string; persistent?: NativeToo
 type Answer = RunEnvelope & { output: string };
 type Pause = RunEnvelope & { continuation: string; tools: WorkerToolCall[] };
 type WorkerError = { error: string };
+
+export type AgentHostEvent = {
+  event_id: string;
+  agent_id: string;
+  execution_id: string;
+  local_seq: number;
+  namespace_id: "hyperbot";
+  request_id: string;
+  session_id: string;
+  source_ref: string;
+} & (
+  | { event_type: "execution.final"; payload: { status: "completed" | "ignored" | "cancelled" | "failed"; output_refs?: string[] } }
+  | { event_type: "execution.paused"; payload: { reason: string } }
+  | { event_type: "output.proposed"; payload: { output_id: string; target_ref: string; share_mode: string; text?: string | null } }
+  | { event_type: "participation.decided" | "execution.started" | "progress.updated" | "reply.delta" | "model.completed"
+      | "tool.intent" | "tool.completed" | "window.switched"; payload: Record<string, unknown> }
+);
+
+export type AgentHostWindowData = { encoding: "text" | "base64"; data: string };
+export type AgentHostWindowRequest =
+  | { operation: "get" | "scan" | "delete" | "deletePrefix"; key: string }
+  | { operation: "put" | "reserve"; key: string; data: AgentHostWindowData; expiresIn?: number | null };
+
+export type AgentHostRequest =
+  | { operation: "record"; event: AgentHostEvent }
+  | { operation: "read"; executionId: string }
+  | { operation: "admit"; modelCallId: string }
+  | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
+  | { operation: "group" }
+  | AgentHostWindowRequest;
+
+export const agentHostReplySchemas = {
+  record: "HostCommitReply",
+  read: "HostHistoryReply",
+  admit: "HostBooleanReply",
+  report: "HostCommitReply",
+  group: "HostGroupReply",
+  get: "HostWindowReply",
+  scan: "HostScanReply",
+  delete: "HostDeleteReply",
+  deletePrefix: "HostDeleteReply",
+  put: "HostBooleanReply",
+  reserve: "HostBooleanReply",
+} as const satisfies Record<AgentHostRequest["operation"], keyof WorkerMessages>;
 
 export interface WorkerMessages {
   RunRequest: RunEnvelope;
@@ -23,6 +67,15 @@ export interface WorkerMessages {
   PauseFrame: Pause & { type: "result" };
   OutputFrame: { type: "output"; text: string };
   ErrorFrame: WorkerError & { type: "error"; status: 409 | 410 | 502 | 503 | 504 };
+  HostRequest: AgentHostRequest;
+  HostCommitReply: { value: null };
+  HostBooleanReply: { value: boolean };
+  HostDeleteReply: { value: number };
+  HostWindowReply: { value: AgentHostWindowData | null };
+  HostScanReply: { value: Record<string, AgentHostWindowData> };
+  HostHistoryReply: { value: AgentHostEvent[] };
+  HostGroupReply: { value: { groupId: string; name: string; source: GroupMessage; messages: GroupMessage[] } };
+  HostError: { error: "not_found" | "invalid_execution_grant" | "invalid_agent_state" | "agent_state_conflict" };
 }
 
 export function isWorkerMessage<Name extends keyof WorkerMessages>(name: Name, value: unknown): value is WorkerMessages[Name] {

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { promisify } from "node:util";
 import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { isWorkerMessage } from "../apps/server/dist/worker-protocol.js";
+import { agentHostReplySchemas, isWorkerMessage } from "../apps/server/dist/worker-protocol.js";
 
 const fixtures = JSON.parse(await readFile(new URL("./fixtures/worker-protocol-v1.json", import.meta.url), "utf8"));
 const sample = (name) => fixtures.find((entry) => entry.name === name).value;
@@ -14,7 +14,9 @@ test("TypeScript and Python accept the same versioned Worker protocol fixtures",
   for (const { name, schema, value, valid } of fixtures) {
     assert.equal(isWorkerMessage(schema, value), valid, name);
   }
-  await promisify(execFile)(process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", ["tests/support/check-worker-protocol.py"]);
+  const { stdout } = await promisify(execFile)(process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
+    ["tests/support/check-worker-protocol.py"]);
+  assert.deepEqual(JSON.parse(stdout), agentHostReplySchemas);
 });
 
 test("WorkerRuntime validates wire messages before accepting or sending them", async (t) => {

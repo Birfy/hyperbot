@@ -3,7 +3,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, RootModel
 from pydantic.json_schema import models_json_schema
 
 
@@ -165,9 +165,214 @@ class ErrorFrame(WorkerError):
     status: Literal[409, 410, 502, 503, 504]
 
 
+HostIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:\-]{1,128}$")]
+HostTimestamp = Annotated[str, Field(pattern=(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?"
+    r"(Z|[+-][0-9]{2}:[0-9]{2})$"
+))]
+HostReferences = Annotated[list[HostIdentifier], Field(max_length=128)]
+HostNonnegativeInteger = Annotated[int, Field(ge=0, le=2**53 - 1), BeforeValidator(normalize_json_integer)]
+HostExpirySeconds = Annotated[int, Field(ge=1, le=86_400), BeforeValidator(normalize_json_integer)]
+
+
+class HostEventEnvelope(ProtocolModel):
+    schema_version: ProtocolVersion
+    event_id: str = Field(pattern=r"^evt_[a-f0-9]{64}$")
+    namespace_id: Literal["hyperbot"]
+    agent_id: HostIdentifier
+    session_id: HostIdentifier
+    request_id: HostIdentifier
+    execution_id: HostIdentifier
+    source_ref: HostIdentifier
+    local_seq: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)]
+    occurred_at: HostTimestamp
+    visibility: Literal["private", "progress", "candidate"]
+    correlation_refs: HostReferences
+
+
+class HostProgressEvent(HostEventEnvelope):
+    event_type: Literal[
+        "participation.decided", "execution.started", "progress.updated", "reply.delta", "model.completed",
+        "tool.intent", "tool.completed", "window.switched",
+    ]
+    payload: dict
+
+
+class HostOutputPayload(ProtocolModel):
+    output_id: HostIdentifier
+    target_ref: HostIdentifier
+    share_mode: Literal["message", "attachment", "upload", "link"]
+    text: str | None = Field(default=None, max_length=65_536)
+    file_ref: HostIdentifier | None = None
+    file_path: str | None = Field(default=None, max_length=1024)
+    file_size: HostNonnegativeInteger | None = None
+    dependency_refs: HostReferences = Field(default_factory=list)
+
+
+class HostOutputEvent(HostEventEnvelope):
+    event_type: Literal["output.proposed"]
+    payload: HostOutputPayload
+
+
+class HostPausePayload(ProtocolModel):
+    reason: Literal["awaiting_confirmation", "stopped", "budget_denied", "context_unfit", "error"]
+    intercepted: list[dict] = Field(default_factory=list, max_length=64)
+    detail: str | None = Field(default=None, max_length=4096)
+    output_refs: HostReferences = Field(default_factory=list)
+
+
+class HostPauseEvent(HostEventEnvelope):
+    event_type: Literal["execution.paused"]
+    payload: HostPausePayload
+
+
+class HostFinalPayload(ProtocolModel):
+    status: Literal["completed", "ignored", "cancelled", "failed"]
+    output_refs: HostReferences = Field(default_factory=list)
+    artifact_refs: HostReferences = Field(default_factory=list)
+    reason: str | None = Field(default=None, max_length=4096)
+
+
+class HostFinalEvent(HostEventEnvelope):
+    event_type: Literal["execution.final"]
+    payload: HostFinalPayload
+
+
+HostEvent = HostProgressEvent | HostOutputEvent | HostPauseEvent | HostFinalEvent
+
+
+class HostRecord(ProtocolModel):
+    operation: Literal["record"]
+    event: HostEvent
+
+
+class HostRead(ProtocolModel):
+    operation: Literal["read"]
+    executionId: HostIdentifier
+
+
+class HostAdmit(ProtocolModel):
+    operation: Literal["admit"]
+    modelCallId: HostIdentifier
+
+
+class HostMeasuredUsage(ProtocolModel):
+    status: Literal["known"]
+    input_tokens: HostNonnegativeInteger
+    output_tokens: HostNonnegativeInteger
+    reason: str | None = Field(default=None, max_length=4096)
+
+
+class HostUnmeasuredUsage(ProtocolModel):
+    status: Literal["unknown"]
+    input_tokens: None = None
+    output_tokens: None = None
+    reason: str = Field(min_length=1, max_length=4096)
+
+
+class HostReport(ProtocolModel):
+    operation: Literal["report"]
+    modelCallId: HostIdentifier
+    usage: HostMeasuredUsage | HostUnmeasuredUsage
+
+
+class HostGroup(ProtocolModel):
+    operation: Literal["group"]
+
+
+class HostTextWindow(ProtocolModel):
+    encoding: Literal["text"]
+    data: str = Field(max_length=1_500_000)
+
+
+class HostBinaryWindow(ProtocolModel):
+    encoding: Literal["base64"]
+    data: str = Field(max_length=1_500_000, pattern=r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+
+
+HostWindowData = HostTextWindow | HostBinaryWindow
+
+
+class HostWindowLookup(ProtocolModel):
+    operation: Literal["get", "scan", "delete", "deletePrefix"]
+    key: str = Field(min_length=1, max_length=512)
+
+
+class HostWindowWrite(ProtocolModel):
+    operation: Literal["put", "reserve"]
+    key: str = Field(min_length=1, max_length=512)
+    data: HostWindowData
+    expiresIn: HostExpirySeconds | None = None
+
+
+class HostRequest(RootModel[HostRecord | HostRead | HostAdmit | HostReport | HostGroup | HostWindowLookup | HostWindowWrite]):
+    pass
+
+
+class HostCommitReply(ProtocolModel):
+    value: None
+
+
+class HostBooleanReply(ProtocolModel):
+    value: bool
+
+
+class HostDeleteReply(ProtocolModel):
+    value: HostNonnegativeInteger
+
+
+class HostWindowReply(ProtocolModel):
+    value: HostWindowData | None
+
+
+class HostScanReply(ProtocolModel):
+    value: dict[str, HostWindowData]
+
+
+class HostHistoryReply(ProtocolModel):
+    value: list[HostEvent]
+
+
+class HostGroupMessage(ProtocolModel):
+    id: HostIdentifier
+    groupId: HostIdentifier
+    authorKind: Literal["user", "bot"]
+    authorId: HostIdentifier
+    authorName: str = Field(min_length=1, max_length=100)
+    source: Literal["chat", "webhook", "schedule", "composio", "artifact"] | None = None
+    text: str = Field(max_length=64_000)
+    mentionedBotIds: list[HostIdentifier]
+    artifacts: list[ArtifactReference] = Field(default_factory=list)
+    at: HostTimestamp
+    runId: HostIdentifier | None
+
+
+class HostGroupContext(ProtocolModel):
+    groupId: HostIdentifier
+    name: str = Field(min_length=1, max_length=100)
+    source: HostGroupMessage
+    messages: list[HostGroupMessage] = Field(max_length=32)
+
+
+class HostGroupReply(ProtocolModel):
+    value: HostGroupContext
+
+
+class HostError(ProtocolModel):
+    error: Literal["not_found", "invalid_execution_grant", "invalid_agent_state", "agent_state_conflict"]
+
+
+HOST_REPLIES = {
+    "record": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
+    "group": HostGroupReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
+    "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply,
+}
+
+
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
+    HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}
 
 

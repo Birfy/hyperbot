@@ -6,8 +6,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
-import { value } from "./http.js";
-import { AgentState } from "./agent-state.js";
+import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
+import { AgentState, InvalidAgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
@@ -803,8 +803,12 @@ export class Store implements MemoryStore {
       const run = this.runRecord(claim.id);
       if (!run || run.state !== "running" || !this.authorized(run)
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
-      if (value(body, "operation") === "group") return this.agentGroupContext(run);
-      return this.agentState.apply(claim, body);
+      if (!isWorkerMessage("HostRequest", body)) throw new InvalidAgentState();
+      const result = body.operation === "group" ? this.agentGroupContext(run) : this.agentState.apply(claim, body);
+      if (result !== undefined && !isWorkerMessage(agentHostReplySchemas[body.operation], { value: result })) {
+        throw new Error("Invalid Agent host callback reply");
+      }
+      return result;
     });
   }
 

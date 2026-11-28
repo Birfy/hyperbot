@@ -23,6 +23,7 @@ from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
 from persistent_group import HostGroupChat, native_message
+from worker_protocol import HOST_REPLIES, HostRequest
 
 
 HOST_GATE = "hyperbot_host_tools"
@@ -65,9 +66,13 @@ class HostPorts:
         self.url = url
 
     async def call(self, operation: str, **body):
-        response = await self.http.post(self.url, json={"operation": operation, **body})
+        request = {"operation": operation, **body}
+        HostRequest.model_validate(request)
+        response = await self.http.post(self.url, json=request)
         response.raise_for_status()
-        return response.json()["value"]
+        reply = response.json()
+        HOST_REPLIES[operation].model_validate(reply)
+        return reply["value"]
 
     async def record(self, execution, event):
         # Replies already use Hyperbot's durable, coalesced public event stream.
