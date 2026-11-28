@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
+
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwN1/1HwAEGQIobSx3vgAAAABJRU5ErkJggg==";
+
+test("Bot profile edits keep the computer and freeze instructions for queued and paused tasks", { timeout: 45_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-profiles-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const model = createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts));
+    const system = body.messages.find(({ role }) => role === "system")?.content;
+    const user = body.messages.findLast(({ role }) => role === "user")?.content;
+    const input = user?.startsWith("{") ? JSON.parse(user).current_request : user;
+    const answered = body.messages.some(({ tool_call_id }) => tool_call_id === "profile-question");
+    let message = { role: "assistant", content: system?.includes("Updated instruction.") ? "Updated profile" : "Original profile" };
+    if (input === "Pause this profile task" && !answered) message = {
+      role: "assistant", content: null, tool_calls: [{ id: "profile-question", type: "function",
+        function: { name: "ask_user", arguments: JSON.stringify({ question: "Which format?", options: ["Short", "Long"] }) } }],
+    };
+    modelReply(response, body, message, { id: randomUUID(), model: "profile-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const token = "profile-api-test-token-local";
+  const workerToken = "profile-worker-test-token-local";
+  const openWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "profile-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  let worker = await openWorker();
+  const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ");
+  let host = await openHost();
+  let client = new HyperbotClient(host.address, token);
+  const bot = await client.createBot("Scout", "Original instruction.");
+  assert.equal(bot.profileVersion, 1);
+  const computer = await client.botComputer(bot.id);
+  const conversation = await client.createConversation(bot.id);
+  const group = await client.createGroup("Profile group");
+  const member = await client.createUser("Member");
+  const outsider = await client.createUser("Outsider");
+  const application = await client.createApplication("Profile clients", ["bots", "groups"]);
+  const memberCredential = await client.issueAppCredential(application.id, member.id);
+  const outsiderCredential = await client.issueAppCredential(application.id, outsider.id);
+  await client.addGroupMember(group.id, "bot", bot.id);
+  await client.addGroupMember(group.id, "user", member.id);
+  await client.setBotTool(bot.id, "ask_user", true);
+  const send = (text) => client.sendMessage(conversation.id, text, randomUUID());
+  const paused = await send("Pause this profile task");
+  const deadline = AbortSignal.timeout(10_000);
+  let action;
+  while (!action) {
+    [action] = await client.listActions(paused.id);
+    if (!action) {
+      const current = await client.getRun(paused.id);
+      assert.ok(["queued", "running", "waiting_user"].includes(current.state), `${current.error}\n${worker.diagnostics()}`);
+      await sleep(30, undefined, { signal: deadline });
+    }
+  }
+  const queued = await send("Original queued task");
+  assert.equal((await client.getRun(queued.id)).state, "queued");
+  await assert.rejects(client.updateBot(bot.id, { avatar: "not-a-png" }), { status: 400 });
+  const corrupt = Buffer.from(png, "base64");
+  corrupt[48] ^= 1;
+  await assert.rejects(client.updateBot(bot.id, { avatar: corrupt.toString("base64") }), { status: 400 });
+  const edited = await client.updateBot(bot.id, { name: "Field Scout", instructions: "Updated instruction.", avatar: png, expectedVersion: 1 });
+  assert.equal(edited.profileVersion, 2);
+  assert.equal(edited.hasAvatar, true);
+  await assert.rejects(client.updateBot(bot.id, { name: "Outdated name", expectedVersion: 1 }), { status: 409 });
+  const fresh = await send("New queued task");
+  assert.deepEqual([paused, queued, fresh].map(({ botProfileVersion }) => botProfileVersion), [1, 1, 2]);
+
+  await stop(host.child);
+  await stop(worker.child);
+  worker = await openWorker();
+  host = await openHost();
+  client = new HyperbotClient(host.address, token);
+  const peer = new HyperbotClient(host.address, memberCredential);
+  const outside = new HyperbotClient(host.address, outsiderCredential);
+  assert.deepEqual(await client.getBot(bot.id), edited);
+  assert.equal((await client.botComputer(bot.id)).id, computer.id);
+  assert.deepEqual(await client.listConversations(bot.id), [conversation]);
+  await assert.rejects(peer.getBot(bot.id), { status: 404 });
+  await assert.rejects(peer.updateBot(bot.id, { name: "Another owner" }), { status: 404 });
+  await assert.rejects(peer.botAvatar(bot.id), { status: 404 });
+  await assert.rejects(outside.botAvatar(bot.id, group.id), { status: 404 });
+  assert.equal((await peer.listGroupMembers(group.id)).find(({ id }) => id === bot.id).hasAvatar, true);
+  const image = await peer.botAvatar(bot.id, group.id);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, "base64"));
+
+  await client.resolveAction(action.id, { decision: "answer", text: "Short" });
+  const finish = async (run) => client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000)).catch(async (error) => {
+    const current = await client.getRun(run.id);
+    throw new Error(`${run.input} remained ${current.state}\n${worker.diagnostics()}\n${host.diagnostics()}`, { cause: error });
+  });
+  for (const [run, expected] of [[paused, "Original profile"], [queued, "Original profile"], [fresh, "Updated profile"]]) {
+    const completed = await finish(run);
+    assert.equal(completed.state, "succeeded", worker.diagnostics());
+    assert.equal(completed.output, expected);
+  }
+  const dispatch = await peer.postGroupMessage(group.id, { input: "Group profile task", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal((await finish(dispatch.runs[0])).output, "Updated profile");
+  assert.equal((await client.groupChat(group.id)).messages.find(({ authorId }) => authorId === bot.id)?.authorName, "Field Scout");
+  await client.updateBot(bot.id, { avatar: null, expectedVersion: edited.profileVersion });
+  await assert.rejects(peer.botAvatar(bot.id, group.id), { status: 404 });
+});

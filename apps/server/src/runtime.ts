@@ -355,8 +355,8 @@ export class Queue {
       (error) => this.report(error, run.id, "context_compressor_fallback"));
     signal.throwIfAborted();
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
-    const bot = this.store.getBot(run.botId);
-    if (!bot) throw new Error("Bot unavailable");
+    const bot = this.store.runBot(run.id);
+    if (!bot) throw new Error("Bot profile for this run is unavailable");
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
@@ -368,6 +368,7 @@ export class Queue {
     const notes = new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : []);
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
+      ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),

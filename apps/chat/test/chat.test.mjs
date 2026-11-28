@@ -97,6 +97,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
   await page.goto(website);
   await page.getByLabel("访问密钥").fill(accessKey);
   await page.getByRole("button", { name: "继续" }).click();
@@ -105,14 +106,21 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const settings = page.getByRole("dialog", { name: "Scout的设置" });
   await settings.getByRole("heading", { name: "工具" }).waitFor();
   assert.equal(await settings.getByRole("heading", { name: "Bot 记忆" }).count(), 0);
-  await settings.getByRole("button", { name: "关闭" }).click();
+  await settings.getByLabel("显示名称").fill("Field Scout");
+  await settings.getByLabel("角色指令").fill("Reply to the user and include the requested format.");
+  await settings.getByLabel("上传头像").setInputFiles({ name: "scout.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwN1/1HwAEGQIobSx3vgAAAABJRU5ErkJggg==", "base64") });
+  await settings.getByRole("button", { name: "保存资料" }).click();
+  await page.getByRole("dialog", { name: "Field Scout的设置" }).getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("heading", { name: "Field Scout", level: 1 }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".workspace-name .avatar img")?.naturalWidth === 96);
   await page.getByRole("button", { name: "自动化" }).click();
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByRole("heading", { name: "Webhook" }).waitFor();
   assert.equal(await automations.getByRole("heading", { name: "定时任务" }).count(), 0);
   await automations.getByText("新建 Webhook", { exact: true }).click();
   await automations.getByLabel("名称", { exact: true }).fill("私聊通知");
-  await automations.getByLabel("执行 Bot").selectOption({ label: "Scout" });
+  await automations.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
   await automations.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
   await automations.getByLabel("任务指令").fill("处理自动化通知");
   await automations.getByRole("button", { name: "创建 Webhook" }).click();

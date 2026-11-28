@@ -1,13 +1,42 @@
 import type { AppConnection, AutomationDestination, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Conversation, Group, Memory,
   Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
-import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
+import { $, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
-export async function botSettings(botId: string, name: string, memoryEnabled: boolean, editingId?: string) {
+export function botAvatarUrl(bot?: Pick<Bot, "id" | "hasAvatar" | "profileVersion">) {
+  return bot?.hasAvatar ? `/api/bots/${segment(bot.id)}/avatar?v=${bot.profileVersion ?? 1}` : undefined;
+}
+
+async function encodeAvatar(file: File) {
+  if (file.size > 8 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    throw new Error("请选择不超过 8 MB 的 PNG、JPEG 或 WebP 图片。");
+  }
+  const image = await createImageBitmap(file).catch(() => { throw new Error("无法读取这张图片，请选择其他头像。"); });
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 96;
+    const side = Math.min(image.width, image.height);
+    canvas.getContext("2d")!.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 96, 96);
+    return canvas.toDataURL("image/png").split(",")[1];
+  } finally { image.close(); }
+}
+
+export async function botSettings(botId: string, memoryEnabled: boolean, onSaved: (bot: Bot) => void, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
-  const [tools, memories] = await Promise.all([api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : []]);
+  const [bot, tools, memories] = await Promise.all([
+    api<Bot>(path), api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : [],
+  ]);
+  const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, onSaved, memoryId);
   const editing = memories.find(({ id }) => id === editingId);
   const visibility = (item: Memory) => item.visibility === "shared" ? "Bot 所在群可用" : "仅自己可用";
-  const dialog = controls(`${name}的设置`, `<div class="sheet-body">
+  const dialog = controls(`${bot.name}的设置`, `<div class="sheet-body">
+    <section class="settings-section"><h3>Bot 资料</h3><form id="bot-profile">
+      <label>显示名称<input name="name" required maxlength="100" value="${h(bot.name)}"></label>
+      <label>角色指令<textarea name="instructions" rows="3" required maxlength="4000">${h(bot.instructions)}</textarea></label>
+      <div class="form-row">${avatar(bot.name, "bot", botAvatarUrl(bot))}
+        <label>上传头像<input name="avatar" type="file" accept="image/png,image/jpeg,image/webp"></label></div>
+      ${bot.hasAvatar ? '<label class="inline-form"><input name="removeAvatar" type="checkbox">移除当前头像</label>' : ""}
+      <div class="actions"><button type="submit">保存资料</button></div>
+    </form></section>
     <section class="settings-section"><h3>工具</h3>
     <ul class="settings-list">${tools.map((tool) => `<li><label><input type="checkbox" data-tool="${h(tool.name)}" ${tool.enabled ? "checked" : ""}>
       <span><strong>${h(toolTitle(tool.name))}</strong><small>${h(tool.description)}</small></span></label></li>`).join("")}</ul></section>
@@ -24,6 +53,26 @@ export async function botSettings(botId: string, name: string, memoryEnabled: bo
       <div class="actions"><button type="submit">${editing ? "保存修改" : "保存记忆"}</button>
       ${editing ? '<button type="button" data-close-memory-edit>取消编辑</button>' : ""}</div>
     </form></section>` : ""}</div>`);
+  const profile = $<HTMLFormElement>("#bot-profile", dialog);
+  const file = $<HTMLInputElement>('input[name="avatar"]', profile);
+  const removeAvatar = profile.querySelector<HTMLInputElement>('input[name="removeAvatar"]');
+  if (removeAvatar) {
+    file.onchange = () => { if (file.files?.length) removeAvatar.checked = false; };
+    removeAvatar.onchange = () => { if (removeAvatar.checked) file.value = ""; };
+  }
+  profile.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(profile, async () => {
+      const value = formValues(profile);
+      const picked = file.files?.[0];
+      const avatar = picked ? await encodeAvatar(picked) : removeAvatar?.checked ? null : undefined;
+      const updated = await api<Bot>(path, {
+        name: value("name"), instructions: value("instructions"), avatar, expectedVersion: bot.profileVersion,
+      }, "PATCH");
+      onSaved(updated);
+      if (dialog.open && profile.isConnected) await reopen(editingId);
+    });
+  };
   for (const box of dialog.querySelectorAll<HTMLInputElement>("input[data-tool]")) box.onchange = async () => {
     box.disabled = true;
     try { await api(`${path}/tools`, { name: box.dataset.tool, enabled: box.checked }, "PUT"); }
@@ -42,15 +91,15 @@ export async function botSettings(botId: string, name: string, memoryEnabled: bo
       };
       if (editing) await api(`${path}/memories/${segment(editing.id)}`, { ...data, expectedVersion: editing.version }, "PATCH");
       else await api(`${path}/memories`, data);
-      await botSettings(botId, name, memoryEnabled);
+      await reopen();
     });
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
-    void botSettings(botId, name, memoryEnabled, button.dataset.editMemory).catch(notice);
+    void reopen(button.dataset.editMemory).catch(notice);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = () =>
     void api(`${path}/memories/${segment(button.dataset.deleteMemory!)}`, undefined, "DELETE")
-      .then(() => botSettings(botId, name, memoryEnabled)).catch(notice);
-  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void botSettings(botId, name, memoryEnabled).catch(notice));
+      .then(() => reopen()).catch(notice);
+  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void reopen().catch(notice));
   if (editing) form.querySelector("textarea")?.focus();
 }
 

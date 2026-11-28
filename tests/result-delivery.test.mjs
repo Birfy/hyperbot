@@ -144,6 +144,10 @@ test("local publication rolls back partial effects and replays the saved result 
     assert.deepEqual(attempts.map(({ publisher_version, status }) => [publisher_version, status]), [["1", "failed"], ["2", "published"]]);
     // Retain only the schema and publication events that existed in database v18.
     legacy.exec(`
+      DROP TABLE bot_profile_revisions;
+      ALTER TABLE bots DROP COLUMN profile_version;
+      ALTER TABLE bots DROP COLUMN avatar;
+      ALTER TABLE runs DROP COLUMN bot_profile_version;
       DROP TABLE group_result_attempts;
       DROP TABLE group_result_deliveries;
       ALTER TABLE schedules DROP COLUMN conversation_id;

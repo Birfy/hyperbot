@@ -4,7 +4,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
-  migrateBinaryArtifacts } from "./database.js";
+  migrateBinaryArtifacts, migrateBotProfiles } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -19,7 +19,7 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
-  type Bot, type ContextSource, type Conversation,
+  type Bot, type BotEdit, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
@@ -37,7 +37,7 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  trigger_source AS triggerSource, trigger_name AS triggerName,
+  trigger_source AS triggerSource, trigger_name AS triggerName, bot_profile_version AS botProfileVersion,
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
@@ -72,6 +72,14 @@ type GroupSubmission =
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 
+type BotRow = Omit<Bot, "profileVersion" | "hasAvatar"> & { profileVersion: number; hasAvatar: number };
+type StoredBotEdit = Omit<BotEdit, "avatar"> & { avatar?: Uint8Array | null };
+const botColumns = "id, name, instructions, profile_version AS profileVersion, avatar IS NOT NULL AS hasAvatar";
+
+function botView({ hasAvatar, ...bot }: BotRow): Bot {
+  return { ...bot, hasAvatar: hasAvatar === 1 };
+}
+
 function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactReference {
   return { id, name, size, mediaType };
 }
@@ -97,7 +105,7 @@ export class Store implements MemoryStore {
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
-      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts];
+      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -113,14 +121,33 @@ export class Store implements MemoryStore {
 
   get eventUpdates() { return this.db.eventUpdates; }
 
-  createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
+  createBot(name: string, instructions: string, ownerId = localOwnerId, avatar: Uint8Array | null = null): Bot {
     return this.db.transaction(() => {
-      const bot = { id: randomUUID(), name, instructions };
-      this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id) VALUES (?, ?, ?, ?)")
-        .run(bot.id, bot.name, bot.instructions, ownerId);
-      this.db.prepare("INSERT INTO bot_computers VALUES (?, ?)").run(randomUUID(), bot.id);
-      return bot;
+      const id = randomUUID();
+      this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id, avatar) VALUES (?, ?, ?, ?, ?)")
+        .run(id, name, instructions, ownerId, avatar);
+      this.saveBotRevision(id);
+      this.db.prepare("INSERT INTO bot_computers VALUES (?, ?)").run(randomUUID(), id);
+      return this.getBot(id)!;
     });
+  }
+
+  updateBot(id: string, ownerId: string, edit: StoredBotEdit): Bot | "conflict" | undefined {
+    return this.db.transaction(() => {
+      const current = this.db.get<BotRow>(`SELECT ${botColumns} FROM bots WHERE id = ? AND owner_id = ?`, id, ownerId);
+      if (!current) return undefined;
+      if (edit.expectedVersion !== undefined && edit.expectedVersion !== current.profileVersion) return "conflict";
+      this.db.prepare(`UPDATE bots SET name = ?, instructions = ?, avatar = CASE WHEN ? THEN ? ELSE avatar END,
+        profile_version = profile_version + 1 WHERE id = ?`)
+        .run(edit.name ?? current.name, edit.instructions ?? current.instructions, Number(edit.avatar !== undefined), edit.avatar ?? null, id);
+      this.saveBotRevision(id);
+      return this.getBot(id)!;
+    });
+  }
+
+  private saveBotRevision(id: string): void {
+    this.db.prepare(`INSERT INTO bot_profile_revisions (bot_id, version, name, instructions)
+      SELECT id, profile_version, name, instructions FROM bots WHERE id = ?`).run(id);
   }
 
   computer(botId: string): { id: string; botId: string } | undefined {
@@ -132,7 +159,8 @@ export class Store implements MemoryStore {
   }
 
   getBot(id: string): Bot | undefined {
-    return this.db.get("SELECT id, name, instructions FROM bots WHERE id = ?", id);
+    const row = this.db.get<BotRow>(`SELECT ${botColumns} FROM bots WHERE id = ?`, id);
+    return row && botView(row);
   }
 
   ownsBot(id: string, ownerId: string): boolean {
@@ -140,7 +168,16 @@ export class Store implements MemoryStore {
   }
 
   listBots(ownerId: string): Bot[] {
-    return this.db.all("SELECT id, name, instructions FROM bots WHERE owner_id = ? ORDER BY rowid", ownerId);
+    return this.db.all<BotRow>(`SELECT ${botColumns} FROM bots WHERE owner_id = ? ORDER BY rowid`, ownerId).map(botView);
+  }
+
+  botAvatar(id: string): Uint8Array | undefined {
+    return this.db.get<{ avatar: Uint8Array }>("SELECT avatar FROM bots WHERE id = ? AND avatar IS NOT NULL", id)?.avatar;
+  }
+
+  runBot(runId: string): ExecutionRequest["bot"] | undefined {
+    return this.db.get(`SELECT b.bot_id AS id, b.name, b.instructions FROM runs r JOIN bot_profile_revisions b
+      ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version WHERE r.id = ?`, runId);
   }
 
   createConversation(botId: string, ownerId: string): Conversation {
@@ -368,12 +405,12 @@ export class Store implements MemoryStore {
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
         group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id, handoff_instruction,
-        trigger_source, trigger_name)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        trigger_source, trigger_name, bot_profile_version)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT profile_version FROM bots WHERE id = ?))
     `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
       options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
       options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null, options.handoffInstruction ?? null,
-      options.triggerSource ?? null, options.triggerName ?? null);
+      options.triggerSource ?? null, options.triggerName ?? null, options.botId);
     if (options.artifactIds?.length) {
       const grant = this.db.prepare("INSERT INTO run_artifact_inputs (run_id, artifact_id) VALUES (?, ?)");
       for (const artifactId of options.artifactIds) grant.run(id, artifactId);
@@ -529,7 +566,7 @@ export class Store implements MemoryStore {
         return this.deliverArtifact(delivery, artifact, principal.userId);
       }
       if (run.state !== "succeeded" || !run.output || !this.authorized(run)) return "unavailable";
-      return this.deliverReply(delivery, run.botId, run.output);
+      return this.deliverReply(delivery, run.output);
     });
   }
 
@@ -552,9 +589,10 @@ export class Store implements MemoryStore {
     });
   }
 
-  private deliverReply(delivery: ResultDelivery, botId: string, text: string): ResultDelivery {
+  private deliverReply(delivery: ResultDelivery, text: string): ResultDelivery {
     return this.deliveries.attempt(delivery, { kind: "message", text }, () => {
-      const bot = this.getBot(botId)!;
+      const bot = this.runBot(delivery.runId);
+      if (!bot) throw new Error("Bot profile for this delivery is unavailable");
       return this.groups.insert(delivery.groupId, "bot", bot.id, bot.name, text, [], null, delivery.runId).id;
     });
   }
@@ -707,7 +745,7 @@ export class Store implements MemoryStore {
     this.settle(run, state, output, error);
     if (state === "succeeded" && output && run.groupId) {
       const delivery = this.deliveries.prepare(run.id, run.groupId, null);
-      if (this.features.enabled("group-chat")) this.deliverReply(delivery, run.botId, output);
+      if (this.features.enabled("group-chat")) this.deliverReply(delivery, output);
     }
   }
 

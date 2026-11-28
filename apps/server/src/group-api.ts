@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { MemberKind } from "@hyperbot/contracts";
 import type { Principal } from "./access.js";
 import { serveEvents } from "./events.js";
+import { sendBotAvatar } from "./bot-api.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
@@ -40,6 +41,11 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
     return groups.members(id);
+  });
+  app.get<{ Params: { id: string; botId: string } }>("/v1/groups/:id/bots/:botId/avatar", async (request, reply) => {
+    const { id, botId } = request.params;
+    if (!canRead(id, request) || !groups.hasMember(id, "bot", botId)) return issue(reply, 404, "bot_avatar_not_found");
+    return sendBotAvatar(reply, store.botAvatar(botId));
   });
   type MemberParams = { id: string; kind: string; memberId: string };
   app.put<{ Params: MemberParams }>("/v1/groups/:id/members/:kind/:memberId", async (request, reply) => {

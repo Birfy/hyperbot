@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply } from "fastify";
 import { localAdmin, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
+import { registerBotApi } from "./bot-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
@@ -178,17 +179,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ],
   }));
   app.get("/v1/me", async ({ principal }) => store.access.getUser(principal.userId)!);
-  app.get("/v1/bots", async (request, reply) => {
-    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    return store.listBots(request.principal.userId);
-  });
-  app.post("/v1/bots", async (request, reply) => {
-    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    const name = field(request.body, "name", 100);
-    const instructions = field(request.body, "instructions", 4_000);
-    if (!name || !instructions) return issue(reply, 400, "invalid_bot");
-    return reply.code(201).send(store.createBot(name, instructions, request.principal.userId));
-  });
+  registerBotApi(app, store);
   app.post("/v1/conversations", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);

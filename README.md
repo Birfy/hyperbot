@@ -109,6 +109,14 @@ pnpm task
 
 其它应用可用 SDK 的 `runs` 查询任务列表并分页，`runSummary` 获取当前用户可见的任务详情。向 `createRun` 传入可选的会话 ID 时，基座校验会话和 Bot 都归当前用户，且该会话属于所选 Bot。
 
+## Bot 资料
+
+Bot 所有者可在聊天插件的设置中编辑显示名称、角色指令和头像。应用可通过 SDK 的 `getBot`、`updateBot`，或 `GET`、`PATCH /v1/bots/{id}` 管理资料。更新时携带上一次读取的 `profileVersion` 作为 `expectedVersion`，可避免覆盖其他客户端的修改。
+
+头像用 Base64 编码的 PNG 上传，最长边 256 像素，最多 40 KiB。传 `avatar: null` 移除头像。SDK 的 `botAvatar(botId)` 供所有者读取，`botAvatar(botId, groupId)` 供群成员读取群内 Bot 的头像。群成员仍按各自权限访问 Bot 的其他资源。
+
+修改资料沿用 Bot 和电脑的原有 ID。运行记录中的 `botProfileVersion` 表示入队时选定的名称和指令版本。任务从等待中恢复时继续使用该版本，新提交的任务采用当前版本。
+
 ## 接入群聊应用
 
 用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件，`computers` 用于用户拥有的 Bot 电脑。凭据返回一次，由应用服务端保管。

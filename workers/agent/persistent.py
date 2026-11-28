@@ -210,7 +210,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
     execution = ExecutionContext(
         namespace_id="hyperbot", agent_id=request.bot.id, session_id=request.runId, request_id=request.runId,
         execution_id=grant.executionId, source_ref=request.runId, principal_ref=grant.principalId,
-        config_version="1", config_fingerprint=spec.fingerprint(), policy_revision="1",
+        config_version=str(request.botProfileVersion or 1), config_fingerprint=spec.fingerprint(), policy_revision="1",
         startup_scope=frozenset({request.bot.id}), source_scope=frozenset({request.runId}),
         capability_snapshot=spec.enabled_features,
     )

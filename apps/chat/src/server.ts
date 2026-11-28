@@ -1,5 +1,5 @@
-import type { ConnectionGrantSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
-import { mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
+import type { BotEdit, ConnectionGrantSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
+import { bytes, mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
   type Cursor, type Id, type Key, type LocalApp, type LocalAppOptions, type WithBody } from "@hyperbot/local-app";
 
 export function createChatApp(options: LocalAppOptions): LocalApp {
@@ -20,6 +20,9 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return { user, features, bots, groups };
   });
   app.post<{ Body: { name: string; instructions: string } }>("/api/bots", ({ body }) => client.createBot(body.name, body.instructions));
+  app.get<Id>("/api/bots/:id", ({ params }) => client.getBot(params.id));
+  app.patch<WithBody<BotEdit>>("/api/bots/:id", { bodyLimit: 90_000 }, ({ params, body }) => client.updateBot(params.id, body));
+  app.get<Id>("/api/bots/:id/avatar", async ({ params }, reply) => bytes(reply, await client.botAvatar(params.id)));
   app.get<Id>("/api/bots/:id/conversations", ({ params }) => client.listConversations(params.id));
   app.post<Id>("/api/bots/:id/conversations", ({ params }) => client.createConversation(params.id));
   app.get<Id>("/api/bots/:id/tools", ({ params }) => client.listBotTools(params.id));
@@ -45,6 +48,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
 
   app.post<{ Body: { name: string } }>("/api/groups", ({ body }) => client.createGroup(body.name));
   app.get<Id>("/api/groups/:id/members", ({ params }) => client.listGroupMembers(params.id));
+  app.get<{ Params: { id: string; botId: string } }>("/api/groups/:id/bots/:botId/avatar",
+    async ({ params }, reply) => bytes(reply, await client.botAvatar(params.botId, params.id)));
   app.post<WithBody<{ kind: MemberKind; memberId: string }>>("/api/groups/:id/members", async ({ params, body }, reply) => {
     if (!memberKind(body?.kind) || !resourceId(body?.memberId)) return reply.code(400).send({ error: "invalid_request" });
     await client.addGroupMember(params.id, body.kind, body.memberId);

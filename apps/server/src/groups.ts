@@ -47,13 +47,13 @@ export class GroupStore {
   }
 
   members(groupId: string): GroupMember[] {
-    return this.db.all(`
-      SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name
+    return this.db.all<Omit<GroupMember, "hasAvatar"> & { hasAvatar: number }>(`
+      SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name, b.avatar IS NOT NULL AS hasAvatar
       FROM group_members m
       LEFT JOIN users u ON m.kind = 'user' AND u.id = m.member_id
       LEFT JOIN bots b ON m.kind = 'bot' AND b.id = m.member_id
       WHERE m.group_id = ? ORDER BY m.rowid
-    `, groupId);
+    `, groupId).map(({ hasAvatar, ...member }) => hasAvatar ? { ...member, hasAvatar: true } : member);
   }
 
   messageForKey(groupId: string, userId: string, key: string): GroupMessage | undefined {

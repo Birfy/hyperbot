@@ -1,4 +1,4 @@
-import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
+import { isTerminal, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
@@ -172,8 +172,25 @@ export class HyperbotClient {
     return this.request("/v1/bots");
   }
 
-  createBot(name: string, instructions: string): Promise<Bot> {
-    return this.request("/v1/bots", { name, instructions });
+  createBot(name: string, instructions: string, options?: Pick<BotEdit, "avatar">): Promise<Bot> {
+    return this.request("/v1/bots", { name, instructions, ...options });
+  }
+
+  getBot(botId: string): Promise<Bot> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}`);
+  }
+
+  async updateBot(botId: string, edit: BotEdit): Promise<Bot> {
+    const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(edit),
+    });
+    return await response.json() as Bot;
+  }
+
+  botAvatar(botId: string, groupId?: string): Promise<Response> {
+    const bot = encodeURIComponent(botId);
+    const path = groupId === undefined ? `/v1/bots/${bot}/avatar` : `/v1/groups/${encodeURIComponent(groupId)}/bots/${bot}/avatar`;
+    return this.fetch(path, { method: "GET" });
   }
 
   listBotTools(botId: string): Promise<BotTool[]> {

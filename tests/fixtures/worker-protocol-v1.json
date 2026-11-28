@@ -37,6 +37,7 @@
       "memories": [
         "Prefer short answers."
       ],
+      "botProfileVersion": 2,
       "triggerSource": "schedule",
       "historySummaries": [
         "Previously investigated the ticket."
@@ -82,6 +83,20 @@
       }
     },
     "valid": true
+  },
+  {
+    "name": "profile revision must be a positive integer",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": { "id": "bot-001", "name": "Scout", "instructions": "Summarize findings." },
+      "botProfileVersion": true,
+      "history": [],
+      "memories": []
+    },
+    "valid": false
   },
   {
     "name": "JSON number representing an integer",

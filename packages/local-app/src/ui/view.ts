@@ -53,6 +53,8 @@ const errors: Record<string, string> = {
   idempotency_conflict: "该请求已经提交，请刷新后查看结果。",
   action_unavailable: "这个待办已经过期。",
   invalid_request: "请检查输入的内容。",
+  invalid_bot: "请检查名称、指令和头像。头像须为不超过 40 KB、边长不超过 256 像素的 PNG。",
+  bot_version_conflict: "Bot 资料已在别处更新。请重新打开设置后再编辑。",
   invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
   memory_version_conflict: "这条记忆已在别处更新。请重新打开 Bot 设置后再编辑。",
 };
@@ -93,11 +95,11 @@ export function notice(value: unknown) {
   noticeTimer = setTimeout(() => { node.hidden = true; }, 5_500);
 }
 
-export function avatar(name: string, kind: "bot" | "user" | "group" = "bot") {
+export function avatar(name: string, kind: "bot" | "user" | "group" = "bot", source?: string) {
   const colors = ["plum", "mint", "amber", "sky", "rose"];
   const index = Array.from(name).reduce((sum, char) => sum + char.codePointAt(0)!, 0) % colors.length;
   const glyph = kind === "group" ? "#" : Array.from(name.trim())[0]?.toUpperCase() ?? "?";
-  return `<span class="avatar ${colors[index]} ${kind}" aria-hidden="true">${h(glyph)}</span>`;
+  return `<span class="avatar ${colors[index]} ${kind}" aria-hidden="true">${source ? `<img src="${h(source)}" alt="">` : h(glyph)}</span>`;
 }
 
 export function controls(title: string, content: string, element = $("#sheet", document) as HTMLDialogElement) {

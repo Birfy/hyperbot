@@ -202,6 +202,10 @@ test("v19 automation rules and delivery keys survive migration with their trigge
   const legacy = new DatabaseSync(path);
   try {
     legacy.exec(`
+      DROP TABLE bot_profile_revisions;
+      ALTER TABLE bots DROP COLUMN profile_version;
+      ALTER TABLE bots DROP COLUMN avatar;
+      ALTER TABLE runs DROP COLUMN bot_profile_version;
       ALTER TABLE schedules DROP COLUMN conversation_id;
       ALTER TABLE webhooks DROP COLUMN conversation_id;
       ALTER TABLE connector_triggers DROP COLUMN conversation_id;
@@ -212,6 +216,8 @@ test("v19 automation rules and delivery keys survive migration with their trigge
     `);
   } finally { legacy.close(); }
   store = new Store(path);
+  assert.equal(store.getBot(bot.id).profileVersion, 1);
+  assert.equal(store.getRun(parent.id).botProfileVersion, 1);
   const restored = store.webhooks.get(hook.id);
   assert.deepEqual([restored.name, restored.groupId, restored.conversationId], ["Current rule name", group.id, null]);
   assert.deepEqual([store.schedules.get(schedule.id).name, store.schedules.get(schedule.id).conversationId], [schedule.name, null]);

@@ -130,7 +130,7 @@ export function mountDesktop(app: FastifyInstance, client: HyperbotClient) {
   });
 }
 
-async function bytes(reply: FastifyReply, response: Response) {
+export async function bytes(reply: FastifyReply, response: Response) {
   reply.type(response.headers.get("content-type") ?? "application/octet-stream");
   const disposition = response.headers.get("content-disposition");
   if (disposition) reply.header("Content-Disposition", disposition);

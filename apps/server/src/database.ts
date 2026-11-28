@@ -462,3 +462,17 @@ export function migrateBinaryArtifacts(db: Sqlite): void {
     db.exec("PRAGMA foreign_keys = ON");
   }
 }
+
+export function migrateBotProfiles(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE bots ADD COLUMN profile_version INTEGER NOT NULL DEFAULT 1 CHECK (profile_version >= 1);
+    ALTER TABLE bots ADD COLUMN avatar BLOB;
+    CREATE TABLE bot_profile_revisions (
+      bot_id TEXT NOT NULL REFERENCES bots(id), version INTEGER NOT NULL CHECK (version >= 1),
+      name TEXT NOT NULL, instructions TEXT NOT NULL, PRIMARY KEY (bot_id, version)
+    ) STRICT;
+    INSERT INTO bot_profile_revisions SELECT id, profile_version, name, instructions FROM bots;
+    ALTER TABLE runs ADD COLUMN bot_profile_version INTEGER NOT NULL DEFAULT 1 CHECK (bot_profile_version >= 1);
+    PRAGMA user_version = 22;
+  `));
+}

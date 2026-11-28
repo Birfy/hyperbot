@@ -2,7 +2,7 @@ import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Gro
   GroupMember, GroupMessage, LocalUser, ResultDelivery, Run } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
-import { automations, botSettings, connections } from "./settings.js";
+import { automations, botAvatarUrl, botSettings, connections } from "./settings.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
   segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
@@ -27,6 +27,27 @@ const has = (feature: string) => overview.features.includes(feature);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
   ?? overview.bots.find((bot) => bot.id === id)?.name ?? "Bot";
 const draftId = (current: Thread) => current.conversationId ?? current.id;
+
+function threadAvatar(current: Thread) {
+  const image = current.kind === "bot" ? botAvatarUrl(overview.bots.find(({ id }) => id === current.id)) : undefined;
+  return avatar(current.name, current.kind, image);
+}
+
+function memberAvatarUrl(current: Thread, id: string) {
+  return current.members.some((member) => member.kind === "bot" && member.id === id && member.hasAvatar)
+    ? `/api/groups/${segment(current.id)}/bots/${segment(id)}/avatar` : undefined;
+}
+
+function profileChanged(bot: Bot) {
+  overview.bots = overview.bots.map((entry) => entry.id === bot.id ? bot : entry);
+  drawNav();
+  if (thread?.kind !== "bot" || thread.id !== bot.id) return;
+  thread.name = bot.name;
+  $(".workspace-name h1").textContent = bot.name;
+  $(".workspace-name .avatar").outerHTML = threadAvatar(thread);
+  $<HTMLTextAreaElement>("#message-text").placeholder = `发送消息给 ${bot.name}`;
+  drawLog(thread);
+}
 
 function signIn() {
   root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
@@ -84,9 +105,9 @@ function selectionFromHash(): Selection | undefined {
 }
 
 function drawNav() {
-  const collection = (items: { id: string; name: string }[], kind: Selection["kind"]) => items.map((item) => `
+  const collection = (items: Pick<Bot, "id" | "name" | "hasAvatar" | "profileVersion">[], kind: Selection["kind"]) => items.map((item) => `
     <button class="nav-item" type="button" data-cmd="select" data-kind="${kind}" data-id="${h(item.id)}"
-        aria-current="${thread?.id === item.id ? "page" : "false"}">${avatar(item.name, kind)}<span>${h(item.name)}</span></button>
+        aria-current="${thread?.id === item.id ? "page" : "false"}">${avatar(item.name, kind, botAvatarUrl(item))}<span>${h(item.name)}</span></button>
   `).join("");
   $("#nav-items").innerHTML = `
     <button class="nav-item utility" type="button" data-cmd="inbox"><span aria-hidden="true">◉</span><span>待我处理</span>
@@ -173,7 +194,7 @@ function applyHistory(current: Thread, mode: "push" | "replace") {
 function drawWorkspace(current: Thread) {
   $("#workspace").innerHTML = `<header class="workspace-heading"><div class="workspace-name">
     <button class="icon-button mobile-nav" type="button" data-cmd="navigation" aria-label="展开导航">☰</button>
-    ${avatar(current.name, current.kind)}<div><h1>${h(current.name)}</h1><span id="connection-state" class="muted">连接中</span></div></div>
+    ${threadAvatar(current)}<div><h1>${h(current.name)}</h1><span id="connection-state" class="muted">连接中</span></div></div>
     <div id="workspace-controls" class="actions"></div></header>
     <div id="chat-log" class="chat-log" aria-label="聊天记录"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
@@ -474,13 +495,13 @@ function drawLog(current: Thread, forceScroll = false) {
     <div class="line own"><div class="message-content">
       ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
       <div class="message-text">${h(run.input)}</div></div></div>
-    <div class="line answer">${avatar(current.name)}<div class="message-content">
+    <div class="line answer">${threadAvatar(current)}<div class="message-content">
       ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>` :
     run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
       ${runCard(current, run, true)}
     </div></div></article>`).join("") : renderGroup(current);
   log.innerHTML = `<div class="log-inner">${current.before ? '<button class="older" type="button" data-cmd="older">加载更早的消息</button>' : ""}
-    ${recent || `<div class="empty">${avatar(current.name, current.kind)}<h2>${h(current.name)}</h2>
+    ${recent || `<div class="empty">${threadAvatar(current)}<h2>${h(current.name)}</h2>
       <p>${current.kind === "group" ? "发送消息，或点名群里的 Bot。" : "发一条消息开始对话。"}</p></div>`}</div>`;
   if (forceScroll || nearBottom || oldHeight === 0) log.scrollTop = log.scrollHeight;
   else log.scrollTop = oldTop;
@@ -499,7 +520,7 @@ function renderGroup(current: Thread) {
     const mentions = message.mentionedBotIds.map((id) => `@${h(nameOf(id))}`).join(" ");
     const runs = byMessage.get(message.id) ?? [];
     return `<article class="turn"><div class="line ${mine ? "own" : "answer"}">
-      ${mine ? "" : avatar(message.authorName, message.authorKind)}
+      ${mine ? "" : avatar(message.authorName, message.authorKind, memberAvatarUrl(current, message.authorId))}
       <div class="message-content"><div class="byline"><strong>${h(message.authorName)}</strong>
         ${message.authorKind === "bot" ? "<span>Bot</span>" : ""}<time datetime="${h(message.at)}">${time(message.at)}</time></div>
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
@@ -562,7 +583,7 @@ function showMembers(current: Thread) {
   const owner = ownerId === overview.user.id;
   const remaining = overview.bots.filter((bot) => !current.members.some(({ id }) => id === bot.id));
   const dialog = controls("群成员", `<div class="sheet-body">
-    <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind)}<div><strong>${h(member.name)}</strong>
+    <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
       <small>${member.kind === "bot" ? "Bot" : member.id === ownerId ? "真人 · 群主" : "真人"}</small></div>
       ${owner && member.id !== ownerId ? `<button type="button" data-member-id="${h(member.id)}" data-kind="${member.kind}" aria-label="移除 ${h(member.name)}">移除</button>` : ""}</li>`).join("")}</ul>
     ${owner ? `<form id="add-bot" class="inline-form"><label>添加 Bot<select name="memberId" required>
@@ -647,7 +668,7 @@ async function perform(button: HTMLButtonElement) {
         if (thread === current) { drawHeader(current); drawMentions(current); showMembers(current); }
       }
       break;
-    case "bot-settings": if (current) return botSettings(current.id, current.name, has("bot-memory")); break;
+    case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), profileChanged); break;
     case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
     case "remove-file-reference":
       if (current?.kind === "group") {

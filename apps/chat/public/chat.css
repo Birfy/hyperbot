@@ -48,6 +48,7 @@ a { color: var(--accent-hover); text-underline-offset: 3px; }
   background: #e8e2ff; color: #483382; font-weight: 750; font-size: .9rem;
 }
 .avatar.user { border-radius: 50%; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .avatar.group { background: #e9edfd; color: #394775; }
 .avatar.mint { background: #d9f2e8; color: #235b4b; }
 .avatar.amber { background: #fcebc9; color: #765526; }

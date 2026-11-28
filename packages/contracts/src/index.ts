@@ -1,4 +1,16 @@
-export interface Bot { id: string; name: string; instructions: string }
+export interface Bot {
+  id: string;
+  name: string;
+  instructions: string;
+  profileVersion?: number;
+  hasAvatar?: boolean;
+}
+export interface BotEdit {
+  name?: string;
+  instructions?: string;
+  avatar?: string | null;
+  expectedVersion?: number;
+}
 export interface Conversation { id: string; botId: string }
 export type MemoryVisibility = "private" | "shared";
 export interface MemorySettings { tags?: string[]; visibility?: MemoryVisibility; pinned?: boolean }
@@ -118,7 +130,7 @@ export interface ScheduleOccurrence {
 }
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
-export interface GroupMember { kind: MemberKind; id: string; name: string }
+export interface GroupMember { kind: MemberKind; id: string; name: string; hasAvatar?: boolean }
 
 export type ComputerState = "disabled" | "sleeping" | "starting" | "ready" | "agent" | "takeover" | "fault";
 export interface BotComputer {
@@ -173,6 +185,7 @@ export interface Run {
   groupId: string | null;
   parentRunId: string | null;
   childRunId: string | null;
+  botProfileVersion?: number;
   triggerSource?: AutomationSource | null;
   triggerName?: string | null;
   input: string;
@@ -307,7 +320,8 @@ export interface AgentHostGrant {
 export interface ExecutionRequest extends ContextModelInput {
   protocol: 1;
   runId: string;
-  bot: Bot;
+  bot: Pick<Bot, "id" | "name" | "instructions">;
+  botProfileVersion?: number;
   input: string;
   triggerSource?: AutomationSource;
   memories: string[];
