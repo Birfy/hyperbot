@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
-import { Sqlite, migrateGroups, migrateV1 } from "./database.js";
+import { Sqlite, migrateGroups, migrateV1, migrateWebhooks } from "./database.js";
 import { GroupStore } from "./groups.js";
-import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState, Turn } from "@hyperbot/contracts";
+import { WebhookStore, type WebhookRecord } from "./webhooks.js";
+import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState, Turn, WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore } from "@hyperbot/core";
 
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
@@ -24,6 +25,7 @@ export class Store implements MemoryStore {
   private readonly db: Sqlite;
   readonly access: AccessStore;
   readonly groups: GroupStore;
+  readonly webhooks: WebhookStore;
 
   constructor(path: string) {
     this.db = new Sqlite(path);
@@ -31,9 +33,11 @@ export class Store implements MemoryStore {
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     if (version === 0) migrateV1(this.db);
     if (version === 0 || version === 1) migrateGroups(this.db);
-    else if (version !== 2) throw new Error("Unsupported Hyperbot database version");
+    if (version === 0 || version === 1 || version === 2) migrateWebhooks(this.db);
+    else if (version !== 3) throw new Error("Unsupported Hyperbot database version");
     this.access = new AccessStore(this.db);
     this.groups = new GroupStore(this.db);
+    this.webhooks = new WebhookStore(this.db);
   }
 
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
@@ -123,6 +127,34 @@ export class Store implements MemoryStore {
         groupId, originMessageId: message.id, handoffBotId,
       }));
       return { dispatch: { message, runs }, created: true };
+    });
+  }
+
+  canConfigureAutomation(principal: Pick<Principal, "userId" | "appId">, botId: string,
+                         groupId: string | null, handoffBotId: string | null): boolean {
+    if (!this.access.canUse(principal.appId, "bots") || !this.ownsBot(botId, principal.userId)) return false;
+    if (!groupId) return handoffBotId === null;
+    return this.access.canUse(principal.appId, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
+      && this.groups.hasMember(groupId, "bot", botId)
+      && (!handoffBotId || this.groups.hasMember(groupId, "bot", handoffBotId));
+  }
+
+  fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
+    return this.db.transaction(() => {
+      if (!this.webhooks.get(rule.id) || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+        return "unavailable";
+      }
+      const prior = this.webhooks.findDelivery(rule.id, eventId);
+      if (prior) return prior.payloadHash === rawDigest ? { runId: prior.runId, duplicate: true } : "conflict";
+      const author = this.access.getUser(rule.userId)!;
+      const kickoff = rule.groupId && this.groups.insert(rule.groupId, "user", author.id, author.name,
+        `Webhook · ${rule.name}`, [rule.botId], null, null, "webhook");
+      const run = this.insertRun({
+        botId: rule.botId, groupId: rule.groupId, handoffBotId: rule.handoffBotId, input,
+        originMessageId: kickoff ? kickoff.id : null, key: `webhook:${rule.id}:${eventId}`, principal: rule,
+      });
+      this.webhooks.recordDelivery(rule.id, eventId, rawDigest, run.id);
+      return { runId: run.id, duplicate: false };
     });
   }
 

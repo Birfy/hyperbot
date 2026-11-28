@@ -102,3 +102,22 @@ export function migrateGroups(db: Sqlite): void {
     PRAGMA user_version = 2;
   `));
 }
+
+export function migrateWebhooks(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE group_messages ADD COLUMN source TEXT NOT NULL DEFAULT 'chat';
+    CREATE TABLE webhooks (
+      id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id),
+      application_id TEXT REFERENCES applications(id), name TEXT NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id),
+      group_id TEXT REFERENCES groups(id), handoff_bot_id TEXT REFERENCES bots(id), instruction TEXT NOT NULL,
+      payload_fields TEXT NOT NULL, secret TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE INDEX webhooks_by_owner ON webhooks(owner_id);
+    CREATE TABLE webhook_deliveries (
+      webhook_id TEXT NOT NULL REFERENCES webhooks(id), external_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
+      run_id TEXT NOT NULL UNIQUE REFERENCES runs(id), at TEXT NOT NULL,
+      PRIMARY KEY (webhook_id, external_id)
+    ) STRICT;
+    PRAGMA user_version = 3;
+  `));
+}

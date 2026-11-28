@@ -4,6 +4,26 @@ export interface Memory { id: string; botId: string; text: string }
 export interface LocalUser { id: string; name: string }
 export type AppScope = "bots" | "groups";
 export interface Application { id: string; name: string; scopes: AppScope[] }
+export interface WebhookSpec {
+  name: string;
+  botId: string;
+  instruction: string;
+  payloadFields?: string[];
+  groupId?: string;
+  handoffBotId?: string;
+}
+export interface WebhookRule {
+  id: string;
+  name: string;
+  botId: string;
+  instruction: string;
+  payloadFields: string[];
+  groupId: string | null;
+  handoffBotId: string | null;
+  enabled: boolean;
+}
+export interface WebhookRegistration { rule: WebhookRule; secret: string }
+export interface WebhookReceipt { runId: string; duplicate: boolean }
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
 export interface GroupMember { kind: MemberKind; id: string; name: string }
@@ -13,6 +33,7 @@ export interface GroupMessage {
   authorKind: MemberKind;
   authorId: string;
   authorName: string;
+  source?: "chat" | "webhook" | "schedule";
   text: string;
   mentionedBotIds: string[];
   at: string;

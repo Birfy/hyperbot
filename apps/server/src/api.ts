@@ -3,6 +3,7 @@ import Fastify, { type FastifyReply } from "fastify";
 import { localAdmin, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerGroupApi } from "./group-api.js";
+import { registerWebhookApi } from "./webhook-api.js";
 import { serveEvents } from "./events.js";
 import { field, issue, requestKey } from "./http.js";
 import { isTerminal } from "@hyperbot/contracts";
@@ -32,13 +33,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     return header?.startsWith("Bearer ") ? store.access.resolve(header.slice(7)) : undefined;
   }
   app.addHook("onRequest", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    if (request.routeOptions.config.signedWebhook) return;
     const principal = authorize(request.headers.authorization);
     if (!principal) {
       reply.header("WWW-Authenticate", "Bearer");
       return issue(reply, 401, "unauthorized");
     }
     request.principal = principal;
-    reply.header("Cache-Control", "no-store");
   });
   app.addHook("onReady", async () => {
     store.interruptStaleRuns();
@@ -51,10 +53,11 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
 
   registerAdminApi(app, store.access);
   registerGroupApi(app, store, () => queue.wake(), authorize);
+  registerWebhookApi(app, store, () => queue.wake());
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events",
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory"] : []),
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
     ],
   }));

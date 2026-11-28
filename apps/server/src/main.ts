@@ -5,6 +5,8 @@ import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
 
+process.umask(0o077);
+
 function secret(name: string): string {
   const value = process.env[name];
   if (!value || !/^[\x21-\x7e]{24,}$/.test(value)) throw new Error(`${name} requires at least 24 printable characters`);

@@ -1,0 +1,100 @@
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { Principal } from "./access.js";
+import type { Sqlite } from "./database.js";
+
+export type WebhookRecord = WebhookRule & { userId: string; appId: string | null; secret: string };
+type RuleRow = Omit<WebhookRecord, "payloadFields" | "enabled"> & { payloadFields: string; enabled: number };
+const ruleColumns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
+  group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields, secret, enabled`;
+
+interface Delivery { runId: string; payloadHash: string }
+
+export class WebhookStore {
+  constructor(private db: Sqlite) {}
+
+  create(spec: WebhookSpec, principal: Principal): WebhookRegistration {
+    const rule = {
+      id: randomUUID(), name: spec.name, botId: spec.botId, instruction: spec.instruction,
+      groupId: spec.groupId ?? null, handoffBotId: spec.handoffBotId ?? null, payloadFields: spec.payloadFields ?? [], enabled: true,
+    };
+    const secret = randomBytes(32).toString("hex");
+    this.db.prepare(`
+      INSERT INTO webhooks (id, owner_id, application_id, name, bot_id, group_id, handoff_bot_id, instruction, payload_fields, secret)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(rule.id, principal.userId, principal.appId, rule.name, rule.botId, rule.groupId,
+      rule.handoffBotId, rule.instruction, JSON.stringify(rule.payloadFields), secret);
+    return { rule, secret };
+  }
+
+  get(id: string): WebhookRecord | undefined {
+    const row = this.db.get<RuleRow>(`SELECT ${ruleColumns} FROM webhooks WHERE id = ? AND enabled = 1`, id);
+    return row && this.decode(row);
+  }
+
+  list(userId: string, allowGroups: boolean): WebhookRule[] {
+    return this.db.all<RuleRow>(`
+      SELECT ${ruleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid
+    `, userId, Number(allowGroups))
+      .map((row) => {
+        const { id, name, botId, instruction, payloadFields, groupId, handoffBotId, enabled } = this.decode(row);
+        return { id, name, botId, instruction, payloadFields, groupId, handoffBotId, enabled };
+      });
+  }
+
+  disable(id: string, userId: string, allowGroups: boolean): boolean {
+    return this.db.prepare(`
+      UPDATE webhooks SET enabled = 0 WHERE id = ? AND owner_id = ? AND (? = 1 OR group_id IS NULL)
+    `).run(id, userId, Number(allowGroups)).changes === 1;
+  }
+
+  rotateSecret(id: string, userId: string, allowGroups: boolean): string | undefined {
+    const secret = randomBytes(32).toString("hex");
+    const result = this.db.prepare(`
+      UPDATE webhooks SET secret = ? WHERE id = ? AND owner_id = ? AND enabled = 1
+        AND (? = 1 OR group_id IS NULL)
+    `).run(secret, id, userId, Number(allowGroups));
+    return result.changes === 1 ? secret : undefined;
+  }
+
+  findDelivery(id: string, eventId: string): Delivery | undefined {
+    return this.db.get(`
+      SELECT run_id AS runId, payload_hash AS payloadHash FROM webhook_deliveries WHERE webhook_id = ? AND external_id = ?
+    `, id, eventId);
+  }
+
+  recordDelivery(id: string, eventId: string, payloadHash: string, runId: string): void {
+    this.db.prepare("INSERT INTO webhook_deliveries VALUES (?, ?, ?, ?, ?)")
+      .run(id, eventId, payloadHash, runId, new Date().toISOString());
+  }
+
+  private decode(row: RuleRow): WebhookRecord {
+    return { ...row, enabled: !!row.enabled, payloadFields: JSON.parse(row.payloadFields) as string[] };
+  }
+}
+
+const eventIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+const windowSeconds = 300;
+
+export function verifyWebhook(secret: string, raw: Buffer, eventId: unknown, timestamp: unknown, signature: unknown,
+                              nowSeconds = Math.floor(Date.now() / 1_000)): eventId is string {
+  if (typeof eventId !== "string" || !eventIdPattern.test(eventId)
+    || typeof timestamp !== "string" || !/^\d{1,12}$/.test(timestamp)
+    || typeof signature !== "string" || !/^v1=[0-9a-f]{64}$/.test(signature)) return false;
+  if (Math.abs(nowSeconds - Number(timestamp)) > windowSeconds) return false;
+  const expected = createHmac("sha256", secret).update(`${timestamp}\n${eventId}\n`).update(raw).digest();
+  return timingSafeEqual(expected, Buffer.from(signature.slice(3), "hex"));
+}
+
+export function webhookInput(instruction: string, fields: string[], body: unknown): string | undefined {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+  const selected = Object.fromEntries(fields.filter((key) => Object.hasOwn(body, key))
+    .map((key) => [key, Reflect.get(body, key)]));
+  if (!Object.keys(selected).length) return instruction;
+  const input = JSON.stringify({ instruction, webhook_data: selected });
+  return input.length <= 12_000 ? input : undefined;
+}
+
+export function payloadDigest(raw: Buffer): string {
+  return createHash("sha256").update(raw).digest("hex");
+}

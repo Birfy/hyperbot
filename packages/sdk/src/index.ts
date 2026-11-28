@@ -1,5 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
 import type { Application, AppScope, Group, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
+import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -29,6 +30,24 @@ export class HyperbotClient {
 
   async disableApplication(appId: string): Promise<void> {
     await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}`, { method: "DELETE" });
+  }
+
+  createWebhook(spec: WebhookSpec): Promise<WebhookRegistration> {
+    return this.request("/v1/webhooks", spec);
+  }
+
+  listWebhooks(): Promise<WebhookRule[]> {
+    return this.request("/v1/webhooks");
+  }
+
+  async disableWebhook(id: string): Promise<void> {
+    await this.fetch(`/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  async rotateWebhookSecret(id: string): Promise<string> {
+    const response = await this.fetch(`/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`, { method: "POST" });
+    const result = await response.json() as { secret: string };
+    return result.secret;
   }
 
   listGroups(): Promise<Group[]> {

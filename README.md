@@ -10,6 +10,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 每次运行提供可续接的状态 SSE，SDK 示例用相同接口提交任务和读取结果。
 - 群成员包含真人和 Bot。群消息可以显式点名多个 Bot。指定一个接手 Bot 时，首个 Bot 先执行，接手 Bot 继承阶段结果并向原群交付一次最终回复。群级 SSE 可回放来自不同客户端的消息和任务状态。
 - 应用登记与可撤销的服务端凭据。每条凭据绑定一个应用和一个本地用户，按应用范围、资源归属与群成员身份授权。
+- 通用 Webhook 通过原始请求体验签，按规则与外部事件 ID 去重。入队、群触发记录和接收回执在同一事务提交。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
@@ -78,6 +79,20 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。
 
+## 接入外部 Webhook
+
+应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。指定群时，还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
+
+调用方发送 `application/json` 和以下请求头。
+
+| 请求头 | 值 |
+| --- | --- |
+| `X-Hyperbot-Event-Id` | 事件的稳定 ID。重试沿用该 ID |
+| `X-Hyperbot-Timestamp` | Unix 秒，服务端接受五分钟偏差 |
+| `X-Hyperbot-Signature` | `v1=` 加 HMAC-SHA256 小写十六进制，签名输入为 `时间戳 + 换行 + 事件 ID + 换行 + 原始请求体字节`。使用发放密钥的原字符串作为 HMAC 密钥 |
+
+首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可通过普通 SDK 查询获准的运行状态。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -98,4 +113,15 @@ pnpm test
 
 测试启动真实服务和 Python Worker，用本地模型端点验证执行、重投、群成员身份、双 Bot 接力、私有上下文隔离和 SSE 回放。迁移与恢复测试覆盖旧数据、启动中的接力及应用权限撤销。可用 `HYPERBOT_TEST_PYTHON` 选择测试解释器。GitHub Actions 配置在每个 PR 和提交到 `main` 时运行同样的检查。
 
-后续接入模块化工具、Composio、定时和 Webhook。独立电脑、预览和人工接管使用基座契约接入。聊天参考插件和任务工作台分别增加体验测试。
+### 华为云真实模型测试
+
+通过环境变量或仓库根目录的 `.env` 配置 `HYPERBOT_MODEL_KEY`、已开通的 `HYPERBOT_MODEL` 和 `HYPERBOT_MODEL_URL`。贵阳和香港使用各自控制台列出的 OpenAI 兼容基地址。`.env` 在 Git 忽略列表中。[华为云 MaaS OpenAI 兼容接口](https://support.huaweicloud.com/model-call-maas/model-call-021.html)
+
+```sh
+pnpm build
+pnpm test:modelarts
+```
+
+真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
+
+后续接入定时、模块化工具和 Composio。独立电脑、预览和人工接管使用基座契约接入。聊天参考插件和任务工作台分别增加体验测试。

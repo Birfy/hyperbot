@@ -1,0 +1,80 @@
+import type { FastifyInstance } from "fastify";
+import { field, issue, value } from "./http.js";
+import type { Store } from "./store.js";
+import { payloadDigest, verifyWebhook, webhookInput } from "./webhooks.js";
+
+declare module "fastify" {
+  interface FastifyContextConfig { signedWebhook?: boolean }
+}
+
+const payloadFieldPattern = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
+
+export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void) {
+  const { webhooks } = store;
+  app.get("/v1/webhooks", async ({ principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    return webhooks.list(principal.userId, principal.scopes.includes("groups"));
+  });
+
+  app.post("/v1/webhooks", async ({ body, principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const botId = field(body, "botId", 64);
+    const name = field(body, "name", 100);
+    const instruction = field(body, "instruction", 8_000);
+    const groupId = field(body, "groupId", 64);
+    const handoffBotId = field(body, "handoffBotId", 64);
+    const payloadFields = value(body, "payloadFields") ?? [];
+    if (!botId || !name || !instruction || (value(body, "groupId") !== undefined && !groupId)
+      || (value(body, "handoffBotId") !== undefined && (!handoffBotId || !groupId || handoffBotId === botId))
+      || !Array.isArray(payloadFields) || payloadFields.length > 24
+      || !payloadFields.every((item): item is string => typeof item === "string" && payloadFieldPattern.test(item))) {
+      return issue(reply, 400, "invalid_webhook_rule");
+    }
+    if (!store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null)) {
+      return issue(reply, 404, "automation_destination_unavailable");
+    }
+    return reply.code(201).send(webhooks.create({
+      name, botId, instruction, payloadFields: [...new Set(payloadFields)], groupId, handoffBotId,
+    }, principal));
+  });
+
+  app.delete<{ Params: { id: string } }>("/v1/webhooks/:id", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    if (!webhooks.disable(params.id, principal.userId, principal.scopes.includes("groups"))) {
+      return issue(reply, 404, "webhook_not_found");
+    }
+    return reply.code(204).send();
+  });
+
+  app.post<{ Params: { id: string } }>("/v1/webhooks/:id/rotate-secret", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const secret = webhooks.rotateSecret(params.id, principal.userId, principal.scopes.includes("groups"));
+    return secret ? { secret } : issue(reply, 404, "webhook_not_found");
+  });
+
+  app.register(async (ingress) => {
+    ingress.removeContentTypeParser("application/json");
+    ingress.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+    ingress.post<{ Params: { id: string }; Body: Buffer }>("/v1/hooks/:id", { config: { signedWebhook: true } }, async (request, reply) => {
+      const rule = webhooks.get(request.params.id);
+      if (!rule) return issue(reply, 404, "webhook_not_found");
+      if (!Buffer.isBuffer(request.body)) return issue(reply, 415, "json_required");
+      const eventId = request.headers["x-hyperbot-event-id"];
+      if (!verifyWebhook(rule.secret, request.body, eventId, request.headers["x-hyperbot-timestamp"],
+        request.headers["x-hyperbot-signature"])) return issue(reply, 401, "invalid_signature");
+      let payload: unknown;
+      try {
+        payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(request.body));
+      } catch {
+        return issue(reply, 400, "invalid_json");
+      }
+      const input = webhookInput(rule.instruction, rule.payloadFields, payload);
+      if (!input) return issue(reply, 422, "invalid_webhook_input");
+      const result = store.fireWebhook(rule, eventId, payloadDigest(request.body), input);
+      if (result === "conflict") return issue(reply, 409, "webhook_event_conflict");
+      if (result === "unavailable") return issue(reply, 404, "webhook_not_found");
+      wake();
+      return reply.code(result.duplicate ? 200 : 202).send(result);
+    });
+  });
+}

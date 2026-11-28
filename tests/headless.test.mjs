@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,54 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { HyperbotClient, HyperbotHttpError } from "../packages/sdk/dist/index.js";
 import { Store } from "../apps/server/dist/store.js";
+import { start, stop } from "./support/process.mjs";
 
 const apiToken = "test-api-token-for-local-ci";
 const workerToken = "test-worker-token-for-local-ci";
 const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
-
-async function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exit = once(child, "exit");
-  child.kill();
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 4_000);
-  try {
-    await exit;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function start(testContext, executable, file, env, label) {
-  const child = spawn(executable, [file], {
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  testContext.after(() => stop(child));
-  let stdout = "";
-  let stderr = "";
-  child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-8_000); });
-  const address = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`${label} startup timed out: ${stdout}${stderr}`)), 60_000);
-    child.on("error", (error) => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timeout);
-      reject(new Error(`${label} exited (${code}): ${stderr}`));
-    });
-    child.stdout.on("data", (chunk) => {
-      stdout = (stdout + chunk).slice(-8_000);
-      const completeLines = stdout.split("\n").slice(0, -1);
-      const line = completeLines.find((text) => text.startsWith(label) && /http:\/\/127\.0\.0\.1:\d+$/.test(text));
-      if (line) {
-        clearTimeout(timeout);
-        resolve(line.slice(label.length));
-      }
-    });
-  });
-  return { child, address, diagnostics: () => stdout + stderr };
-}
 
 test("pure SDK deployment executes via Agent Core, isolates context and replays durable state", { timeout: 110_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-test-"));

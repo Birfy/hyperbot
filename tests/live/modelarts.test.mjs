@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { HyperbotClient } from "../../packages/sdk/dist/index.js";
+import { start, stop } from "../support/process.mjs";
+
+if (existsSync(".env")) process.loadEnvFile();
+
+test("Huawei Cloud MaaS via the real Hyperbot API and Agent Core worker", { timeout: 165_000 }, async (t) => {
+  const model = process.env.HYPERBOT_MODEL?.trim();
+  const key = process.env.HYPERBOT_MODEL_KEY?.trim();
+  assert.ok(model && key, "Set HYPERBOT_MODEL and HYPERBOT_MODEL_KEY for an enabled Huawei Cloud MaaS model");
+  const url = new URL(process.env.HYPERBOT_MODEL_URL || "https://api.modelarts-maas.com/openai/v1");
+  assert.ok(url.protocol === "https:" && /^api(?:-[a-z0-9-]+)?\.modelarts-maas\.com$/.test(url.hostname)
+    && url.pathname.replace(/\/$/, "") === "/openai/v1" && !url.username && !url.password
+    && !url.port && !url.search && !url.hash, "Use a Huawei Cloud MaaS OpenAI-compatible HTTPS base URL");
+
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-"));
+  const apiToken = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  let activeWorker;
+  let activeServer;
+  try {
+    const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
+      HYPERBOT_MODEL: model,
+      HYPERBOT_MODEL_KEY: key,
+      HYPERBOT_MODEL_URL: url.href,
+      HYPERBOT_WORKER_PORT: "0",
+      HYPERBOT_WORKER_TOKEN: workerToken,
+    }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+    activeWorker = worker.child;
+    const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+      HYPERBOT_MODEL_KEY: "",
+      HYPERBOT_API_TOKEN: apiToken,
+      HYPERBOT_WORKER_TOKEN: workerToken,
+      HYPERBOT_WORKER_URL: worker.address,
+      HYPERBOT_PORT: "0",
+      HYPERBOT_DB: join(folder, "test.sqlite"),
+    }, "Hyperbot API listening at ", { includeDiagnostics: false });
+    activeServer = server.child;
+
+    const client = new HyperbotClient(server.address, apiToken);
+    const bot = await client.createBot("MaaS smoke test", "Follow the user's response format exactly.");
+    const marker = `HYPERBOT_MAAS_${randomBytes(4).toString("hex")}`;
+    const run = await client.createRun(bot.id, `Reply with exactly this ASCII text and nothing else: ${marker}`, randomUUID());
+    const final = await client.waitForRun(run.id, undefined, AbortSignal.timeout(105_000));
+    assert.equal(final.state, "succeeded", `ModelArts execution failed with ${final.error ?? final.state}`);
+    assert.ok(final.output?.includes(marker), "ModelArts reply did not contain the smoke test marker");
+  } finally {
+    if (activeServer) await stop(activeServer);
+    if (activeWorker) await stop(activeWorker);
+    await rm(folder, { recursive: true, force: true });
+  }
+});

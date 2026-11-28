@@ -6,7 +6,7 @@ type MessageRow = Omit<GroupMessage, "mentionedBotIds"> & { mentionedBotIds: str
 type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
   | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">;
 const messageColumns = `id, group_id AS groupId, author_kind AS authorKind, author_id AS authorId,
-  author_name AS authorName, text, mentions AS mentionedBotIds, at, run_id AS runId`;
+  author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId`;
 
 export class GroupStore {
   constructor(private db: Sqlite) {}
@@ -80,13 +80,13 @@ export class GroupStore {
   }
 
   insert(groupId: string, authorKind: MemberKind, authorId: string, authorName: string, text: string,
-         mentionedBotIds: string[], key: string | null, runId: string | null): GroupMessage {
+         mentionedBotIds: string[], key: string | null, runId: string | null, source: GroupMessage["source"] = "chat"): GroupMessage {
     const message = { id: randomUUID(), groupId, authorKind, authorId, authorName, text,
-      mentionedBotIds, at: new Date().toISOString(), runId };
+      mentionedBotIds, at: new Date().toISOString(), runId, source };
     this.db.prepare(`
-      INSERT INTO group_messages (id, group_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(message.id, groupId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), message.at, key, runId);
+      INSERT INTO group_messages (id, group_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(message.id, groupId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), message.at, key, runId, source);
     this.addEvent(groupId, { type: "group.message.created", message }, message.at);
     return message;
   }

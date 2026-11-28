@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import test from "node:test";
+import { createApi } from "../apps/server/dist/api.js";
+import { Store } from "../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+
+function delivery(origin, registration, eventId, body, options = {}) {
+  const secret = registration.secret;
+  const timestamp = String(options.timestamp ?? Math.floor(Date.now() / 1_000));
+  const signature = createHmac("sha256", secret).update(`${timestamp}\n${eventId}\n`).update(options.signBody ?? body).digest("hex");
+  return fetch(new URL(`/v1/hooks/${registration.rule.id}`, origin), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Hyperbot-Event-Id": eventId,
+      "X-Hyperbot-Timestamp": timestamp,
+      "X-Hyperbot-Signature": `v1=${signature}`,
+    },
+    body,
+  });
+}
+
+test("signed webhook enqueues exactly once and delivers through the original group handoff", async (t) => {
+  const token = "local-webhooks-test-token1";
+  const store = new Store(":memory:");
+  const requests = [];
+  const app = createApi({
+    token, store, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: {
+      async execute(request) {
+        requests.push(structuredClone(request));
+        return { protocol: 1, runId: request.runId, output: `answer-${requests.length}` };
+      },
+    },
+  });
+  t.after(() => app.close());
+  const origin = await app.listen({ port: 0, host: "127.0.0.1" });
+  const admin = new HyperbotClient(origin, token);
+  const user = await admin.createUser("Automation tester");
+  const chat = await admin.createApplication("Main", ["bots", "groups"]);
+  const current = new HyperbotClient(origin, await admin.issueAppCredential(chat.id, user.id));
+  const other = new HyperbotClient(origin, token);
+  const bot = await current.createBot("Prepare", "Prepare the result");
+  const editor = await current.createBot("Edit", "Deliver the result");
+  const group = await current.createGroup("Webhook results");
+  await current.addGroupMember(group.id, "bot", bot.id);
+  await current.addGroupMember(group.id, "bot", editor.id);
+  const registration = await current.createWebhook({
+    name: "Reporting event", botId: bot.id, groupId: group.id, handoffBotId: editor.id,
+    instruction: "Generate the report.", payloadFields: ["summary"],
+  });
+  assert.deepEqual(await current.listWebhooks(), [registration.rule]);
+  assert.deepEqual(await other.listWebhooks(), []);
+  await assert.rejects(other.disableWebhook(registration.rule.id), { status: 404 });
+  assert.equal((await fetch(new URL("/v1/webhooks", origin))).status, 401);
+
+  const body = '{ "summary": "Three deployments", "botId": "untrusted" }';
+  assert.equal((await delivery(origin, registration, "bad-body", body.trim() + "\n", { signBody: body })).status, 401);
+  assert.equal((await delivery(origin, registration, "stale", body, {
+    timestamp: Math.floor(Date.now() / 1_000) - 600,
+  })).status, 401);
+  assert.equal((await delivery(origin, registration, "bad-json", "{")).status, 400);
+  assert.equal((await delivery(origin, registration, "bad-shape", "[]")).status, 422);
+  assert.deepEqual(await current.listGroupMessages(group.id), []);
+
+  const simultaneous = await Promise.all([delivery(origin, registration, "evt-01", body), delivery(origin, registration, "evt-01", body)]);
+  assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200, 202]);
+  const receipts = await Promise.all(simultaneous.map((response) => response.json()));
+  assert.equal(receipts[0].runId, receipts[1].runId);
+  assert.deepEqual(receipts.map(({ duplicate }) => duplicate).sort(), [false, true]);
+  const conflict = await delivery(origin, registration, "evt-01", '{"summary":"different"}');
+  assert.equal(conflict.status, 409);
+
+  const run = await current.waitForRun(receipts[0].runId, undefined, AbortSignal.timeout(5_000));
+  assert.equal(run.state, "succeeded");
+  assert.equal(run.output, "answer-2");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(JSON.parse(requests[0].input), { instruction: "Generate the report.", webhook_data: { summary: "Three deployments" } });
+  assert.equal(requests[1].handoff.output, "answer-1");
+  const messages = await current.listGroupMessages(group.id);
+  assert.deepEqual(messages.map(({ source, authorName, text }) => [source, authorName, text]),
+    [["webhook", "Automation tester", "Webhook · Reporting event"], ["chat", "Edit", "answer-2"]]);
+  const rotated = { ...registration, secret: await current.rotateWebhookSecret(registration.rule.id) };
+  assert.equal((await delivery(origin, registration, "evt-01", body)).status, 401);
+  const afterRotation = await delivery(origin, rotated, "evt-01", body);
+  assert.equal(afterRotation.status, 200);
+  assert.deepEqual(await afterRotation.json(), { runId: run.id, duplicate: true });
+  await current.disableWebhook(registration.rule.id);
+  assert.equal((await delivery(origin, rotated, "after-disable", body)).status, 404);
+
+  const appWebhook = await current.createWebhook({ name: "App owned", botId: bot.id, instruction: "Execute." });
+  await admin.disableApplication(chat.id);
+  assert.equal((await delivery(origin, appWebhook, "after-revocation", "{}")).status, 404);
+  assert.equal(requests.length, 2);
+});
