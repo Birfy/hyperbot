@@ -15,14 +15,18 @@ export function dataFile(path: string): string {
 
 export function lockDataDirectory(directory: string): () => void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const guard = new DatabaseSync(join(directory, lockName), { timeout: 0 });
+  return lockFile(join(directory, lockName), "The Hyperbot data directory is in use. Stop its server or maintenance command first.");
+}
+
+export function lockFile(path: string, lockedMessage: string): () => void {
+  const guard = new DatabaseSync(path, { timeout: 0 });
   try {
     // The operating system releases this lock when the process exits, including after a crash.
     guard.exec("BEGIN EXCLUSIVE");
   } catch (cause) {
     guard.close();
     if ((cause as { errcode?: number } | undefined)?.errcode === 5) {
-      throw new Error("The Hyperbot data directory is in use. Stop its server or maintenance command first.", { cause });
+      throw new Error(lockedMessage, { cause });
     }
     throw cause;
   }

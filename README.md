@@ -122,6 +122,7 @@ export default {
 | `messageRouter`、`handoffPolicy` | 路由器决定普通群消息由哪些群内 Bot 执行。显式接力使用提交的 Bot，接力策略在派发和执行时检查同群交接。重复请求沿用已保存的路由。 |
 | `contextCompressor`、`memoryRetriever` | 在获准的历史和记忆范围内处理上下文。压缩策略的 ID、版本与引用留在该次运行的记录中。 |
 | `memoryStore`、`artifactStore` | 各自声明 ID、版本和 `open(dataDirectory)`。适配器使用分配给该数据目录的存储，提供运行时读写和可重复的离线导入。SQLite 继续保存任务和产物元数据。 |
+| `computerBackend` | 提供桌面生命周期、截图、输入和可选的文件传输。可直接装配到基座，也可装配到独立桌面进程。独立进程的 v1 协议要求 1024×768 和文件传输。 |
 | `localTools`、`toolProviders` | 替换内置本地工具或添加新的工具。Bot 按工具名启用。工具契约或执行行为变化时递增工具版本，等待中的旧调用按原版本核对。 |
 | `scheduleSource`、`webhookIngress` | 定时来源可基于内置队列筛选候选规则。Webhook 适配器验证原始请求。基座统一管理规则、目标权限、时间检查和去重。 |
 | `resultPublisher` | 使用事务中的群消息提交函数投递结果。回执保留投递实现的 ID 和版本，投递失败可用原结果重试。 |
@@ -302,12 +303,24 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 ## Bot 电脑与人工接管
 
-在 Linux 主机上配置 Rootless Docker 和 cgroup v2 的资源控制，构建桌面镜像后给 API 进程设置 `HYPERBOT_DESKTOP_IMAGE`。可通过 `HYPERBOT_DOCKER_COMMAND` 指定 Docker 客户端路径。仅使用文本或 Composio 的部署可以省略桌面镜像配置。[Docker Rootless 配置](https://docs.docker.com/engine/security/rootless/)
+在 Linux 主机上配置 Rootless Docker 和 cgroup v2 的资源控制，再构建桌面镜像。单进程部署可给 API 进程设置 `HYPERBOT_DESKTOP_IMAGE`。可通过 `HYPERBOT_DOCKER_COMMAND` 指定 Docker 客户端路径。仅使用文本或 Composio 的部署可以省略桌面配置。[Docker Rootless 配置](https://docs.docker.com/engine/security/rootless/)
 
 ```sh
 docker build -t hyperbot-desktop:local apps/computer-image
 HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm start
 ```
+
+### 独立桌面进程
+
+用 `pnpm desktop` 单独运行桌面进程。先给桌面进程和基座配置相同的 `HYPERBOT_DESKTOP_SOCKET` 和 `HYPERBOT_DESKTOP_TOKEN`。Socket 使用绝对路径，父目录归运行账号所有且仅该账号可访问。桌面凭据与 API 和 Worker 的凭据各自独立。
+
+```sh
+export HYPERBOT_DESKTOP_SOCKET="$XDG_RUNTIME_DIR/hyperbot/desktop.sock"
+export HYPERBOT_DESKTOP_TOKEN="${HYPERBOT_DESKTOP_TOKEN:?Set the desktop host credential}"
+HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
+```
+
+在基座进程的环境里配置同一个 socket 和已生成的桌面凭据后运行 `pnpm start`。两个进程默认各使用 `HYPERBOT_DESKTOP_LIMIT=2`，调整时给它们配置相同的上限。桌面进程持有 Docker 接入，基座负责 Bot、运行和人工接管的授权校验。桌面进程重启后，基座重新发现仍在运行的容器，原电脑 ID、页面和登录态继续可用。断线期间的接管租约失效，真人可重新接管。Agent 的输入结果未知时，基座把该工具调用标记为待核对。
 
 每个 Bot 的 Linux 桌面拥有独立的用户目录卷和容器网络，Chromium 配置、登录状态和下载文件保存在该卷。Bot 首次使用桌面时启动容器，也可由用户手动唤醒。休眠释放运行资源。默认空闲十分钟休眠，最多同时运行两台电脑，用 `HYPERBOT_DESKTOP_IDLE_MS` 和 `HYPERBOT_DESKTOP_LIMIT` 配置。备份桌面时保留对应的命名卷与 SQLite 内的电脑 ID。换用其他桌面实现时可通过 `ComputerBackend` 接入。
 

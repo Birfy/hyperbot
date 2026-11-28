@@ -13,6 +13,7 @@ const methods = {
   memoryRetriever: ["retrieve"],
   memoryStore: ["open"],
   artifactStore: ["open"],
+  computerBackend: ["running", "start", "stop", "snapshot", "input", "clearClipboard"],
   localTools: ["definitions", "execute"],
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
@@ -49,6 +50,12 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   if (loaded.toolProviders !== undefined && (!Array.isArray(loaded.toolProviders)
     || loaded.toolProviders.some((provider) => !hasMethods(provider, methods.localTools)))) {
     throw new Error("Invalid server extension component: toolProviders");
+  }
+  const computer = loaded.computerBackend;
+  if (computer && (![computer.width, computer.height].every((size) => Number.isSafeInteger(size) && size > 0)
+    || (computer.exportFile !== undefined && typeof computer.exportFile !== "function")
+    || (computer.stageArtifact !== undefined && typeof computer.stageArtifact !== "function"))) {
+    throw new Error("Invalid server extension component: computerBackend");
   }
   if (loaded.scheduleSource !== undefined && typeof loaded.scheduleSource !== "function") {
     throw new Error("Invalid server extension component: scheduleSource");

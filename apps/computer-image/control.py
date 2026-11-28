@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Control the current Linux application's display through X11."""
 
+import fcntl
 import json
 import os
 import re
@@ -222,4 +223,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] in (["ready"], ["shutdown"]):
+        main()
+    else:
+        fd = os.open("/tmp/.hyperbot-control.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "rb") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            main()

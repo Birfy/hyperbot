@@ -3,6 +3,7 @@ import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type C
 import type { ComputerBackend, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Store } from "./store.js";
+import { DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
@@ -49,7 +50,7 @@ export class ComputerManager {
   get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
 
   async initialize(): Promise<void> {
-    const running = new Set(await this.backend.running());
+    const running = new Set(await this.callBackend(() => this.backend.running()));
     for (const identity of this.store.allComputers()) {
       const desktop = this.desktop(identity);
       const isRunning = running.has(identity.id);
@@ -99,6 +100,7 @@ export class ComputerManager {
 
   async view(identity: Identity, principal: Principal, delegatedRun?: string): Promise<Uint8Array> {
     return this.use(identity, async (desktop) => {
+      if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
       const assertAccess = () => {
         this.prune(desktop);
         const lease = desktop.human;
@@ -170,9 +172,10 @@ export class ComputerManager {
     return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
       if (!this.backend.exportFile) throw new ComputerError("computer_file_export_unavailable", 503);
       try {
-        return await this.backend.exportFile(desktop.id, path, signal);
-      } catch {
+        return await this.callBackend(() => this.backend.exportFile!(desktop.id, path, signal));
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof DesktopTransportUnavailable) throw new ComputerError("computer_backend_unavailable", 503);
         throw new ComputerError("computer_file_unavailable", 404);
       }
     });
@@ -183,7 +186,7 @@ export class ComputerManager {
     return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
       if (!this.backend.stageArtifact) throw new ComputerError("computer_file_import_unavailable", 503);
       // The backend can have completed the copy even if its receipt is lost.
-      return this.backend.stageArtifact(desktop.id, scope.runId, file, bytes, signal);
+      return this.callBackend(() => this.backend.stageArtifact!(desktop.id, scope.runId, file, bytes, signal));
     });
   }
 
@@ -230,10 +233,14 @@ export class ComputerManager {
           await this.stop(idle);
         }
         desktop.state = "starting";
-        await this.backend.start(desktop.id);
+        await this.callBackend(() => this.backend.start(desktop.id));
         desktop.state = "ready";
       } catch (error) {
         if (error instanceof ComputerError) throw error;
+        if (error instanceof DesktopCapacityReached) {
+          desktop.state = "sleeping";
+          throw new ComputerError("computer_capacity_reached", 429);
+        }
         desktop.state = "fault";
         throw new ComputerError("computer_backend_unavailable", 503);
       }
@@ -244,7 +251,7 @@ export class ComputerManager {
     if (desktop.state === "sleeping") return;
     desktop.state = "stopping";
     try {
-      await this.backend.stop(desktop.id);
+      await this.callBackend(() => this.backend.stop(desktop.id));
       desktop.state = "sleeping";
       desktop.humanClipboard = false;
     } catch {
@@ -254,6 +261,7 @@ export class ComputerManager {
   }
 
   private async sweep(): Promise<void> {
+    if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
     const jobs = [];
     for (const desktop of this.desktops.values()) {
       if (desktop.uses > 0) continue;
@@ -312,7 +320,7 @@ export class ComputerManager {
   private async readFrame(desktop: Desktop, signal?: AbortSignal): Promise<Uint8Array> {
     if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
     try {
-      return await this.backend.snapshot(desktop.id, signal);
+      return await this.callBackend(() => this.backend.snapshot(desktop.id, signal));
     } catch {
       signal?.throwIfAborted();
       desktop.state = "fault";
@@ -324,7 +332,7 @@ export class ComputerManager {
   private async clearHumanClipboard(desktop: Desktop): Promise<void> {
     if (!desktop.humanClipboard) return;
     try {
-      await this.backend.clearClipboard(desktop.id);
+      await this.callBackend(() => this.backend.clearClipboard(desktop.id));
       desktop.humanClipboard = false;
     } catch {
       desktop.state = "fault";
@@ -337,11 +345,25 @@ export class ComputerManager {
     if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
     signal?.throwIfAborted();
     try {
-      await this.backend.input(desktop.id, input, signal);
+      await this.callBackend(() => this.backend.input(desktop.id, input, signal));
     } catch (cause) {
       desktop.state = "fault";
       desktop.human = undefined;
       throw new Error("Desktop input outcome unavailable", { cause });
+    }
+  }
+
+  private async callBackend<T>(operation: () => Promise<T>): Promise<T> {
+    try { return await operation(); }
+    catch (error) {
+      if (error instanceof DesktopTransportUnavailable) {
+        this.initialized = false;
+        for (const desktop of this.desktops.values()) {
+          desktop.human = undefined;
+          if (desktop.state !== "sleeping") desktop.state = "fault";
+        }
+      }
+      throw error;
     }
   }
 

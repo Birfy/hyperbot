@@ -3,14 +3,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
+import { desktopHeight, desktopIdPattern, desktopWidth } from "./desktop-wire.js";
 
 const label = "org.hyperbot.computer-id";
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const controller = "/usr/local/bin/hyperbot-desktop-control";
 const imageReference = /^[a-zA-Z0-9][a-zA-Z0-9_.@:/-]{0,240}$/;
 
 export function desktopContainerName(id: string): string {
-  if (!uuid.test(id)) throw new Error("Invalid computer identifier");
+  if (!desktopIdPattern.test(id)) throw new Error("Invalid computer identifier");
   return `hyperbot-computer-${id}`;
 }
 
@@ -23,8 +23,8 @@ export function validateDesktopImage(image: string): void {
 }
 
 export class DockerComputerBackend implements ComputerBackend {
-  readonly width = 1024;
-  readonly height = 768;
+  readonly width = desktopWidth;
+  readonly height = desktopHeight;
 
   constructor(private readonly image: string, private readonly cli = "docker") {
     validateDesktopImage(image);
@@ -33,7 +33,7 @@ export class DockerComputerBackend implements ComputerBackend {
   async running(): Promise<string[]> {
     const result = await this.command(["ps", "--filter", `label=${label}`, "--format", `{{.Label "${label}"}}`],
       { timeout: 6_000 });
-    return result.toString().trim().split("\n").map((value) => value.trim()).filter((value) => uuid.test(value));
+    return result.toString().trim().split("\n").map((value) => value.trim()).filter((value) => desktopIdPattern.test(value));
   }
 
   async start(id: string): Promise<void> {

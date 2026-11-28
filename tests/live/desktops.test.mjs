@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import { localAdmin } from "../../apps/server/dist/access.js";
 import { createBackup, restoreBackup } from "../../apps/server/dist/backup.js";
 import { ComputerManager } from "../../apps/server/dist/computers.js";
 import { DockerDesktopArchives } from "../../apps/server/dist/desktop-archives.js";
-import { DockerComputerBackend } from "../../apps/server/dist/docker-computer.js";
+import { RemoteComputerBackend } from "../../apps/server/dist/remote-computer.js";
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
 import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
 import { Store } from "../../apps/server/dist/store.js";
@@ -90,6 +91,12 @@ async function docker(...args) {
   return (await runFile(cli, args, { timeout: 12_000 })).stdout.trim();
 }
 
+async function desktopHost(t, socket, token) {
+  return start(t, process.execPath, "apps/server/dist/desktop-main.js", {
+    HYPERBOT_DESKTOP_SOCKET: socket, HYPERBOT_DESKTOP_TOKEN: token, HYPERBOT_DESKTOP_IMAGE: image, HYPERBOT_DOCKER_COMMAND: cli,
+  }, "Hyperbot desktop host listening at ", { expectedAddress: socket });
+}
+
 async function eventually(label, condition, timeout = 16_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -121,12 +128,15 @@ function screenshot(response) {
   });
 }
 
-test("two real Linux desktops isolate network, input, files and login through sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
+test("two real Linux desktops isolate files and login through host restart, sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
   await docker("image", "inspect", image);
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-desktop-backup-"));
+  const directory = await mkdtemp("/tmp/hb-desktop-backup-");
   const database = join(directory, "source.sqlite");
   const store = new Store(database);
-  const backend = new DockerComputerBackend(image, cli);
+  const socket = join(directory, "host.sock");
+  const desktopToken = randomBytes(32).toString("hex");
+  let host = await desktopHost(t, socket, desktopToken);
+  const backend = new RemoteComputerBackend(socket, desktopToken);
   const names = [];
   const runtime = {
     async execute({ runId, input }) {
@@ -213,6 +223,25 @@ test("two real Linux desktops isolate network, input, files and login through sl
   await client.returnComputer(alpha.id, leaseA.token);
   await client.returnComputer(beta.id, leaseB.token);
   assert.equal(await docker("exec", first, "xclip", "-out", "-selection", "clipboard"), "");
+
+  const oldLease = await client.takeOverComputer(alpha.id);
+  const previousStart = await docker("inspect", first, "--format", "{{.State.StartedAt}}");
+  const beforeRestart = await pointer(first);
+  const hostExited = once(host.child, "exit");
+  host.child.kill("SIGKILL");
+  await hostExited;
+  assert.equal((await client.getBot(alpha.id)).id, alpha.id);
+  assert.equal(await docker("inspect", first, "--format", "{{.State.Running}}"), "true");
+  host = await desktopHost(t, socket, desktopToken);
+  await assert.rejects(client.sendComputerInput(alpha.id, oldLease.token, { type: "move", x: 901, y: 600 }), { status: 503 });
+  assert.equal(await pointer(first), beforeRestart);
+  assert.equal((await client.wakeComputer(alpha.id)).id, identities[0].id);
+  assert.equal(await docker("inspect", first, "--format", "{{.State.StartedAt}}"), previousStart);
+  await assert.rejects(client.sendComputerInput(alpha.id, oldLease.token, { type: "move", x: 901, y: 600 }), { status: 409 });
+  const reconnected = await client.takeOverComputer(alpha.id);
+  await client.sendComputerInput(alpha.id, reconnected.token, { type: "open_url", url: `${fixtureUrl}/host-restarted` });
+  await saw(first, "/host-restarted fixture=alpha");
+  await client.returnComputer(alpha.id, reconnected.token);
 
   await client.setBotTool(alpha.id, "computer_request_takeover", true);
   await client.setBotTool(beta.id, "computer_input", true);
@@ -359,7 +388,7 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "desktop-file-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",
   }, "Hyperbot worker listening at ");
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-morning-report-"));
+  const directory = await mkdtemp("/tmp/hb-morning-");
   const database = join(directory, "hyperbot.sqlite");
   const seed = new Store(database);
   const scout = seed.createBot("数据 Bot", "读取仓库并导出原始报告。");
@@ -370,7 +399,10 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   seed.close();
   reviewerId = reviewer.id;
   const store = new Store(database);
-  const backend = new DockerComputerBackend(image, cli);
+  const socket = join(directory, "host.sock");
+  const desktopToken = randomBytes(32).toString("hex");
+  await desktopHost(t, socket, desktopToken);
+  const backend = new RemoteComputerBackend(socket, desktopToken);
   const linkState = randomBytes(32).toString("base64url");
   store.connections.saveLink(randomUUID(), linkState, localAdmin, "github", authConfigId, connectedAccountId, Date.now() + 300_000);
   assert(store.connections.activateLink(store.connections.link(linkState)));

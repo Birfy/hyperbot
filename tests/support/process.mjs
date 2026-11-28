@@ -13,7 +13,7 @@ export async function stop(child) {
   }
 }
 
-export async function start(testContext, executable, file, env, label, { includeDiagnostics = true, cwd } = {}) {
+export async function start(testContext, executable, file, env, label, { includeDiagnostics = true, cwd, expectedAddress } = {}) {
   const child = spawn(executable, [file], {
     cwd,
     env: { ...process.env, ...env },
@@ -36,7 +36,8 @@ export async function start(testContext, executable, file, env, label, { include
     child.stdout.on("data", (chunk) => {
       stdout = (stdout + chunk).slice(-8_000);
       const completeLines = stdout.split("\n").slice(0, -1);
-      const line = completeLines.find((text) => text.startsWith(label) && /http:\/\/127\.0\.0\.1:\d+$/.test(text));
+      const line = completeLines.find((text) => expectedAddress ? text === label + expectedAddress
+        : text.startsWith(label) && /http:\/\/127\.0\.0\.1:\d+$/.test(text));
       if (line) {
         clearTimeout(timeout);
         resolve(line.slice(label.length));

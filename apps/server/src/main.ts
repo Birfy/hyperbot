@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { KeywordMemories, RecentTurns } from "@hyperbot/core";
+import { KeywordMemories, RecentTurns, type ComputerBackend } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
@@ -11,6 +11,8 @@ import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 import { configureScheduleSource, loadServerExtension } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
+import { RemoteComputerBackend } from "./remote-computer.js";
+import { desktopToken } from "./desktop-wire.js";
 
 process.umask(0o077);
 
@@ -38,9 +40,22 @@ const store = new Store(path, features, extension?.resultPublisher, extension);
 const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
 const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
-const computers = desktopImage && features.enabled("desktop-cua") ? new ComputerManager(store,
-  new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker"),
-  Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000)) : undefined;
+const desktopSocket = process.env.HYPERBOT_DESKTOP_SOCKET;
+let computers: ComputerManager | undefined;
+if (features.enabled("desktop-cua")) {
+  let backend: ComputerBackend | undefined = extension?.computerBackend;
+  if (desktopSocket) {
+    const hostToken = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
+    if (hostToken === apiToken || hostToken === workerToken) {
+      throw new Error("Desktop host credentials must differ from public API and worker credentials");
+    }
+    backend = new RemoteComputerBackend(desktopSocket, hostToken);
+  } else if (!backend && desktopImage) {
+    backend = new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker");
+  }
+  if (backend) computers = new ComputerManager(store, backend, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2),
+    Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000));
+}
 const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
 const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
 let connector: ComposioProvider | undefined;
