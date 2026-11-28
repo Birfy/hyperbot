@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryEdit, MemoryRevision, MemorySettings, MemorySource, MemoryVisibility } from "@hyperbot/contracts";
-import type { MemoryStore } from "@hyperbot/core";
+import type { PortableMemoryStore, StoredMemory } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
 type MemoryRow = Omit<Memory, "tags" | "pinned" | "createdFrom" | "updatedFrom"> & {
@@ -20,7 +21,9 @@ function decode({ tags, pinned, createdFrom, updatedFrom, ...row }: MemoryRow): 
     createdFrom: JSON.parse(createdFrom) as MemorySource, updatedFrom: JSON.parse(updatedFrom) as MemorySource };
 }
 
-export class SqliteMemories implements MemoryStore {
+type StoredMemoryRow = Omit<StoredMemory, "tags" | "pinned" | "revisions"> & { tags: string; pinned: number };
+
+export class SqliteMemories implements PortableMemoryStore {
   constructor(private db: Sqlite) {}
 
   listMemories(botId: string, limit = 500, visibility?: MemoryVisibility): Memory[] {
@@ -81,6 +84,40 @@ export class SqliteMemories implements MemoryStore {
       SELECT r.version, r.operation, r.at, r.source FROM memory_revisions r JOIN memories m ON m.id = r.memory_id
       WHERE m.bot_id = ? AND r.memory_id = ? ORDER BY r.version`, botId, memoryId)
       .map(({ source, ...row }) => ({ ...row, source: JSON.parse(source) as MemorySource }));
+  }
+
+  exportState(): StoredMemory[] {
+    return this.db.all<StoredMemoryRow>(`
+      SELECT id, bot_id AS botId, text, tags, visibility, pinned, version, deleted_at AS deletedAt
+      FROM memories ORDER BY rowid
+    `).map(({ tags, pinned, ...entry }) => ({
+      ...entry, tags: JSON.parse(tags) as string[], pinned: pinned === 1, revisions: this.memoryHistory(entry.botId, entry.id),
+    }));
+  }
+
+  importState(records: readonly StoredMemory[]): void {
+    this.db.transaction(() => {
+      if (this.db.get("SELECT 1 FROM memories LIMIT 1")) {
+        if (isDeepStrictEqual(this.exportState(), records)) return;
+        throw new Error("The SQLite memory target is not empty");
+      }
+      const store = this.db.prepare(`
+        INSERT INTO memories (id, bot_id, text, tags, visibility, pinned, version, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const journal = this.db.prepare("INSERT INTO memory_revisions (memory_id, version, operation, at, source) VALUES (?, ?, ?, ?, ?)");
+      for (const entry of records) {
+        if (entry.revisions.length !== entry.version || entry.revisions[0]?.operation !== "created"
+          || entry.revisions.some(({ version, operation }, index) => version !== index + 1
+            || (index > 0 && operation !== (entry.deletedAt && index === entry.version - 1 ? "deleted" : "updated")))
+          || (entry.deletedAt && (entry.version < 2 || entry.text || entry.tags.length || entry.pinned || entry.visibility !== "private"))) {
+          throw new Error("Invalid portable memory state");
+        }
+        store.run(entry.id, entry.botId, entry.text, JSON.stringify(entry.tags), entry.visibility, Number(entry.pinned), entry.version, entry.deletedAt);
+        for (const revision of entry.revisions) {
+          journal.run(entry.id, revision.version, revision.operation, revision.at, JSON.stringify(revision.source));
+        }
+      }
+    });
   }
 
   private get(botId: string, id: string): Memory | undefined {

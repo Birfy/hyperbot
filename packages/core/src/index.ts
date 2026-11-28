@@ -3,7 +3,8 @@ import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Dele
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
 export type { ApplicationSubject, AuthorizationPolicy, HandoffPolicy, IdentityProvider, MessageRouter,
-  ScheduleSource, ServerExtensionV1, WebhookIngress } from "./server-extension.js";
+  PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
+  WebhookIngress } from "./server-extension.js";
 
 export interface ExecutionTarget {
   executionId: string;

@@ -19,6 +19,7 @@ export function revertApplicationCredentials(db) {
 
 export function revertServicePrincipals(db) {
   db.exec(`
+    DROP TABLE storage_bindings;
     ALTER TABLE action_requests DROP COLUMN resolved_at;
     ALTER TABLE action_requests DROP COLUMN resolved_by;
     ALTER TABLE users DROP COLUMN operator_id;

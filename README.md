@@ -81,6 +81,20 @@ HYPERBOT_DB=/srv/hyperbot-restored/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperb
 
 恢复使用新数据库路径，最后才发布数据库。恢复中断时，用同一个备份和目标路径重新运行命令。完成后，将基座的 `HYPERBOT_DB` 指向恢复的数据库，并按原部署配置 Worker、模型和连接器凭据。备份内含应用数据、Webhook 密钥和浏览器档案，请存放在受控目录。
 
+### 切换记忆与产物后端
+
+停掉源基座，用源部署的配置创建备份。备份使用统一格式保存 Bot 记忆、修订历史、删除记录和有校验和的原始产物。恢复时指定目标扩展和新的数据目录。Bot、记忆、任务、文件及群引用沿用原有 ID，源数据保留。
+
+```sh
+HYPERBOT_DB=/srv/hyperbot/source/state.sqlite HYPERBOT_SERVER_EXTENSION= \
+  pnpm backup create /backup/hyperbot-portable
+pnpm backup verify /backup/hyperbot-portable
+HYPERBOT_DB=/srv/hyperbot/target/state.sqlite HYPERBOT_SERVER_EXTENSION=/srv/hyperbot/storage.mjs \
+  pnpm backup restore /backup/hyperbot-portable
+```
+
+启动目标基座时沿用恢复所用的扩展配置。已绑定的后端 ID 或版本变更时，请用匹配的源扩展创建新备份，再恢复到目标。回到内置 SQLite 记忆或本地文件产物时，在目标扩展中省略对应适配器。若导入中断，使用同一个备份、目标路径和后端配置重试。目标基座在恢复完成后才开放。临时关闭 Bot 记忆会保留原后端绑定，备份时仍使用原记忆适配器。
+
 ## 选择部署能力
 
 `HYPERBOT_DISABLED_FEATURES` 接受逗号分隔的能力 ID，启动时校验。空值沿用默认装配，例如设置 `HYPERBOT_DISABLED_FEATURES=webhooks,bot-memory` 可保留私聊、群聊和定时任务，同时关闭 Webhook 与 Bot 记忆。
@@ -107,6 +121,7 @@ export default {
 | `identity`、`authorization` | 身份适配器将外部凭据映射到已登记的应用凭据。权限策略可收紧每个应用和主体的能力。基座继续校验来源、凭据撤销、资源所有权及群成员。 |
 | `messageRouter`、`handoffPolicy` | 路由器决定普通群消息由哪些群内 Bot 执行。显式接力使用提交的 Bot，接力策略在派发和执行时检查同群交接。重复请求沿用已保存的路由。 |
 | `contextCompressor`、`memoryRetriever` | 在获准的历史和记忆范围内处理上下文。压缩策略的 ID、版本与引用留在该次运行的记录中。 |
+| `memoryStore`、`artifactStore` | 各自声明 ID、版本和 `open(dataDirectory)`。适配器使用分配给该数据目录的存储，提供运行时读写和可重复的离线导入。SQLite 继续保存任务和产物元数据。 |
 | `localTools`、`toolProviders` | 替换内置本地工具或添加新的工具。Bot 按工具名启用。工具契约或执行行为变化时递增工具版本，等待中的旧调用按原版本核对。 |
 | `scheduleSource`、`webhookIngress` | 定时来源可基于内置队列筛选候选规则。Webhook 适配器验证原始请求。基座统一管理规则、目标权限、时间检查和去重。 |
 | `resultPublisher` | 使用事务中的群消息提交函数投递结果。回执保留投递实现的 ID 和版本，投递失败可用原结果重试。 |

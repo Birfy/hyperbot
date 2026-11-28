@@ -11,6 +11,8 @@ const methods = {
   handoffPolicy: ["allows"],
   contextCompressor: ["compact"],
   memoryRetriever: ["retrieve"],
+  memoryStore: ["open"],
+  artifactStore: ["open"],
   localTools: ["definitions", "execute"],
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
@@ -40,7 +42,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   for (const [key, required] of Object.entries(methods)) {
     const component: unknown = Reflect.get(loaded, key);
     if (component !== undefined && (!hasMethods(component, required)
-      || ((key === "contextCompressor" || key === "resultPublisher") && !hasIdentity(component as object)))) {
+      || (["contextCompressor", "resultPublisher", "memoryStore", "artifactStore"].includes(key) && !hasIdentity(component as object)))) {
       throw new Error(`Invalid server extension component: ${key}`);
     }
   }

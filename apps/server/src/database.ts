@@ -507,3 +507,13 @@ export function migrateServicePrincipals(db: Sqlite): void {
     PRAGMA user_version = 24;
   `));
 }
+
+export function migrateStorageBindings(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE storage_bindings (
+      slot TEXT PRIMARY KEY NOT NULL CHECK (slot IN ('memoryStore', 'artifactStore')),
+      id TEXT NOT NULL, version TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 25;
+  `));
+}

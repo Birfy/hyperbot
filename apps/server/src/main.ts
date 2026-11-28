@@ -10,6 +10,7 @@ import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 import { configureScheduleSource, loadServerExtension } from "./server-extension.js";
+import { openServerStorage } from "./data-storage.js";
 
 process.umask(0o077);
 
@@ -34,7 +35,8 @@ const extension = await loadServerExtension(process.env.HYPERBOT_SERVER_EXTENSIO
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
-const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
+const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
+const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
 const computers = desktopImage && features.enabled("desktop-cua") ? new ComputerManager(store,
   new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker"),
@@ -54,7 +56,7 @@ if (features.enabled("app-connections") && (composioKey || policy)) {
     process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
 }
 const app = createApi({
-  store, memories: store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
+  store, memories: storage.memories ?? store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
   compressor: extension?.contextCompressor ?? new RecentTurns(), retriever: extension?.memoryRetriever ?? new KeywordMemories(),
   artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
   localTools: extension?.localTools, toolProviders: extension?.toolProviders,
@@ -63,7 +65,9 @@ const app = createApi({
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
   persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
 });
-if (unlock) app.addHook("onClose", async () => unlock());
+app.addHook("onClose", async () => {
+  try { storage.close(); } finally { unlock?.(); }
+});
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };
 process.once("SIGINT", stop);
