@@ -247,6 +247,14 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const [published] = await peerClient.listArtifacts(publishedRun.id);
   assert.equal(published.published, true);
   assert.equal(await (await peerClient.downloadArtifact(published.id)).text(), "# 团队简报\n已完成。\n");
+  await page.getByRole("button", { name: "群文件", exact: true }).click();
+  const files = page.getByRole("dialog", { name: "群文件" });
+  await files.getByRole("button", { name: `引用 ${published.name}`, exact: true }).click();
+  await page.getByRole("button", { name: `移除引用 ${published.name}` }).waitFor();
+  await message(page, "请复查这份简报");
+  await page.getByText("请复查这份简报", { exact: true }).waitFor();
+  const referenced = (await peerClient.listGroupMessages(group.id)).find(({ text }) => text === "请复查这份简报");
+  assert.deepEqual(referenced.artifacts.map(({ id }) => id), [published.id]);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "展开导航" }).waitFor();

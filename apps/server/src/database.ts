@@ -282,3 +282,20 @@ export function migrateMemorySettings(db: Sqlite): void {
     PRAGMA user_version = 12;
   `));
 }
+
+export function migrateArtifactInputs(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE group_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE runs ADD COLUMN handoff_instruction TEXT;
+    ALTER TABLE runs ADD COLUMN execution_attempt INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE run_artifact_inputs (
+      run_id TEXT NOT NULL REFERENCES runs(id), artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+      PRIMARY KEY (run_id, artifact_id)
+    ) STRICT;
+    CREATE TABLE handoff_retries (
+      run_id TEXT NOT NULL REFERENCES runs(id), request_key TEXT NOT NULL,
+      PRIMARY KEY (run_id, request_key)
+    ) STRICT;
+    PRAGMA user_version = 13;
+  `));
+}

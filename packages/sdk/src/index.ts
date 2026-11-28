@@ -3,7 +3,7 @@ import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memo
   type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
-  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
+  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
@@ -159,7 +159,11 @@ export class HyperbotClient {
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/chat${cursor}`);
   }
 
-  postGroupMessage(groupId: string, message: { input: string; mentionedBotIds?: string[]; handoffBotId?: string },
+  listGroupArtifacts(groupId: string): Promise<Artifact[]> {
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/artifacts`);
+  }
+
+  postGroupMessage(groupId: string, message: GroupMessageInput,
                    key: string): Promise<GroupDispatch> {
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages`, message, key);
   }
@@ -227,6 +231,10 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(runId)}/artifacts`);
   }
 
+  listInputArtifacts(runId: string): Promise<Artifact[]> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/input-artifacts`);
+  }
+
   async publishArtifact(id: string): Promise<Artifact> {
     const response = await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/publish`, { method: "POST" });
     return await response.json() as Artifact;
@@ -276,6 +284,10 @@ export class HyperbotClient {
   async cancelRun(id: string): Promise<Run> {
     const response = await this.fetch(`/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
     return await response.json() as Run;
+  }
+
+  retryHandoff(runId: string, idempotencyKey: string): Promise<Run> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-handoff`, {}, idempotencyKey);
   }
 
   listMemories(botId: string): Promise<Memory[]> {

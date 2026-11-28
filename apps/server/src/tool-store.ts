@@ -54,7 +54,7 @@ export class ToolStore {
     for (const call of calls) {
       const id = randomUUID();
       const effect = call.definition?.effect;
-      const status = !effect ? "denied" : effect === "read" || effect === "desktop" ? "ready" : "pending";
+      const status = !effect ? "denied" : effect === "write" || effect === "user_input" ? "pending" : "ready";
       this.db.prepare(`
         INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content, binding)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -168,6 +168,24 @@ export class ToolStore {
   artifacts(runId: string, includePrivate: boolean): Artifact[] {
     return this.db.all<Artifact>(`${artifactSelect} WHERE a.run_id = ? AND (? = 1 OR a.published = 1) ORDER BY a.rowid`,
       runId, Number(includePrivate)).map((item) => ({ ...item, published: !!item.published }));
+  }
+
+  groupArtifacts(groupId: string): Artifact[] {
+    return this.db.all<Artifact>(`${artifactSelect} WHERE r.group_id = ? AND a.published = 1 ORDER BY a.rowid DESC LIMIT 100`, groupId)
+      .map((item) => ({ ...item, published: true }));
+  }
+
+  inputArtifacts(runId: string): Artifact[] {
+    return this.db.all<Artifact>(`${artifactSelect} JOIN run_artifact_inputs input ON input.artifact_id = a.id
+      WHERE input.run_id = ? ORDER BY input.rowid`, runId).map((item) => ({ ...item, published: !!item.published }));
+  }
+
+  attemptedDelegation(runId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND name = 'delegate' LIMIT 1", runId);
+  }
+
+  hasUnknownCalls(runId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'unknown' LIMIT 1", runId);
   }
 
   private decodeAction(row: ActionRow): ActionRequest {

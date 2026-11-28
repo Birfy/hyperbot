@@ -67,6 +67,11 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
     return tools.artifacts(params.id, store.isRunOwner(params.id, principal.userId));
   });
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/input-artifacts", async ({ params, principal }, reply) => {
+    if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
+    const ownsRun = store.isRunOwner(params.id, principal.userId);
+    return store.authorizedInputArtifacts(params.id).filter(({ published }) => published || ownsRun);
+  });
   app.post<{ Params: { id: string } }>("/v1/artifacts/:id/publish", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);
     if (!artifact || !usable(request, artifact.runId)) return issue(reply, 404, "artifact_not_found");

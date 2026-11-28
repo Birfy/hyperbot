@@ -1,4 +1,4 @@
-import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
+import type { Artifact, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
   MemorySource, MemoryVisibility, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
 export interface ExecutionTarget {
@@ -33,6 +33,7 @@ export interface ToolContext extends ToolScope {
 export interface ToolResult {
   content: string;
   artifact?: Pick<Artifact, "name" | "mediaType"> & { text: string };
+  delegation?: Delegation;
   image?: Uint8Array;
 }
 

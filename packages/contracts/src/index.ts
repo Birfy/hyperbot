@@ -143,13 +143,15 @@ export interface GroupMessage {
   authorKind: MemberKind;
   authorId: string;
   authorName: string;
-  source?: "chat" | "webhook" | "schedule" | "composio";
+  source?: "chat" | "webhook" | "schedule" | "composio" | "artifact";
   text: string;
   mentionedBotIds: string[];
+  artifacts?: ArtifactReference[];
   at: string;
   runId: string | null;
 }
 export interface GroupDispatch { message: GroupMessage; runs: Run[] }
+export interface GroupMessageInput { input: string; mentionedBotIds?: string[]; handoffBotId?: string; artifactIds?: string[] }
 export interface GroupChatPage {
   messages: GroupMessage[];
   runs: { sourceMessageId: string; run: Run }[];
@@ -174,6 +176,7 @@ export interface Run {
   childRunId: string | null;
   input: string;
   state: RunState;
+  attempt?: number;
   output: string | null;
   outputPreview?: string | null;
   outputRevision?: number;
@@ -201,7 +204,7 @@ export type RunEvent = {
   id: number;
   runId: string;
   at: string;
-} & ({ type: "run.state_changed"; state: RunState }
+} & ({ type: "run.state_changed"; state: RunState; attempt?: number }
   | { type: "run.output_changed"; change: RunOutputChange }
   | { type: "action.required"; actionId: string }
   | { type: "artifact.published"; artifactId: string });
@@ -211,7 +214,7 @@ export interface ToolDefinition {
   version: string;
   description: string;
   parameters: Record<string, unknown>;
-  effect: "read" | "write" | "user_input" | "desktop";
+  effect: "read" | "write" | "user_input" | "desktop" | "handoff";
 }
 export interface BotTool extends ToolDefinition { enabled: boolean }
 
@@ -239,6 +242,13 @@ export interface Artifact {
   groupId: string | null;
   published: boolean;
 }
+export type ArtifactReference = Pick<Artifact, "id" | "name" | "mediaType" | "size">;
+export interface Delegation {
+  botId: string;
+  instruction: string;
+  summary: string;
+  artifactIds: string[];
+}
 
 export interface Turn {
   input: string;
@@ -254,6 +264,7 @@ export interface ExecutionRequest {
   memories: string[];
   groupHistory?: Pick<GroupMessage, "authorKind" | "authorName" | "text">[];
   handoff?: { fromBotId: string; output: string };
+  inputArtifacts?: ArtifactReference[];
   tools?: ToolDefinition[];
 }
 

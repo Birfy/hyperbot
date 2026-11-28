@@ -33,6 +33,8 @@ const errors: Record<string, string> = {
   sign_in_required: "登录已过期，请刷新并重新登录。",
   network_offline: "连接中断。恢复网络后可以重试。",
   bot_not_in_group: "该 Bot 已不在群聊，请重新选择。",
+  artifact_not_found: "这份文件当前不可访问，请重新选择群文件。",
+  handoff_retry_unavailable: "当前接手任务不可重试。请检查成员权限和已有的工具结果。",
   computer_already_leased: "这台电脑正在被接管。",
   computer_frame_unavailable: "暂时无法读取电脑画面。",
   computer_backend_unavailable: "桌面服务暂时不可用。",

@@ -7,8 +7,8 @@ import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, 
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 type Selection = {
-  id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; events: Map<number, RunEvent>;
-  sequence: number; connection: string; stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+  id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[]; events: Map<number, RunEvent>;
+  cursor: number; terminalAttempt?: number; sequence: number; connection: string; stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
 const root = $("#app");
@@ -160,7 +160,7 @@ async function select(id: string, updateHistory = true) {
     return;
   }
   clearSelection();
-  const current: Selection = { id, actions: [], artifacts: [], events: new Map(), sequence: 0, connection: "连接中" };
+  const current: Selection = { id, actions: [], artifacts: [], inputs: [], events: new Map(), cursor: 0, sequence: 0, connection: "连接中" };
   selection = current;
   if (updateHistory) history.pushState(null, "", `#run/${id}`);
   else if (!selectedFromHash()) history.replaceState(null, "", `#run/${id}`);
@@ -187,19 +187,26 @@ async function select(id: string, updateHistory = true) {
 async function refreshDetail(current: Selection) {
   const generation = ++current.sequence;
   const path = pathOf(current.id);
-  const [summary, actions, artifacts] = await Promise.all([
+  const [summary, actions, artifacts, inputs] = await Promise.all([
     api<RunSummary>(`${path}/summary`), api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
-    api<Artifact[]>(`${path}/artifacts`),
+    api<Artifact[]>(`${path}/artifacts`), supports("group-artifacts") ? api<Artifact[]>(`${path}/input-artifacts`) : [],
   ]);
   if (selection !== current || generation !== current.sequence) return;
   current.summary = { ...summary, run: mergeRunPreview(summary.run, current.summary?.run) };
   current.actions = actions;
   current.artifacts = artifacts;
+  current.inputs = inputs;
   if (page.items.some(({ run }) => run.id === current.id)) {
     page.items = page.items.flatMap((entry) => entry.run.id !== current.id ? [entry] : !state || summary.run.state === state ? [summary] : []);
     drawList();
   }
   drawDetail(current);
+  if (isDone(summary.run.state) && current.stream && current.terminalAttempt === (summary.run.attempt ?? 0)) {
+    current.stream.close();
+    current.stream = undefined;
+    current.connection = "归档完成";
+    drawTimeline(current);
+  }
 }
 
 function drawDetail(current: Selection) {
@@ -215,11 +222,14 @@ function drawDetail(current: Selection) {
     <div class="actions run-controls">
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
+      ${canManage && supports("handoff-retry") && run.parentRunId && run.state === "failed"
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
       ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
     </header>`);
   markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
   markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
+    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, false)).join("")}</section>` : ""}
     ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
@@ -249,8 +259,9 @@ function subscribe(current: Selection) {
       });
     }, 55);
   }
-  current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events`, 0, (event) => {
+  current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events`, current.cursor, (event) => {
     if (selection !== current) return;
+    current.cursor = event.id;
     if (event.type === "run.output_changed") {
       const summary = current.summary;
       const run = summary && applyOutputChange(summary.run, event.change);
@@ -262,10 +273,8 @@ function subscribe(current: Selection) {
       return;
     }
     current.events.set(event.id, event);
-    if (event.type === "run.state_changed" && isDone(event.state)) {
-      current.stream?.close();
-      status("归档完成");
-    } else drawTimeline(current);
+    if (event.type === "run.state_changed" && isDone(event.state)) current.terminalAttempt = event.attempt ?? 0;
+    drawTimeline(current);
     reload();
   }, (state) => status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]));
 }
@@ -368,6 +377,15 @@ async function perform(button: HTMLButtonElement) {
     case "cancel":
       await api(`${pathOf(id)}/cancel`, {});
       if (current?.id === id) await refreshDetail(current);
+      break;
+    case "retry-handoff":
+      await api(`${pathOf(id)}/retry-handoff`, { key: crypto.randomUUID() });
+      if (current?.id === id && selection === current) {
+        current.stream?.close();
+        current.stream = undefined;
+        await refreshDetail(current);
+        if (selection === current) subscribe(current);
+      }
       break;
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
     case "publish":

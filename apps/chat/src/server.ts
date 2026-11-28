@@ -1,4 +1,4 @@
-import type { ConnectionGrantSpec, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
+import type { ConnectionGrantSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
 import { mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
   type Cursor, type Id, type Key, type LocalApp, type LocalAppOptions, type WithBody } from "@hyperbot/local-app";
 
@@ -56,7 +56,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
       return reply.code(204).send();
     });
   app.get<Id & { Querystring: { before?: string } }>("/api/groups/:id/chat", ({ params, query }) => client.groupChat(params.id, query.before));
-  app.post<WithBody<Key & { input: string; mentionedBotIds?: string[]; handoffBotId?: string }>>("/api/groups/:id/messages",
+  app.get<Id>("/api/groups/:id/artifacts", ({ params }) => client.listGroupArtifacts(params.id));
+  app.post<WithBody<Key & GroupMessageInput>>("/api/groups/:id/messages",
     ({ params, body: { key, ...message } }, reply) => validKey(key) ? client.postGroupMessage(params.id, message, key)
       : reply.code(400).send({ error: "invalid_message_key" }));
   app.get<Cursor>("/api/groups/:id/events", (request, reply) =>

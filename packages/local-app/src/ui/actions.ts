@@ -31,6 +31,8 @@ export function failure(error: string) {
     continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",
     worker_disconnected: "执行进程中断。已交付的结果仍可查看。",
     worker_timeout: "执行超时。已交付的结果仍可查看。",
+    handoff_invalid: "接力材料或目标无法使用。可在文件列表查看已保存的阶段文件。",
+    handoff_bot_unavailable: "接手 Bot 已不在群聊。",
   };
   return explanations[error] ?? error;
 }

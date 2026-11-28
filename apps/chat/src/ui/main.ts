@@ -1,4 +1,4 @@
-import type { ActionRequest, Artifact, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
+import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
   GroupMember, GroupMessage, LocalUser, Run } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -13,6 +13,7 @@ type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
   artifacts: Map<string, Artifact[]>; refreshingRuns: Set<string>; before: string | null;
+  references: Map<string, ArtifactReference>;
   events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
@@ -111,13 +112,13 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     thread.events?.close();
     clearTimeout(thread.reload);
     const field = document.querySelector<HTMLTextAreaElement>("#message-text");
-    if (field?.value) saveDraft(thread, field.value);
+    if (field && (field.value || thread.references.size)) saveDraft(thread, field.value);
   }
   const target = (selection.kind === "bot" ? overview.bots : overview.groups).find(({ id }) => id === selection.id);
   if (!target) return emptyWorkspace();
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
-    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), refreshingRuns: new Set(),
+    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), refreshingRuns: new Set(), references: new Map(),
   };
   thread = current;
   root.querySelector(".layout")?.classList.remove("nav-open");
@@ -176,6 +177,7 @@ function drawWorkspace(current: Thread) {
     <div id="chat-log" class="chat-log" aria-label="聊天记录"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
       <textarea name="input" id="message-text" rows="2" required maxlength="12000" aria-label="消息" placeholder="${current.kind === "bot" ? "发送消息给 " + h(current.name) : "向群聊发送消息"}"></textarea>
+      <div id="composer-files" class="actions" hidden></div>
       <div class="composer-actions"><div id="mention-controls"></div>
         <button class="primary" id="send-message" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
       </div></form></footer>`;
@@ -201,7 +203,8 @@ function drawWorkspace(current: Thread) {
 function drawHeader(current: Thread) {
   const node = $("#workspace-controls");
   if (current.kind === "group") {
-    node.innerHTML = `<button type="button" data-cmd="members">成员${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
+    node.innerHTML = `<button type="button" data-cmd="group-files">群文件</button>
+      <button type="button" data-cmd="members">成员${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
     return;
   }
   node.innerHTML = `
@@ -217,6 +220,7 @@ function drawHeader(current: Thread) {
 function drawMentions(current: Thread) {
   const node = $("#mention-controls");
   if (current.kind !== "group") return;
+  drawReferences(current);
   const items = current.members.filter(({ kind }) => kind === "bot");
   if (!items.length) { node.innerHTML = ""; return; }
   const wasOpen = node.querySelector<HTMLDetailsElement>("details")?.open;
@@ -245,10 +249,18 @@ function drawMentions(current: Thread) {
   }
 }
 
+function drawReferences(current: Thread) {
+  const list = $("#composer-files");
+  list.hidden = !current.references.size;
+  list.innerHTML = [...current.references.values()].map((file) => `<button type="button" data-cmd="remove-file-reference"
+    data-id="${h(file.id)}" aria-label="移除引用 ${h(file.name)}">${h(file.name)} ×</button>`).join("");
+}
+
 function saveDraft(current: Thread, input: string) {
   const id = draftId(current);
   const existing = drafts.get(id);
-  const signature = JSON.stringify([input, [...current.mentions].sort(), current.handoff]);
+  const references = [...current.references.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const signature = JSON.stringify([input, [...current.mentions].sort(), current.handoff, references]);
   if (existing?.input === signature) return existing.key;
   const key = crypto.randomUUID();
   drafts.set(id, { input: signature, key });
@@ -258,9 +270,10 @@ function saveDraft(current: Thread, input: string) {
 function draftText(current: Thread) {
   const draft = drafts.get(draftId(current));
   if (!draft) return "";
-  const [text, mentions, handoff] = JSON.parse(draft.input) as [string, string[], string];
+  const [text, mentions, handoff, references] = JSON.parse(draft.input) as [string, string[], string, ArtifactReference[]];
   current.mentions = new Set(mentions);
   current.handoff = handoff;
+  current.references = new Map(references.map((file) => [file.id, file]));
   return text;
 }
 
@@ -275,6 +288,7 @@ async function send(current: Thread) {
   } else if (current.kind === "group") {
     const { message, runs } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
       input, key, mentionedBotIds: [...current.mentions], handoffBotId: current.handoff || undefined,
+      artifactIds: [...current.references.keys()],
     });
     current.messages.set(message.id, message);
     for (const run of runs) {
@@ -283,6 +297,7 @@ async function send(current: Thread) {
     }
     current.mentions.clear();
     current.handoff = "";
+    current.references.clear();
   }
   drafts.delete(draftId(current));
   if (current === thread) {
@@ -373,6 +388,7 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
     current.runs.set(run.id, {
       conversationId: null, groupId: current.id, input: current.messages.get(event.sourceMessageId)?.text ?? "",
       output: null, error: null, ...old, ...run,
+      ...(isDone(run.state) ? {} : { error: null }),
     });
     current.source.set(run.id, event.sourceMessageId);
     if (isDone(run.state) || run.state === "waiting_user" || run.state === "waiting_child") {
@@ -414,6 +430,8 @@ function runCard(current: Thread, run: Run, owned: boolean) {
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id }) => id === run.botId) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
+      ${owned && has("handoff-retry") && run.parentRunId && run.state === "failed"
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
@@ -461,9 +479,32 @@ function renderGroup(current: Thread) {
       ${mine ? "" : avatar(message.authorName, message.authorKind)}
       <div class="message-content"><div class="byline"><strong>${h(message.authorName)}</strong>
         ${message.authorKind === "bot" ? "<span>Bot</span>" : ""}<time datetime="${h(message.at)}">${time(message.at)}</time></div>
-        <div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>
+        ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
+        ${message.artifacts?.map(fileLink).join("") ?? ""}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
   }).join("");
+}
+
+function fileLink(file: ArtifactReference) {
+  return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a></div>`;
+}
+
+async function showGroupFiles(current: Thread) {
+  const files = await api<Artifact[]>(`/api/groups/${segment(current.id)}/artifacts`);
+  if (thread !== current) return;
+  const dialog = controls("群文件", `<div class="sheet-body">${files.length ? `<ul class="settings-list">${files.map((file) =>
+    `<li>${fileLink(file)}<button type="button" data-reference="${h(file.id)}" aria-label="引用 ${h(file.name)}">引用</button></li>`).join("")}</ul>`
+    : '<p class="muted">群里还没有共享文件。</p>'}</div>`);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-reference]")) button.onclick = () => {
+    const file = files.find(({ id }) => id === button.dataset.reference);
+    if (!file || thread !== current) return;
+    if (!current.references.has(file.id) && current.references.size >= 8) { notice("一条消息最多引用 8 份文件。"); return; }
+    const { id, name, size, mediaType } = file;
+    current.references.set(id, { id, name, size, mediaType });
+    drawReferences(current);
+    dialog.close();
+    $("#message-text").focus();
+  };
 }
 
 function newEntry(kind: "bot" | "group") {
@@ -584,6 +625,14 @@ async function perform(button: HTMLButtonElement) {
       }
       break;
     case "bot-settings": if (current) return botSettings(current.id, current.name); break;
+    case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
+    case "remove-file-reference":
+      if (current?.kind === "group") {
+        current.references.delete(id);
+        drawReferences(current);
+        $("#message-text").focus();
+      }
+      break;
     case "automations": return automations(overview.bots, overview.groups);
     case "connections": return connections(overview.bots, overview.groups);
     case "done-mentions":
@@ -604,6 +653,11 @@ async function perform(button: HTMLButtonElement) {
       const run = await api<Run>(`/api/runs/${segment(id)}/cancel`, {});
       if (current) { current.runs.set(run.id, run); drawLog(current); }
       await refreshInbox();
+      break;
+    }
+    case "retry-handoff": {
+      const run = await api<Run>(`/api/runs/${segment(id)}/retry-handoff`, { key: crypto.randomUUID() });
+      if (current === thread && current) { current.runs.set(run.id, run); drawLog(current); }
       break;
     }
     case "publish":

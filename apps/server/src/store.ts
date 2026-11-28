@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
-  migrateMemorySettings } from "./database.js";
+  migrateMemorySettings, migrateArtifactInputs } from "./database.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
@@ -11,7 +11,8 @@ import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
-import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
+import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type Bot, type Conversation,
+  type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type Run, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
@@ -28,7 +29,8 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  input, ${projectedState} AS state, output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
+  input, ${projectedState} AS state, execution_attempt AS attempt,
+  output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
   (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = ?))
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
@@ -50,15 +52,20 @@ function runSummary({ botName, groupName, createdAt, canManage, ...run }: Summar
 }
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
   origin_connection_id AS originConnectionId,
-  handoff_bot_id AS handoffBotId, handoff_text AS handoffText`;
+  handoff_bot_id AS handoffBotId, handoff_text AS handoffText, handoff_instruction AS handoffInstruction`;
 type RunRecord = Run & {
   ownerId: string; appId: string | null; originMessageId: string | null; originConnectionId: string | null;
-  handoffBotId: string | null; handoffText: string | null;
+  handoffBotId: string | null; handoffText: string | null; handoffInstruction: string | null;
 };
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
-  | { error: "idempotency_conflict" | "bot_not_in_group" };
+  | { error: "idempotency_conflict" | "bot_not_in_group" | "artifact_not_found" };
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "groupId" | "handoffBotId" | "name">;
+
+function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactReference {
+  return { id, name, size, mediaType };
+}
+
 export class Store implements MemoryStore {
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
@@ -75,7 +82,8 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings];
+      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
+      migrateArtifactInputs];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -197,7 +205,7 @@ export class Store implements MemoryStore {
   }
 
   postGroup(groupId: string, input: string, mentionedBotIds: string[], handoffBotId: string | null,
-            key: string, principal: Principal): GroupSubmission {
+            key: string, principal: Principal, artifactIds: string[] = []): GroupSubmission {
     return this.db.transaction(() => {
       const existing = this.groups.messageForKey(groupId, principal.userId, key);
       if (existing) {
@@ -205,18 +213,24 @@ export class Store implements MemoryStore {
           SELECT ${runColumns} FROM runs WHERE origin_message_id = ? AND parent_run_id IS NULL ORDER BY rowid
         `, existing.id);
         const handoff = rootRuns[0] && this.runRecord(rootRuns[0].id)?.handoffBotId;
+        const existingArtifacts = (existing.artifacts ?? []).map(({ id }) => id);
         if (existing.text !== input || JSON.stringify(existing.mentionedBotIds) !== JSON.stringify(mentionedBotIds)
+          || JSON.stringify(existingArtifacts) !== JSON.stringify(artifactIds)
           || (handoff ?? null) !== handoffBotId) return { error: "idempotency_conflict" };
         return { dispatch: { message: existing, runs: rootRuns }, created: false };
       }
 
       const targets = handoffBotId ? [...mentionedBotIds, handoffBotId] : mentionedBotIds;
       if (targets.some((id) => !this.groups.hasMember(groupId, "bot", id))) return { error: "bot_not_in_group" };
+      const artifacts = artifactIds.map((id) => this.tools.artifact(id))
+        .filter((artifact): artifact is Artifact => artifact?.groupId === groupId && artifact.published);
+      if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
       const author = this.access.getUser(principal.userId)!;
-      const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null);
+      const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null,
+        "chat", artifacts.map(artifactReference));
       const runs = mentionedBotIds.map((botId) => this.insertRun({
         botId, input, key: `group:${message.id}:${botId}`, principal,
-        groupId, originMessageId: message.id, handoffBotId,
+        groupId, originMessageId: message.id, handoffBotId, artifactIds,
       }));
       return { dispatch: { message, runs }, created: true };
     });
@@ -325,15 +339,20 @@ export class Store implements MemoryStore {
     botId: string; input: string; key: string; principal: Pick<Principal, "userId" | "appId">;
     conversationId?: string | null; groupId?: string | null; originMessageId?: string | null; originConnectionId?: string | null;
     parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
+    handoffInstruction?: string; artifactIds?: string[];
   }): Run {
     const id = randomUUID();
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
-        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id, handoff_instruction)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
       options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
-      options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null);
+      options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null, options.handoffInstruction ?? null);
+    if (options.artifactIds?.length) {
+      const grant = this.db.prepare("INSERT INTO run_artifact_inputs (run_id, artifact_id) VALUES (?, ?)");
+      for (const artifactId of options.artifactIds) grant.run(id, artifactId);
+    }
     this.addEvent(id, "queued");
     return this.getRun(id)!;
   }
@@ -457,9 +476,15 @@ export class Store implements MemoryStore {
     return this.db.transaction(() => {
       if (this.tools.publishArtifact(artifact.id)) {
         this.addDetailEvent(artifact.runId, "artifact.published", artifact.id);
-        if (artifact.groupId) this.groups.addEvent(artifact.groupId, {
-          type: "group.artifact.published", artifact: { ...artifact, published: true },
-        }, new Date().toISOString());
+        if (artifact.groupId) {
+          this.groups.addEvent(artifact.groupId, {
+            type: "group.artifact.published", artifact: { ...artifact, published: true },
+          }, new Date().toISOString());
+          const run = this.runRecord(artifact.runId)!;
+          const author = this.access.getUser(run.ownerId)!;
+          this.groups.insert(artifact.groupId, "user", author.id, author.name, "", [], null, null,
+            "artifact", [artifactReference(artifact)]);
+        }
       }
       return this.tools.artifact(artifact.id)!;
     });
@@ -495,16 +520,81 @@ export class Store implements MemoryStore {
     });
   }
 
-  executionContext(id: string): Pick<ExecutionRequest, "groupHistory" | "handoff"> {
+  authorizedInputArtifacts(id: string): Artifact[] {
+    const run = this.runRecord(id);
+    if (!run?.groupId || !this.authorized(run)) return [];
+    return this.tools.inputArtifacts(id).filter((file) => file.groupId === run.groupId && (file.published || file.runId === run.parentRunId));
+  }
+
+  handoffTarget(id: string): Bot | undefined {
+    const run = this.runRecord(id);
+    if (!run?.groupId || run.state !== "running" || !run.handoffBotId || !this.authorized(run)
+      || !this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) return undefined;
+    return this.getBot(run.handoffBotId);
+  }
+
+  completeDelegation(id: string, callId: string, delegation: Delegation): boolean {
+    return this.db.transaction(() => {
+      const run = this.runRecord(id);
+      const available = run && this.handoffTarget(id)?.id === delegation.botId;
+      const allowedFiles = available ? new Set([...this.tools.artifacts(id, true), ...this.authorizedInputArtifacts(id)].map(({ id }) => id)) : new Set<string>();
+      if (!run?.groupId || !available || delegation.artifactIds.some((file) => !allowedFiles.has(file))) {
+        this.tools.finishCall(callId, "failed", "Delegation target or selected artifact is unavailable to this task.");
+        return false;
+      }
+      if (!this.tools.finishCall(callId, "complete", "Delegation accepted.")) return false;
+      this.startHandoff(run, delegation);
+      this.tools.interrupt(id);
+      return true;
+    });
+  }
+
+  retryHandoff(runId: string, key: string, principal: Principal): { run: Run; created: boolean } | "unavailable" | undefined {
+    return this.db.transaction(() => {
+      const child = this.runRecord(runId);
+      if (!child || child.ownerId !== principal.userId || !this.visibleRun(runId, principal)) return undefined;
+      if (this.db.get("SELECT 1 FROM handoff_retries WHERE run_id = ? AND request_key = ?", runId, key)) {
+        return { run: this.getRun(runId)!, created: false };
+      }
+      const parent = child.parentRunId && this.runRecord(child.parentRunId);
+      if (!parent || child.state !== "failed" || parent.state !== "failed" || !this.authorized(parent) || !this.authorized(child)
+        || this.tools.hasUnknownCalls(runId) || this.db.get("SELECT 1 FROM run_leases WHERE run_id IN (?, ?)", runId, parent.id)) {
+        return "unavailable";
+      }
+      this.db.prepare("INSERT INTO handoff_retries VALUES (?, ?)").run(runId, key);
+      const restart = this.db.prepare(`UPDATE runs SET state = ?, error = NULL, output = NULL,
+        execution_attempt = execution_attempt + 1 WHERE id = ?`);
+      restart.run("running", parent.id);
+      restart.run("queued", runId);
+      this.addEvent(parent.id, "waiting_child");
+      this.addEvent(runId, "queued");
+      return { run: this.getRun(runId)!, created: true };
+    });
+  }
+
+  private startHandoff(run: RunRecord, delegation: Omit<Delegation, "instruction"> & { instruction?: string }): void {
+    this.insertRun({
+      groupId: run.groupId, originMessageId: run.originMessageId, originConnectionId: run.originConnectionId,
+      botId: delegation.botId, input: run.input, parentRunId: run.id, key: `handoff:${run.id}`,
+      handoffText: delegation.summary, handoffInstruction: delegation.instruction, artifactIds: delegation.artifactIds,
+      principal: { userId: run.ownerId, appId: run.appId },
+    });
+    this.addEvent(run.id, "waiting_child");
+  }
+
+  executionContext(id: string): Pick<ExecutionRequest, "groupHistory" | "handoff" | "inputArtifacts"> & { delegatedInput?: string } {
     const run = this.runRecord(id);
     if (!run?.groupId || !run.originMessageId) return {};
+    const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
+    const inputs = artifacts.length ? { inputArtifacts: artifacts } : {};
     if (run.parentRunId && run.handoffText !== null) {
       const parent = this.getRun(run.parentRunId)!;
-      return { handoff: { fromBotId: parent.botId, output: run.handoffText } };
+      return { ...inputs, handoff: { fromBotId: parent.botId, output: run.handoffText },
+        ...(run.handoffInstruction ? { delegatedInput: run.handoffInstruction } : {}) };
     }
     const groupHistory = this.groups.before(run.groupId, run.originMessageId).slice(0, 8).reverse()
       .map(({ authorKind, authorName, text }) => ({ authorKind, authorName, text: text.slice(0, 1_000).toWellFormed() }));
-    return groupHistory.length ? { groupHistory } : {};
+    return { ...inputs, ...(groupHistory.length ? { groupHistory } : {}) };
   }
 
   finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
@@ -522,13 +612,12 @@ export class Store implements MemoryStore {
           this.settle(run, "failed", null, "handoff_bot_unavailable");
           return;
         }
-        this.insertRun({
-          groupId: run.groupId, originMessageId: run.originMessageId, originConnectionId: run.originConnectionId,
-          botId: run.handoffBotId, input: run.input,
-          parentRunId: id, key: `handoff:${id}`, principal: { userId: run.ownerId, appId: run.appId },
-          handoffText: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output,
-        });
-        this.addEvent(id, "waiting_child");
+        if (this.tools.attemptedDelegation(id)) {
+          this.settle(run, "failed", null, "handoff_invalid");
+          return;
+        }
+        this.startHandoff(run, { botId: run.handoffBotId, artifactIds: [],
+          summary: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output });
         return;
       }
       this.settle(run, state, output, error);
@@ -610,7 +699,9 @@ export class Store implements MemoryStore {
 
   private addEvent(runId: string, state: RunState): void {
     const at = new Date().toISOString();
-    this.db.prepare("INSERT INTO events (run_id, state, at) VALUES (?, ?, ?)").run(runId, state, at);
+    const attempt = this.db.get<{ attempt: number }>("SELECT execution_attempt AS attempt FROM runs WHERE id = ?", runId)?.attempt;
+    this.db.prepare("INSERT INTO events (run_id, state, at, payload) VALUES (?, ?, ?, ?)")
+      .run(runId, state, at, attempt ? JSON.stringify({ attempt }) : null);
     const group = this.db.get<{ groupId: string; messageId: string }>(
       "SELECT group_id AS groupId, origin_message_id AS messageId FROM runs WHERE id = ? AND group_id IS NOT NULL", runId,
     );
@@ -631,14 +722,15 @@ export class Store implements MemoryStore {
   }
 
   private readRunEvents(scope: string, id: string, cursor: number): RunEvent[] {
-    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string; payload: string }>(`
+    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string; payload: string | null }>(`
       SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId, payload FROM events
       WHERE ${scope} AND id > ? ORDER BY id
     `, id, cursor).map(({ id, type, runId, state, at, referenceId, payload }) => {
       if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
-      if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload) as RunOutputChange };
-      return { id, runId, at, type, state };
+      if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
+      const attempt = payload ? (JSON.parse(payload) as { attempt: number }).attempt : undefined;
+      return { id, runId, at, type, state, ...(attempt ? { attempt } : {}) };
     });
   }
 

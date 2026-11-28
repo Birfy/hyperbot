@@ -114,7 +114,11 @@ const dispatch = await client.postGroupMessage(group.id, {
 const result = await client.waitForRun(dispatch.runs[0].id);
 ```
 
-群主可加入其他本地用户和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息，交接发给接手者的是当前任务和阶段结果。私聊历史和 Bot 私有记忆只用于相应的私有执行。
+群主可加入其他本地用户和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息。私聊历史和 Bot 私有记忆只用于相应的私有执行。
+
+配置接手 Bot 后，父阶段可以通过 `delegate` 提交接手指令、摘要和选中的文件 ID。接手任务使用自己的 Bot 配置，通过 `read_artifact` 读取获准文件。纯文本接力转发阶段摘要。接手失败后，原发起人可用 `retryHandoff` 以相同的接手任务 ID 重新执行已保存的交付输入。重试请求支持幂等键。
+
+发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天插件的「群文件」提供下载和引用，任务工作台展示当前任务的输入文件。
 
 `events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 

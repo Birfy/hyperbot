@@ -6,6 +6,7 @@ import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
+import { TaskMaterialTools } from "./task-materials.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
@@ -42,8 +43,9 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  maxActiveRuns, connector, computers, tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories),
-    ...(computers ? [new DesktopTools(store, computers)] : [])], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
+  maxActiveRuns, connector, computers, artifacts = new MemoryArtifactStore(),
+  tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories), ...(computers ? [new DesktopTools(store, computers)] : [])],
+    [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]) }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error, runId, code) => {
     app.log.error({ runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" }, "Job execution failed");
@@ -101,7 +103,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       "run-events", "run-cancel", "actions", "artifacts",
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
-      ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
+      ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff", "handoff-retry", "group-artifacts"] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
       ...(connector?.webhookSecret && principal.scopes.includes("connections") && principal.scopes.includes("bots")
@@ -196,6 +198,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const result = store.cancelRun(run);
     for (const stopped of result.stopped) queue.cancel(stopped.runId, stopped.pause);
     return result.run;
+  });
+  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-handoff", async ({ params, principal, headers }, reply) => {
+    const key = headers["idempotency-key"];
+    if (!requestKey(key)) return issue(reply, 400, "invalid_run_or_idempotency_key");
+    const result = store.retryHandoff(params.id, key, principal);
+    if (!result) return issue(reply, 404, "run_not_found");
+    if (result === "unavailable") return issue(reply, 409, "handoff_retry_unavailable");
+    queue.wake();
+    return reply.code(result.created ? 202 : 200).send(result.run);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;

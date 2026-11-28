@@ -278,6 +278,10 @@ export class Queue {
         return;
       }
       const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target);
+      if (!result) {
+        this.offered.delete(run.id);
+        return;
+      }
       if (signal.aborted) {
         if ("tools" in result) await this.discard(run.id, result.continuation, run.workerId);
         return;
@@ -330,12 +334,14 @@ export class Queue {
     const candidates = this.memories.listMemories(bot.id, 100, run.groupId ? "shared" : undefined)
       .filter((memory) => memory.botId === bot.id && (!run.groupId || memory.visibility === "shared"));
     const eligibleNotes = new Set(candidates.map(({ text }) => text));
-    const notes = new Set(this.retriever.retrieve(run.input, candidates).filter((text) => eligibleNotes.has(text)));
+    const { delegatedInput, ...context } = this.store.executionContext(run.id);
+    const input = delegatedInput ?? run.input;
+    const notes = new Set(this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)));
     return this.runtime.execute({
-      protocol: 1, runId: run.id, bot, input: run.input,
+      protocol: 1, runId: run.id, bot, input,
       history: this.compressor.compact(this.store.turnsBefore(run)),
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
-      ...this.store.executionContext(run.id), ...(tools.length ? { tools } : {}),
+      ...context, ...(tools.length ? { tools } : {}),
     }, target);
   }
 
@@ -344,7 +350,7 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
-  private async resume(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult> {
+  private async resume(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume || !this.offered.has(run.id) || (pause.workerId && pause.workerId !== target.workerId)) {
       throw new ContinuationUnavailable();
     }
@@ -353,7 +359,10 @@ export class Queue {
       if (call.status === "ready") {
         await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId);
         control.throwIfAborted();
-        await this.executeTool(run, call, control);
+        if (await this.executeTool(run, call, control)) {
+          await this.discard(run.id, pause.continuation, target.workerId);
+          return undefined;
+        }
       }
     }
     const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, image }) => ({
@@ -367,7 +376,7 @@ export class Queue {
     return result;
   }
 
-  private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<void> {
+  private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {
     const offer = this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
       && definition.version === call.version && (binding ?? null) === call.binding);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
@@ -376,12 +385,15 @@ export class Queue {
     const stillAllowed = context && offer && offer.definition.effect !== "user_input" && this.registry.valid(offer, call.parameters);
     if (!stillAllowed) {
       this.store.finishTool(call.id, "failed", "Tool permission was removed.");
-      return;
+      return false;
     }
     try {
       const result = await withDeadline(this.registry.execute(offer, call.parameters, context), signal);
       signal.throwIfAborted();
       if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
+      if (result.delegation && offer.definition.effect === "handoff" && call.name === "delegate") {
+        return this.store.completeDelegation(run.id, call.id, result.delegation);
+      }
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       const content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
       const image = result.image && validComputerFrame(result.image)
@@ -395,6 +407,7 @@ export class Queue {
       this.report(error, run.id);
       this.store.finishTool(call.id, "failed", "The tool could not complete.");
     }
+    return false;
   }
 
   private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): Artifact {

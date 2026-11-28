@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
+
+test("Agent Core delegates named artifacts, retries the same child, and keeps unpublished files private", { timeout: 50_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-handoff-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const privateTask = "Write using the selected file only";
+  const privateSummary = "Summarize the selected report";
+  const chosenText = `${"数据🌱".repeat(340)}已选数据`;
+  let editorId;
+  let omittedId;
+  let childStarts = 0;
+  let rootStarts = 0;
+  const childContexts = [];
+  const toolResults = [];
+  const requests = [];
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const user = body.messages.find(({ role }) => role === "user")?.content;
+    const context = user.startsWith("{") ? JSON.parse(user) : { current_request: user };
+    const results = new Map(body.messages.filter(({ role }) => role === "tool").map((entry) => [entry.tool_call_id, entry.content]));
+    const reply = { role: "assistant", content: "交付已完成。" };
+    function call(id, name, args) {
+      reply.content = null;
+      reply.tool_calls = [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }];
+    }
+    function fileId(id) { return results.get(id)?.match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]; }
+    requests.push(context);
+    if (context.current_request === "研究后接力") {
+      if (!results.size) rootStarts++;
+      if (!results.has("chosen")) call("chosen", "save_text_artifact", { name: "已选.md", text: chosenText, format: "markdown" });
+      else if (!results.has("omitted")) call("omitted", "save_text_artifact", { name: "保留.md", text: "仅供父任务", format: "markdown" });
+      else {
+        omittedId = fileId("omitted");
+        call("handoff", "delegate", { bot_id: editorId, instruction: privateTask, summary: privateSummary, artifact_ids: [fileId("chosen")] });
+      }
+    } else if (context.current_request === privateTask) {
+      if (!results.size) {
+        childContexts.push(context);
+        if (++childStarts === 1) {
+          response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "fixture child failure" } }));
+          return;
+        }
+      }
+      const selected = context.input_artifacts?.[0]?.id;
+      if (!results.has("deny-read")) call("deny-read", "read_artifact", { artifact_id: omittedId });
+      else if (!results.has("first-page")) call("first-page", "read_artifact", { artifact_id: selected });
+      else if (!results.has("next-page")) call("next-page", "read_artifact", { artifact_id: selected, offset: 1000 });
+      else toolResults.push([...results.values()]);
+    } else if (context.current_request === "拒绝无权接力" && !results.size) {
+      call("forbidden-handoff", "delegate", { bot_id: editorId, instruction: "No", summary: "No", artifact_ids: [omittedId] });
+    }
+    modelReply(response, body, reply, { id: `handoff-${requests.length}`, model: "handoff-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const workerToken = "handoff-test-worker-token-local";
+  const apiToken = "handoff-test-owner-token-local";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "handoff-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"),
+  }, "Hyperbot API listening at ");
+  let host = await openHost();
+  let owner = new HyperbotClient(host.address, apiToken);
+  const observerUser = await owner.createUser("Observer");
+  const observerApp = await owner.createApplication("Group access", ["groups"]);
+  const observerKey = await owner.issueAppCredential(observerApp.id, observerUser.id);
+  let observer = new HyperbotClient(host.address, observerKey);
+  const group = await owner.createGroup("Report");
+  const otherGroup = await owner.createGroup("Other");
+  const scout = await owner.createBot("Scout", "Research the task.");
+  const editor = await owner.createBot("Editor", "Deliver the report.");
+  editorId = editor.id;
+  await owner.addGroupMember(group.id, "bot", scout.id);
+  await owner.addGroupMember(group.id, "bot", editor.id);
+  await owner.addGroupMember(group.id, "user", observerUser.id);
+  await owner.setBotTool(scout.id, "save_text_artifact", true);
+  const finish = (runId) => owner.waitForRun(runId, undefined, AbortSignal.timeout(12_000));
+  const parent = (await owner.postGroupMessage(group.id, {
+    input: "研究后接力", mentionedBotIds: [scout.id], handoffBotId: editor.id,
+  }, randomUUID())).runs[0];
+  for (const name of ["已选.md", "保留.md"]) {
+    let action;
+    const signal = AbortSignal.timeout(9_000);
+    while (!action) {
+      [action] = await owner.listActions(parent.id);
+      if (!action) await sleep(35, undefined, { signal });
+    }
+    assert.equal(action.parameters.name, name);
+    await owner.resolveAction(action.id, { decision: "approve" });
+  }
+
+  const failed = await finish(parent.id);
+  assert.equal(failed.state, "failed", worker.diagnostics());
+  const child = await owner.getRun(failed.childRunId);
+  assert.equal(child.parentRunId, parent.id);
+  assert.equal(child.botId, editor.id);
+  assert.equal(child.input, parent.input);
+  const [chosen, omitted] = await owner.listArtifacts(parent.id);
+  assert.equal(omitted.id, omittedId);
+  assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
+  assert.deepEqual(await observer.listInputArtifacts(child.id), []);
+  await assert.rejects(observer.retryHandoff(child.id, randomUUID()), { status: 404 });
+  await assert.rejects(observer.downloadArtifact(chosen.id), { status: 404 });
+  assert.equal(await (await owner.downloadArtifact(chosen.id)).text(), chosenText);
+  assert.equal((await owner.listGroupMessages(group.id)).length, 1);
+
+  await stop(host.child);
+  host = await openHost();
+  owner = new HyperbotClient(host.address, apiToken);
+  observer = new HyperbotClient(host.address, observerKey);
+  assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
+  const retryKey = randomUUID();
+  assert.equal((await owner.retryHandoff(child.id, retryKey)).id, child.id);
+  const final = await finish(parent.id);
+  assert.equal(final.state, "succeeded", worker.diagnostics());
+  assert.equal(final.attempt, 1);
+  assert.equal((await owner.retryHandoff(child.id, retryKey)).state, "succeeded");
+  const states = (await Array.fromAsync(owner.events(child.id))).filter(({ type }) => type === "run.state_changed");
+  assert.deepEqual(states.filter(({ state }) => state === "failed" || state === "succeeded")
+    .map(({ state, attempt }) => [state, attempt ?? 0]), [["failed", 0], ["succeeded", 1]]);
+  assert.equal(rootStarts, 1);
+  assert.equal(childStarts, 2);
+  assert.deepEqual(childContexts[0], childContexts[1]);
+  assert.equal(childContexts[1].handoff.output, privateSummary);
+  assert.deepEqual(childContexts[1].input_artifacts.map(({ id }) => id), [chosen.id]);
+  assert.equal(toolResults.length, 1);
+  const [denied, first, rest] = toolResults[0];
+  assert.match(denied, /could not complete/i);
+  assert.equal(JSON.parse(first).next_offset, 1000);
+  assert.equal(JSON.parse(first).text + JSON.parse(rest).text, chosenText);
+  assert.equal(JSON.parse(rest).next_offset, null);
+  assert.deepEqual((await owner.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
+    .map(({ authorId, runId }) => [authorId, runId]), [[editor.id, child.id]]);
+
+  const rejected = (await owner.postGroupMessage(group.id, {
+    input: "拒绝无权接力", mentionedBotIds: [scout.id], handoffBotId: editor.id,
+  }, randomUUID())).runs[0];
+  const none = await finish(rejected.id);
+  assert.equal(none.error, "handoff_invalid");
+  assert.equal(none.childRunId, null);
+  assert.deepEqual(await observer.listGroupArtifacts(group.id), []);
+  await owner.publishArtifact(chosen.id);
+  await owner.publishArtifact(chosen.id);
+  const publication = (await observer.listGroupMessages(group.id)).filter(({ source }) => source === "artifact");
+  assert.deepEqual(publication.map(({ artifacts }) => artifacts.map(({ id }) => id)), [[chosen.id]]);
+  assert.deepEqual((await observer.listGroupArtifacts(group.id)).map(({ id }) => id), [chosen.id]);
+  const params = { input: "请检查引用", mentionedBotIds: [editor.id], artifactIds: [chosen.id] };
+  await assert.rejects(owner.postGroupMessage(otherGroup.id, { ...params, mentionedBotIds: [] }, randomUUID()), { status: 404 });
+  await assert.rejects(observer.postGroupMessage(group.id, { ...params, artifactIds: [omitted.id] }, randomUUID()), { status: 404 });
+  const key = randomUUID();
+  const referenced = await observer.postGroupMessage(group.id, params, key);
+  assert.deepEqual(referenced.message.artifacts.map(({ id }) => id), [chosen.id]);
+  assert.equal((await observer.postGroupMessage(group.id, params, key)).runs[0].id, referenced.runs[0].id);
+  await assert.rejects(observer.postGroupMessage(group.id, { ...params, artifactIds: [] }, key), { status: 409 });
+  assert.equal((await finish(referenced.runs[0].id)).state, "succeeded");
+  assert.deepEqual(requests.at(-1).input_artifacts.map(({ id }) => id), [chosen.id]);
+  await owner.removeGroupMember(group.id, "user", observerUser.id);
+  await assert.rejects(observer.listGroupArtifacts(group.id), { status: 404 });
+  await assert.rejects(observer.downloadArtifact(chosen.id), { status: 404 });
+});

@@ -65,6 +65,10 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (after !== undefined && !isId(after)) return issue(reply, 400, "invalid_message_cursor");
     return groups.messages(id, after) ?? issue(reply, 400, "invalid_message_cursor");
   });
+  app.get<{ Params: { id: string } }>("/v1/groups/:id/artifacts", async (request, reply) => {
+    const { id } = request.params;
+    return canRead(id, request) ? store.tools.groupArtifacts(id) : issue(reply, 404, "group_not_found");
+  });
   app.get<{ Params: { id: string }; Querystring: { before?: unknown } }>("/v1/groups/:id/chat", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
@@ -95,8 +99,10 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (handoff !== undefined && (!isId(handoff) || mentionedBotIds.length !== 1 || handoff === mentionedBotIds[0])) {
       return issue(reply, 400, "invalid_handoff");
     }
-    const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal);
-    if ("error" in result) return issue(reply, result.error === "bot_not_in_group" ? 404 : 409, result.error);
+    const files = value(request.body, "artifactIds") ?? [];
+    if (!Array.isArray(files) || files.length > 8 || !files.every(isId)) return issue(reply, 400, "invalid_artifact_references");
+    const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());
+    if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);
     wake();
     return reply.code(result.created ? 201 : 200).send(result.dispatch);
   });
