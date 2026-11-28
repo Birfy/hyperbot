@@ -2,25 +2,26 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { promisify } from "node:util";
+import { desktopHomeArchiveFormat, type DesktopArchives } from "@hyperbot/core";
 import { desktopHomeVolume, validateDesktopImage } from "./docker-computer.js";
 
 const runFile = promisify(execFile);
 const restoreLabel = "org.hyperbot.restore-id";
 const desktopHome = "/home/desktop";
 
-export interface DesktopArchives {
-  captureIds(ids: string[]): Promise<string[]>;
-  capture(id: string, target: string): Promise<void>;
-  checkRestore(ids: string[], operation: string): Promise<void>;
-  restore(id: string, source: string, operation: string): Promise<void>;
-}
+export const dockerDesktopArchivesId = "docker-desktop-home";
 
 export class DockerDesktopArchives implements DesktopArchives {
+  readonly id = dockerDesktopArchivesId;
+  readonly version = "1";
+  readonly format = desktopHomeArchiveFormat;
+  readonly restoreFormats = [desktopHomeArchiveFormat];
+
   constructor(private readonly image: string, private readonly cli = "docker") {
     validateDesktopImage(image);
   }
 
-  async captureIds(ids: string[]): Promise<string[]> {
+  async captureIds(ids: readonly string[]): Promise<string[]> {
     const existing = await this.volumes();
     const selected = ids.filter((id) => existing.has(desktopHomeVolume(id)));
     if (selected.length) await this.command(["image", "inspect", "--format", "{{.Id}}", this.image]);
@@ -38,7 +39,7 @@ export class DockerDesktopArchives implements DesktopArchives {
     }
   }
 
-  async checkRestore(ids: string[], operation: string): Promise<void> {
+  async checkRestore(ids: readonly string[], operation: string): Promise<void> {
     if (ids.length) await this.command(["image", "inspect", "--format", "{{.Id}}", this.image]);
     const existing = await this.volumes();
     for (const id of ids) {

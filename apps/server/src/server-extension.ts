@@ -14,12 +14,13 @@ const methods = {
   memoryStore: ["open"],
   artifactStore: ["open"],
   computerBackend: ["running", "start", "stop", "snapshot", "input", "clearClipboard"],
+  desktopArchives: ["captureIds", "capture", "checkRestore", "restore"],
   localTools: ["definitions", "execute"],
   connectorTransport: ["link", "isActive", "disableAccount", "loadTool", "execute", "createTrigger", "disableTrigger", "verifyEvent"],
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
-const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "artifactStore", "connectorTransport"]);
+const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "artifactStore", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
 const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], "scheduleSource"] as const;
 
@@ -60,6 +61,11 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     || (computer.exportFile !== undefined && typeof computer.exportFile !== "function")
     || (computer.stageArtifact !== undefined && typeof computer.stageArtifact !== "function"))) {
     throw new Error("Invalid server extension component: computerBackend");
+  }
+  const archives = loaded.desktopArchives;
+  if (archives && (typeof archives.format !== "string" || !componentId.test(archives.format) || !Array.isArray(archives.restoreFormats)
+    || !archives.restoreFormats.every((format) => typeof format === "string" && componentId.test(format)))) {
+    throw new Error("Invalid server extension component: desktopArchives");
   }
   if (loaded.scheduleSource !== undefined && typeof loaded.scheduleSource !== "function") {
     throw new Error("Invalid server extension component: scheduleSource");

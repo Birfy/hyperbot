@@ -12,8 +12,9 @@ try {
   const database = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
   if (database === ":memory:" && command !== "verify") throw new Error("Backup requires a database file");
   const image = process.env.HYPERBOT_DESKTOP_IMAGE;
-  const desktops = command !== "verify" && image ? new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND) : undefined;
   const extension = command === "verify" ? undefined : (await loadServerExtensions()).components;
+  const desktops = extension?.desktopArchives
+    ?? (command !== "verify" && image ? new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND) : undefined);
   const summary = command === "create" ? await createBackup(database, directory, desktops, extension)
     : command === "restore" ? await restoreBackup(directory, database, desktops, extension) : await verifyBackup(directory);
   console.log(JSON.stringify({ command, ...summary }));

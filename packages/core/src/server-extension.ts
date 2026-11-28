@@ -99,6 +99,21 @@ export interface StorageAdapter<Storage> {
   open(dataDirectory: string): Storage;
 }
 
+export interface DesktopArchives {
+  readonly id: string;
+  readonly version: string;
+  readonly format: string;
+  readonly restoreFormats: readonly string[];
+  /** Select persisted, offline profiles from the supplied computer IDs. */
+  captureIds(ids: readonly string[]): Promise<readonly string[]>;
+  /** Write a new archive file for this computer. */
+  capture(id: string, target: string): Promise<void>;
+  /** Reject existing profiles unless they belong to this unpublished restore operation. */
+  checkRestore(ids: readonly string[], operation: string, format: string): Promise<void>;
+  /** Restore or rebuild this operation's profile without replacing another operation's data. */
+  restore(id: string, source: string, operation: string, format: string): Promise<void>;
+}
+
 export interface ServerExtensionV1 {
   readonly apiVersion: 1;
   readonly id: string;
@@ -112,6 +127,7 @@ export interface ServerExtensionV1 {
   readonly memoryStore?: StorageAdapter<PortableMemoryStore>;
   readonly artifactStore?: StorageAdapter<PortableArtifactStore>;
   readonly computerBackend?: ComputerBackend;
+  readonly desktopArchives?: DesktopArchives;
   readonly localTools?: ToolProvider;
   readonly toolProviders?: readonly ToolProvider[];
   readonly connectorTransport?: VersionedConnectorTransport;

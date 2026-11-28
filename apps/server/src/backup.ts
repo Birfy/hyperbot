@@ -4,8 +4,9 @@ import { chmod, copyFile, link, lstat, mkdir, readFile, rename, rm, writeFile } 
 import { basename, dirname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { desktopHomeArchiveFormat, type DesktopArchives } from "@hyperbot/core";
 import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerName } from "./data-directory.js";
-import type { DesktopArchives } from "./desktop-archives.js";
+import { dockerDesktopArchivesId } from "./desktop-archives.js";
 import { assertStorage, bindStorage, configuredStorage, openStorage, storedStorage, type OpenStorage, type StorageSelection } from "./data-storage.js";
 import { Sqlite } from "./database.js";
 import { SqliteMemories } from "./memory-store.js";
@@ -15,11 +16,15 @@ const databaseName = "hyperbot.sqlite";
 const manifestName = "manifest.json";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const digest = /^[0-9a-f]{64}$/;
+const archiveFormat = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 type Entry = { id: string; sha256: string };
-type Manifest = { version: 1; databaseSha256: string; artifacts: Entry[]; desktops: Entry[] | null };
+type Manifest = { databaseSha256: string; artifacts: Entry[] } & (
+  { version: 1; desktops: Entry[] | null; desktopFormat?: never } |
+  { version: 2; desktops: Entry[]; desktopFormat: string }
+);
 type Contents = { artifacts: { id: string; size: number }[]; computers: string[]; customStorage: boolean };
-type Restore = { operation: string; backup: string; databasePath: string; storage?: string; databaseSha256?: string };
+type Restore = { operation: string; backup: string; databasePath: string; storage?: string; desktopArchive?: string; databaseSha256?: string };
 type Verified = { manifest: Manifest; manifestSha256: string };
 export type BackupSummary = { artifacts: number; desktopProfiles: number | null };
 
@@ -99,8 +104,10 @@ async function verifiedBackup(directory: string): Promise<Verified> {
   if (!(await lstat(path)).isFile()) throw new Error("Invalid Hyperbot backup manifest");
   const raw = await readFile(path);
   const value: unknown = JSON.parse(raw.toString("utf8"));
-  if (!record(value) || value.version !== 1 || typeof value.databaseSha256 !== "string" || !digest.test(value.databaseSha256)
-    || !markedEntries(value.artifacts) || (value.desktops !== null && !markedEntries(value.desktops))) {
+  if (!record(value) || typeof value.databaseSha256 !== "string" || !digest.test(value.databaseSha256) || !markedEntries(value.artifacts)
+    || (value.desktops !== null && !markedEntries(value.desktops)) || (value.version !== 1 && value.version !== 2)
+    || (value.version === 1 ? value.desktopFormat !== undefined : value.desktops === null
+      || typeof value.desktopFormat !== "string" || !archiveFormat.test(value.desktopFormat))) {
     throw new Error("Invalid Hyperbot backup manifest");
   }
   const manifest = value as Manifest;
@@ -113,7 +120,7 @@ async function verifiedBackup(directory: string): Promise<Verified> {
   if (data.customStorage || manifest.artifacts.length !== sizes.size || manifest.artifacts.some(({ id }) => !sizes.has(id))
     || manifest.desktops?.some(({ id }) => !computerIds.has(id))) throw new Error("Backup manifest does not match the database");
   await checkEntries(join(directory, "artifacts"), manifest.artifacts, "", sizes);
-  if (manifest.desktops) await checkEntries(join(directory, "desktops"), manifest.desktops, ".tar");
+  if (manifest.desktops) await checkEntries(join(directory, "desktops"), manifest.desktops, manifest.version === 1 ? ".tar" : ".archive");
   return { manifest, manifestSha256: createHash("sha256").update(raw).digest("hex") };
 }
 
@@ -149,7 +156,17 @@ export async function createBackup(database: string, destination: string, deskto
       } finally { standalone.close(); }
       const data = contents(snapshot);
       const profiles = desktops ? await desktops.captureIds(data.computers) : [];
-      const manifest: Manifest = { version: 1, databaseSha256: await fileDigest(snapshot), artifacts: [], desktops: desktops ? [] : null };
+      if (desktops) {
+        if (typeof desktops.format !== "string" || !archiveFormat.test(desktops.format)) throw new Error("Invalid desktop archive format");
+        const known = new Set(data.computers);
+        if (!Array.isArray(profiles) || !Array.from(profiles).every((id) => known.delete(id))) {
+          throw new Error("Invalid computer IDs from the desktop archive adapter");
+        }
+      }
+      const common: Pick<Manifest, "databaseSha256" | "artifacts"> = { databaseSha256: await fileDigest(snapshot), artifacts: [] };
+      const manifest: Manifest = desktops
+        ? { ...common, version: 2, desktops: [], desktopFormat: desktops.format }
+        : { ...common, version: 1, desktops: null };
       const artifactOutput = join(output, "artifacts");
       await mkdir(artifactOutput, { mode: 0o700 });
       for (const { id, size } of data.artifacts) {
@@ -171,7 +188,7 @@ export async function createBackup(database: string, destination: string, deskto
         const profileOutput = join(output, "desktops");
         await mkdir(profileOutput, { mode: 0o700 });
         for (const id of profiles) {
-          const target = join(profileOutput, `${id}.tar`);
+          const target = join(profileOutput, `${id}.archive`);
           await desktops.capture(id, target);
           manifest.desktops.push({ id, sha256: await fileDigest(target) });
         }
@@ -190,14 +207,14 @@ export async function createBackup(database: string, destination: string, deskto
   }
 }
 
-async function restoreState(path: string, backupId: string, database: string, storage?: string): Promise<Restore | undefined> {
+async function restoreState(path: string, backupId: string, database: string, storage?: string, desktopArchive?: string): Promise<Restore | undefined> {
   if (!await fileExists(path)) return undefined;
   if (!(await lstat(path)).isFile()) throw new Error("Invalid Hyperbot restore marker");
   const value: unknown = JSON.parse(await readFile(path, "utf8"));
   if (!record(value) || typeof value.operation !== "string" || !uuid.test(value.operation)
-    || value.backup !== backupId || value.databasePath !== database || value.storage !== storage
+    || value.backup !== backupId || value.databasePath !== database || value.storage !== storage || value.desktopArchive !== desktopArchive
     || (value.databaseSha256 !== undefined && (typeof value.databaseSha256 !== "string" || !digest.test(value.databaseSha256)))) {
-    throw new Error("An unfinished restore requires its original backup, database path and storage configuration");
+    throw new Error("An unfinished restore requires its original backup, database path and storage configuration including the desktop archive adapter");
   }
   return value as Restore;
 }
@@ -261,18 +278,23 @@ export async function restoreBackup(source: string, database: string, desktops?:
   const storage = bindings.length ? JSON.stringify(bindings) : undefined;
   try {
     const { manifest, manifestSha256 } = await verifiedBackup(input);
-    const profiles = manifest.desktops?.map(({ id }) => id) ?? [];
-    if (profiles.length && !desktops) throw new Error("Configure HYPERBOT_DESKTOP_IMAGE to restore desktop profiles");
+    const profiles = manifest.desktops ?? [];
+    const ids = profiles.map(({ id }) => id);
+    const format = manifest.desktopFormat ?? desktopHomeArchiveFormat;
+    if (profiles.length && !desktops) throw new Error("Configure a desktop archive adapter or HYPERBOT_DESKTOP_IMAGE to restore desktop profiles");
+    if (profiles.length && !desktops!.restoreFormats.includes(format)) throw new Error(`The desktop archive adapter cannot restore ${format}`);
+    const legacyDocker = manifest.version === 1 && desktops?.id === dockerDesktopArchivesId && desktops.version === "1";
+    const desktopArchive = desktops && profiles.length && !legacyDocker ? `${desktops.id}@${desktops.version}` : undefined;
     if (await hasJournal(output)) {
       throw new Error("Restore requires a new database path without existing SQLite journals");
     }
-    let attempt = await restoreState(marker, manifestSha256, output, storage);
+    let attempt = await restoreState(marker, manifestSha256, output, storage, desktopArchive);
     if (!attempt) {
       if (await fileExists(output) || await fileExists(artifacts)) {
         throw new Error("Restore requires a new database path and no existing artifacts directory");
       }
-      attempt = { operation: randomUUID(), backup: manifestSha256, databasePath: output, storage };
-      if (profiles.length) await desktops!.checkRestore(profiles, attempt.operation);
+      attempt = { operation: randomUUID(), backup: manifestSha256, databasePath: output, storage, desktopArchive };
+      if (profiles.length) await desktops!.checkRestore(ids, attempt.operation, format);
       await writeRestore(marker, attempt, true);
     }
     const stage = join(directory, `.hyperbot-restore-${attempt.operation}`);
@@ -283,8 +305,9 @@ export async function restoreBackup(source: string, database: string, desktops?:
       }
     } else {
       if (profiles.length) {
-        await desktops!.checkRestore(profiles, attempt.operation);
-        for (const id of profiles) await desktops!.restore(id, join(input, "desktops", `${id}.tar`), attempt.operation);
+        const suffix = manifest.version === 1 ? ".tar" : ".archive";
+        await desktops!.checkRestore(ids, attempt.operation, format);
+        for (const id of ids) await desktops!.restore(id, join(input, "desktops", id + suffix), attempt.operation, format);
       }
       await rm(stage, { recursive: true, force: true });
       await mkdir(stage, { mode: 0o700 });

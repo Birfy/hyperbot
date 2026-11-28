@@ -83,7 +83,9 @@ HYPERBOT_DB=/srv/hyperbot-restored/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperb
   pnpm backup restore /backup/hyperbot-2026-11-29
 ```
 
-含桌面的备份和恢复需要同一个兼容桌面镜像。恢复在目标 Docker 引擎中按原 `computer_id` 重建各自独立的用户目录卷。同名已有卷会保留，恢复命令会提示换用空目标。纯无界面部署可以省略 `HYPERBOT_DESKTOP_IMAGE`，命令输出 `desktopProfiles: null` 表示该备份只包含数据库与产物。如果只是临时关闭桌面工具，创建备份时仍可设置桌面镜像以保留已存在的卷。[Docker 卷备份与恢复](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)
+内置 Docker 档案适配器使用 `HYPERBOT_DESKTOP_IMAGE` 指定兼容镜像。恢复在目标 Docker 引擎中按原 `computer_id` 重建各自独立的用户目录卷。同名已有卷会保留，恢复命令会提示换用空目标。纯无界面部署可省略桌面档案适配器和 `HYPERBOT_DESKTOP_IMAGE`，此时 `desktopProfiles: null` 表示备份只包含数据库与产物。临时关闭桌面工具时，仍可用档案适配器备份已存在的卷。[Docker 卷备份与恢复](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)
+
+切换电脑后端时，用源配置备份，再用目标配置恢复到新数据目录。服务端扩展可提供 `desktopArchives`，声明适配器 ID、版本、导出格式和可导入格式。备份记录格式、每台电脑的原 ID 和档案摘要。Docker 的档案格式为 `desktop-home-tar-v1`，包含与桌面用户目录相对的路径。已发布的旧 Docker 备份可直接恢复。恢复中断后使用原目标适配器的 ID、版本和配置重试。切换后逐 Bot 确认文件和浏览器档案可用。浏览器无法恢复原登录凭据时，可由获准用户接管并重新登录。
 
 恢复使用新数据库路径，最后才发布数据库。恢复中断时，用同一个备份和目标路径重新运行命令。完成后，将基座的 `HYPERBOT_DB` 指向恢复的数据库，并按原部署配置 Worker、模型和连接器凭据。备份内含应用数据、Webhook 密钥和浏览器档案，请存放在受控目录。
 
@@ -129,6 +131,7 @@ export default {
 | `contextCompressor`、`memoryRetriever` | 在获准的历史和记忆范围内处理上下文。压缩策略的 ID、版本与引用留在该次运行的记录中。 |
 | `memoryStore`、`artifactStore` | 各自声明 ID、版本和 `open(dataDirectory)`。适配器使用分配给该数据目录的存储，提供运行时读写和可重复的离线导入。SQLite 继续保存任务和产物元数据。 |
 | `computerBackend` | 提供桌面生命周期、截图、输入和可选的文件传输。可直接装配到基座，也可装配到独立桌面进程。独立进程的 v1 协议要求 1024×768 和文件传输。 |
+| `desktopArchives` | 由备份和恢复命令离线调用。适配器导出指定电脑的档案，检查目标是否空闲，并可安全续作同一批未完成的恢复。 |
 | `localTools`、`toolProviders` | 替换内置本地工具或添加新的工具。Bot 按工具名启用。工具契约或执行行为变化时递增工具版本，等待中的旧调用按原版本核对。 |
 | `connectorTransport` | 替换 Composio 的连接、工具执行和事件传输实现。继续使用 `HYPERBOT_COMPOSIO_TOOLKITS` 声明工具及触发权限，并配置 `HYPERBOT_PUBLIC_URL`。使用自定义传输时由该模块配置自身凭据。与既有账号和权限兼容的实现可继续使用原连接。传输 ID 或版本变化会中断基于旧实现的未完成调用，保留审批记录和授权。 |
 | `scheduleSource`、`webhookIngress` | 定时来源可基于内置队列筛选候选规则。Webhook 适配器验证原始请求。基座统一管理规则、目标权限、时间检查和去重。 |

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -310,12 +310,20 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await app.close();
   app = undefined;
   assert.deepEqual(await createBackup(database, bundle, archives), { artifacts: 0, desktopProfiles: 2 });
+  const legacyBundle = join(directory, "legacy-bundle");
+  const { databaseSha256, artifacts, desktops } = JSON.parse(await readFile(join(bundle, "manifest.json"), "utf8"));
+  await mkdir(join(legacyBundle, "desktops"), { recursive: true });
+  await link(join(bundle, "hyperbot.sqlite"), join(legacyBundle, "hyperbot.sqlite"));
+  for (const { id } of desktops) await link(join(bundle, "desktops", `${id}.archive`), join(legacyBundle, "desktops", `${id}.tar`));
+  await writeFile(join(legacyBundle, "manifest.json"), JSON.stringify({ version: 1, databaseSha256, artifacts, desktops }));
+  await assert.rejects(restoreBackup(legacyBundle, restoredDatabase, archives), /already exists/);
   await assert.rejects(restoreBackup(bundle, restoredDatabase, archives), /already exists/);
   await assert.rejects(readFile(restoredDatabase), { code: "ENOENT" });
   // Remove the isolated test desktops to simulate loss of the original Docker volumes.
   await Promise.all(names.map(cleanDesktop));
   let transferred = 0;
   await assert.rejects(restoreBackup(bundle, restoredDatabase, {
+    id: archives.id, version: archives.version, restoreFormats: archives.restoreFormats,
     checkRestore: (...args) => archives.checkRestore(...args),
     restore: (...args) => {
       if (++transferred === 2) throw new Error("Simulated failure between profile imports");

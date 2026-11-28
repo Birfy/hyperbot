@@ -2,7 +2,7 @@ import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Dele
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
-export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, HandoffPolicy, IdentityProvider, MessageRouter,
+export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
   PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
   VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
 
@@ -39,6 +39,7 @@ export interface ToolContext extends ToolScope {
 }
 
 export const maxDesktopArtifactBytes = 8 * 1024 * 1024;
+export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
 
 export interface ToolResult {
   content: string;

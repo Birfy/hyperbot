@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { localAdmin } from "../apps/server/dist/access.js";
 import { Store } from "../apps/server/dist/store.js";
@@ -96,4 +97,74 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   });
   assert.equal(receipt.status, 200);
   assert.deepEqual(await receipt.json(), { runId: run.id, duplicate: true });
+});
+
+test("CLI migrates two independent computer profiles between selectable archive adapters", { timeout: 30_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hyperbot-desktop-adapter-"));
+  let host;
+  t.after(async () => {
+    if (host) await stop(host.child);
+    await rm(root, { recursive: true, force: true });
+  });
+  const original = join(root, "original", "active.sqlite");
+  const target = join(root, "recovery", "restored.sqlite");
+  const bundle = join(root, "snapshot");
+  const sourceProfiles = join(root, "source-profiles");
+  const targetProfiles = join(root, "target-profiles");
+  const restoredProfile = (id) => join(targetProfiles, "computers", id, "profile.json");
+  await mkdir(dirname(original), { mode: 0o700 });
+  await mkdir(sourceProfiles, { mode: 0o700 });
+  const source = new Store(original);
+  const frame = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKz0AAAAASUVORK5CYII=";
+  const computers = ["Atlas", "Scout"].map((name) => {
+    const bot = source.createBot(name, "Operate the assigned desktop.");
+    const { id, botId } = source.computer(bot.id);
+    return { id, botId, data: { frame, file: `${name}'s report`, browserProfile: { cookie: `${name}-fixture-cookie` } } };
+  });
+  const dormant = source.createBot("Unopened", "Wait to be assigned.");
+  source.close();
+  for (const { id, data } of computers) await writeFile(join(sourceProfiles, `${id}.json`), JSON.stringify(data));
+
+  const extension = fileURLToPath(new URL("./support/desktop-archive-extension.mjs", import.meta.url));
+  const baseEnv = { HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_DESKTOP_IMAGE: "unused-profile:image", HYPERBOT_DESKTOP_SOCKET: "",
+    HYPERBOT_DOCKER_COMMAND: join(root, "no-docker"), HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "" };
+  const sourceEnv = { ...baseEnv, HYPERBOT_DB: original, HYPERBOT_SERVER_EXTENSION: extension,
+    HYPERBOT_TEST_PROFILE_DIRECTORY: sourceProfiles, HYPERBOT_TEST_PROFILE_ADAPTER: "source-profile-store" };
+  const targetEnv = { ...baseEnv, HYPERBOT_DB: target, HYPERBOT_SERVER_EXTENSION: extension,
+    HYPERBOT_TEST_PROFILE_DIRECTORY: targetProfiles, HYPERBOT_TEST_PROFILE_ADAPTER: "target-profile-store" };
+  const cli = (command, env) => runFile(process.execPath, ["apps/server/dist/backup-cli.js", command, bundle], {
+    env: { ...process.env, ...env }, timeout: 8_000,
+  });
+  assert.deepEqual(JSON.parse((await cli("create", sourceEnv)).stdout), { command: "create", artifacts: 0, desktopProfiles: 2 });
+  const manifest = JSON.parse(await readFile(join(bundle, "manifest.json"), "utf8"));
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.desktopFormat, "fixture-desktop-json-v1");
+  assert.deepEqual(manifest.desktops.map(({ id }) => id), computers.map(({ id }) => id).sort());
+  assert.deepEqual(JSON.parse((await cli("verify", { ...baseEnv, HYPERBOT_SERVER_EXTENSION: join(root, "no-extension") })).stdout),
+    { command: "verify", artifacts: 0, desktopProfiles: 2 });
+
+  await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_SERVER_EXTENSION: "" }),
+    { stderr: /cannot restore fixture-desktop-json-v1/ });
+  const [done, pending] = manifest.desktops;
+  await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_TEST_PROFILE_FAIL: pending.id }),
+    { stderr: /Interrupted fixture profile restore/ });
+  assert((await readFile(restoredProfile(done.id))).length > 0);
+  await assert.rejects(readFile(restoredProfile(pending.id)), { code: "ENOENT" });
+  await assert.rejects(readFile(target), { code: "ENOENT" });
+  await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_TEST_PROFILE_VERSION: "2" }),
+    { stderr: /original backup, database path and storage configuration including the desktop archive adapter/ });
+  assert.deepEqual(JSON.parse((await cli("restore", targetEnv)).stdout), { command: "restore", artifacts: 0, desktopProfiles: 2 });
+
+  host = await start(t, process.execPath, "apps/server/dist/main.js", { ...targetEnv,
+    HYPERBOT_API_TOKEN: ownerKey, HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_PORT: "0",
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(host.address, ownerKey);
+  for (const { id, botId, data } of computers) {
+    assert.equal((await client.wakeComputer(botId)).id, id);
+    assert.equal(Buffer.from(await (await client.computerFrame(botId)).arrayBuffer()).toString("base64"), frame);
+    assert.deepEqual(JSON.parse(await readFile(restoredProfile(id), "utf8")), data);
+  }
+  const unused = await client.botComputer(dormant.id);
+  assert.equal(unused.state, "sleeping");
+  await assert.rejects(readFile(restoredProfile(unused.id)), { code: "ENOENT" });
 });
