@@ -1040,12 +1040,13 @@ export class Store implements MemoryStore {
   }
 
   private automationRetryAvailable(run: RunRecord): boolean {
+    // Ordinary failures discard a specific continuation. Claiming the retry still waits for the old lease.
     return !!run.triggerSource && (run.state === "failed" || run.state === "interrupted")
       && !run.parentRunId && !run.childRunId && !run.desktopInputStarted && run.error !== "tool_outcome_unknown"
       && this.features.enabled(automationFeature[run.triggerSource])
       && this.authorized(run) && this.canConfigureAutomation({ userId: run.ownerId, appId: run.appId }, run.botId, run)
       && !this.tools.hasNonReplayableCalls(run.id)
-      && !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ?", run.id);
+      && (run.error === "execution_failed" || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ?", run.id));
   }
 
   retryAutomation(runId: string, key: string, principal: Principal): { run: Run; created: boolean } | "unavailable" | undefined {
