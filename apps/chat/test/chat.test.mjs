@@ -218,6 +218,16 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await triggerRow.getByRole("button", { name: "停用" }).click();
   await triggerRow.getByText(/· 停用$/).waitFor();
   assert.deepEqual(disabledTriggers, ["ti_browser_github"]);
+
+  const shared = await admin.createBot("Shared Scout", "Available in the recipient's app.");
+  await admin.shareBot(shared.id, app.id, user.id);
+  await page.reload();
+  await page.getByRole("button", { name: "Shared Scout", exact: true }).click();
+  await page.getByRole("heading", { name: "Shared Scout", exact: true, level: 1 }).waitFor();
+  await page.getByText("共享 Bot", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "设置", exact: true }).count(), 0);
+  await message(page, "与共享 Bot 开始私聊");
+  await page.getByText("会话仍可运行。", { exact: true }).waitFor();
 });
 
 test("reference chat uses the base SDK for private chat, replay, approval, group handoff and computer takeover", {

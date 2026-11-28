@@ -222,7 +222,7 @@ function drawDetail(current: Selection) {
   const canPublish = canManage && !delegated;
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
-  const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
+  const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId && !bot.shared);
   markup($("#detail-heading"), `<header class="detail-heading"><div class="detail-meta">
     ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}
       ${run.triggerSource ? ` · ${h(automationLabel(run))}` : ""}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>

@@ -19,6 +19,17 @@ export function revertApplicationCredentials(db) {
 
 export function revertServicePrincipals(db) {
   db.exec(`
+    DROP TABLE bot_shares;
+    DROP TABLE artifact_shares;
+    DROP TABLE workspace_invitations;
+    DROP INDEX users_by_workspace;
+    DROP INDEX apps_by_workspace;
+    ALTER TABLE users DROP COLUMN workspace_id;
+    ALTER TABLE users DROP COLUMN workspace_role;
+    ALTER TABLE users DROP COLUMN workspace_removed_at;
+    ALTER TABLE applications DROP COLUMN workspace_id;
+    ALTER TABLE conversations DROP COLUMN application_id;
+    DROP TABLE workspaces;
     DROP TABLE storage_bindings;
     ALTER TABLE action_requests DROP COLUMN resolved_at;
     ALTER TABLE action_requests DROP COLUMN resolved_by;

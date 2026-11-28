@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { validComputerFrame } from "./computer-frame.js";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
+import type { ToolPause } from "./tool-store.js";
 
 const maxAvatarBytes = 40 * 1024;
 const editFields = new Set(["name", "instructions", "avatar", "expectedVersion"]);
@@ -36,11 +37,11 @@ export function sendBotAvatar(reply: FastifyReply, bytes: Uint8Array | undefined
   return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(bytes));
 }
 
-export function registerBotApi(app: FastifyInstance, store: Store) {
+export function registerBotApi(app: FastifyInstance, store: Store, stop: (id: string, pause?: ToolPause) => void) {
   type BotParams = { Params: { id: string } };
 
   app.get("/v1/bots", async ({ principal }, reply) => principal.scopes.includes("bots")
-    ? store.listBots(principal.userId) : issue(reply, 403, "scope_required"));
+    ? store.visibleBots(principal) : issue(reply, 403, "scope_required"));
   app.post("/v1/bots", { bodyLimit: profileBodyLimit }, async ({ principal, body }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const name = field(body, "name", 100);
@@ -51,11 +52,10 @@ export function registerBotApi(app: FastifyInstance, store: Store) {
     return reply.code(201).send(store.createBot(name, instructions, principal.userId, avatar));
   });
   app.get<BotParams>("/v1/bots/:id", async ({ principal, params }, reply) => {
-    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
-    return store.getBot(params.id);
+    return store.visibleBot(params.id, principal) ?? issue(reply, 404, "bot_not_found");
   });
   app.get<BotParams>("/v1/bots/:id/avatar", async ({ principal, params }, reply) => {
-    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    if (!principal.scopes.includes("bots") || !store.canUseBot(params.id, principal)) return issue(reply, 404, "bot_not_found");
     return sendBotAvatar(reply, store.botAvatar(params.id));
   });
   app.patch<BotParams>("/v1/bots/:id", { bodyLimit: profileBodyLimit }, async ({ principal, params, body }, reply) => {
@@ -74,5 +74,25 @@ export function registerBotApi(app: FastifyInstance, store: Store) {
     const bot = store.updateBot(params.id, principal.userId, { name, instructions, avatar, expectedVersion });
     if (!bot) return issue(reply, 404, "bot_not_found");
     return bot === "conflict" ? issue(reply, 409, "bot_version_conflict") : bot;
+  });
+  app.get<BotParams>("/v1/bots/:id/shares", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    return store.workspaces.botShares(params.id);
+  });
+  app.post<BotParams>("/v1/bots/:id/shares", async ({ params, principal, body }, reply) => {
+    const workspace = store.access.workspaceOf(principal.userId);
+    if (!workspace || !principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    const applicationId = field(body, "applicationId", 64);
+    const userId = field(body, "userId", 64);
+    if (!applicationId || !userId) return issue(reply, 400, "invalid_bot_share");
+    const share = store.workspaces.shareBot(workspace, params.id, applicationId, userId);
+    return share ? reply.code(201).send(share) : issue(reply, 404, "workspace_recipient_not_found");
+  });
+  app.delete<{ Params: { id: string; shareId: string } }>("/v1/bots/:id/shares/:shareId", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    const runs = store.revokeBotShare(params.id, params.shareId);
+    if (!runs) return issue(reply, 404, "bot_share_not_found");
+    for (const { runId, pause } of runs) stop(runId, pause);
+    return reply.code(204).send();
   });
 }

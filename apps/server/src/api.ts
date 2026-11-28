@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
+import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
@@ -65,7 +66,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   const contextEnabled = features.enabled("context-history");
   const tools = installedTools ?? new ToolRegistry([
     ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
-    ...(memoryEnabled ? [new MemoryTools(memories)] : []),
+    ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
     ...(computers ? [new DesktopTools(store, computers, artifacts)] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
@@ -97,7 +98,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     return principal === "origin_not_allowed" ? undefined : principal;
   }
   function authenticateRequest(request: FastifyRequest, reply: FastifyReply) {
-    if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback || request.routeOptions.config.agentStateCallback) return;
+    if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback
+      || request.routeOptions.config.agentStateCallback || request.routeOptions.config.workspaceInvitationAcceptance) return;
     const principal = authenticate(request);
     if (principal === "origin_not_allowed") return issue(reply, 403, principal);
     if (!principal) {
@@ -142,6 +144,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
 
   registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
+  registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize);
   else registerUnavailable(app, "group-chat", "/v1/groups");
   if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake(), webhookIngress);
@@ -183,9 +186,10 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
-      "run-events", "run-cancel", "actions", "artifacts",
+      "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations",
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
         || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination"] : []),
@@ -204,27 +208,34 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ],
   }));
   app.get("/v1/me", async ({ principal }) => store.access.getUser(principal.userId)!);
-  registerBotApi(app, store);
+  registerBotApi(app, store, (id, pause) => queue.cancel(id, pause));
+  function usableConversation(id: string, principal?: Principal) {
+    if (!principal?.scopes.includes("bots")) return undefined;
+    const conversation = store.getConversation(id, principal.userId, principal.appId);
+    return conversation && store.canUseBot(conversation.botId, principal) ? conversation : undefined;
+  }
   app.post("/v1/conversations", async (request, reply) => {
-    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const { principal } = request;
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);
-    if (!botId || !store.ownsBot(botId, request.principal.userId)) return issue(reply, 404, "bot_not_found");
-    return reply.code(201).send(store.createConversation(botId, request.principal.userId));
+    if (!botId || !store.canUseBot(botId, principal)) return issue(reply, 404, "bot_not_found");
+    const applicationId = store.ownsBot(botId, principal.userId) ? null : principal.appId;
+    return reply.code(201).send(store.createConversation(botId, principal.userId, applicationId));
   });
   app.get<{ Querystring: { botId?: unknown } }>("/v1/conversations", async (request, reply) => {
     const { principal, query } = request;
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    if (typeof query.botId !== "string" || !store.ownsBot(query.botId, principal.userId)) return issue(reply, 404, "bot_not_found");
-    return store.listConversations(query.botId, principal.userId);
+    if (typeof query.botId !== "string" || !store.canUseBot(query.botId, principal)) return issue(reply, 404, "bot_not_found");
+    return store.listConversations(query.botId, principal.userId, principal.appId);
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    if (!store.getConversation(request.params.id, request.principal.userId)) return issue(reply, 404, "conversation_not_found");
+    if (!usableConversation(request.params.id, request.principal)) return issue(reply, 404, "conversation_not_found");
     return store.listRuns(request.params.id);
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/events", async (request, reply) => {
     const { id } = request.params;
-    const canRead = (principal?: Principal) => principal?.scopes.includes("bots") && store.getConversation(id, principal.userId);
+    const canRead = (principal?: Principal) => usableConversation(id, principal);
     if (!canRead(request.principal)) return issue(reply, 404, "conversation_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `conversation:${id}` },
       () => !!canRead(authorize(request)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
@@ -244,18 +255,18 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const { principal } = request;
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);
-    if (!botId || !store.ownsBot(botId, principal.userId)) return issue(reply, 404, "bot_not_found");
+    if (!botId || !store.canUseBot(botId, principal)) return issue(reply, 404, "bot_not_found");
     const conversationId = field(request.body, "conversationId", 64);
     if (value(request.body, "conversationId") !== undefined) {
       if (!conversationId) return issue(reply, 400, "invalid_conversation_id");
-      const conversation = store.getConversation(conversationId, principal.userId);
+      const conversation = usableConversation(conversationId, principal);
       if (!conversation || conversation.botId !== botId) return issue(reply, 404, "conversation_not_found");
     }
     return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000), request.headers["idempotency-key"], principal);
   });
   app.post<{ Params: { id: string } }>("/v1/conversations/:id/messages", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    const conversation = store.getConversation(request.params.id, request.principal.userId);
+    const conversation = usableConversation(request.params.id, request.principal);
     if (!conversation) return issue(reply, 404, "conversation_not_found");
     return submit(reply, conversation.botId, conversation.id,
       field(request.body, "input", 12_000), request.headers["idempotency-key"], request.principal);

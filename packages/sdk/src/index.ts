@@ -1,12 +1,14 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
-import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope, Artifact, BotComputer, BotTool,
+import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
+  Artifact, ArtifactShare, BotComputer, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
-import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
+import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
+  Workspace, WorkspaceInvitation, WorkspaceMember, WorkspaceProfile, WorkspaceRole } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
   constructor(readonly status: number, readonly code: string, readonly feature?: string) {
@@ -34,12 +36,53 @@ export class HyperbotClient {
     return this.request("/v1/me");
   }
 
-  createUser(name: string): Promise<LocalUser> {
-    return this.request("/v1/admin/users", { name });
+  currentWorkspace(): Promise<WorkspaceProfile> {
+    return this.request("/v1/workspace");
   }
 
-  createServicePrincipal(name: string, operatorId?: string): Promise<ServicePrincipal> {
-    return this.request("/v1/admin/service-principals", { name, operatorId });
+  createWorkspace(name: string): Promise<Workspace> {
+    return this.request("/v1/admin/workspaces", { name });
+  }
+
+  listWorkspaces(): Promise<Workspace[]> {
+    return this.request("/v1/admin/workspaces");
+  }
+
+  listWorkspaceMembers(): Promise<WorkspaceMember[]> {
+    return this.request("/v1/workspace/members");
+  }
+
+  listWorkspaceApplications(): Promise<ApplicationRegistration[]> {
+    return this.request("/v1/workspace/applications");
+  }
+
+  inviteWorkspaceMember(name: string, applicationId: string, options?: { role?: WorkspaceRole; workspaceId?: string }): Promise<IssuedWorkspaceInvitation> {
+    const path = options?.workspaceId ? `/v1/admin/workspaces/${encodeURIComponent(options.workspaceId)}/invitations` : "/v1/workspace/invitations";
+    return this.request(path, { name, applicationId, role: options?.role });
+  }
+
+  listWorkspaceInvitations(): Promise<WorkspaceInvitation[]> {
+    return this.request("/v1/workspace/invitations");
+  }
+
+  async revokeWorkspaceInvitation(id: string): Promise<void> {
+    await this.fetch(`/v1/workspace/invitations/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  async removeWorkspaceMember(id: string): Promise<void> {
+    await this.fetch(`/v1/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  static acceptWorkspaceInvitation(baseUrl: string, token: string, options?: { origin?: string }): Promise<AcceptedWorkspaceInvitation> {
+    return new HyperbotClient(baseUrl, "", options).request("/v1/invitations/accept", { token });
+  }
+
+  createUser(name: string, workspaceId?: string): Promise<LocalUser> {
+    return this.request("/v1/admin/users", { name, workspaceId });
+  }
+
+  createServicePrincipal(name: string, operatorId?: string, workspaceId?: string): Promise<ServicePrincipal> {
+    return this.request("/v1/admin/service-principals", { name, operatorId, workspaceId });
   }
 
   async setServiceOperator(id: string, operatorId: string | null): Promise<ServicePrincipal> {
@@ -49,8 +92,8 @@ export class HyperbotClient {
     return await response.json() as ServicePrincipal;
   }
 
-  createApplication(name: string, scopes: AppScope[], options?: { allowedOrigins?: string[] }): Promise<ApplicationRegistration> {
-    return this.request("/v1/admin/apps", { name, scopes, allowedOrigins: options?.allowedOrigins });
+  createApplication(name: string, scopes: AppScope[], options?: { allowedOrigins?: string[]; workspaceId?: string }): Promise<ApplicationRegistration> {
+    return this.request("/v1/admin/apps", { name, scopes, ...options });
   }
 
   listApplications(): Promise<ApplicationRegistration[]> {
@@ -227,6 +270,18 @@ export class HyperbotClient {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}`);
   }
 
+  shareBot(id: string, applicationId: string, userId: string): Promise<BotShare> {
+    return this.request(`/v1/bots/${encodeURIComponent(id)}/shares`, { applicationId, userId });
+  }
+
+  listBotShares(id: string): Promise<BotShare[]> {
+    return this.request(`/v1/bots/${encodeURIComponent(id)}/shares`);
+  }
+
+  async revokeBotShare(id: string, shareId: string): Promise<void> {
+    await this.fetch(`/v1/bots/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
+  }
+
   async updateBot(botId: string, edit: BotEdit): Promise<Bot> {
     const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}`, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(edit),
@@ -314,6 +369,22 @@ export class HyperbotClient {
 
   downloadArtifact(id: string): Promise<Response> {
     return this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/download`, {});
+  }
+
+  listSharedArtifacts(): Promise<Artifact[]> {
+    return this.request("/v1/artifacts/shared");
+  }
+
+  shareArtifact(id: string, applicationId: string, userId: string): Promise<ArtifactShare> {
+    return this.request(`/v1/artifacts/${encodeURIComponent(id)}/shares`, { applicationId, userId });
+  }
+
+  listArtifactShares(id: string): Promise<ArtifactShare[]> {
+    return this.request(`/v1/artifacts/${encodeURIComponent(id)}/shares`);
+  }
+
+  async revokeArtifactShare(id: string, shareId: string): Promise<void> {
+    await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
   }
 
   createConversation(botId: string): Promise<Conversation> {
@@ -454,7 +525,7 @@ export class HyperbotClient {
 
   private async fetch(path: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
-    headers.set("authorization", `Bearer ${this.token}`);
+    if (this.token) headers.set("authorization", `Bearer ${this.token}`);
     if (this.origin) headers.set("origin", this.origin);
     const response = await fetch(new URL(path, this.baseUrl), { ...init, headers, redirect: "error" });
     if (!response.ok) {

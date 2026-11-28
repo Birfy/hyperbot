@@ -124,7 +124,8 @@ export class ConnectionStore {
   scopedGrants(scope: ToolScope): GrantRecord[] {
     return this.db.all<GrantRow>(`
       SELECT ${grantColumns} FROM connector_grants g JOIN connector_accounts a ON a.id = g.connection_id
-      WHERE g.enabled = 1 AND a.status = 'active' AND g.bot_id = ? AND (
+      JOIN users owner ON owner.id = a.owner_id
+      WHERE g.enabled = 1 AND a.status = 'active' AND owner.workspace_removed_at IS NULL AND g.bot_id = ? AND (
         (g.group_id IS NULL AND ? IS NULL AND a.owner_id = ?) OR
         (g.group_id = ? AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.group_id
           AND m.kind = 'user' AND m.member_id = a.owner_id))

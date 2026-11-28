@@ -63,7 +63,7 @@ export class GroupStore {
       FROM group_members m
       LEFT JOIN users u ON m.kind = 'user' AND u.id = m.member_id
       LEFT JOIN bots b ON m.kind = 'bot' AND b.id = m.member_id
-      WHERE m.group_id = ? ORDER BY m.rowid
+      WHERE m.group_id = ? AND (m.kind = 'bot' OR (u.id IS NOT NULL AND u.workspace_removed_at IS NULL)) ORDER BY m.rowid
     `, groupId).map(({ hasAvatar, isService, ...member }) => ({
       ...member, ...(hasAvatar ? { hasAvatar: true } : {}), ...(isService ? { subjectKind: "service" } : {}),
     }));

@@ -22,6 +22,13 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
   const artifactAccess = ({ principal }: FastifyRequest, runId: string, published: boolean) =>
     !!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId));
+  const sharedApp = ({ principal }: FastifyRequest) => principal.appId
+    && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? principal.appId : undefined;
+  const ownedArtifact = (request: FastifyRequest, id: string) => {
+    const artifact = tools.artifact(id);
+    return artifact && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)
+      ? artifact : undefined;
+  };
 
   app.get<{ Params: { id: string } }>("/v1/bots/:id/tools", async ({ params, principal }, reply) => {
     if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
@@ -88,18 +95,44 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     return delivery;
   });
   app.post<{ Params: { id: string } }>("/v1/artifacts/:id/publish", async (request, reply) => {
-    const artifact = tools.artifact(request.params.id);
-    if (!artifact || !store.visibleRun(artifact.runId, request.principal)
-      || !store.isRunOwner(artifact.runId, request.principal.userId)) return issue(reply, 404, "artifact_not_found");
+    const artifact = ownedArtifact(request, request.params.id);
+    if (!artifact) return issue(reply, 404, "artifact_not_found");
     if (!artifact.groupId) return issue(reply, 409, "artifact_has_no_group");
     if (!store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
     const published = store.publishArtifact(artifact.id, request.principal);
     if (!published) return issue(reply, 404, "artifact_not_found");
     return published === "pending" ? issue(reply, 503, "result_delivery_pending") : published;
   });
+  app.get("/v1/artifacts/shared", async (request, reply) => {
+    const appId = sharedApp(request);
+    if (!appId) return issue(reply, 403, "app_scope_required");
+    return store.workspaces.sharedArtifactIds(appId, request.principal.userId).flatMap((id) => tools.artifact(id) ?? []);
+  });
+  app.get<{ Params: { id: string } }>("/v1/artifacts/:id/shares", async (request, reply) =>
+    ownedArtifact(request, request.params.id) ? store.workspaces.artifactShares(request.params.id) : issue(reply, 404, "artifact_not_found"));
+  app.post<{ Params: { id: string } }>("/v1/artifacts/:id/shares", async (request, reply) => {
+    const artifact = ownedArtifact(request, request.params.id);
+    const workspace = store.access.workspaceOf(request.principal.userId);
+    if (!artifact || !workspace) return issue(reply, 404, "artifact_not_found");
+    const applicationId = field(request.body, "applicationId", 64);
+    const userId = field(request.body, "userId", 64);
+    if (!applicationId || !userId) return issue(reply, 400, "invalid_artifact_share");
+    const share = store.workspaces.shareArtifact(workspace, artifact.id, applicationId, userId);
+    return share ? reply.code(201).send(share) : issue(reply, 404, "workspace_recipient_not_found");
+  });
+  app.delete<{ Params: { id: string; shareId: string } }>("/v1/artifacts/:id/shares/:shareId", async (request, reply) => {
+    const { id, shareId } = request.params;
+    if (!ownedArtifact(request, id)) return issue(reply, 404, "artifact_not_found");
+    if (!store.workspaces.revokeArtifactShare(id, shareId)) return issue(reply, 404, "artifact_share_not_found");
+    return reply.code(204).send();
+  });
   app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);
-    if (!artifact || !artifactAccess(request, artifact.runId, artifact.published)) return issue(reply, 404, "artifact_not_found");
+    const appId = sharedApp(request);
+    if (!artifact || (!artifactAccess(request, artifact.runId, artifact.published)
+      && !(appId && store.workspaces.canReadSharedArtifact(artifact.id, appId, request.principal.userId)))) {
+      return issue(reply, 404, "artifact_not_found");
+    }
     let content: Uint8Array;
     try {
       content = artifacts.read(artifact.id);

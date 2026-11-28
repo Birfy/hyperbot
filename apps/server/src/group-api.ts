@@ -52,7 +52,9 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     const { id, kind, memberId } = request.params;
     if (!isOwner(id, request)) return issue(reply, 404, "group_not_found");
     if (!isKind(kind)) return issue(reply, 400, "invalid_member_kind");
-    const exists = kind === "bot" ? store.ownsBot(memberId, request.principal.userId) : store.access.getUser(memberId);
+    const workspace = store.access.workspaceOf(request.principal.userId);
+    const exists = kind === "bot" ? store.ownsBot(memberId, request.principal.userId)
+      : workspace && store.access.workspaceOf(memberId) === workspace;
     if (!exists) return issue(reply, 404, "member_not_found");
     groups.addMember(id, kind, memberId);
     return reply.code(204).send();

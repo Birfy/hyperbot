@@ -192,6 +192,26 @@ const client = new HyperbotClient(baseUrl, token, { origin });
 
 轮换时先签发替代凭据，再用 `revokeAppCredential(app.id, credential.id)` 撤销旧凭据。撤销会关闭旧凭据的事件流和电脑接管。已受理任务继续按应用和用户的授权运行。停用整个应用会终止其尚未完成的任务，可能已发出的工具操作会标为待核对。其他获准应用仍可读取保存的历史和产物。
 
+### 工作空间与邀请
+
+每个本地账号、服务主体和应用登记归属一个工作空间。升级后，已有数据沿用稳定的 `local-workspace`。部署者可创建新的工作空间和应用，并为首位管理员生成邀请。已登记到该空间且具备 `workspace` 能力的客户端，可由空间管理员用来查询成员和登记应用、邀请及撤销成员。
+
+```ts
+const workspace = await admin.createWorkspace("晨报组");
+const app = await admin.createApplication("晨报工作台", ["workspace", "bots", "groups"], { workspaceId: workspace.id });
+const invite = await admin.inviteWorkspaceMember("晨报组管理员", app.id, { workspaceId: workspace.id, role: "admin" });
+const accepted = await HyperbotClient.acceptWorkspaceInvitation(baseUrl, invite.token);
+const workspaceAdmin = new HyperbotClient(baseUrl, accepted.token);
+```
+
+邀请在 24 小时内可兑换一次，绑定同一空间中已登记的目标应用。应用要求来源时，兑换请求也须匹配。邀请和凭据的明文在签发时返回，管理清单只显示记录和状态。用 `revokeWorkspaceInvitation` 可撤销尚未兑换的邀请。用 `removeWorkspaceMember` 撤销成员时，基座立即停用该成员的访问，并收尾其未完成任务。历史与产物保留，其他成员按现有权限访问。
+
+### 跨应用共享 Bot 与文件
+
+Bot 所有者可以用 `shareBot(botId, applicationId, userId)` 给同一工作空间的指定主体和应用授权。接收者可发起独立任务或打开自己的私聊，使用 Bot 明确共享的长期记忆。私聊和任务按接收者及获准应用隔离。管理资料、编辑记忆、操作桌面、加入群和配置自动化仍使用所有者权限。撤销共享会终止依赖该授权的未完成私聊或独立任务，原 Bot 和其他应用的授权继续有效。
+
+任务发起人可以用 `shareArtifact(artifactId, applicationId, userId)` 共享单个文件。接收者通过 `listSharedArtifacts` 查找并下载该文件，源任务、私聊和群权限继续按原规则检查。可独立撤销每条文件共享。
+
 ### 无界面服务主体
 
 用 `createServicePrincipal(name, operatorId?)` 为自动化登记独立身份，再用该身份的 ID 签发应用凭据。服务可拥有自己的 Bot、私聊和群，并通过 API、定时任务和签名 Webhook 提交任务，订阅进度和读取产物。群成员清单和发言会标记服务主体。

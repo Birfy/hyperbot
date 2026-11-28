@@ -517,3 +517,41 @@ export function migrateStorageBindings(db: Sqlite): void {
     PRAGMA user_version = 25;
   `));
 }
+
+export function migrateWorkspaces(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE workspaces (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT;
+    INSERT INTO workspaces VALUES ('local-workspace', 'Local workspace');
+    ALTER TABLE users ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'local-workspace';
+    ALTER TABLE users ADD COLUMN workspace_role TEXT NOT NULL DEFAULT 'member' CHECK (workspace_role IN ('member', 'admin'));
+    ALTER TABLE users ADD COLUMN workspace_removed_at TEXT;
+    UPDATE users SET workspace_role = 'admin' WHERE id = 'local-owner';
+    ALTER TABLE applications ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'local-workspace';
+    ALTER TABLE conversations ADD COLUMN application_id TEXT REFERENCES applications(id);
+    CREATE INDEX users_by_workspace ON users(workspace_id);
+    CREATE INDEX apps_by_workspace ON applications(workspace_id);
+    CREATE TABLE workspace_invitations (
+      id TEXT PRIMARY KEY NOT NULL, token_hash TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+      application_id TEXT NOT NULL REFERENCES applications(id), name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('member', 'admin')), expires_at INTEGER NOT NULL,
+      issued_by TEXT NOT NULL REFERENCES users(id), accepted_by TEXT REFERENCES users(id), revoked_at TEXT,
+      CHECK (accepted_by IS NULL OR revoked_at IS NULL)
+    ) STRICT;
+    CREATE INDEX invitations_by_workspace ON workspace_invitations(workspace_id);
+    CREATE TABLE artifact_shares (
+      id TEXT PRIMARY KEY NOT NULL, artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+      application_id TEXT NOT NULL REFERENCES applications(id), user_id TEXT NOT NULL REFERENCES users(id),
+      granted_at TEXT NOT NULL, revoked_at TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX active_artifact_share ON artifact_shares(artifact_id, application_id, user_id) WHERE revoked_at IS NULL;
+    CREATE INDEX recipient_artifact_shares ON artifact_shares(application_id, user_id) WHERE revoked_at IS NULL;
+    CREATE TABLE bot_shares (
+      id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id),
+      application_id TEXT NOT NULL REFERENCES applications(id), user_id TEXT NOT NULL REFERENCES users(id),
+      granted_at TEXT NOT NULL, revoked_at TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX active_bot_share ON bot_shares(bot_id, application_id, user_id) WHERE revoked_at IS NULL;
+    CREATE INDEX recipient_bot_shares ON bot_shares(application_id, user_id) WHERE revoked_at IS NULL;
+    PRAGMA user_version = 26;
+  `));
+}

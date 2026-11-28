@@ -5,7 +5,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
-  migrateStorageBindings } from "./database.js";
+  migrateStorageBindings, migrateWorkspaces } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -19,6 +19,7 @@ import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
+import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
@@ -43,7 +44,12 @@ const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, grou
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
-  (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND ${subjectManages("bots.owner_id")}))
+  (? AND group_id IS NULL AND (
+    EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = runs.owner_id AND ${subjectManages("bots.owner_id")})
+    OR (runs.application_id = ? AND ${subjectManages("runs.owner_id")} AND EXISTS (
+      SELECT 1 FROM bot_shares WHERE bot_id = runs.bot_id AND application_id = runs.application_id
+        AND user_id = runs.owner_id AND revoked_at IS NULL))
+  ))
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
     WHERE group_id = runs.group_id AND kind = 'user' AND member_id = ?))
 )`;
@@ -54,8 +60,8 @@ const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("ru
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string };
 
-function visibility({ scopes, userId }: Principal): [number, string, string, number, string] {
-  return [Number(scopes.includes("bots")), userId, userId, Number(scopes.includes("groups")), userId];
+function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
+  return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
 }
 
 function runSummary({ botName, groupName, createdAt, canManage, ownerId, ...run }: SummaryRow, userId: string): RunSummary {
@@ -98,6 +104,7 @@ export class Store implements MemoryStore {
   private readonly agentState: AgentState;
   private readonly deliveries: ResultDeliveries;
   readonly access: AccessStore;
+  readonly workspaces: WorkspaceStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
@@ -115,12 +122,13 @@ export class Store implements MemoryStore {
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
-      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings];
+      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
     this.agentState = new AgentState(this.db);
     this.access = new AccessStore(this.db, policies.authorization);
+    this.workspaces = new WorkspaceStore(this.db, this.access);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
@@ -177,6 +185,20 @@ export class Store implements MemoryStore {
     return !!this.db.get("SELECT 1 FROM bots WHERE id = ? AND owner_id = ?", id, ownerId);
   }
 
+  canUseBot(id: string, subject: ApplicationSubject): boolean {
+    return this.access.canUse(subject, "bots") && this.hasBotGrant(id, subject);
+  }
+
+  private hasBotGrant(id: string, { userId, appId }: ApplicationSubject): boolean {
+    return this.ownsBot(id, userId) || (appId !== null && this.workspaces.canUseSharedBot(id, appId, userId));
+  }
+
+  visibleBot(id: string, principal: Principal): Bot | undefined {
+    if (!principal.scopes.includes("bots") || !this.canUseBot(id, principal)) return undefined;
+    const bot = this.getBot(id);
+    return bot && (this.ownsBot(id, principal.userId) ? bot : { ...bot, instructions: "", shared: true });
+  }
+
   canOperateBot(id: string, subjectId: string): boolean {
     return !!this.db.get(`SELECT 1 FROM bots WHERE id = ? AND ${subjectManages("bots.owner_id")}`, id, subjectId, subjectId);
   }
@@ -191,6 +213,15 @@ export class Store implements MemoryStore {
     return this.db.all<BotRow>(`SELECT ${botColumns} FROM bots WHERE owner_id = ? ORDER BY rowid`, ownerId).map(botView);
   }
 
+  visibleBots({ userId, appId }: Principal): Bot[] {
+    const owned = this.listBots(userId);
+    if (!appId) return owned;
+    const shared = this.db.all<BotRow>(`SELECT ${botColumns} FROM bots WHERE owner_id <> ? AND EXISTS (
+      SELECT 1 FROM bot_shares WHERE bot_id = bots.id AND application_id = ? AND user_id = ? AND revoked_at IS NULL
+    ) ORDER BY rowid`, userId, appId, userId);
+    return [...owned, ...shared.map((row): Bot => ({ ...botView(row), instructions: "", shared: true }))];
+  }
+
   botAvatar(id: string): Uint8Array | undefined {
     return this.db.get<{ avatar: Uint8Array }>("SELECT avatar FROM bots WHERE id = ? AND avatar IS NOT NULL", id)?.avatar;
   }
@@ -200,19 +231,22 @@ export class Store implements MemoryStore {
       ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version WHERE r.id = ?`, runId);
   }
 
-  createConversation(botId: string, ownerId: string): Conversation {
+  createConversation(botId: string, ownerId: string, applicationId: string | null = null): Conversation {
     const conversation = { id: randomUUID(), botId };
-    this.db.prepare("INSERT INTO conversations (id, bot_id, owner_id) VALUES (?, ?, ?)").run(conversation.id, botId, ownerId);
+    this.db.prepare("INSERT INTO conversations (id, bot_id, owner_id, application_id) VALUES (?, ?, ?, ?)")
+      .run(conversation.id, botId, ownerId, applicationId);
     return conversation;
   }
 
-  getConversation(id: string, ownerId: string): Conversation | undefined {
-    return this.db.get("SELECT id, bot_id AS botId FROM conversations WHERE id = ? AND owner_id = ?", id, ownerId);
+  getConversation(id: string, ownerId: string, applicationId: string | null = null): Conversation | undefined {
+    return this.db.get(`SELECT id, bot_id AS botId FROM conversations
+      WHERE id = ? AND owner_id = ? AND (application_id IS NULL OR application_id = ?)`, id, ownerId, applicationId);
   }
 
-  listConversations(botId: string, ownerId: string): Conversation[] {
+  listConversations(botId: string, ownerId: string, applicationId: string | null = null): Conversation[] {
     return this.db.all(
-      "SELECT id, bot_id AS botId FROM conversations WHERE bot_id = ? AND owner_id = ? ORDER BY rowid DESC", botId, ownerId,
+      `SELECT id, bot_id AS botId FROM conversations WHERE bot_id = ? AND owner_id = ?
+        AND (application_id IS NULL OR application_id = ?) ORDER BY rowid DESC`, botId, ownerId, applicationId,
     );
   }
 
@@ -263,7 +297,8 @@ export class Store implements MemoryStore {
 
   enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin) {
     return this.db.transaction(() => {
-      const scopedKey = String.fromCharCode(1) + JSON.stringify([principal.userId, key]);
+      const namespace = this.ownsBot(botId, principal.userId) ? [principal.userId] : [principal.userId, principal.appId];
+      const scopedKey = String.fromCharCode(1) + JSON.stringify([...namespace, key]);
       // V1 rows stored the owner's request key verbatim. Keep old reminders idempotent.
       const existing = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE request_key = ?
@@ -701,17 +736,44 @@ export class Store implements MemoryStore {
   disableApplication(appId: string): { runId: string; pause?: ToolPause }[] | undefined {
     return this.db.transaction(() => {
       if (!this.access.disableApplication(appId)) return undefined;
-      const jobs = this.db.all<Run>(`
-        SELECT ${runColumns} FROM runs WHERE application_id = ? AND state IN ('queued', 'running')
-        ORDER BY parent_run_id IS NULL, rowid
-      `, appId);
-      return jobs.map((run) => {
-        const pause = this.tools.pause(run.id);
-        const uncertain = this.tools.hasExecutingCalls(run.id);
-        this.settle(run, uncertain ? "interrupted" : "failed", null,
-          uncertain ? "tool_outcome_unknown" : "execution_authorization_revoked", true);
-        return { runId: run.id, pause };
-      });
+      return this.stopRevokedRuns("application_id", appId);
+    });
+  }
+
+  removeWorkspaceMember(workspaceId: string, userId: string): { runId: string; pause?: ToolPause }[] | undefined {
+    return this.db.transaction(() => {
+      if (!this.workspaces.removeMember(workspaceId, userId)) return undefined;
+      return this.stopRevokedRuns("owner_id", userId);
+    });
+  }
+
+  private stopRevokedRuns(column: "owner_id" | "application_id", id: string) {
+    const jobs = this.db.all<Run>(`
+      SELECT ${runColumns} FROM runs WHERE ${column} = ? AND state IN ('queued', 'running')
+      ORDER BY parent_run_id IS NULL, rowid
+    `, id);
+    return this.settleRevokedRuns(jobs);
+  }
+
+  revokeBotShare(botId: string, shareId: string): { runId: string; pause?: ToolPause }[] | undefined {
+    return this.db.transaction(() => {
+      const share = this.workspaces.revokeBotShare(botId, shareId);
+      if (!share) return undefined;
+      const jobs = this.db.all<Run>(`SELECT ${runColumns} FROM runs WHERE bot_id = ? AND application_id = ? AND owner_id = ?
+        AND group_id IS NULL AND state IN ('queued', 'running') AND NOT EXISTS (
+          SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = runs.owner_id
+        ) ORDER BY rowid`, botId, share.applicationId, share.userId);
+      return this.settleRevokedRuns(jobs);
+    });
+  }
+
+  private settleRevokedRuns(jobs: Run[]) {
+    return jobs.map((run) => {
+      const pause = this.tools.pause(run.id);
+      const uncertain = this.tools.hasExecutingCalls(run.id);
+      this.settle(run, uncertain ? "interrupted" : "failed", null,
+        uncertain ? "tool_outcome_unknown" : "execution_authorization_revoked", true);
+      return { runId: run.id, pause };
     });
   }
 
@@ -898,8 +960,8 @@ export class Store implements MemoryStore {
     if (!this.access.canUse(subject, run.groupId ? "groups" : "bots")) return false;
     if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
       || !this.access.canUse(subject, "connections"))) return false;
-    if (!run.groupId) return this.ownsBot(run.botId, run.ownerId)
-      && (!run.conversationId || this.getConversation(run.conversationId, run.ownerId)?.botId === run.botId);
+    if (!run.groupId) return this.hasBotGrant(run.botId, subject)
+      && (!run.conversationId || this.getConversation(run.conversationId, run.ownerId, run.appId)?.botId === run.botId);
     if (run.parentRunId && this.policies.handoffPolicy) {
       const parent = this.db.get<{ botId: string }>("SELECT bot_id AS botId FROM runs WHERE id = ?", run.parentRunId);
       if (!parent || !this.handoffAllowed(subject, run.groupId, parent.botId, run.botId)) return false;

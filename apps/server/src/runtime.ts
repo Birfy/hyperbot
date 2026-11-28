@@ -290,7 +290,8 @@ export class Queue {
         return;
       }
       const scope = this.store.toolScope(run.id);
-      const answer = !pause && scope ? runMemoryCommand(this.memories, scope, run.input) : undefined;
+      const answer = !pause && scope
+        ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId)) : undefined;
       if (answer !== undefined) {
         this.store.finish(run.id, "succeeded", answer, null, { memoryCommand: true });
         return;
@@ -356,14 +357,16 @@ export class Queue {
     signal.throwIfAborted();
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
     const bot = this.store.runBot(run.id);
-    if (!bot) throw new Error("Bot profile for this run is unavailable");
+    const scope = this.store.toolScope(run.id);
+    if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
-    const candidates = this.memories?.listMemories(bot.id, 100, run.groupId ? "shared" : undefined)
-      .filter((memory) => memory.botId === bot.id && (!run.groupId || memory.visibility === "shared")) ?? [];
+    const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
+    const candidates = this.memories?.listMemories(bot.id, 100, sharedOnly ? "shared" : undefined)
+      .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared")) ?? [];
     const eligibleNotes = new Set(candidates.map(({ text }) => text));
     const notes = new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : []);
     const request: ExecutionRequest = {
@@ -377,8 +380,6 @@ export class Queue {
     if (!this.agentState || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
       return this.runtime.execute(request, target);
     }
-    const scope = this.store.toolScope(run.id);
-    if (!scope) throw new Error("Agent state authorization was removed");
     const connection = this.agentState.open(run, scope.userId);
     try {
       const frozen = this.store.rememberNativeRequest(run, request);

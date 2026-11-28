@@ -46,6 +46,227 @@ async function action(client, runId) {
   }
 }
 
+test("workspace invitations bind one human credential to a registered app and offboarding revokes live access", async (t) => {
+  const store = new Store(":memory:");
+  const { base, admin } = await serve(t, store, {
+    async execute(request) {
+      return { protocol: 1, runId: request.runId, continuation: "workspace-review", tools: [{
+        interruptId: "ask", callId: "one", name: "ask_user", parameters: { question: "Continue?" },
+      }] };
+    },
+    async resume() { assert.fail("Removed workspace member resumed a task"); },
+    async discard() {},
+  });
+  const north = await admin.createWorkspace("North");
+  const south = await admin.createWorkspace("South");
+  assert.deepEqual((await admin.listWorkspaces()).map(({ id }) => id), ["local-workspace", north.id, south.id]);
+  const origin = "https://north.example.test";
+  const control = await admin.createApplication("North workspace console", ["workspace", "bots", "groups"], { workspaceId: north.id, allowedOrigins: [origin] });
+  const app = await admin.createApplication("North app", ["bots", "groups"], { workspaceId: north.id });
+  const outsideApp = await admin.createApplication("South app", ["bots", "groups"], { workspaceId: south.id });
+  const outside = await admin.createUser("South visitor", south.id);
+  assert.equal(control.workspaceId, north.id);
+  await assert.rejects(admin.issueAppCredential(app.id, outside.id), { status: 404 });
+  await assert.rejects(admin.inviteWorkspaceMember("Invalid", outsideApp.id, { workspaceId: north.id }), { status: 404 });
+
+  const invite = await admin.inviteWorkspaceMember("North administrator", control.id, { workspaceId: north.id, role: "admin" });
+  await assert.rejects(HyperbotClient.acceptWorkspaceInvitation(base, invite.token), { status: 403, code: "origin_not_allowed" });
+  const simultaneous = await Promise.allSettled([1, 2].map(() => HyperbotClient.acceptWorkspaceInvitation(base, invite.token, { origin })));
+  const accepted = simultaneous.find(({ status }) => status === "fulfilled").value;
+  assert.equal(simultaneous.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.equal(simultaneous.find(({ status }) => status === "rejected").reason.status, 404);
+  assert.deepEqual(accepted.workspace, { ...north, role: "admin" });
+  const supervisor = new HyperbotClient(base, accepted.token, { origin });
+  assert.deepEqual(await supervisor.currentWorkspace(), accepted.workspace);
+  assert.deepEqual((await supervisor.listWorkspaceMembers()).map(({ id }) => id), [accepted.user.id]);
+  assert.deepEqual((await supervisor.listWorkspaceApplications()).map(({ id }) => id), [control.id, app.id]);
+  assert.deepEqual(await supervisor.listWorkspaceInvitations(), [{ ...invite.invitation, status: "accepted" }]);
+  await assert.rejects(supervisor.inviteWorkspaceMember("Outsider", outsideApp.id), { status: 404 });
+  await assert.rejects(supervisor.inviteWorkspaceMember("Outsider", outsideApp.id, { workspaceId: south.id }), { status: 403 });
+  const wrongScope = new HyperbotClient(base, await admin.issueAppCredential(app.id, accepted.user.id));
+  await assert.rejects(wrongScope.inviteWorkspaceMember("Missing workspace scope", app.id), { status: 403 });
+  await assert.rejects(wrongScope.listWorkspaceApplications(), { status: 403 });
+  const revoked = await supervisor.inviteWorkspaceMember("Withdrawn", app.id);
+  await supervisor.revokeWorkspaceInvitation(revoked.invitation.id);
+  await assert.rejects(HyperbotClient.acceptWorkspaceInvitation(base, revoked.token), { status: 404 });
+  const memberInvite = await supervisor.inviteWorkspaceMember("Analyst", app.id);
+  const enrolled = await HyperbotClient.acceptWorkspaceInvitation(base, memberInvite.token);
+  const member = new HyperbotClient(base, enrolled.token);
+  assert.deepEqual(await member.currentWorkspace(), { ...north, role: "member" });
+  await assert.rejects(member.listWorkspaceMembers(), { status: 403 });
+  const service = await admin.createServicePrincipal("North service", accepted.user.id, north.id);
+  await assert.rejects(admin.setServiceOperator(service.id, outside.id), { status: 400 });
+  await assert.rejects(admin.createServicePrincipal("Invalid", outside.id, north.id), { status: 400 });
+  const outsideClient = new HyperbotClient(base, await admin.issueAppCredential(outsideApp.id, outside.id));
+  const group = await supervisor.createGroup("North room");
+  await assert.rejects(supervisor.addGroupMember(group.id, "user", outside.id), { status: 404 });
+  await assert.rejects(outsideClient.listGroupMessages(group.id), { status: 404 });
+  await supervisor.addGroupMember(group.id, "user", enrolled.user.id);
+  const bot = await supervisor.createBot("North Bot", "Ask for confirmation.");
+  await supervisor.setBotTool(bot.id, "ask_user", true);
+  await supervisor.addGroupMember(group.id, "bot", bot.id);
+  const privateBot = await member.createBot("Personal Bot", "Run scheduled tasks.");
+  const hook = await member.createWebhook({ name: "Private hook", botId: privateBot.id, instruction: "Process input" });
+  const { runs: [run] } = await member.postGroupMessage(group.id, { input: "Request information", mentionedBotIds: [bot.id] }, randomUUID());
+  const wait = await action(member, run.id);
+  const events = await subscribe(base, `/v1/runs/${run.id}/events`, enrolled.token, origin, Number.MAX_SAFE_INTEGER);
+  await supervisor.removeWorkspaceMember(enrolled.user.id);
+  assert.equal((await events.read()).done, true);
+  await assert.rejects(member.currentUser(), { status: 401 });
+  await assert.rejects(member.resolveAction(wait.id, { decision: "answer", text: "Yes" }), { status: 401 });
+  await assert.rejects(admin.issueAppCredential(app.id, enrolled.user.id), { status: 404 });
+  assert.equal((await supervisor.getRun(run.id)).error, "execution_authorization_revoked");
+  assert.ok((await supervisor.listWorkspaceMembers()).find(({ id }) => id === enrolled.user.id).removedAt);
+  assert(!(await supervisor.listGroupMembers(group.id)).some(({ id }) => id === enrolled.user.id));
+  const eventId = randomUUID();
+  const stamp = String(Math.floor(Date.now() / 1000));
+  const payload = "{}";
+  const signature = createHmac("sha256", hook.secret).update(`${stamp}\n${eventId}\n${payload}`).digest("hex");
+  assert.equal((await fetch(`${base}/v1/hooks/${hook.rule.id}`, { method: "POST", body: payload, headers: {
+    "content-type": "application/json", "x-hyperbot-event-id": eventId, "x-hyperbot-timestamp": stamp, "x-hyperbot-signature": `v1=${signature}`,
+  } })).status, 404);
+});
+
+test("sharing a workspace artifact grants only that file to one subject in one application", async (t) => {
+  const { base, admin } = await serve(t, new Store(":memory:"), {
+    async execute(request) {
+      return { protocol: 1, runId: request.runId, continuation: "share-artifact", tools: [{
+        interruptId: "save", callId: "report", name: "save_text_artifact", parameters: {
+          name: "private.md", text: "# Authorized copy", format: "markdown",
+        },
+      }] };
+    },
+    async resume(runId) { return { protocol: 1, runId, output: "Saved" }; },
+  });
+  const workspace = await admin.createWorkspace("Reports");
+  const outside = await admin.createWorkspace("Other");
+  const writer = await admin.createUser("Writer", workspace.id);
+  const recipient = await admin.createUser("Reviewer", workspace.id);
+  const otherUser = await admin.createUser("Other reviewer", workspace.id);
+  const foreign = await admin.createUser("Outside recipient", outside.id);
+  const publishing = await admin.createApplication("Publisher", ["bots"], { workspaceId: workspace.id });
+  const reader = await admin.createApplication("Reader", ["groups"], { workspaceId: workspace.id });
+  const another = await admin.createApplication("Another client", ["bots", "groups"], { workspaceId: workspace.id });
+  const outsider = await admin.createApplication("Outside", ["bots"], { workspaceId: outside.id });
+  const credential = async (application, user) => new HyperbotClient(base, await admin.issueAppCredential(application.id, user.id));
+  const owner = await credential(publishing, writer);
+  const peer = await credential(reader, recipient);
+  const wrongPerson = await credential(reader, otherUser);
+  const wrongApp = await credential(another, recipient);
+  const bot = await owner.createBot("Report", "Produce a file");
+  await owner.setBotTool(bot.id, "save_text_artifact", true);
+  const conversation = await owner.createConversation(bot.id);
+  const run = await owner.sendMessage(conversation.id, "Prepare a private file", randomUUID());
+  await owner.resolveAction((await action(owner, run.id)).id, { decision: "approve" });
+  assert.equal((await owner.waitForRun(run.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+  const [artifact] = await owner.listArtifacts(run.id);
+  await assert.rejects(owner.shareArtifact(artifact.id, outsider.id, foreign.id), { status: 404, code: "workspace_recipient_not_found" });
+  await assert.rejects(owner.shareArtifact(artifact.id, reader.id, foreign.id), { status: 404 });
+  await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });
+
+  const share = await owner.shareArtifact(artifact.id, reader.id, recipient.id);
+  assert.deepEqual(await owner.shareArtifact(artifact.id, reader.id, recipient.id), share);
+  assert.deepEqual(await owner.listArtifactShares(artifact.id), [share]);
+  assert.deepEqual(await peer.listSharedArtifacts(), [artifact]);
+  assert.equal(await (await peer.downloadArtifact(artifact.id)).text(), "# Authorized copy");
+  for (const unauthorized of [wrongPerson, wrongApp]) {
+    assert.deepEqual(await unauthorized.listSharedArtifacts(), []);
+    await assert.rejects(unauthorized.downloadArtifact(artifact.id), { status: 404 });
+  }
+  await assert.rejects(peer.getRun(run.id), { status: 404 });
+  await assert.rejects(peer.listArtifactShares(artifact.id), { status: 404 });
+  await assert.rejects(peer.publishArtifact(artifact.id), { status: 404 });
+  const group = await peer.createGroup("Recipients");
+  await assert.rejects(peer.postGroupMessage(group.id, { input: "Forward unapproved file", artifactIds: [artifact.id] }, randomUUID()),
+    { status: 404, code: "artifact_not_found" });
+  await owner.revokeArtifactShare(artifact.id, share.id);
+  assert.deepEqual(await peer.listSharedArtifacts(), []);
+  await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });
+  assert.equal(await (await owner.downloadArtifact(artifact.id)).text(), "# Authorized copy");
+});
+
+test("a Bot share isolates app-private conversations and shared recall, and revocation stops parked tasks", async (t) => {
+  const store = new Store(":memory:");
+  const executions = [];
+  const { base, admin } = await serve(t, store, {
+    async execute(request) {
+      executions.push(request);
+      if (request.input === "Pause shared") return { protocol: 1, runId: request.runId, continuation: "shared-bot-review", tools: [{
+        interruptId: "ask", callId: "one", name: "ask_user", parameters: { question: "Continue?" },
+      }] };
+      return { protocol: 1, runId: request.runId, output: "Finished" };
+    },
+    async resume() { assert.fail("A revoked Bot share resumed a task"); },
+    async discard() {},
+  });
+  const ownerUser = await admin.createUser("Bot owner");
+  const recipient = await admin.createUser("Recipient");
+  const sourceApp = await admin.createApplication("Owner app", ["bots", "groups"]);
+  const targetApp = await admin.createApplication("Recipient first app", ["bots", "groups", "computers"]);
+  const secondApp = await admin.createApplication("Recipient second app", ["bots"]);
+  const clientFor = async (application, user) => {
+    const token = await admin.issueAppCredential(application.id, user.id);
+    return { token, sdk: new HyperbotClient(base, token) };
+  };
+  const { sdk: owner } = await clientFor(sourceApp, ownerUser);
+  const { sdk: peer, token: peerToken } = await clientFor(targetApp, recipient);
+  const { sdk: peerOther } = await clientFor(secondApp, recipient);
+  const bot = await owner.createBot("Shared Briefing", "Owner's instructions.");
+  await owner.setBotTool(bot.id, "ask_user", true);
+  await owner.setBotTool(bot.id, "propose_bot_memory", true);
+  await owner.addMemory(bot.id, "Private owner preference", { pinned: true });
+  await owner.addMemory(bot.id, "Shared group preference", { pinned: true, visibility: "shared" });
+  const finish = (actor, id) => actor.waitForRun(id, undefined, AbortSignal.timeout(5_000));
+  const ownChat = await owner.createConversation(bot.id);
+  const ownRun = await owner.sendMessage(ownChat.id, "Owner-only conversation context", "old-owner-turn");
+  assert.equal((await finish(owner, ownRun.id)).state, "succeeded");
+  const share = await owner.shareBot(bot.id, targetApp.id, recipient.id);
+  assert.deepEqual(await owner.listBotShares(bot.id), [share]);
+  assert.equal((await peer.getBot(bot.id)).instructions, "");
+  assert.equal((await peer.listBots())[0].shared, true);
+  await assert.rejects(peerOther.getBot(bot.id), { status: 404 });
+  await assert.rejects(peer.updateBot(bot.id, { name: "Unauthorized rename" }), { status: 404 });
+  await assert.rejects(peer.listMemories(bot.id), { status: 404 });
+  await assert.rejects(peer.botComputer(bot.id), { status: 404 });
+  const inviteGroup = await peer.createGroup("Recipient group");
+  await assert.rejects(peer.addGroupMember(inviteGroup.id, "bot", bot.id), { status: 404 });
+  assert.deepEqual(await peer.listConversations(bot.id), []);
+
+  const chat = await peer.createConversation(bot.id);
+  await owner.shareBot(bot.id, secondApp.id, recipient.id);
+  assert.deepEqual(await peerOther.listConversations(bot.id), []);
+  await assert.rejects(peerOther.sendMessage(chat.id, "Other app cannot read this chat", randomUUID()), { status: 404 });
+  const independent = await peerOther.createRun(bot.id, "Second app input", "same-request-key");
+  const sharedRun = await peer.sendMessage(chat.id, "First app input", "same-request-key");
+  assert.notEqual(independent.id, sharedRun.id);
+  assert.equal((await finish(peer, sharedRun.id)).state, "succeeded");
+  assert.equal((await finish(peerOther, independent.id)).state, "succeeded");
+  await assert.rejects(owner.getRun(sharedRun.id), { status: 404 });
+  await assert.rejects(peerOther.getRun(sharedRun.id), { status: 404 });
+  await assert.rejects(peer.getRun(ownRun.id), { status: 404 });
+  assert.deepEqual((await owner.runs()).items.map(({ run }) => run.id), [ownRun.id]);
+  assert.deepEqual((await peer.runs()).items.map(({ run }) => run.id), [sharedRun.id]);
+  const captured = executions.find(({ input }) => input === "First app input");
+  assert.deepEqual(captured.memories, ["Shared group preference"]);
+  assert.deepEqual(captured.history, []);
+  assert.deepEqual(captured.tools.map(({ name }) => name), ["ask_user"]);
+  const change = await peer.sendMessage(chat.id, "记住：其他使用者的内容", randomUUID());
+  assert.match((await finish(peer, change.id)).output, /只能使用 Bot 已共享的记忆/);
+  assert.equal((await owner.listMemories(bot.id)).length, 2);
+
+  const parked = await peer.sendMessage(chat.id, "Pause shared", randomUUID());
+  const pending = await action(peer, parked.id);
+  const stream = await subscribe(base, `/v1/conversations/${chat.id}/events`, peerToken, "https://client.example.test", Number.MAX_SAFE_INTEGER);
+  await owner.revokeBotShare(bot.id, share.id);
+  assert.equal((await stream.read()).done, true);
+  assert.equal(store.getRun(parked.id).error, "execution_authorization_revoked");
+  await assert.rejects(peer.resolveAction(pending.id, { decision: "answer", text: "Continue" }), { status: 404 });
+  await assert.rejects(peer.getBot(bot.id), { status: 404 });
+  assert.equal((await peerOther.getBot(bot.id)).id, bot.id);
+  assert.equal((await peerOther.getRun(independent.id)).state, "succeeded");
+  assert.equal((await owner.getRun(ownRun.id)).state, "succeeded");
+});
+
 test("service credentials submit API, scheduled and signed runs and delegate intervention to a human with access", async (t) => {
   const token = adminToken;
   let now = Date.parse("2027-03-05T00:00:00Z");

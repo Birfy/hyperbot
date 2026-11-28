@@ -9,9 +9,11 @@ const proposal = {
 } satisfies ToolDefinition;
 
 export class MemoryTools implements ToolProvider {
-  constructor(private memory: MemoryStore) {}
+  constructor(private memory: MemoryStore, private ownsBot: (scope: ToolScope) => boolean) {}
   definitions() { return [proposal]; }
-  available(_name: string, scope: ToolScope): boolean { return !!scope.conversationId && !scope.groupId && !scope.triggerSource; }
+  available(_name: string, scope: ToolScope): boolean {
+    return !!scope.conversationId && !scope.groupId && !scope.triggerSource && this.ownsBot(scope);
+  }
 
   async execute(name: string, parameters: Record<string, unknown>, context: ToolContext) {
     context.signal.throwIfAborted();
@@ -25,11 +27,12 @@ export class MemoryTools implements ToolProvider {
   }
 }
 
-export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolScope, input: string): string | undefined {
+export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolScope, input: string, canWrite: boolean): string | undefined {
   if (!scope.conversationId || scope.groupId || scope.triggerSource) return undefined;
   const command = /^(记住|忘掉)(?:\s*[：:]\s*|\s+|(?=我|以后|下次|每次))([\s\S]+)$/u.exec(input);
   if (!command) return undefined;
   if (!memory) return "当前部署已关闭 Bot 记忆。";
+  if (!canWrite) return "这条会话只能使用 Bot 已共享的记忆。";
   const text = command[2].trim();
   if (text.length > 1_000) return "请将记忆指令缩短到 1000 字以内。";
   const source: MemorySource = { kind: "conversation", userId: scope.userId, runId: scope.runId, actionId: null };

@@ -3,8 +3,10 @@ import { parseApplicationOrigin, type AppScope } from "@hyperbot/contracts";
 import type { Store } from "./store.js";
 import type { ToolPause } from "./tool-store.js";
 import { field, issue, value } from "./http.js";
+import { localWorkspaceId } from "./access.js";
+import { issueInvitation } from "./workspace-api.js";
 
-const knownScopes: readonly AppScope[] = ["bots", "groups", "connections", "computers"];
+const knownScopes: readonly AppScope[] = ["bots", "groups", "connections", "computers", "workspace"];
 
 function parseOrigins(input: unknown): string[] | undefined {
   if (!Array.isArray(input) || input.length > 32) return undefined;
@@ -13,7 +15,7 @@ function parseOrigins(input: unknown): string[] | undefined {
 }
 
 export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runId: string, pause?: ToolPause) => void) {
-  const { access } = store;
+  const { access, workspaces } = store;
   app.register(async (admin) => {
     admin.addHook("onRequest", async ({ principal }, reply) => {
       if (principal.appId !== null) return issue(reply, 403, "owner_required");
@@ -22,19 +24,37 @@ export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runI
     admin.post("/users", async (request, reply) => {
       const name = field(request.body, "name", 100);
       if (!name) return issue(reply, 400, "invalid_name");
-      return reply.code(201).send(access.createUser(name));
+      const workspaceId = value(request.body, "workspaceId") === undefined ? localWorkspaceId : field(request.body, "workspaceId", 64);
+      if (!workspaceId || !workspaces.get(workspaceId)) return issue(reply, 404, "workspace_not_found");
+      return reply.code(201).send(access.createUser(name, workspaceId));
+    });
+    admin.get("/workspaces", async () => workspaces.list());
+    admin.post("/workspaces", async ({ body }, reply) => {
+      const name = field(body, "name", 100);
+      return name ? reply.code(201).send(workspaces.create(name)) : issue(reply, 400, "invalid_name");
+    });
+    admin.post<{ Params: { id: string } }>("/workspaces/:id/invitations", async ({ params, principal, body }, reply) => {
+      if (!workspaces.get(params.id)) return issue(reply, 404, "workspace_not_found");
+      return issueInvitation(store, params.id, principal.userId, body, reply);
     });
     admin.post("/service-principals", async ({ body }, reply) => {
       const name = field(body, "name", 100);
       const rawOperator = value(body, "operatorId");
       const operator = field(body, "operatorId", 64);
       if (!name) return issue(reply, 400, "invalid_name");
-      if (rawOperator != null && (!operator || !access.isHuman(operator))) return issue(reply, 400, "invalid_service_operator");
-      return reply.code(201).send(access.createServicePrincipal(name, operator ?? null));
+      const workspaceId = value(body, "workspaceId") === undefined ? localWorkspaceId : field(body, "workspaceId", 64);
+      if (!workspaceId || !workspaces.get(workspaceId)) return issue(reply, 404, "workspace_not_found");
+      if (rawOperator != null && (!operator || !access.isHuman(operator) || access.workspaceOf(operator) !== workspaceId)) {
+        return issue(reply, 400, "invalid_service_operator");
+      }
+      return reply.code(201).send(access.createServicePrincipal(name, operator ?? null, workspaceId));
     });
     admin.put<{ Params: { id: string } }>("/service-principals/:id/operator", async ({ params, body }, reply) => {
       const operator = value(body, "operatorId") === null ? null : field(body, "operatorId", 64);
       if (operator !== null && (!operator || !access.isHuman(operator))) return issue(reply, 400, "invalid_service_operator");
+      const workspaceId = access.workspaceOf(params.id);
+      if (!workspaceId || access.getUser(params.id)?.kind !== "service") return issue(reply, 404, "service_principal_not_found");
+      if (operator && access.workspaceOf(operator) !== workspaceId) return issue(reply, 400, "invalid_service_operator");
       return access.setServiceOperator(params.id, operator) ?? issue(reply, 404, "service_principal_not_found");
     });
     admin.get("/apps", async () => access.listApplications());
@@ -47,7 +67,9 @@ export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runI
         || !scopes.every((scope): scope is AppScope => knownScopes.includes(scope)) || !allowedOrigins) {
         return issue(reply, 400, "invalid_application");
       }
-      return reply.code(201).send(access.createApplication(name, [...new Set(scopes)], allowedOrigins));
+      const workspaceId = value(request.body, "workspaceId") === undefined ? localWorkspaceId : field(request.body, "workspaceId", 64);
+      if (!workspaceId || !workspaces.get(workspaceId)) return issue(reply, 404, "workspace_not_found");
+      return reply.code(201).send(access.createApplication(name, [...new Set(scopes)], allowedOrigins, workspaceId));
     });
     admin.put<{ Params: { id: string } }>("/apps/:id/origins", async ({ params, body }, reply) => {
       const origins = parseOrigins(value(body, "allowedOrigins"));

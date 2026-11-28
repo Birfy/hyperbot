@@ -25,6 +25,7 @@ let inbox: ActionRequest[] = [];
 let generation = 0;
 const drafts = new Map<string, { input: string; key: string }>();
 const has = (feature: string) => overview.features.includes(feature);
+const ownedBots = () => overview.bots.filter(({ shared }) => !shared);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
   ?? overview.bots.find((bot) => bot.id === id)?.name ?? "Bot";
 const draftId = (current: Thread) => current.conversationId ?? current.id;
@@ -176,7 +177,10 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       void refreshArtifacts(current, Array.from(current.runs.values()).slice(-8).map(({ id }) => id));
       subscribe(current, `${path}/events`, page.eventCursor);
     }
-    if (thread === current) $<HTMLButtonElement>("#send-message").disabled = false;
+    if (thread === current) {
+      $<HTMLTextAreaElement>("#message-text").disabled = false;
+      $<HTMLButtonElement>("#send-message").disabled = false;
+    }
   } catch (error) {
     if (thread === current) {
       $("#chat-log").innerHTML = `<div class="empty"><p>${h(error instanceof Error ? error.message : error)}</p>
@@ -199,7 +203,7 @@ function drawWorkspace(current: Thread) {
     <div id="workspace-controls" class="actions"></div></header>
     <div id="chat-log" class="chat-log" aria-label="聊天记录"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
-      <textarea name="input" id="message-text" rows="2" required maxlength="12000" aria-label="消息" placeholder="${current.kind === "bot" ? "发送消息给 " + h(current.name) : "向群聊发送消息"}"></textarea>
+      <textarea name="input" id="message-text" rows="2" required disabled maxlength="12000" aria-label="消息" placeholder="${current.kind === "bot" ? "发送消息给 " + h(current.name) : "向群聊发送消息"}"></textarea>
       <div id="composer-files" class="actions" hidden></div>
       <div class="composer-actions"><div id="mention-controls"></div>
         <button class="primary" id="send-message" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
@@ -230,12 +234,13 @@ function drawHeader(current: Thread) {
       <button type="button" data-cmd="members">成员${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
     return;
   }
+  const shared = overview.bots.find(({ id }) => id === current.id)?.shared;
   node.innerHTML = `
     ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="私聊历史">${current.conversations.map(({ id }, index) =>
       `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>会话 ${current.conversations.length - index}</option>`).join("")}</select>` : ""}
     <button type="button" data-cmd="new-conversation">新会话</button>
-    ${has("bot-computer") ? desktopButton(current.id, current.name) : ""}
-    <button type="button" data-cmd="bot-settings">设置</button>`;
+    ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
+    ${shared ? '<span class="status">共享 Bot</span>' : '<button type="button" data-cmd="bot-settings">设置</button>'}`;
   const picker = node.querySelector<HTMLSelectElement>("#conversation-picker");
   if (picker) picker.onchange = () => void select({ kind: "bot", id: current.id, conversationId: picker.value }, "push");
 }
@@ -469,7 +474,7 @@ function runCard(current: Thread, run: Run, owned: boolean) {
     <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
     <span class="status" data-state="${h(run.state)}">${h(labels[run.state])}</span>
     <div class="actions">
-      ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id }) => id === run.botId) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
+      ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
       ${owned && has("handoff-retry") && run.parentRunId && run.state === "failed"
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
@@ -583,7 +588,7 @@ function newEntry(kind: "bot" | "group") {
 function showMembers(current: Thread) {
   const ownerId = overview.groups.find(({ id }) => id === current.id)?.ownerId;
   const owner = ownerId === overview.user.id;
-  const remaining = overview.bots.filter((bot) => !current.members.some(({ id }) => id === bot.id));
+  const remaining = ownedBots().filter((bot) => !current.members.some(({ id }) => id === bot.id));
   const dialog = controls("群成员", `<div class="sheet-body">
     <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
       <small>${member.kind === "bot" ? "Bot" : `${member.subjectKind ? "服务主体" : "真人"}${member.id === ownerId ? " · 群主" : ""}`}</small></div>
@@ -721,8 +726,8 @@ async function perform(button: HTMLButtonElement) {
         $("#message-text").focus();
       }
       break;
-    case "automations": return automations(overview.bots, overview.groups, overview.features);
-    case "connections": return connections(overview.bots, overview.groups);
+    case "automations": return automations(ownedBots(), overview.groups, overview.features);
+    case "connections": return connections(ownedBots(), overview.groups);
     case "done-mentions":
       $<HTMLDetailsElement>("#mentions").open = false;
       $("#message-text").focus();

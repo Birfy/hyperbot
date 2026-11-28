@@ -4,6 +4,10 @@ export interface Bot {
   instructions: string;
   profileVersion?: number;
   hasAvatar?: boolean;
+  shared?: true;
+}
+export interface BotShare {
+  id: string; botId: string; applicationId: string; userId: string; grantedAt: string;
 }
 export interface BotEdit {
   name?: string;
@@ -42,8 +46,20 @@ export interface Memory {
 }
 export interface LocalUser { id: string; name: string; kind?: "service"; operatorId?: string | null }
 export interface ServicePrincipal extends LocalUser { kind: "service"; operatorId: string | null }
-export type AppScope = "bots" | "groups" | "connections" | "computers";
-export interface Application { id: string; name: string; scopes: AppScope[] }
+export type AppScope = "bots" | "groups" | "connections" | "computers" | "workspace";
+export interface Workspace { id: string; name: string }
+export type WorkspaceRole = "admin" | "member";
+export interface WorkspaceProfile extends Workspace { role: WorkspaceRole }
+export interface WorkspaceMember {
+  id: string; name: string; kind: "user" | "service"; role: WorkspaceRole; removedAt: string | null;
+}
+export interface WorkspaceInvitation {
+  id: string; workspaceId: string; applicationId: string; name: string; role: WorkspaceRole;
+  expiresAt: string; status: "pending" | "expired" | "accepted" | "revoked";
+}
+export interface IssuedWorkspaceInvitation { invitation: WorkspaceInvitation; token: string }
+export interface AcceptedWorkspaceInvitation extends IssuedApplicationCredential { user: LocalUser; workspace: WorkspaceProfile }
+export interface Application { id: string; name: string; scopes: AppScope[]; workspaceId?: string }
 export interface ApplicationRegistration extends Application { allowedOrigins: string[]; enabled: boolean }
 export interface ApplicationCredential {
   id: string;
@@ -288,6 +304,9 @@ export interface Artifact {
   createdAt: string;
   groupId: string | null;
   published: boolean;
+}
+export interface ArtifactShare {
+  id: string; artifactId: string; applicationId: string; userId: string; grantedAt: string;
 }
 export type ArtifactReference = Pick<Artifact, "id" | "name" | "mediaType" | "size">;
 export interface ResultDelivery {
