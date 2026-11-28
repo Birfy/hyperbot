@@ -25,10 +25,11 @@ export class MemoryTools implements ToolProvider {
   }
 }
 
-export function runMemoryCommand(memory: MemoryStore, scope: ToolScope, input: string): string | undefined {
+export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolScope, input: string): string | undefined {
   if (!scope.conversationId || scope.groupId) return undefined;
   const command = /^(记住|忘掉)(?:\s*[：:]\s*|\s+|(?=我|以后|下次|每次))([\s\S]+)$/u.exec(input);
   if (!command) return undefined;
+  if (!memory) return "当前部署已关闭 Bot 记忆。";
   const text = command[2].trim();
   if (text.length > 1_000) return "请将记忆指令缩短到 1000 字以内。";
   const source: MemorySource = { kind: "conversation", userId: scope.userId, runId: scope.runId, actionId: null };

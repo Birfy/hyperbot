@@ -5,6 +5,7 @@ import { registerAdminApi } from "./admin-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
+import type { ScheduleSource } from "./schedules.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
 import { ContextBuilder } from "./context.js";
@@ -19,6 +20,7 @@ import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
 import { LocalTextTools, MemoryArtifactStore, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
+import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, value } from "./http.js";
 import { isTerminal, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
@@ -37,6 +39,7 @@ interface Options {
   token: string;
   clock?: () => number;
   schedulePollMs?: number;
+  scheduleSource?: ScheduleSource;
   maxActiveRuns?: number;
   contextTokenBudget?: number;
   persistentAgent?: boolean;
@@ -46,13 +49,23 @@ interface Options {
   computers?: ComputerManager;
 }
 
-export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector, computers, artifacts = new MemoryArtifactStore(),
-  tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories), ...(computers ? [new DesktopTools(store, computers)] : [])],
-    [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]) }: Options) {
+export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
+  maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
+  artifacts = new MemoryArtifactStore(), tools: installedTools }: Options) {
+  const features = store.features;
+  const connector = features.enabled("app-connections") ? installedConnector : undefined;
+  const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
+  const memoryEnabled = features.enabled("bot-memory");
+  const contextEnabled = features.enabled("context-history");
+  const tools = installedTools ?? new ToolRegistry([
+    ...(features.enabled("local-tools") ? [new LocalTextTools()] : []),
+    ...(memoryEnabled ? [new MemoryTools(memories)] : []),
+    ...(computers ? [new DesktopTools(store, computers)] : []),
+  ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const agentState = persistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
-  const queue = new Queue(store, runtime, new ContextBuilder(compressor, contextTokenBudget), memories, retriever, (error, runId, code) => {
+  const queue = new Queue(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
+    memoryEnabled ? memories : undefined, retriever, (error, runId, code) => {
     const details = { runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" };
     if (code === "context_compressor_fallback") app.log.warn(details, "Context compressor fell back to recent turns");
     else app.log.error(details, "Job execution failed");
@@ -76,7 +89,16 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     request.principal = principal;
   });
   app.addHook("onReady", async () => {
-    store.interruptStaleRuns(persistentAgent);
+    store.interruptStaleRuns(persistentAgent, (run, pause, specification) => {
+      if (!memoryEnabled && specification.memories.length) return false;
+      if (!contextEnabled && (specification.history.length || specification.groupHistory?.length || specification.historySummaries?.length)) return false;
+      const scope = store.toolScope(run.id);
+      if (!scope) return false;
+      const offers = tools.available(scope, store.tools.enabled(run.botId));
+      return store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
+        || offers.some(({ definition, binding }) => definition.name === call.name && definition.version === call.version
+          && (binding ?? null) === call.binding));
+    });
     if (computers) {
       await computers.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
       computers.startMaintenance();
@@ -94,12 +116,19 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
 
   registerAdminApi(app, store.access);
-  registerGroupApi(app, store, () => queue.wake(), authorize);
-  registerWebhookApi(app, store, () => queue.wake());
-  registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs);
+  if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize);
+  else registerUnavailable(app, "group-chat", "/v1/groups");
+  if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake());
+  else {
+    registerUnavailable(app, "webhooks", "/v1/webhooks");
+    app.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));
+  }
+  if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs, scheduleSource);
+  else registerUnavailable(app, "schedules", "/v1/schedules");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake());
   registerComputerApi(app, store, computers, () => queue.wake());
-  registerMemoryApi(app, store, memories);
+  if (memoryEnabled) registerMemoryApi(app, store, memories);
+  else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
   if (agentState) app.post(agentStateEndpoint, { config: { agentStateCallback: true }, bodyLimit: 1_600_000 }, async (request, reply) => {
     if (!request.ip || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)) return issue(reply, 404, "not_found");
     try {
@@ -113,7 +142,16 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   if (connector) {
     registerConnectionApi(app, store, connector);
+  } else {
+    registerUnavailable(app, "app-connections", "/v1/connectors", "/v1/connections");
+    app.get("/v1/connections/callback", { config: { connectorCallback: true } }, async (_request, reply) => featureUnavailable(reply, "app-connections"));
+  }
+  const connectorTriggersEnabled = !!connector?.webhookSecret && features.enabled("connector-triggers");
+  if (connector && connectorTriggersEnabled) {
     registerConnectorTriggerApi(app, store, connector, () => queue.wake());
+  } else {
+    registerUnavailable(app, "connector-triggers", "/v1/connector-triggers");
+    app.post("/v1/hooks/composio", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "connector-triggers"));
   }
   app.get("/v1/health", async ({ principal }, reply) =>
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
@@ -121,12 +159,17 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts",
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
-      ...(agentState && principal.scopes.includes("bots") ? ["persistent-agent"] : []),
-      ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff", "handoff-retry", "group-artifacts"] : []),
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations",
+        ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
+      ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
+        ? ["context-history"] : []),
+      ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
+        ? ["persistent-agent"] : []),
+      ...(principal.scopes.includes("groups") && features.enabled("group-chat")
+        ? ["group-chat", "group-artifacts", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
-      ...(connector?.webhookSecret && principal.scopes.includes("connections") && principal.scopes.includes("bots")
+      ...(connectorTriggersEnabled && principal.scopes.includes("connections") && principal.scopes.includes("bots")
         ? ["connector-triggers"] : []),
     ],
   }));
@@ -227,6 +270,11 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     return result.run;
   });
   app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-handoff", async ({ params, principal, headers }, reply) => {
+    if (!features.enabled("bot-handoff")) {
+      const run = store.visibleRun(params.id, principal);
+      if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");
+      return featureUnavailable(reply, "bot-handoff");
+    }
     const key = headers["idempotency-key"];
     if (!requestKey(key)) return issue(reply, 400, "invalid_run_or_idempotency_key");
     const result = store.retryHandoff(params.id, key, principal);

@@ -3,6 +3,7 @@ import { ComputerError, type ComputerManager } from "./computers.js";
 import { parseComputerInput } from "./computer-input.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { field, issue, value } from "./http.js";
+import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
 
 type BotRoute = { Params: { id: string } };
@@ -33,7 +34,11 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if (!id) return issue(reply, 404, "computer_not_found");
     return computers?.describe(id) ?? { ...id, state: "disabled", width: 0, height: 0, leaseExpiresAt: null, runId: null };
   });
-  if (!computers) return;
+  if (!computers) {
+    app.route<BotRoute>({ method: ["GET", "POST", "DELETE"], url: "/v1/bots/:id/computer/:action",
+      handler: async (request, reply) => owned(request) ? featureUnavailable(reply, "desktop-cua") : issue(reply, 404, "computer_not_found") });
+    return;
+  }
 
   app.post<BotRoute>("/v1/bots/:id/computer/wake", async (request, reply) => {
     const id = owned(request);

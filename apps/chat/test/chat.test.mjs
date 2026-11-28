@@ -10,6 +10,7 @@ import { createApi } from "../../../apps/server/dist/api.js";
 import { ComputerManager } from "../../../apps/server/dist/computers.js";
 import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
 import { Store } from "../../../apps/server/dist/store.js";
+import { FeatureSwitches } from "../../../apps/server/dist/features.js";
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { start } from "../../../tests/support/process.mjs";
@@ -74,6 +75,42 @@ async function message(page, text) {
   await page.getByRole("textbox", { name: "消息" }).fill(text);
   await page.getByRole("button", { name: "发送", exact: false }).click();
 }
+
+test("chat adapts when schedules and Bot memory are disabled separately from webhooks and tools", { timeout: 30_000 }, async (t) => {
+  const store = new Store(":memory:", new FeatureSwitches("schedules,bot-memory"));
+  const base = createApi({
+    token: adminToken, store, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    runtime: { execute: async ({ runId }) => ({ protocol: 1, runId, output: "会话仍可运行。" }) },
+  });
+  t.after(() => base.close());
+  const address = await base.listen({ port: 0, host: "127.0.0.1" });
+  const admin = new HyperbotClient(address, adminToken);
+  const user = await admin.createUser("Tester");
+  const app = await admin.createApplication("Minimal chat", ["bots", "groups"]);
+  const credential = await admin.issueAppCredential(app.id, user.id);
+  const chat = createChatApp({ baseUrl: address, credential, accessKey });
+  t.after(() => chat.close());
+  const website = await chat.listen({ port: 0, host: "127.0.0.1" });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(website);
+  await page.getByLabel("访问密钥").fill(accessKey);
+  await page.getByRole("button", { name: "继续" }).click();
+  await addBot(page, "Scout", "Reply to the user.");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Scout的设置" });
+  await settings.getByRole("heading", { name: "工具" }).waitFor();
+  assert.equal(await settings.getByRole("heading", { name: "Bot 记忆" }).count(), 0);
+  await settings.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  const automations = page.getByRole("dialog", { name: "自动化" });
+  await automations.getByRole("heading", { name: "Webhook" }).waitFor();
+  assert.equal(await automations.getByRole("heading", { name: "定时任务" }).count(), 0);
+  await automations.getByRole("button", { name: "关闭" }).click();
+  await message(page, "继续私聊");
+  await page.getByText("会话仍可运行。", { exact: true }).waitFor();
+});
 
 test("reference chat uses the base SDK for private chat, replay, approval, group handoff and computer takeover", {
   timeout: 115_000,

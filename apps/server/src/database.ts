@@ -346,3 +346,18 @@ export function migrateAgentGroupContext(db: Sqlite): void {
     PRAGMA user_version = 17;
   `));
 }
+
+export function migrateScheduleCapabilityResult(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE schedule_occurrences RENAME TO old_schedule_occurrences;
+    CREATE TABLE schedule_occurrences (
+      id TEXT PRIMARY KEY NOT NULL, schedule_id TEXT NOT NULL REFERENCES schedules(id), occurrence_key TEXT NOT NULL,
+      scheduled_at TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('automatic', 'manual')),
+      status TEXT NOT NULL CHECK (status IN ('enqueued', 'missed', 'busy', 'authorization_revoked', 'capability_unavailable')),
+      run_id TEXT UNIQUE REFERENCES runs(id), UNIQUE (schedule_id, occurrence_key)
+    ) STRICT;
+    INSERT INTO schedule_occurrences SELECT * FROM old_schedule_occurrences ORDER BY rowid;
+    DROP TABLE old_schedule_occurrences;
+    PRAGMA user_version = 18;
+  `));
+}

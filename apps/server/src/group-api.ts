@@ -4,6 +4,7 @@ import type { Principal } from "./access.js";
 import { serveEvents } from "./events.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
+import { featureUnavailable } from "./features.js";
 
 function isId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
@@ -99,6 +100,7 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (handoff !== undefined && (!isId(handoff) || mentionedBotIds.length !== 1 || handoff === mentionedBotIds[0])) {
       return issue(reply, 400, "invalid_handoff");
     }
+    if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
     const files = value(request.body, "artifactIds") ?? [];
     if (!Array.isArray(files) || files.length > 8 || !files.every(isId)) return issue(reply, 400, "invalid_artifact_references");
     const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());

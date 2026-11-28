@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { isObject, type ComposioProvider } from "./composio.js";
 import { field, issue, value } from "./http.js";
+import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
 
 declare module "fastify" {
@@ -104,6 +105,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
     if (!botId || !tool || (value(request.body, "groupId") !== undefined && !groupId) || !fixedArguments(fixed)) {
       return issue(reply, 400, "invalid_connection_grant");
     }
+    if (groupId && !store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
     if (!canGrant(request, botId, groupId)) return issue(reply, 404, "automation_destination_unavailable");
     let definition;
     try {

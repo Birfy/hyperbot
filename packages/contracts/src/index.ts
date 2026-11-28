@@ -114,7 +114,7 @@ export interface ScheduleOccurrence {
   id: string;
   scheduledAt: string;
   mode: "automatic" | "manual";
-  status: "enqueued" | "missed" | "busy" | "authorization_revoked";
+  status: "enqueued" | "missed" | "busy" | "authorization_revoked" | "capability_unavailable";
   runId: string | null;
 }
 export interface Group { id: string; name: string; ownerId: string }

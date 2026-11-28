@@ -2,16 +2,16 @@ import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, Conn
   Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
 import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
-export async function botSettings(botId: string, name: string, editingId?: string) {
+export async function botSettings(botId: string, name: string, memoryEnabled: boolean, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
-  const [tools, memories] = await Promise.all([api<BotTool[]>(`${path}/tools`), api<Memory[]>(`${path}/memories`)]);
+  const [tools, memories] = await Promise.all([api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : []]);
   const editing = memories.find(({ id }) => id === editingId);
   const visibility = (item: Memory) => item.visibility === "shared" ? "Bot 所在群可用" : "仅自己可用";
   const dialog = controls(`${name}的设置`, `<div class="sheet-body">
     <section class="settings-section"><h3>工具</h3>
     <ul class="settings-list">${tools.map((tool) => `<li><label><input type="checkbox" data-tool="${h(tool.name)}" ${tool.enabled ? "checked" : ""}>
       <span><strong>${h(toolTitle(tool.name))}</strong><small>${h(tool.description)}</small></span></label></li>`).join("")}</ul></section>
-    <section class="settings-section"><h3>Bot 记忆</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
+    ${memoryEnabled ? `<section class="settings-section"><h3>Bot 记忆</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
       `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["常用偏好"] : []), ...item.tags].join(" · "))}</small>
         <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">编辑</button>
         <button type="button" data-delete-memory="${h(item.id)}">删除</button></div></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
@@ -23,14 +23,15 @@ export async function botSettings(botId: string, name: string, editingId?: strin
       <label class="inline-form"><input name="pinned" type="checkbox" ${editing?.pinned ? "checked" : ""}>设为常用偏好</label>
       <div class="actions"><button type="submit">${editing ? "保存修改" : "保存记忆"}</button>
       ${editing ? '<button type="button" data-close-memory-edit>取消编辑</button>' : ""}</div>
-    </form></section></div>`);
+    </form></section>` : ""}</div>`);
   for (const box of dialog.querySelectorAll<HTMLInputElement>("input[data-tool]")) box.onchange = async () => {
     box.disabled = true;
     try { await api(`${path}/tools`, { name: box.dataset.tool, enabled: box.checked }, "PUT"); }
     catch (error) { box.checked = !box.checked; notice(error); }
     finally { box.disabled = false; }
   };
-  const form = $<HTMLFormElement>("#memory-form", dialog);
+  const form = dialog.querySelector<HTMLFormElement>("#memory-form");
+  if (!form) return;
   form.onsubmit = (event) => {
     event.preventDefault();
     void submitted(form, async () => {
@@ -41,14 +42,15 @@ export async function botSettings(botId: string, name: string, editingId?: strin
       };
       if (editing) await api(`${path}/memories/${segment(editing.id)}`, { ...data, expectedVersion: editing.version }, "PATCH");
       else await api(`${path}/memories`, data);
-      await botSettings(botId, name);
+      await botSettings(botId, name, memoryEnabled);
     });
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
-    void botSettings(botId, name, button.dataset.editMemory).catch(notice);
+    void botSettings(botId, name, memoryEnabled, button.dataset.editMemory).catch(notice);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = () =>
-    void api(`${path}/memories/${segment(button.dataset.deleteMemory!)}`, undefined, "DELETE").then(() => botSettings(botId, name)).catch(notice);
-  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void botSettings(botId, name).catch(notice));
+    void api(`${path}/memories/${segment(button.dataset.deleteMemory!)}`, undefined, "DELETE")
+      .then(() => botSettings(botId, name, memoryEnabled)).catch(notice);
+  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void botSettings(botId, name, memoryEnabled).catch(notice));
   if (editing) form.querySelector("textarea")?.focus();
 }
 
@@ -61,8 +63,13 @@ function toolTitle(tool: string) {
   return names[tool] ?? tool;
 }
 
-export async function automations(bots: Bot[], groups: Group[], registration?: WebhookRegistration) {
-  const [schedules, hooks] = await Promise.all([api<Schedule[]>("/api/schedules"), api<WebhookRule[]>("/api/webhooks")]);
+export async function automations(bots: Bot[], groups: Group[], features: readonly string[], registration?: WebhookRegistration) {
+  const schedulesEnabled = features.includes("schedules");
+  const webhooksEnabled = features.includes("webhooks");
+  const [schedules, hooks] = await Promise.all([
+    schedulesEnabled ? api<Schedule[]>("/api/schedules") : [],
+    webhooksEnabled ? api<WebhookRule[]>("/api/webhooks") : [],
+  ]);
   const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
   const groupOptions = choiceOptions(groups, '<option value="">仅保存任务结果</option>');
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "Bot";
@@ -74,7 +81,7 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
   const dialog = controls("自动化", `<div class="sheet-body">
     ${registration ? `<section class="action-card"><h3>Webhook 已创建</h3><label>接收路径<input value="/v1/hooks/${h(registration.rule.id)}" readonly></label>
       <label>签名密钥，仅显示一次<input value="${h(registration.secret)}" readonly></label></section>` : ""}
-    <section class="settings-section"><h3>定时任务</h3>
+    ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
     ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
       <small>${h(botName(schedule.botId))} · ${h(destination(schedule.groupId))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
       <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
@@ -85,14 +92,14 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
       <div class="form-row"><label>开始时间<input name="startAtLocal" type="datetime-local" required></label>
       <label>时区<input name="timeZone" required value="${h(Intl.DateTimeFormat().resolvedOptions().timeZone)}"></label></div>
       <label>重复<select name="cadence"><option value="once">一次</option><option value="daily">每天</option><option value="weekdays">工作日</option>
-        <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>
-    <section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
+        <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>` : ""}
+    ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
       <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook.groupId))} · ${hook.enabled ? "启用" : "停用"}</small>
       <code>/v1/hooks/${h(hook.id)}</code>${hook.enabled ? `<button type="button" data-disable-hook="${h(hook.id)}">停用</button>` : ""}</li>`).join("")}</ul>`
       : '<p class="muted">还没有 Webhook。</p>'}
       ${bots.length ? `<details><summary>新建 Webhook</summary><form id="new-hook">${common}
         <label>允许注入的字段，用逗号分隔<input name="payload" placeholder="event, title, url"></label>
-        <button type="submit" class="primary">创建 Webhook</button></form></details>` : ""}</section></div>`);
+        <button type="submit" class="primary">创建 Webhook</button></form></details>` : ""}</section>` : ""}</div>`);
 
   const scheduleForm = dialog.querySelector<HTMLFormElement>("#new-schedule");
   if (scheduleForm) scheduleForm.onsubmit = (event) => {
@@ -103,7 +110,7 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
         name: value("name"), botId: value("botId"), groupId: value("groupId") || undefined, instruction: value("instruction"),
         startAtLocal: value("startAtLocal"), timeZone: value("timeZone"), cadence: value("cadence") as ScheduleCadence,
       });
-      await automations(bots, groups);
+      await automations(bots, groups, features);
     });
   };
   const hookForm = dialog.querySelector<HTMLFormElement>("#new-hook");
@@ -115,7 +122,7 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
         name: value("name"), botId: value("botId"), groupId: value("groupId") || undefined, instruction: value("instruction"),
         payloadFields: value("payload").split(",").map((field) => field.trim()).filter(Boolean),
       });
-      await automations(bots, groups, result);
+      await automations(bots, groups, features, result);
     });
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-schedule]")) button.onclick = async () => {
@@ -125,7 +132,7 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
     try {
       if (button.dataset.mode === "toggle") {
         await api(path, { enabled: button.dataset.enabled !== "true" }, "PUT");
-        await automations(bots, groups);
+        await automations(bots, groups, features);
       } else {
         if (button.dataset.mode === "run") await api(`${path}/run`, { key: crypto.randomUUID() });
         const history = await api<ScheduleOccurrence[]>(`${path}/history`);
@@ -141,7 +148,8 @@ export async function automations(bots: Bot[], groups: Group[], registration?: W
     finally { button.disabled = false; }
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-disable-hook]")) button.onclick = () =>
-    void api(`/api/webhooks/${segment(button.dataset.disableHook!)}`, undefined, "DELETE").then(() => automations(bots, groups)).catch(notice);
+    void api(`/api/webhooks/${segment(button.dataset.disableHook!)}`, undefined, "DELETE")
+      .then(() => automations(bots, groups, features)).catch(notice);
 }
 
 function localSchedule(schedule: Schedule) {
@@ -151,7 +159,8 @@ function localSchedule(schedule: Schedule) {
 }
 
 function occurrence(status: ScheduleOccurrence["status"]) {
-  return { enqueued: "已触发", missed: "错过执行", busy: "已有任务在运行", authorization_revoked: "授权已撤销" }[status];
+  return { enqueued: "已触发", missed: "错过执行", busy: "已有任务在运行", authorization_revoked: "授权已撤销",
+    capability_unavailable: "投递所需能力已关闭" }[status];
 }
 
 export async function connections(bots: Bot[], groups: Group[], link?: ConnectionLink) {

@@ -8,6 +8,7 @@ import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { runMemoryCommand } from "./memory-tools.js";
+import { disabledRunCode } from "./features.js";
 
 const WORKER_STREAM = "application/x-ndjson";
 
@@ -177,7 +178,7 @@ export class Queue {
     private store: Store,
     private runtime: AgentRuntime,
     private contexts: ContextBuilder,
-    private memories: MemoryStore,
+    private memories: MemoryStore | undefined,
     private retriever: MemoryRetriever,
     private report: (error: unknown, runId?: string, code?: string) => void,
     private registry: ToolRegistry,
@@ -271,8 +272,10 @@ export class Queue {
     let continuation = pause?.continuation;
     try {
       if (signal.aborted) return;
-      if (!this.store.canExecute(run.id)) {
-        this.store.finish(run.id, "failed", null, "execution_authorization_revoked");
+      const disabled = this.store.disabledRunFeature(run.id);
+      if (disabled || !this.store.canExecute(run.id)) {
+        this.store.finish(run.id, disabled ? "interrupted" : "failed", null,
+          disabled ? disabledRunCode(disabled) : "execution_authorization_revoked");
         this.offered.delete(run.id);
         await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
         return;
@@ -338,7 +341,8 @@ export class Queue {
   }
 
   private async execute(run: ClaimedRun, target: ExecutionTarget, signal: AbortSignal): Promise<ExecutionResult> {
-    const { modelHistory, snapshot } = await this.contexts.build(this.store.historyBefore(run), signal,
+    const history = this.store.features.enabled("context-history") ? this.store.historyBefore(run) : [];
+    const { modelHistory, snapshot } = await this.contexts.build(history, signal,
       (error) => this.report(error, run.id, "context_compressor_fallback"));
     signal.throwIfAborted();
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
@@ -347,12 +351,12 @@ export class Queue {
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
-    const candidates = this.memories.listMemories(bot.id, 100, run.groupId ? "shared" : undefined)
-      .filter((memory) => memory.botId === bot.id && (!run.groupId || memory.visibility === "shared"));
-    const eligibleNotes = new Set(candidates.map(({ text }) => text));
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
-    const notes = new Set(this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)));
+    const candidates = this.memories?.listMemories(bot.id, 100, run.groupId ? "shared" : undefined)
+      .filter((memory) => memory.botId === bot.id && (!run.groupId || memory.visibility === "shared")) ?? [];
+    const eligibleNotes = new Set(candidates.map(({ text }) => text));
+    const notes = new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : []);
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
       ...modelHistory,

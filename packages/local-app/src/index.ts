@@ -38,7 +38,7 @@ export function openLocalApp({ baseUrl, credential, accessKey }: LocalAppOptions
   }
 
   app.setErrorHandler((error, _request, reply) => {
-    if (error instanceof HyperbotHttpError) return reply.code(error.status).send({ error: error.code });
+    if (error instanceof HyperbotHttpError) return reply.code(error.status).send({ error: error.code, feature: error.feature });
     const status: unknown = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
     if (typeof status === "number" && status >= 400 && status < 500) return reply.code(status).send({ error: "invalid_request" });
     return reply.code(502).send({ error: "hyperbot_unavailable" });

@@ -4,6 +4,7 @@ import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import type { ToolRegistry } from "./tools.js";
+import { featureUnavailable } from "./features.js";
 
 function getResolution(action: ActionRequest, body: unknown): ActionResolution | undefined {
   const decision = value(body, "decision");
@@ -76,6 +77,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const artifact = tools.artifact(request.params.id);
     if (!artifact || !usable(request, artifact.runId)) return issue(reply, 404, "artifact_not_found");
     if (!artifact.groupId) return issue(reply, 409, "artifact_has_no_group");
+    if (!store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
     return store.publishArtifact(artifact);
   });
   app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {

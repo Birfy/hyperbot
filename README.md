@@ -65,6 +65,24 @@ pnpm example "给我列出三项产品发布前的检查"
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
+## 选择部署能力
+
+`HYPERBOT_DISABLED_FEATURES` 接受逗号分隔的能力 ID，启动时校验。空值沿用默认装配，例如设置 `HYPERBOT_DISABLED_FEATURES=webhooks,bot-memory` 可保留私聊、群聊和定时任务，同时关闭 Webhook 与 Bot 记忆。
+
+| 能力 ID | 关闭后的行为 |
+| --- | --- |
+| `group-chat` | 关闭群聊和依赖群聊的接力、群投递。私聊和直接任务继续运行。 |
+| `bot-handoff` | 关闭群 Bot 接力和接手重试。群内点名仍可触发单个或多个 Bot。 |
+| `bot-memory` | 停用记忆管理、召回和模型记忆提议。保留已有条目。 |
+| `context-history` | 本轮仍使用当前输入，运行时停用历史上下文。会话历史与既有快照仍可读取。 |
+| `local-tools` | 停用内置 UTC 时间、用户澄清和文本文件保存工具。已保存的文件可继续读取。 |
+| `schedules` | 暂停定时轮询和日程入口。保留规则与运行记录。 |
+| `webhooks` | 关闭通用 Webhook 管理和接收入口。此前已接收的独立任务仍可执行。 |
+| `desktop-cua` | 停用桌面操作与接管。每个 Bot 的电脑 ID 和持久卷仍保留。 |
+| `app-connections`、`connector-triggers` | 分别关闭 Composio 连接和事件触发。关闭连接会同时关闭事件触发。 |
+
+从 `GET /v1/capabilities` 发现当前安装及凭据可用的能力。调用关闭的模块入口或给触发器指定关闭的投递目标时，基座返回 HTTP `503`、错误码 `capability_unavailable` 和具体 `feature`。仍启用的自动日程可记录本次因投递能力关闭而未执行的结果。重启时，仍依赖已关闭能力的未完成任务或无法续跑的审批会标记中断，历史状态和产物随原 ID 保留。
+
 ## 启动聊天参考插件
 
 聊天插件是可单独启动的本地应用。基座启动后，用管理者 SDK 为用户签发一个包含 `bots`、`groups` 和 `computers` 范围的应用凭据。需要在聊天界面授权 Composio 时，一并添加 `connections`。将范围受限的凭据放入忽略提交的 `.env`，变量名为 `HYPERBOT_CHAT_CREDENTIAL`。再用 `openssl rand -hex 32` 生成独立的 `HYPERBOT_CHAT_ACCESS_KEY`。登录页用访问密钥开启浏览器会话，基座凭据留在插件服务端。

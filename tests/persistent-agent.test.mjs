@@ -377,9 +377,9 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
       response.end();
     } catch { response.destroy(); }
   }), releaseResume.resolve);
-  const startHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+  const startHost = (disabled = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_DISABLED_FEATURES: disabled,
   }, "Hyperbot API listening at ");
 
   let host = await startHost();
@@ -464,4 +464,15 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
   assert.equal(interrupted.error, "tool_outcome_unknown");
   assert.deepEqual(await client.listArtifacts(uncertain.id), []);
   assert.equal(requests.length, 4);
+
+  const parked = await client.createRun(bot.id, "等待关闭模块的审批", randomUUID());
+  const parkedWrite = await actionOf("approval", parked.id);
+  await stop(host.child);
+  host = await startHost("local-tools");
+  client = new HyperbotClient(host.address, apiToken);
+  const closed = await client.getRun(parked.id);
+  assert.deepEqual([closed.state, closed.error], ["interrupted", "continuation_unavailable"]);
+  await assert.rejects(client.resolveAction(parkedWrite.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await client.listArtifacts(parked.id), []);
+  assert.equal(requests.length, 5);
 });

@@ -8,6 +8,7 @@ import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "./composio.js";
 import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
+import { FeatureSwitches } from "./features.js";
 
 process.umask(0o077);
 
@@ -26,17 +27,18 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
   throw new Error("HYPERBOT_WORKER_URL must be a loopback HTTP URL without credentials");
 }
 const path = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
+const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
 if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-const store = new Store(path);
+const store = new Store(path, features);
 const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
-const computers = desktopImage ? new ComputerManager(store,
+const computers = desktopImage && features.enabled("desktop-cua") ? new ComputerManager(store,
   new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker"),
   Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000)) : undefined;
 const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
 const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
 let connector: ComposioProvider | undefined;
-if (composioKey || policy) {
+if (features.enabled("app-connections") && (composioKey || policy)) {
   const address = process.env.HYPERBOT_PUBLIC_URL;
   if (!composioKey || !policy || !address) throw new Error("Configure the Composio API key, toolkit policy and Hyperbot public URL together");
   const url = new URL(address);

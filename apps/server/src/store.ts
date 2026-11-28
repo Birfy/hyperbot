@@ -3,7 +3,8 @@ import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
-  migrateAgentGroupContext } from "./database.js";
+  migrateAgentGroupContext, migrateScheduleCapabilityResult } from "./database.js";
+import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { value } from "./http.js";
 import { AgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
@@ -82,13 +83,14 @@ export class Store implements MemoryStore {
   readonly connections: ConnectionStore;
   readonly connectorTriggers: ConnectorTriggerStore;
 
-  constructor(path: string) {
+  constructor(path: string, readonly features = new FeatureSwitches()) {
     this.db = new Sqlite(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext];
+      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
+      migrateScheduleCapabilityResult];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -244,6 +246,7 @@ export class Store implements MemoryStore {
 
   canConfigureAutomation(principal: Pick<Principal, "userId" | "appId">, botId: string,
                          groupId: string | null, handoffBotId: string | null): boolean {
+    if (this.features.destination(groupId, handoffBotId)) return false;
     if (!this.access.canUse(principal.appId, "bots") || !this.ownsBot(botId, principal.userId)) return false;
     if (!groupId) return handoffBotId === null;
     return this.access.canUse(principal.appId, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
@@ -253,7 +256,8 @@ export class Store implements MemoryStore {
 
   fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
-      if (!this.webhooks.get(rule.id) || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+      if (!this.features.enabled("webhooks") || !this.webhooks.get(rule.id)
+        || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
         return "unavailable";
       }
       const prior = this.webhooks.findDelivery(rule.id, eventId);
@@ -268,7 +272,7 @@ export class Store implements MemoryStore {
                      input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
       const account = this.connections.account(rule.connectionId);
-      if (!this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
+      if (!this.features.enabled("connector-triggers") || !this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
         || rule.remoteId !== event.triggerId || rule.trigger !== event.triggerSlug || account.remoteId !== event.accountId
         || account.userId !== rule.userId || account.userId !== event.userId || account.authConfigId !== event.authConfigId
         || !this.access.canUse(rule.appId, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
@@ -285,12 +289,14 @@ export class Store implements MemoryStore {
   processScheduledRun(id: string, now: number, activeSince: number): ScheduleOccurrence | undefined {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
-      if (!rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
+      if (!this.features.enabled("schedules") || !rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
       const due = rule.nextDue;
       const key = `automatic:${due}`;
       let occurrence: ScheduleOccurrence;
       if (due < activeSince || now - due > 60_000) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "missed", null);
+      } else if (this.features.destination(rule.groupId, rule.handoffBotId)) {
+        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "capability_unavailable", null);
       } else if (!this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "authorization_revoked", null);
       } else if (this.schedules.hasActiveRun(id)) {
@@ -307,7 +313,7 @@ export class Store implements MemoryStore {
   runScheduleNow(id: string, key: string, now: number): ScheduleOccurrence | undefined {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
-      if (!rule || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) return undefined;
+      if (!this.features.enabled("schedules") || !rule || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) return undefined;
       const occurrenceKey = `manual:${key}`;
       const prior = this.schedules.findOccurrence(id, occurrenceKey);
       if (prior) return prior;
@@ -504,7 +510,17 @@ export class Store implements MemoryStore {
 
   canExecute(id: string): boolean {
     const run = this.runRecord(id);
-    return !!run && !isTerminal(run.state) && this.authorized(run);
+    return !!run && !isTerminal(run.state) && !this.blockedExecution(run) && this.authorized(run);
+  }
+
+  disabledRunFeature(id: string) {
+    const run = this.runRecord(id);
+    return run && this.blockedExecution(run);
+  }
+
+  private blockedExecution(run: RunRecord) {
+    if (run.originConnectionId && !this.features.enabled("app-connections")) return "app-connections";
+    return this.features.destination(run.groupId, run.handoffBotId ?? (run.parentRunId ? run.botId : null));
   }
 
   cancelRun(run: Run): { run: Run; stopped: { runId: string; pause?: ToolPause }[] } {
@@ -536,7 +552,7 @@ export class Store implements MemoryStore {
 
   handoffTarget(id: string): Bot | undefined {
     const run = this.runRecord(id);
-    if (!run?.groupId || run.state !== "running" || !run.handoffBotId || !this.authorized(run)
+    if (!run?.groupId || run.state !== "running" || !run.handoffBotId || !this.features.enabled("bot-handoff") || !this.authorized(run)
       || !this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) return undefined;
     return this.getBot(run.handoffBotId);
   }
@@ -639,7 +655,8 @@ export class Store implements MemoryStore {
     }
   }
 
-  interruptStaleRuns(persistentAgent = false): void {
+  interruptStaleRuns(persistentAgent = false,
+                     continuationAvailable?: (run: Run, pause: ToolPause, request: ExecutionRequest) => boolean): void {
     this.db.transaction(() => {
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
@@ -648,12 +665,27 @@ export class Store implements MemoryStore {
       for (const run of stale) {
         const lease = this.db.get<{ id: string }>("SELECT id FROM run_leases WHERE run_id = ?", run.id);
         const output = lease && this.authorized(run) ? this.agentState.completedReply(run, lease.id) : undefined;
-        if (output) { this.conclude(run, "succeeded", output, null); continue; }
+        const disabled = this.blockedExecution(run);
+        if (output && (!disabled || !run.handoffBotId)) { this.conclude(run, "succeeded", output, null); continue; }
         if (this.tools.hasExecutingCalls(run.id)) { this.settle(run, "interrupted", null, "tool_outcome_unknown"); continue; }
+        if (disabled) { this.settle(run, "interrupted", null, disabledRunCode(disabled)); continue; }
         const pause = this.tools.pause(run.id);
-        if (persistentAgent && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
-          && this.nativeAgentRequest(run) && this.agentState.hasPause(run, pause.nativeExecutionId)) continue;
+        const request = persistentAgent && pause?.nativeExecutionId ? this.nativeAgentRequest(run) : undefined;
+        if (request && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
+          && this.agentState.hasPause(run, pause.nativeExecutionId)) {
+          if (!continuationAvailable || continuationAvailable(run, pause, request)) continue;
+          this.settle(run, "interrupted", null, "continuation_unavailable");
+          continue;
+        }
         this.settle(run, "interrupted", null, "host_restarted");
+      }
+      if (!this.features.enabled("bot-handoff") || !this.features.enabled("app-connections")) {
+        const queued = this.db.all<RunRecord>(`SELECT ${runColumns}, ${executionColumns} FROM runs
+          WHERE state = 'queued' AND (group_id IS NOT NULL OR origin_connection_id IS NOT NULL)`);
+        for (const run of queued) {
+          const disabled = this.blockedExecution(run);
+          if (disabled) this.settle(run, "interrupted", null, disabledRunCode(disabled), true);
+        }
       }
       this.db.prepare("DELETE FROM run_leases").run();
     });
@@ -672,14 +704,16 @@ export class Store implements MemoryStore {
       && this.groups.hasMember(run.groupId, "user", run.ownerId);
   }
 
-  private settle(run: Run, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
-    const update = this.db.prepare("UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ? AND state = 'running'");
-    if (update.run(state, output, error, run.id).changes) {
+  private settle(run: Run, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
+                 allowQueued = false): void {
+    const update = this.db.prepare(`UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ?
+      AND (state = 'running' OR (? AND state = 'queued'))`);
+    if (update.run(state, output, error, run.id, Number(allowQueued)).changes) {
       if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
       this.clearRunOutput(run.id);
       this.addEvent(run.id, state);
     }
-    if (run.parentRunId && update.run(state, output, error, run.parentRunId).changes) this.addEvent(run.parentRunId, state);
+    if (run.parentRunId && update.run(state, output, error, run.parentRunId, 0).changes) this.addEvent(run.parentRunId, state);
   }
 
   historyBefore(run: Run): ContextSource[] {

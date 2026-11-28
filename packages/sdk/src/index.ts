@@ -8,7 +8,7 @@ import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/co
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly feature?: string) {
     super(`Hyperbot API: ${status} ${code}`);
   }
 }
@@ -385,8 +385,8 @@ export class HyperbotClient {
     headers.set("authorization", `Bearer ${this.token}`);
     const response = await fetch(new URL(path, this.baseUrl), { ...init, headers, redirect: "error" });
     if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as { error?: string };
-      throw new HyperbotHttpError(response.status, body.error ?? "request_failed");
+      const body = await response.json().catch(() => ({})) as { error?: string; feature?: string };
+      throw new HyperbotHttpError(response.status, body.error ?? "request_failed", body.feature);
     }
     return response;
   }

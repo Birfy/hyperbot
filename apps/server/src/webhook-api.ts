@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
+import { featureUnavailable } from "./features.js";
 import { payloadDigest, verifyWebhook, webhookInput } from "./webhooks.js";
 
 declare module "fastify" {
@@ -30,6 +31,8 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       || !payloadFields.every((item): item is string => typeof item === "string" && payloadFieldPattern.test(item))) {
       return issue(reply, 400, "invalid_webhook_rule");
     }
+    const disabled = store.features.destination(groupId, handoffBotId);
+    if (disabled) return featureUnavailable(reply, disabled);
     if (!store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
@@ -62,6 +65,8 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       const eventId = request.headers["x-hyperbot-event-id"];
       if (!verifyWebhook(rule.secret, request.body, eventId, request.headers["x-hyperbot-timestamp"],
         request.headers["x-hyperbot-signature"])) return issue(reply, 401, "invalid_signature");
+      const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
+      if (disabled) return featureUnavailable(reply, disabled);
       let payload: unknown;
       try {
         payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(request.body));

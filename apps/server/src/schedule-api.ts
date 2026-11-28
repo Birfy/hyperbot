@@ -3,6 +3,7 @@ import type { ScheduleCadence } from "@hyperbot/contracts";
 import { field, issue, requestKey, value } from "./http.js";
 import { nextScheduledAt, validWallClock, type ScheduleSource } from "./schedules.js";
 import type { Store } from "./store.js";
+import { featureUnavailable } from "./features.js";
 
 function isCadence(input: unknown): input is ScheduleCadence {
   return input === "once" || input === "daily" || input === "weekly" || input === "weekdays";
@@ -54,6 +55,8 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
       || (value(body, "handoffBotId") !== undefined && (!handoffBotId || !groupId || handoffBotId === botId))) {
       return issue(reply, 400, "invalid_schedule");
     }
+    const disabled = store.features.destination(groupId, handoffBotId);
+    if (disabled) return featureUnavailable(reply, disabled);
     if (!store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
@@ -68,6 +71,8 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     if (!rule) return issue(reply, 404, "schedule_not_found");
     const enabled = value(request.body, "enabled");
     if (typeof enabled !== "boolean") return issue(reply, 400, "invalid_schedule_state");
+    const disabled = enabled && store.features.destination(rule.groupId, rule.handoffBotId);
+    if (disabled) return featureUnavailable(reply, disabled);
     if (enabled && !store.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
@@ -80,9 +85,12 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
   });
   app.post<{ Params: { id: string } }>("/v1/schedules/:id/run", async (request, reply) => {
     const { id } = request.params;
-    if (!owned(id, request)) return issue(reply, 404, "schedule_not_found");
+    const rule = owned(id, request);
+    if (!rule) return issue(reply, 404, "schedule_not_found");
     const key = request.headers["idempotency-key"];
     if (!requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
+    const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
+    if (disabled) return featureUnavailable(reply, disabled);
     const occurrence = store.runScheduleNow(id, key, clock());
     if (!occurrence) return issue(reply, 404, "automation_destination_unavailable");
     wake();

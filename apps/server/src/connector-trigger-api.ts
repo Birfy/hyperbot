@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { isObject, type ComposioProvider, type VerifiedTriggerEvent } from "./composio.js";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
+import { featureUnavailable } from "./features.js";
 import { payloadDigest, webhookInput } from "./webhooks.js";
 
 export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider, wake: () => void) {
@@ -42,6 +43,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     if (!config || config.authConfigId !== account.authConfigId || !config.triggers.includes(trigger)) {
       return issue(reply, 404, "connector_trigger_not_allowed");
     }
+    const disabled = store.features.destination(groupId, handoffBotId);
+    if (disabled) return featureUnavailable(reply, disabled);
     const destinationAvailable = () => store.connections.account(connectionId)?.status === "active"
       && store.access.canUse(principal.appId, "connections")
       && store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null);
@@ -96,6 +99,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       if (!account || !config || config.authConfigId !== event.authConfigId || !config.triggers.includes(event.triggerSlug)) {
         return reply.code(204).send();
       }
+      const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
+      if (disabled) return featureUnavailable(reply, disabled);
       const input = webhookInput(rule.instruction, rule.payloadFields, event.payload);
       if (!input) return issue(reply, 422, "invalid_webhook_input");
       const result = store.fireConnectorEvent(rule, event, eventId, payloadDigest(request.body), input);

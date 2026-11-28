@@ -96,7 +96,7 @@ function drawNav() {
     ${has("group-chat") ? `<section><div class="nav-title"><h2>群聊</h2>
       <button class="icon-button" type="button" data-cmd="new-group" aria-label="新建群聊">＋</button></div>${collection(overview.groups, "group")}</section>` : ""}
     <div class="nav-utilities">
-      ${has("schedules") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>自动化</button>` : ""}
+      ${has("schedules") || has("webhooks") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>自动化</button>` : ""}
       ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>已连接应用</button>` : ""}
     </div>`;
 }
@@ -225,7 +225,7 @@ function drawMentions(current: Thread) {
   if (!items.length) { node.innerHTML = ""; return; }
   const wasOpen = node.querySelector<HTMLDetailsElement>("details")?.open;
   const currentItems = items.filter(({ id }) => current.mentions.has(id));
-  const canHandoff = currentItems.length === 1 && items.length > 1;
+  const canHandoff = has("bot-handoff") && currentItems.length === 1 && items.length > 1;
   node.innerHTML = `<details id="mentions" ${wasOpen ? "open" : ""}><summary>@ 点名${currentItems.length ? ` · ${currentItems.length}` : ""}</summary>
     <fieldset class="mention-list"><legend>要回复的 Bot</legend>${items.map((item) =>
       `<label><input type="checkbox" value="${h(item.id)}" ${current.mentions.has(item.id) ? "checked" : ""}> ${h(item.name)}</label>`).join("")}
@@ -272,7 +272,7 @@ function draftText(current: Thread) {
   if (!draft) return "";
   const [text, mentions, handoff, references] = JSON.parse(draft.input) as [string, string[], string, ArtifactReference[]];
   current.mentions = new Set(mentions);
-  current.handoff = handoff;
+  current.handoff = has("bot-handoff") ? handoff : "";
   current.references = new Map(references.map((file) => [file.id, file]));
   return text;
 }
@@ -624,7 +624,7 @@ async function perform(button: HTMLButtonElement) {
         if (thread === current) { drawHeader(current); drawMentions(current); showMembers(current); }
       }
       break;
-    case "bot-settings": if (current) return botSettings(current.id, current.name); break;
+    case "bot-settings": if (current) return botSettings(current.id, current.name, has("bot-memory")); break;
     case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
     case "remove-file-reference":
       if (current?.kind === "group") {
@@ -633,7 +633,7 @@ async function perform(button: HTMLButtonElement) {
         $("#message-text").focus();
       }
       break;
-    case "automations": return automations(overview.bots, overview.groups);
+    case "automations": return automations(overview.bots, overview.groups, overview.features);
     case "connections": return connections(overview.bots, overview.groups);
     case "done-mentions":
       $<HTMLDetailsElement>("#mentions").open = false;
