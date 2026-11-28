@@ -149,21 +149,20 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await hookForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
   await hookForm.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
   await hookForm.getByLabel("任务指令").fill("处理自动化通知");
+  assert.equal(await hookForm.getByLabel("鉴权方式").inputValue(), "bearer");
   await hookForm.getByRole("button", { name: "创建 Webhook" }).click();
-  const secret = await automations.getByLabel("签名密钥，仅显示一次").inputValue();
+  const secret = await automations.getByLabel("访问令牌，仅显示一次").inputValue();
   const path = await automations.getByLabel("接收路径").inputValue();
   const [rule] = await sdk.listWebhooks();
   const [scout] = await sdk.listBots();
   const [conversation] = await sdk.listConversations(scout.id);
-  assert.equal(rule.conversationId, conversation.id);
+  assert.deepEqual([rule.conversationId, rule.authentication], [conversation.id, "bearer"]);
   await automations.getByRole("button", { name: "关闭" }).click();
-  const timestamp = String(Math.floor(Date.now() / 1000));
   const eventId = "fixture-private-event";
   function deliver(key) {
-    const signature = createHmac("sha256", key).update(`${timestamp}\n${eventId}\n{}`).digest("hex");
     return fetch(new URL(path, address), {
       method: "POST", body: "{}", headers: { "content-type": "application/json", "x-hyperbot-event-id": eventId,
-        "x-hyperbot-timestamp": timestamp, "x-hyperbot-signature": `v1=${signature}` },
+        authorization: `Bearer ${key}` },
     });
   }
   const response = await deliver(secret);
@@ -174,10 +173,10 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await page.getByRole("button", { name: "自动化" }).click();
   await automations.getByRole("button", { name: "运行记录", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
-  await automations.getByText("轮换签名密钥", { exact: true }).click();
+  await automations.getByText("轮换访问令牌", { exact: true }).click();
   await automations.getByRole("button", { name: "轮换并停用旧密钥" }).click();
   await automations.getByRole("heading", { name: "Webhook 密钥已轮换" }).waitFor();
-  const rotated = await automations.getByLabel("签名密钥，仅显示一次").inputValue();
+  const rotated = await automations.getByLabel("访问令牌，仅显示一次").inputValue();
   assert.notEqual(rotated, secret);
   assert.equal((await deliver(secret)).status, 401);
   assert.deepEqual(await (await deliver(rotated)).json(), { runId: receipt.runId, duplicate: true });

@@ -6,7 +6,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
-  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation } from "./database.js";
+  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -137,7 +137,8 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation];
+      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
+      migrateWebhookAuthentication];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -494,7 +495,8 @@ export class Store implements MemoryStore {
 
   fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
-      if (!this.features.enabled("webhooks") || this.webhooks.get(rule.id)?.secret !== rule.secret
+      const current = this.webhooks.get(rule.id);
+      if (!this.features.enabled("webhooks") || current?.credential !== rule.credential || current.authentication !== rule.authentication
         || !this.canConfigureAutomation(rule, rule.botId, rule)) {
         return "unavailable";
       }

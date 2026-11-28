@@ -1,13 +1,15 @@
 import type { AppConnection, AutomationDelivery, AutomationDestination, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
-  Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
+  Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
+  WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
 
-type IssuedWebhook = { id: string; secret: string; rotated?: true };
+type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
 
 export async function automations(bots: Bot[], groups: Group[], features: readonly string[], issued?: IssuedWebhook) {
   const schedulesEnabled = features.includes("schedules");
   const webhooksEnabled = features.includes("webhooks");
+  const bearerEnabled = features.includes("webhook-bearer");
   const connectorsEnabled = features.includes("connector-triggers");
   const [schedules, hooks, triggers, accounts, toolkits] = await Promise.all([
     schedulesEnabled ? api<Schedule[]>("/api/schedules") : [],
@@ -38,7 +40,8 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const dialog = controls("自动化", `<div class="sheet-body">
     ${issued ? `<section class="action-card"><h3>${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
       <label>接收路径<input value="/v1/hooks/${h(issued.id)}" readonly></label>
-      <label>签名密钥，仅显示一次<input value="${h(issued.secret)}" readonly></label></section>` : ""}
+      <label>${issued.authentication === "bearer" ? "访问令牌" : "签名密钥"}，仅显示一次<input value="${h(issued.secret)}" readonly></label>
+      ${issued.authentication === "bearer" ? "<p>在 Authorization 请求头中发送 Bearer 和令牌，并填写 X-Hyperbot-Event-Id。</p>" : ""}</section>` : ""}
     ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
     ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
       <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
@@ -52,15 +55,18 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       <label>重复<select name="cadence"><option value="once">一次</option><option value="daily">每天</option><option value="weekdays">工作日</option>
         <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>` : ""}
     ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
-      <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.enabled ? "启用" : "停用"}</small>
+      <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.authentication === "bearer" ? "Bearer" : "HMAC"} · ${hook.enabled ? "启用" : "停用"}</small>
       <code>/v1/hooks/${h(hook.id)}</code><div class="actions">
         <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">运行记录</button>
         ${hook.enabled ? `<button type="button" data-disable-event="webhooks" data-id="${h(hook.id)}">停用</button>` : ""}</div>
-      ${hook.enabled ? `<details><summary>轮换签名密钥</summary><p>轮换后，调用方须使用新密钥签名。</p>
+      ${hook.enabled ? `<details><summary>${hook.authentication === "bearer" ? "轮换访问令牌" : "轮换签名密钥"}</summary>
+        <p>${hook.authentication === "bearer" ? "轮换后，调用方须在 Authorization 请求头使用新令牌。" : "轮换后，调用方须使用新密钥签名。"}</p>
         <button type="button" data-rotate-hook="${h(hook.id)}">轮换并停用旧密钥</button></details>` : ""}
       <div class="history" hidden></div></li>`).join("")}</ul>`
       : '<p class="muted">还没有 Webhook。</p>'}
       ${bots.length ? `<details><summary>新建 Webhook</summary><form id="new-hook">${common}${payload}
+        ${bearerEnabled ? `<label>鉴权方式<select name="authentication"><option value="bearer">Bearer 令牌</option>
+          <option value="hmac-sha256">HMAC-SHA256 签名</option></select></label>` : ""}
         <button type="submit" class="primary">创建 Webhook</button></form></details>` : ""}</section>` : ""}
     ${connectorsEnabled ? `<section class="settings-section"><h3>Composio 应用事件</h3>
       ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
@@ -158,8 +164,9 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       const value = formValues(hookForm);
       const result = await api<WebhookRegistration>("/api/webhooks", {
         ...inputFields(value), payloadFields: payloadFields(value("payload")),
+        ...(bearerEnabled ? { authentication: value("authentication") } : {}),
       });
-      await automations(bots, groups, features, { id: result.rule.id, secret: result.secret });
+      await automations(bots, groups, features, { id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
     });
   };
   const triggerForm = dialog.querySelector<HTMLFormElement>("#new-trigger");
@@ -210,7 +217,8 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         const { disableEvent, eventHistory, id, rotateHook } = button.dataset;
         if (rotateHook) {
           const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, undefined, "POST");
-          await automations(bots, groups, features, { id: rotateHook, secret, rotated: true });
+          await automations(bots, groups, features, { id: rotateHook, secret, rotated: true,
+            authentication: hooks.find(({ id }) => id === rotateHook)?.authentication });
         } else if (disableEvent) {
           await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");
           await automations(bots, groups, features);

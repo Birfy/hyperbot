@@ -127,11 +127,13 @@ export interface ConnectorTrigger extends SavedAutomationDestination {
   payloadFields: string[];
   enabled: boolean;
 }
+export type WebhookAuthentication = "hmac-sha256" | "bearer";
 export interface WebhookSpec extends AutomationDestination {
   name: string;
   botId: string;
   instruction: string;
   payloadFields?: string[];
+  authentication?: WebhookAuthentication;
 }
 export interface WebhookRule extends SavedAutomationDestination {
   id: string;
@@ -140,6 +142,7 @@ export interface WebhookRule extends SavedAutomationDestination {
   instruction: string;
   payloadFields: string[];
   enabled: boolean;
+  authentication?: WebhookAuthentication;
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
 export interface WebhookReceipt { runId: string; duplicate: boolean }

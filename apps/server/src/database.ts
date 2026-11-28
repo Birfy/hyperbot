@@ -739,3 +739,11 @@ export function migrateComputerReservation(db: Sqlite): void {
     PRAGMA user_version = 33;
   `));
 }
+
+export function migrateWebhookAuthentication(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE webhooks ADD COLUMN authentication TEXT NOT NULL DEFAULT 'hmac-sha256'
+      CHECK (authentication IN ('hmac-sha256', 'bearer'));
+    PRAGMA user_version = 34;
+  `));
+}

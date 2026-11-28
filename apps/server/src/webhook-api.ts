@@ -4,7 +4,7 @@ import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { isWebhookEventId, nativeWebhookIngress, payloadDigest, webhookInput } from "./webhooks.js";
+import { isWebhookEventId, payloadDigest, webhookInput } from "./webhooks.js";
 
 declare module "fastify" {
   interface FastifyContextConfig { signedWebhook?: boolean }
@@ -12,7 +12,7 @@ declare module "fastify" {
 
 const payloadFieldPattern = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
 
-export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void, verifier: WebhookIngress = nativeWebhookIngress) {
+export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void, verifier: WebhookIngress) {
   const { webhooks } = store;
   app.get("/v1/webhooks", async ({ principal }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
@@ -34,7 +34,9 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     const instruction = field(body, "instruction", 8_000);
     const target = botId && parseAutomationDestination(body, botId);
     const payloadFields = value(body, "payloadFields") ?? [];
+    const authentication = value(body, "authentication");
     if (!botId || !name || !instruction || !target
+      || (authentication !== undefined && authentication !== "hmac-sha256" && authentication !== "bearer")
       || !Array.isArray(payloadFields) || payloadFields.length > 24
       || !payloadFields.every((item): item is string => typeof item === "string" && payloadFieldPattern.test(item))) {
       return issue(reply, 400, "invalid_webhook_rule");
@@ -44,8 +46,9 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     if (!store.canConfigureAutomation(principal, botId, target)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
+    if (authentication === "bearer" && !verifier.verifyBearer) return issue(reply, 503, "webhook_authentication_unavailable");
     return reply.code(201).send(webhooks.create({
-      name, botId, instruction, payloadFields: [...new Set(payloadFields)], ...target,
+      name, botId, instruction, authentication, payloadFields: [...new Set(payloadFields)], ...target,
     }, principal));
   });
 
@@ -71,14 +74,23 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       if (!rule) return issue(reply, 404, "webhook_not_found");
       if (!Buffer.isBuffer(request.body)) return issue(reply, 415, "json_required");
       const eventId = request.headers["x-hyperbot-event-id"];
-      const timestamp = request.headers["x-hyperbot-timestamp"];
-      const signature = request.headers["x-hyperbot-signature"];
-      if (!isWebhookEventId(eventId)) return issue(reply, 401, "invalid_signature");
+      const bearer = rule.authentication === "bearer";
+      if (!isWebhookEventId(eventId)) {
+        return bearer ? issue(reply, 400, "invalid_webhook_event_id") : issue(reply, 401, "invalid_signature");
+      }
+      const body = Uint8Array.from(request.body);
       try {
-        if (verifier.verify({
-          secret: rule.secret, body: Uint8Array.from(request.body), eventId,
-          timestamp: typeof timestamp === "string" ? timestamp : undefined, signature: typeof signature === "string" ? signature : undefined,
-        }) !== true) return issue(reply, 401, "invalid_signature");
+        if (bearer) {
+          if (!verifier.verifyBearer) return issue(reply, 503, "webhook_authentication_unavailable");
+          if (verifier.verifyBearer({ secretHash: rule.credential, body, eventId, authorization: request.headers.authorization }) !== true) {
+            return issue(reply.header("WWW-Authenticate", "Bearer"), 401, "invalid_webhook_token");
+          }
+        } else {
+          const timestamp = request.headers["x-hyperbot-timestamp"];
+          const signature = request.headers["x-hyperbot-signature"];
+          if (verifier.verify({ secret: rule.credential, body, eventId, timestamp: typeof timestamp === "string" ? timestamp : undefined,
+            signature: typeof signature === "string" ? signature : undefined }) !== true) return issue(reply, 401, "invalid_signature");
+        }
       } catch {
         return issue(reply, 503, "webhook_verifier_unavailable");
       }

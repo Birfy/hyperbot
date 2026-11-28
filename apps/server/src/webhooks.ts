@@ -1,13 +1,14 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { WebhookAuthentication, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { WebhookIngress } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
-export type WebhookRecord = WebhookRule & { userId: string; appId: string | null; secret: string };
+export type WebhookRecord = WebhookRule & { userId: string; appId: string | null; credential: string; authentication: WebhookAuthentication };
 type RuleRow = Omit<WebhookRecord, "payloadFields" | "enabled"> & { payloadFields: string; enabled: number };
 const ruleColumns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
-  conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields, secret, enabled`;
+  conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields,
+  secret AS credential, authentication, enabled`;
 
 interface Delivery { runId: string; payloadHash: string }
 
@@ -18,14 +19,16 @@ export class WebhookStore {
     const rule = {
       id: randomUUID(), name: spec.name, botId: spec.botId, instruction: spec.instruction,
       conversationId: spec.conversationId ?? null, groupId: spec.groupId ?? null, handoffBotId: spec.handoffBotId ?? null,
-      payloadFields: spec.payloadFields ?? [], enabled: true,
+      payloadFields: spec.payloadFields ?? [], enabled: true, authentication: spec.authentication ?? "hmac-sha256",
     };
     const secret = randomBytes(32).toString("hex");
     this.db.prepare(`
-      INSERT INTO webhooks (id, owner_id, application_id, name, bot_id, conversation_id, group_id, handoff_bot_id, instruction, payload_fields, secret)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO webhooks (id, owner_id, application_id, name, bot_id, conversation_id, group_id, handoff_bot_id,
+        instruction, payload_fields, secret, authentication)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(rule.id, principal.userId, principal.appId, rule.name, rule.botId, rule.conversationId, rule.groupId,
-      rule.handoffBotId, rule.instruction, JSON.stringify(rule.payloadFields), secret);
+      rule.handoffBotId, rule.instruction, JSON.stringify(rule.payloadFields),
+      rule.authentication === "bearer" ? bearerHash(secret) : secret, rule.authentication);
     return { rule, secret };
   }
 
@@ -44,8 +47,8 @@ export class WebhookStore {
       SELECT ${ruleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid
     `, userId, Number(allowGroups))
       .map((row) => {
-        const { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled } = this.decode(row);
-        return { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled };
+        const { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled, authentication } = this.decode(row);
+        return { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled, authentication };
       });
   }
 
@@ -58,9 +61,10 @@ export class WebhookStore {
   rotateSecret(id: string, userId: string, allowGroups: boolean): string | undefined {
     const secret = randomBytes(32).toString("hex");
     const result = this.db.prepare(`
-      UPDATE webhooks SET secret = ? WHERE id = ? AND owner_id = ? AND enabled = 1
+      UPDATE webhooks SET secret = CASE authentication WHEN 'bearer' THEN ? ELSE ? END
+      WHERE id = ? AND owner_id = ? AND enabled = 1
         AND (? = 1 OR group_id IS NULL)
-    `).run(secret, id, userId, Number(allowGroups));
+    `).run(bearerHash(secret), secret, id, userId, Number(allowGroups));
     return result.changes === 1 ? secret : undefined;
   }
 
@@ -89,7 +93,16 @@ export function isWebhookEventId(eventId: unknown): eventId is string {
 
 export const nativeWebhookIngress: WebhookIngress = {
   verify: ({ secret, body, eventId, timestamp, signature }) => verifyWebhook(secret, body, eventId, timestamp, signature),
+  verifyBearer: ({ secretHash, authorization }) => {
+    const match = authorization?.match(/^Bearer ([a-f0-9]{64})$/i);
+    return !!match && /^[a-f0-9]{64}$/.test(secretHash)
+      && timingSafeEqual(Buffer.from(bearerHash(match[1]), "hex"), Buffer.from(secretHash, "hex"));
+  },
 };
+
+function bearerHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
 
 export function verifyWebhook(secret: string, raw: Uint8Array, eventId: unknown, timestamp: unknown, signature: unknown,
                               nowSeconds = Math.floor(Date.now() / 1_000)): eventId is string {

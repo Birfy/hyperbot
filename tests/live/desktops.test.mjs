@@ -618,7 +618,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
   });
   const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
-    name: "通用晨报 Webhook", payloadFields: ["message"] });
+    name: "通用晨报 Webhook", authentication: "bearer", payloadFields: ["message"] });
   const triggerStartedAt = performance.now();
   const triggerReceipt = connection ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
     signal: AbortSignal.any([t.signal, AbortSignal.timeout(240_000)]),
@@ -856,11 +856,9 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   const webhookBody = JSON.stringify({ message: "Report available from a generic webhook" });
   const genericId = "fixture-generic-report";
   function sendGeneric(valid = true) {
-    const timestamp = String(Math.floor(Date.now() / 1_000));
-    const signature = createHmac("sha256", webhook.secret).update(`${timestamp}\n${genericId}\n`).update(webhookBody).digest("hex");
     return fetch(new URL(`/v1/hooks/${webhook.rule.id}`, address), { method: "POST", body: webhookBody, headers: {
-      "content-type": "application/json", "x-hyperbot-event-id": genericId, "x-hyperbot-timestamp": timestamp,
-      "x-hyperbot-signature": `v1=${valid ? signature : "0".repeat(64)}`,
+      "content-type": "application/json", "x-hyperbot-event-id": genericId,
+      authorization: `Bearer ${valid ? webhook.secret : "0".repeat(64)}`,
     } });
   }
   assert.equal((await sendGeneric(false)).status, 401);

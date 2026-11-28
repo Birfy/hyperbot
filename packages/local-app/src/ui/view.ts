@@ -66,6 +66,7 @@ const errors: Record<string, string> = {
   invalid_bot: "请检查名称、指令和头像。头像须为不超过 40 KB、边长不超过 256 像素的 PNG。",
   bot_version_conflict: "Bot 资料已在别处更新。请重新打开设置后再编辑。",
   automation_destination_unavailable: "执行 Bot 或投递目标当前不可用。请检查会话和群成员。",
+  webhook_authentication_unavailable: "当前部署不支持这种 Webhook 鉴权方式。",
   connector_trigger_unavailable: "无法订阅应用事件。请检查账号授权和事件配置。",
   invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
   memory_version_conflict: "这条记忆已在别处更新。请重新打开 Bot 设置后再编辑。",

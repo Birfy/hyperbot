@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
@@ -128,4 +132,101 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   await admin.disableApplication(chat.id);
   assert.equal((await delivery(origin, appWebhook, "after-revocation", "{}")).status, 404);
   assert.equal(requests.length, 4);
+});
+
+test("Bearer Webhooks authenticate by rule, store only a digest and preserve accepted events through migration and rotation", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-webhook-auth-"));
+  const database = join(directory, "hyperbot.sqlite");
+  const token = "local-webhook-admin-token";
+  let app;
+  t.after(async () => {
+    await app?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const requests = [];
+  async function boot(webhookIngress) {
+    const store = new Store(database);
+    app = createApi({ token, store, memories: store, webhookIngress, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      runtime: { async execute(request) {
+        requests.push(request);
+        return { protocol: 1, runId: request.runId, output: "Event handled" };
+      } } });
+    const origin = await app.listen({ port: 0, host: "127.0.0.1" });
+    return { origin, client: new HyperbotClient(origin, token) };
+  }
+  const first = await boot();
+  const bot = await first.client.createBot("Automation bot", "Process the event.");
+  const spec = { name: "Incoming changes", botId: bot.id, instruction: "Process the change.", payloadFields: ["title"] };
+  const legacy = await first.client.createWebhook(spec);
+  const previous = await delivery(first.origin, legacy, "previous-event", "{}");
+  assert.equal(previous.status, 202);
+  const priorReceipt = await previous.json();
+  await first.client.waitForRun(priorReceipt.runId, undefined, AbortSignal.timeout(5_000));
+  await app.close();
+  app = undefined;
+  const legacyDb = new DatabaseSync(database);
+  legacyDb.exec("ALTER TABLE webhooks DROP COLUMN authentication; PRAGMA user_version = 33");
+  legacyDb.close();
+
+  const { origin, client } = await boot();
+  assert((await client.capabilities()).features.includes("webhook-bearer"));
+  assert.deepEqual((await client.listWebhooks()).map(({ id, authentication }) => [id, authentication]), [[legacy.rule.id, "hmac-sha256"]]);
+  const oldReplay = await delivery(origin, legacy, "previous-event", "{}");
+  assert.equal(oldReplay.status, 200);
+  assert.deepEqual(await oldReplay.json(), { ...priorReceipt, duplicate: true });
+  const registration = await client.createWebhook({ ...spec, authentication: "bearer" });
+  const sibling = await client.createWebhook({ ...spec, authentication: "bearer" });
+  assert.equal(registration.rule.authentication, "bearer");
+  await assert.rejects(client.createWebhook({ ...spec, authentication: null }), { status: 400 });
+  const publicRules = await client.listWebhooks();
+  assert(!JSON.stringify(publicRules).includes(registration.secret));
+
+  const body = JSON.stringify({ title: "Updated report", botId: "untrusted" });
+  function bearer(target, credential, eventId = "report-1", payload = body) {
+    return fetch(new URL(`/v1/hooks/${target.rule.id}`, origin), { method: "POST", body: payload,
+      headers: { "content-type": "application/json", authorization: `Bearer ${credential}`, "x-hyperbot-event-id": eventId } });
+  }
+  assert.equal((await bearer(registration, token)).status, 401);
+  assert.equal((await bearer(registration, sibling.secret)).status, 401);
+  assert.equal((await bearer(legacy, legacy.secret)).status, 401);
+  assert.equal((await delivery(origin, registration, "report-1", body)).status, 401);
+  assert.equal((await bearer(registration, registration.secret, "bad event id")).status, 400);
+  assert.deepEqual(await client.webhookHistory(registration.rule.id), []);
+
+  const deliveries = await Promise.all([bearer(registration, registration.secret), bearer(registration, registration.secret)]);
+  deliveries.sort((left, right) => right.status - left.status);
+  assert.deepEqual(deliveries.map(({ status }) => status), [202, 200]);
+  const [receipt, concurrentReplay] = await Promise.all(deliveries.map((response) => response.json()));
+  assert.deepEqual(concurrentReplay, { ...receipt, duplicate: true });
+  const run = await client.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
+  assert.equal(run.state, "succeeded");
+  assert.deepEqual(JSON.parse(requests.at(-1).input), { instruction: spec.instruction, webhook_data: { title: "Updated report" } });
+  assert.equal((await bearer(registration, registration.secret, "report-1", "{}")).status, 409);
+  const rotated = await client.rotateWebhookSecret(registration.rule.id);
+  assert.notEqual(rotated, registration.secret);
+  assert.equal((await bearer(registration, registration.secret)).status, 401);
+  const replay = await bearer(registration, rotated);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { ...receipt, duplicate: true });
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    const query = db.prepare("SELECT secret FROM webhooks WHERE id = ?");
+    assert.equal(query.get(registration.rule.id).secret, createHash("sha256").update(rotated).digest("hex"));
+    assert.equal(query.get(legacy.rule.id).secret, legacy.secret);
+  } finally { db.close(); }
+  await client.disableWebhook(registration.rule.id);
+  assert.equal((await bearer(registration, rotated, "after-disable")).status, 404);
+  assert.equal((await client.webhookHistory(registration.rule.id)).length, 1);
+  assert.equal(requests.length, 2);
+
+  await app.close();
+  app = undefined;
+  const custom = await boot({ verify: () => false });
+  assert(!(await custom.client.capabilities()).features.includes("webhook-bearer"));
+  await assert.rejects(custom.client.createWebhook({ ...spec, authentication: "bearer" }),
+    { status: 503, code: "webhook_authentication_unavailable" });
+  const unavailable = await fetch(new URL(`/v1/hooks/${sibling.rule.id}`, custom.origin), { method: "POST", body,
+    headers: { "content-type": "application/json", authorization: `Bearer ${sibling.secret}`, "x-hyperbot-event-id": "after-switch" } });
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await custom.client.webhookHistory(sibling.rule.id), []);
 });

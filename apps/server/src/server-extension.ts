@@ -64,6 +64,9 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   if (loaded.scheduleSource !== undefined && typeof loaded.scheduleSource !== "function") {
     throw new Error("Invalid server extension component: scheduleSource");
   }
+  if (loaded.webhookIngress?.verifyBearer !== undefined && typeof loaded.webhookIngress.verifyBearer !== "function") {
+    throw new Error("Invalid server extension component: webhookIngress");
+  }
   return loaded;
 }
 

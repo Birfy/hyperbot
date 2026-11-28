@@ -310,17 +310,21 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 ## 接入外部 Webhook
 
-应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
+应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。创建和轮换时返回该规则的独立密钥。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
 
-调用方发送 `application/json` 和以下请求头。
+调用方发送 `application/json` 和 `X-Hyperbot-Event-Id`。重试沿用同一个事件 ID。查询 `/v1/capabilities` 时，`webhook-bearer` 表示当前部署支持 Bearer 模式。
+
+- `authentication: "bearer"` 规则使用 `Authorization: Bearer <secret>`。基座只保存令牌的 SHA-256 摘要。支持该模式时，聊天插件默认用 Bearer 创建规则。
+- `authentication: "hmac-sha256"` 规则使用下面两个签名请求头。SDK 省略 `authentication` 时沿用 HMAC。数据库升级后既有签名规则继续使用原密钥。
 
 | 请求头 | 值 |
 | --- | --- |
-| `X-Hyperbot-Event-Id` | 事件的稳定 ID。重试沿用该 ID |
 | `X-Hyperbot-Timestamp` | Unix 秒，服务端接受五分钟偏差 |
 | `X-Hyperbot-Signature` | `v1=` 加 HMAC-SHA256 小写十六进制，签名输入为 `时间戳 + 换行 + 事件 ID + 换行 + 原始请求体字节`。使用发放密钥的原字符串作为 HMAC 密钥 |
 
-首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可用 `webhookHistory` 查询最近 100 条有权访问的接收记录，包括事件 ID、接收时间、任务 ID 和当前状态。停用或轮换密钥后仍可查询已接收记录。
+首次接收返回 `202` 和 `runId`。通过规则鉴权后，重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可用 `webhookHistory` 查询最近 100 条有权访问的接收记录，包括事件 ID、接收时间、任务 ID 和当前状态。停用或轮换密钥后仍可查询已接收记录。
+
+自定义 `WebhookIngress` 可用 `verifyBearer` 接入该模式，输入包含令牌摘要、原始请求体、事件 ID 和 Authorization 请求头。仅实现签名验证的扩展继续处理签名规则。
 
 ## 创建定时任务
 

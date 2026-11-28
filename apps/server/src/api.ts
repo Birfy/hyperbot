@@ -7,6 +7,7 @@ import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
+import { nativeWebhookIngress } from "./webhooks.js";
 import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
@@ -60,7 +61,7 @@ interface Options {
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
-  artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress,
+  artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
   localTools = new LocalTextTools(), toolProviders = [], logger = { level: "warn" } }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
@@ -215,6 +216,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
+      ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
         || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))

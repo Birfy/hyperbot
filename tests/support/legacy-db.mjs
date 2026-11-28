@@ -55,6 +55,7 @@ function revertAutomationRetries(db) {
   db.exec("PRAGMA foreign_keys = OFF");
   try {
     db.exec(`
+      ALTER TABLE webhooks DROP COLUMN authentication;
       ALTER TABLE bot_computers DROP COLUMN reserved_run_id;
       ALTER TABLE tool_pauses DROP COLUMN desktop_retry_at;
       DROP TABLE automation_retries;
