@@ -14,8 +14,14 @@ if (existsSync(".env")) process.loadEnvFile();
 test("Huawei Cloud inference via the real Hyperbot API and Agent Core worker", { timeout: 165_000 }, async (t) => {
   const model = process.env.HYPERBOT_MODEL?.trim();
   const key = process.env.HYPERBOT_MODEL_KEY?.trim();
-  assert.ok(model && key, "Set HYPERBOT_MODEL and HYPERBOT_MODEL_KEY for an enabled Huawei Cloud model");
-  const url = new URL(process.env.HYPERBOT_MODEL_URL || "https://api.modelarts-maas.com/openai/v1");
+  const baseUrl = process.env.HYPERBOT_MODEL_URL?.trim();
+  const missing = [
+    ...(!model ? ["HYPERBOT_MODEL"] : []),
+    ...(!key ? ["HYPERBOT_MODEL_KEY"] : []),
+    ...(model === "deepseek-v4-flash" && !baseUrl ? ["HYPERBOT_MODEL_URL"] : []),
+  ];
+  assert.equal(missing.length, 0, `Set ${missing.join(", ")} for the enabled Huawei Cloud service`);
+  const url = new URL(baseUrl || "https://api.modelarts-maas.com/openai/v1");
   const path = url.pathname.replace(/\/$/, "");
   const maas = /^api(?:-[a-z0-9-]+)?\.modelarts-maas\.com$/.test(url.hostname) && path === "/openai/v1";
   const onlineService = /^\/v2\/infer\/[\w-]+\/v1$/.test(path);
