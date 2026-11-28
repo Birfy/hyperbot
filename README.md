@@ -330,6 +330,8 @@ docker build -t hyperbot-desktop:local apps/computer-image
 HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm start
 ```
 
+桌面镜像在构建时固定 openJiuwen Computer Use 源码版本，在 Debian 13 的 X11 和 AT-SPI 会话中读取截图与辅助功能树。已有电脑升级镜像时，先备份并休眠电脑，再用新镜像重建桌面容器并复用原命名卷。下一次唤醒会使用同一个电脑 ID 和浏览器档案。[openJiuwen Computer Use](https://github.com/openJiuwen-ai/computer-use/tree/550e7d6801d1665bea81f0236ca18282d5f3169d)
+
 ### 独立桌面进程
 
 用 `pnpm desktop` 单独运行桌面进程。先给桌面进程和基座配置相同的 `HYPERBOT_DESKTOP_SOCKET` 和 `HYPERBOT_DESKTOP_TOKEN`。Socket 使用绝对路径，父目录归运行账号所有且仅该账号可访问。桌面凭据与 API 和 Worker 的凭据各自独立。
@@ -346,9 +348,11 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 所有者可用 `botComputer`、`wakeComputer`、`computerFrame` 和 `sleepComputer` 实现电脑面板。画面接口返回当前 PNG。应用通过自己的服务端调用 SDK，并将按需刷新的画面提供给当前用户。启用 `computer_view`、`computer_input` 和 `computer_request_takeover` 后，Agent Core 可读取截图、使用鼠标键盘和提出接管请求。自动读图需要配置接收图像和工具调用的模型。
 
+为 Bot 启用 `computer_read_window` 后，可把前台应用的辅助功能树作为文本读入 Agent Core。浏览器优先返回网页内容。用 `application` 可指定一个正在运行的应用。窗口控件和网页文本的可读范围取决于应用提供的辅助功能数据。给纯文本模型配置 `HYPERBOT_MODEL_ACCEPTS_IMAGES=0`，Worker 会省略截图工具和接管回执里的图像。真人仍可从电脑面板查看画面。
+
 在支持文件传输的桌面上，可为 Bot 启用 `computer_export_file` 和 `computer_stage_artifact`。前者在审批后将 `Downloads` 或 `Exports` 中的完成文件复制为私有产物，后者在审批后将本任务获准引用的文件复制为 Bot 电脑内的只读临时副本。每份文件上限为 8 MiB。群发布和下载沿用产物授权，二进制文件可原样下载。桌面休眠后，已保存的产物仍可访问，临时副本可以从任务附件重新复制。
 
-收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板，把当前截图交给同一个 Agent Core 任务并继续执行。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中，归还截图也通过已配置的模型端点处理。[OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
+收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板并继续原任务。支持图像的模型会收到当前截图，纯文本模型可以重新读取窗口。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中。 [OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
 
 ## 接入 Composio
 

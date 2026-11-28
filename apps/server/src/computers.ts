@@ -48,6 +48,7 @@ export class ComputerManager {
   get height() { return this.backend.height; }
   get canExportFiles() { return typeof this.backend.exportFile === "function"; }
   get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
+  get canReadWindow() { return typeof this.backend.readWindow === "function"; }
 
   async initialize(): Promise<void> {
     const running = new Set(await this.callBackend(() => this.backend.running()));
@@ -165,6 +166,24 @@ export class ComputerManager {
       if (!input) return this.readFrame(desktop, signal);
       await this.performInput(desktop, input, signal);
       return undefined;
+    });
+  }
+
+  readWindow(identity: Identity, scope: ToolScope, application: string | null, signal: AbortSignal): Promise<string> {
+    return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
+      const readWindow = this.backend.readWindow?.bind(this.backend);
+      if (!readWindow) throw new ComputerError("computer_window_read_unavailable", 503);
+      try {
+        const text = await this.callBackend(() => readWindow(desktop.id, application, signal));
+        signal.throwIfAborted();
+        this.requireAgent(desktop, scope);
+        return text;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof DesktopTransportUnavailable) throw new ComputerError("computer_backend_unavailable", 503);
+        if (error instanceof ComputerError) throw error;
+        throw new ComputerError("computer_window_unavailable", 404);
+      }
     });
   }
 

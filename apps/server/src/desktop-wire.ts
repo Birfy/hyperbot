@@ -3,6 +3,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 
 export const desktopWidth = 1024;
 export const desktopHeight = 768;
+export const maxDesktopWindowBytes = 24_128;
 export const desktopIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const desktopInstanceHeader = "x-hyperbot-desktop-instance";
 export const desktopRunHeader = "x-hyperbot-desktop-run";
@@ -35,6 +36,10 @@ export function desktopToken(value: string | undefined): string {
 
 export function safeDesktopName(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value !== "." && value !== ".." && !/[\\/\x00-\x1f\x7f]/.test(value);
+}
+
+export function safeDesktopAppName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\x00-\x1f]/.test(value);
 }
 
 export function safeDesktopExport(value: unknown): value is string {

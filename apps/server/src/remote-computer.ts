@@ -4,7 +4,8 @@ import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
+  desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
+  maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const catalog = "/v1/desktops";
 const binary = "application/octet-stream";
@@ -46,9 +47,19 @@ export class RemoteComputerBackend implements ComputerBackend {
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array> {
-    const bytes = await this.command(id, "frame", { method: "GET", timeout: 11_000, maxBytes: maxComputerFrameBytes, signal });
+    signal?.throwIfAborted();
+    const bytes = await this.command(id, "frame", { method: "GET", timeout: 13_000, maxBytes: maxComputerFrameBytes });
+    signal?.throwIfAborted();
     if (!validComputerFrame(bytes)) throw new Error("Desktop host returned an invalid frame");
     return bytes;
+  }
+
+  async readWindow(id: string, application: string | null, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    const bytes = await this.command(id, "window", { method: "POST", timeout: 16_000, maxBytes: maxDesktopWindowBytes,
+      body: JSON.stringify({ application }) });
+    signal?.throwIfAborted();
+    return bytes.toString("utf8");
   }
 
   async input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void> {

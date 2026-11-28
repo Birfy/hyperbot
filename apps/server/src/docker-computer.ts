@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
-import { desktopHeight, desktopIdPattern, desktopWidth } from "./desktop-wire.js";
+import { desktopHeight, desktopIdPattern, desktopWidth, maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const label = "org.hyperbot.computer-id";
 const controller = "/usr/local/bin/hyperbot-desktop-control";
@@ -75,10 +75,20 @@ export class DockerComputerBackend implements ComputerBackend {
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array> {
-    const result = await this.command(["exec", desktopContainerName(id), "timeout", "--kill-after=1", "4",
-      controller, "snapshot"], { timeout: 8_000, maxOutput: maxComputerFrameBytes, signal });
+    signal?.throwIfAborted();
+    const result = await this.command(["exec", desktopContainerName(id), "timeout", "--kill-after=1", "7",
+      controller, "snapshot"], { timeout: 10_000, maxOutput: maxComputerFrameBytes });
+    signal?.throwIfAborted();
     if (!validComputerFrame(result)) throw new Error("Desktop returned an invalid PNG");
     return result;
+  }
+
+  async readWindow(id: string, application: string | null, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    const result = await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "9",
+      controller, "read-window"], { timeout: 13_000, maxOutput: maxDesktopWindowBytes, input: JSON.stringify(application) });
+    signal?.throwIfAborted();
+    return result.toString("utf8").trimEnd();
   }
 
   async input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void> {

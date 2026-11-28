@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/opt/computer-use/bin/python
 """Control the current Linux application's display through X11."""
 
 import fcntl
@@ -12,8 +12,8 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 KEYS = {
@@ -30,7 +30,7 @@ UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CHROMIUM = [
     "/usr/bin/chromium", f"--user-data-dir={PROFILE}", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--disable-background-networking",
-    "--disable-background-mode",
+    "--disable-background-mode", "--force-renderer-accessibility=complete",
 ]
 
 
@@ -91,13 +91,64 @@ def apply(action):
 
 
 def snapshot():
-    with TemporaryDirectory() as directory:
-        path = Path(directory) / "screen.png"
-        command("scrot", "--silent", str(path))
-        data = path.read_bytes()
-        if not data or len(data) > 1_500_000:
-            raise ValueError("invalid screenshot size")
-        sys.stdout.buffer.write(data)
+    from computer_use import Computer
+    from PIL import Image
+
+    with Computer(allow_global_input=False) as computer:
+        screenshot = computer.read(view="image", full=True).screenshot
+    if not screenshot:
+        raise ValueError("desktop screenshot unavailable")
+    with Image.open(BytesIO(screenshot)) as image:
+        if image.size != (1024, 768):
+            raise ValueError("unexpected desktop dimensions")
+        png = BytesIO()
+        image.convert("RGB").save(png, format="PNG")
+    if png.tell() > 1_500_000:
+        raise ValueError("invalid screenshot size")
+    sys.stdout.buffer.write(png.getbuffer())
+
+
+def read_window():
+    from computer_use import Computer
+
+    application = json.loads(sys.stdin.buffer.read(2048))
+    with Computer(allow_global_input=False) as computer:
+        if application is None:
+            desktop = computer.read(view="image", full=True)
+            # The Linux SDK reports the foreground app reference in the desktop observation.
+            match = re.search(r'^Foreground: "[^\n]*"; computer\.app\(([0-9]+)\)$', desktop.text, re.MULTILINE)
+            if not match:
+                raise ValueError("no foreground desktop application")
+            app_id = int(match.group(1))
+        else:
+            if not isinstance(application, str) or not 1 <= len(application) <= 200 or any(ord(c) < 32 for c in application):
+                raise ValueError("invalid application name")
+            matches = [app.id for app in computer.list_apps() if app.is_running and app.display_name == application]
+            if len(matches) != 1:
+                raise ValueError("the running desktop application could not be identified uniquely")
+            app_id = matches[0]
+        observation = computer.app(app_id).read(view="tree", full=True)
+    if not observation.text.strip():
+        raise ValueError("desktop accessibility tree unavailable")
+    text = window_text(observation.text)
+    print(text)
+
+
+def window_text(text):
+    lines = text.splitlines()
+    # Chromium's toolbar can fill the output budget before the page appears.
+    for index, line in enumerate(lines):
+        if not re.match(r"^\s*(?:Region: )?\d+ web area(?! \(hidden\))(?: |$)", line):
+            continue
+        indent = len(line) - len(line.lstrip())
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent):
+            end += 1
+        text = "\n".join([lines[0], *lines[index:end]])
+        break
+    if len(text) > 6000:
+        text = text[:6000] + "\n[Accessibility tree truncated]"
+    return text
 
 
 def safe_name(name):
@@ -169,8 +220,9 @@ def stop_browser():
     profile = f"--user-data-dir={PROFILE}".encode()
     for process in Path("/proc").glob("[0-9]*/cmdline"):
         try:
-            args = process.read_bytes().split(b"\0")
-            if args[0] == b"/usr/lib/chromium/chromium" and profile in args and not any(
+            # New Chromium builds also publish a space-separated process title.
+            args = re.split(rb"[\x00 ]+", process.read_bytes())
+            if os.readlink(process.with_name("exe")) == "/usr/lib/chromium/chromium" and profile in args and not any(
                 arg.startswith(b"--type=") for arg in args
             ):
                 browser = process
@@ -207,6 +259,8 @@ def main():
         command("xdpyinfo")
     elif sys.argv[1:] == ["snapshot"]:
         snapshot()
+    elif sys.argv[1:] == ["read-window"]:
+        read_window()
     elif sys.argv[1:] == ["input"]:
         apply(json.loads(sys.stdin.buffer.read(25_000)))
     elif sys.argv[1:] == ["clear-clipboard"]:

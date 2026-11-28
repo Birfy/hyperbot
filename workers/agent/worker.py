@@ -114,10 +114,11 @@ class ExecutionReceipt:
 
 
 class JiuwenRuntime:
-    def __init__(self, model_name: str, api_base: str, api_key: str):
+    def __init__(self, model_name: str, api_base: str, api_key: str, accepts_images: bool = True):
         self.model_name = model_name
         self.api_base = api_base
         self.api_key = api_key
+        self.accepts_images = accepts_images
         self.worker_id = uuid4().hex
         self.pending: dict[tuple[str, str], PendingRun] = {}
         self.active: dict[str, asyncio.Task] = {}
@@ -203,12 +204,13 @@ class JiuwenRuntime:
             from persistent import run_persistent
             return await run_persistent(request, self.native_spec(request, system), query, request.agentHost, progress)
 
-        config = ReActAgentConfig(max_iterations=12 if request.tools else 1, parallel_tool_calls=False)
+        tools = [tool for tool in request.tools if self.accepts_images or tool.name != "computer_view"]
+        config = ReActAgentConfig(max_iterations=12 if tools else 1, parallel_tool_calls=False)
         config.configure_model_client("OpenAI", self.api_key, self.api_base, self.model_name, verify_ssl=True)
         config.configure_prompt_template([{"role": "system", "content": system}])
         agent = ReActAgent(AgentCard(id=request.runId, name=request.bot.name, description="Hyperbot task"))
         agent.configure(config)
-        for tool in request.tools:
+        for tool in tools:
             agent.ability_manager.add(ToolCard(
                 id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
                 input_params=tool.parameters, execution="client", parallel_safe=False,
@@ -240,7 +242,10 @@ class JiuwenRuntime:
         for reply in request.replies:
             content = reply.content
             if reply.image and reply.ok:
-                content = [{"type": "text", "text": content}, {"type": "image", "data_url": "data:image/png;base64," + reply.image}]
+                if self.accepts_images:
+                    content = [{"type": "text", "text": content}, {"type": "image", "data_url": "data:image/png;base64," + reply.image}]
+                else:
+                    content += " Read the current window with computer_read_window if it is available."
             answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})
         return await self.step(request.runId, pending.agent, pending.session, pending.emitter,
                                {"query": answer, "conversation_id": request.runId}, progress)
@@ -526,7 +531,10 @@ def main():
         raise SystemExit("Set HYPERBOT_MODEL, HYPERBOT_MODEL_URL and HYPERBOT_MODEL_KEY")
     if model_url.scheme == "http" and model_url.hostname not in {"127.0.0.1", "::1", "localhost"}:
         raise SystemExit("HYPERBOT_MODEL_URL must use HTTPS for remote models")
-    runtime = JiuwenRuntime(model_name, api_base, api_key)
+    accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "1")
+    if accepts_images not in {"0", "1"}:
+        raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
+    runtime = JiuwenRuntime(model_name, api_base, api_key, accepts_images=accepts_images == "1")
     # Agent Core can reuse model clients. Keep their event loop alive across requests.
     with asyncio.Runner() as runner, ThreadingHTTPServer(
         ("127.0.0.1", int(os.environ.get("HYPERBOT_WORKER_PORT", "8702"))),

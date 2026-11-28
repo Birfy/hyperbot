@@ -4,7 +4,7 @@ import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { validComputerFrame } from "./computer-frame.js";
 import { parseComputerInput } from "./computer-input.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopToken, desktopWidth, safeDesktopExport, safeDesktopName } from "./desktop-wire.js";
+  desktopToken, desktopWidth, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName, safeDesktopAppName } from "./desktop-wire.js";
 
 type DesktopRoute = { Params: { id: string } };
 const catalog = "/v1/desktops";
@@ -82,6 +82,18 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
       if (!validComputerFrame(bytes)) throw new Error("The Docker desktop produced an invalid frame");
       return reply.type("image/png").send(Buffer.from(bytes));
     }));
+  if (backend.readWindow) {
+    const readWindow = backend.readWindow.bind(backend);
+    app.post<DesktopRoute>(`${catalog}/:id/window`, async ({ params: { id }, body }, reply) => {
+      const application = (body as { application?: unknown } | undefined)?.application;
+      if (application !== null && !safeDesktopAppName(application)) return reply.code(400).send({ error: "invalid_desktop_application" });
+      return onDesktop(reply, id, async (signal) => {
+        const text = await readWindow(id, application, signal);
+        if (!text.trim() || Buffer.byteLength(text) > maxDesktopWindowBytes) throw new Error("Invalid desktop window observation");
+        return reply.type("text/plain; charset=utf-8").send(text);
+      });
+    });
+  }
   app.post<DesktopRoute>(`${catalog}/:id/input`, async ({ params: { id }, body }, reply) => {
     const action = parseComputerInput(body, backend.width, backend.height);
     if (!action) return reply.code(400).send({ error: "invalid_computer_input" });

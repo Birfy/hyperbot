@@ -347,6 +347,11 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.tools?.some(({ function: tool }) => tool.name === "computer_view")
+      || body.messages.some(({ content }) => Array.isArray(content) && content.some(({ type }) => type === "image_url"))) {
+      response.writeHead(400).end();
+      return;
+    }
     requests.push(body);
     const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
     const results = new Map(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id, content }) => [tool_call_id, content]));
@@ -371,6 +376,10 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
         reply = call("review", "computer_input", { type: "open_url", url: `${fixtureUrl}/review` });
       } else if (download.name === "report.bin" && !results.has("human")) {
         reply = call("human", "computer_request_takeover", { reason: "登录测试资料页后交还电脑。" });
+      } else if (download.name === "report.bin" && !results.has("review-tree")) {
+        reply = call("review-tree", "computer_read_window", {});
+      } else if (download.name === "report.bin" && !String(results.get("review-tree")).includes("Authenticated report")) {
+        reply = { role: "assistant", content: `Unable to verify the authenticated page: ${results.get("review-tree")}` };
       } else if (!results.has("briefing")) {
         const notes = context.bot_notes ?? [];
         const title = notes.find((note) => note.startsWith("晨报标题使用："))?.split("：")[1] ?? "缺少标题偏好";
@@ -386,6 +395,7 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   const workerToken = "desktop-file-worker-test-token";
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "desktop-file-fixture",
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",
   }, "Hyperbot worker listening at ");
   const directory = await mkdtemp("/tmp/hb-morning-");
@@ -469,6 +479,8 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   await owner.setBotTool(scout.id, "computer_export_file", true);
   await owner.setBotTool(reviewer.id, "computer_stage_artifact", true);
   await owner.setBotTool(reviewer.id, "computer_input", true);
+  await owner.setBotTool(reviewer.id, "computer_view", true);
+  await owner.setBotTool(reviewer.id, "computer_read_window", true);
   await owner.setBotTool(reviewer.id, "computer_request_takeover", true);
   await owner.setBotTool(reviewer.id, "save_text_artifact", true);
   const [account] = await owner.listConnections();
@@ -581,6 +593,9 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
       assert.equal((await owner.getRun(reviewId)).state, "waiting_user");
       await owner.returnComputer(reviewer.id, ownerLease.token);
       await assert.rejects(owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "key", keys: ["Enter"] }), { status: 409 });
+      await eventually("Agent Core did not receive the authenticated accessibility tree after handback", () =>
+        requests.some(({ messages }) => messages.some(({ role, tool_call_id, content }) =>
+          role === "tool" && tool_call_id === "review-tree" && typeof content === "string" && content.includes("Authenticated report"))));
     }
 
     await eventually(`Reviewer browser did not use its authorized profile for ${reviewId}`,
@@ -650,7 +665,8 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   const handback = requests.find(({ messages }) => messages.some(({ role, content }) => role === "tool"
     && JSON.stringify(content).includes("The user handed the computer back")));
   assert(handback, "The Worker did not resume the Agent Core execution after handback");
-  assert.match(JSON.stringify(handback.messages), /data:image\/png;base64,/);
+  assert.match(handback.messages.find(({ tool_call_id }) => tool_call_id === "human").content, /computer_read_window/);
+  assert.doesNotMatch(JSON.stringify(handback.messages), /data:image\/png;base64,/);
   download = { path: "scheduled-download", name: "scheduled-report.bin" };
   now += 60_000;
   let occurrence;

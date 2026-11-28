@@ -82,6 +82,7 @@ export interface ComputerBackend {
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array>;
+  readWindow?(id: string, application: string | null, signal?: AbortSignal): Promise<string>;
   input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void>;
   clearClipboard(id: string): Promise<void>;
   exportFile?(id: string, path: string, signal?: AbortSignal): Promise<Uint8Array>;
