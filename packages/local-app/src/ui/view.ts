@@ -15,7 +15,7 @@ export const labels: Record<RunState, string> = {
 
 const errors: Record<string, string> = {
   hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",
-  invalid_access_key: "聊天插件访问密钥有误。",
+  invalid_access_key: "应用访问密钥有误。",
   unauthorized: "基座凭据失效，请检查插件配置。",
   sign_in_required: "登录已过期，请刷新并重新登录。",
   network_offline: "连接中断。恢复网络后可以重试。",
@@ -99,4 +99,52 @@ export async function submitted(form: HTMLFormElement, action: () => Promise<unk
 
 export function choiceOptions(items: { id: string; name: string }[], initial = "") {
   return initial + items.map(({ id, name }) => `<option value="${h(id)}">${h(name)}</option>`).join("");
+}
+
+export type EventFeed = { close(): void };
+type FeedStatus = "connected" | "reconnecting" | "offline" | "unavailable";
+
+export function observeEvents<T extends { id: number }>(path: string, after: number,
+  receive: (event: T) => void, status: (state: FeedStatus) => void): EventFeed {
+  let open = true;
+  let cursor = after;
+  let current: EventSource | undefined;
+
+  function connect() {
+    if (!open || !navigator.onLine) return;
+    current?.close();
+    const url = new URL(path, window.location.origin);
+    url.searchParams.set("cursor", String(cursor));
+    const source = new EventSource(url);
+    current = source;
+    source.onopen = () => { if (current === source) status("connected"); };
+    source.onerror = () => { if (current === source) status("reconnecting"); };
+    source.addEventListener("unavailable", () => { if (current === source) { close(); status("unavailable"); } });
+    source.onmessage = ({ data }) => {
+      if (current !== source) return;
+      const event = JSON.parse(data) as T;
+      if (event.id <= cursor) return;
+      cursor = event.id;
+      receive(event);
+    };
+  }
+
+  function offline() {
+    current?.close();
+    current = undefined;
+    status("offline");
+  }
+
+  function close() {
+    open = false;
+    current?.close();
+    current = undefined;
+    window.removeEventListener("offline", offline);
+    window.removeEventListener("online", connect);
+  }
+
+  window.addEventListener("offline", offline);
+  window.addEventListener("online", connect);
+  if (navigator.onLine) connect(); else offline();
+  return { close };
 }

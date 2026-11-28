@@ -1,0 +1,388 @@
+import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, Run, RunEvent, RunPage, RunState,
+  RunSummary } from "@hyperbot/contracts";
+import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
+import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
+import { $, api, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
+  notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+
+type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
+type Selection = {
+  id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; events: Map<number, RunEvent>;
+  sequence: number; connection: string; stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+};
+
+const root = $("#app");
+const rendered = new WeakMap<HTMLElement, string>();
+const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+let workspace: Workspace | undefined;
+let selection: Selection | undefined;
+let page: RunPage = { items: [], before: null };
+let state: RunState | undefined;
+let listSequence = 0;
+let loadedOlder = false;
+let timer: ReturnType<typeof setInterval> | undefined;
+
+const pathOf = (id: string) => `/api/runs/${segment(id)}`;
+const supports = (feature: string) => workspace?.features.includes(feature) ?? false;
+const runTime = (date: string | null) => date ? dateTime.format(new Date(date)) : "";
+
+function markup(element: HTMLElement, html: string) {
+  if (rendered.get(element) === html) return;
+  rendered.set(element, html);
+  element.innerHTML = html;
+}
+
+function signIn() {
+  root.innerHTML = `<main class="sign-in"><div class="login-card"><div class="brand"><span class="mark">H</span>Hyperbot</div>
+    <h1>登录任务工作台</h1><form id="sign-in"><label>访问密钥<input type="password" name="key" required autofocus autocomplete="current-password"></label>
+      <button class="primary" type="submit">进入工作台</button></form></div></main>`;
+  root.setAttribute("aria-busy", "false");
+  const form = $<HTMLFormElement>("#sign-in");
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(form, async () => {
+      await api("/api/sign-in", { key: formValues(form)("key") });
+      await boot();
+    });
+  };
+}
+
+async function boot() {
+  try { workspace = await api<Workspace>("/api/workspace"); }
+  catch (error) {
+    if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
+    root.innerHTML = `<main class="sign-in"><div class="login-card"><h1>无法打开工作台</h1>
+      <p>${h(error instanceof Error ? error.message : error)}</p><button type="button" data-cmd="retry-boot">重试</button></div></main>`;
+    root.setAttribute("aria-busy", "false");
+    return;
+  }
+  root.innerHTML = `<header class="topbar">
+    <div class="brand"><span class="mark">H</span>Hyperbot <span class="product">任务工作台</span></div>
+    <div class="actions"><span class="identity">${avatar(workspace.user.name, "user")}${h(workspace.user.name)}</span>
+      <button type="button" class="quiet" data-cmd="sign-out" aria-label="退出登录">退出</button></div>
+    </header><main class="workspace">
+    <section class="queue" aria-labelledby="tasks-title">
+      <div class="queue-heading"><h1 id="tasks-title">任务</h1>
+        ${supports("direct-runs") ? '<button type="button" class="primary" data-cmd="create-task">＋ 新建任务</button>' : ""}</div>
+      <div class="queue-controls"><label>任务状态<select id="state-filter">
+        <option value="">全部</option>${Object.entries(labels).map(([value, label]) => `<option value="${h(value)}">${h(label)}</option>`).join("")}</select></label>
+        <button class="quiet" type="button" data-cmd="refresh">刷新</button></div>
+      <div id="task-list" aria-live="off"></div>
+      ${supports("direct-runs") ? '<button type="button" class="link-button create-bot" data-cmd="create-bot">新建 Bot</button>' : ""}
+    </section>
+    <section class="detail" id="task-detail" aria-label="任务详情"></section>
+    </main>`;
+  root.setAttribute("aria-busy", "false");
+  $<HTMLSelectElement>("#state-filter").onchange = () => {
+    state = ($<HTMLSelectElement>("#state-filter").value || undefined) as RunState | undefined;
+    void refreshList().catch(notice);
+  };
+  try {
+    await refreshList();
+    const initial = selectedFromHash() ?? page.items[0]?.run.id;
+    if (initial) await select(initial, false);
+    else drawEmpty();
+  } catch (error) {
+    $("#task-list").innerHTML = "<p class=\"empty\">暂时无法读取任务。</p>";
+    drawEmpty();
+    notice(error);
+  }
+  clearInterval(timer);
+  timer = setInterval(() => {
+    if (document.visibilityState === "visible" && !loadedOlder) void refreshList().catch(() => {});
+  }, 5000);
+}
+
+function statusTag(runState: RunState) {
+  return `<span class="status" data-state="${runState}">${h(labels[runState])}</span>`;
+}
+
+function groupOrSession(item: RunSummary) {
+  return item.groupName ?? (item.run.conversationId ? "私聊会话" : "独立任务");
+}
+
+function taskLabel(input: string) {
+  const first = input.trim().split("\n")[0];
+  return first.length > 85 ? `${first.slice(0, 84).toWellFormed()}…` : first;
+}
+
+async function refreshList(older = false) {
+  if (!workspace || !supports("run-list")) return;
+  const generation = ++listSequence;
+  const query = new URLSearchParams();
+  if (state) query.set("state", state);
+  if (older && page.before) query.set("before", page.before);
+  const next = await api<RunPage>(`/api/runs?${query}`);
+  if (!workspace || generation !== listSequence) return;
+  const previous = new Map(page.items.map((item) => [item.run.id, item]));
+  if (older) {
+    loadedOlder = true;
+    for (const item of next.items) previous.set(item.run.id, item);
+    page = { before: next.before, items: [...previous.values()] };
+  } else {
+    loadedOlder = false;
+    page = next;
+  }
+  drawList();
+}
+
+function drawList() {
+  const node = $("#task-list");
+  const activeId = node.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
+  markup(node, page.items.length
+    ? `<ul class="task-list">${page.items.map((item) => `<li><button class="task-row" type="button" data-cmd="select"
+      data-id="${h(item.run.id)}" aria-current="${selection?.id === item.run.id ? "true" : "false"}">
+      <span class="task-title">${h(taskLabel(item.run.input))}</span>${statusTag(item.run.state)}
+      <span class="task-meta">${h(item.botName)} · ${h(groupOrSession(item))}</span>
+      <time datetime="${h(item.createdAt)}">${h(runTime(item.createdAt))}</time></button></li>`).join("")}</ul>
+      ${page.before ? '<button type="button" class="link-button" data-cmd="older">加载更早的任务</button>' : ""}`
+    : `<p class="empty">${state ? "没有处于此状态的任务。" : "这里会显示当前账号可查看的任务。"}</p>`);
+  if (activeId) [...node.querySelectorAll<HTMLButtonElement>("button[data-id]")].find(({ dataset }) => dataset.id === activeId)?.focus({ preventScroll: true });
+}
+
+function drawEmpty() {
+  $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>选择一个任务</h2><p>在这里查看执行步骤、待办和交付文件。</p></div>`;
+}
+
+function selectedFromHash() {
+  return /^#run\/([a-zA-Z0-9-]{1,64})$/.exec(location.hash)?.[1];
+}
+
+function clearSelection() {
+  selection?.stream?.close();
+  clearTimeout(selection?.reload);
+  selection = undefined;
+}
+
+async function select(id: string, updateHistory = true) {
+  if (selection?.id === id && selection.summary) {
+    document.querySelector("#detail-heading")?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  clearSelection();
+  const current: Selection = { id, actions: [], artifacts: [], events: new Map(), sequence: 0, connection: "连接中" };
+  selection = current;
+  if (updateHistory) history.pushState(null, "", `#run/${id}`);
+  else if (!selectedFromHash()) history.replaceState(null, "", `#run/${id}`);
+  drawList();
+  $("#task-detail").innerHTML = `<div class="detail-shell">
+    <div id="detail-heading" tabindex="-1"><p class="empty">正在读取任务…</p></div>
+    <div id="detail-actions"></div><div id="detail-output"></div>
+    <section class="panel"><div class="panel-title"><h3>执行记录</h3><span id="event-status" class="muted" role="status">连接中</span></div>
+      <ol id="timeline" class="timeline"></ol></section></div>`;
+  try { await refreshDetail(current); }
+  catch (error) {
+    if (selection === current) {
+      $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>无法打开任务</h2><p>${h(error instanceof Error ? error.message : error)}</p></div>`;
+    }
+    return;
+  }
+  if (selection !== current) return;
+  subscribe(current);
+  const heading = $("#detail-heading");
+  if (updateHistory) heading.focus({ preventScroll: true });
+  if (updateHistory && matchMedia("(max-width: 780px)").matches) heading.scrollIntoView({ block: "start" });
+}
+
+async function refreshDetail(current: Selection) {
+  const generation = ++current.sequence;
+  const path = pathOf(current.id);
+  const [summary, actions, artifacts] = await Promise.all([
+    api<RunSummary>(`${path}/summary`), api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
+    api<Artifact[]>(`${path}/artifacts`),
+  ]);
+  if (selection !== current || generation !== current.sequence) return;
+  current.summary = summary;
+  current.actions = actions;
+  current.artifacts = artifacts;
+  if (page.items.some(({ run }) => run.id === current.id)) {
+    page.items = page.items.flatMap((entry) => entry.run.id !== current.id ? [entry] : !state || summary.run.state === state ? [summary] : []);
+    drawList();
+  }
+  drawDetail(current);
+}
+
+function drawDetail(current: Selection) {
+  const summary = current.summary;
+  if (!summary) return;
+  const { run, botName, canManage, createdAt } = summary;
+  const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
+  markup($("#detail-heading"), `<header class="detail-heading"><div class="detail-meta">
+    ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>
+    <div class="heading-controls">${statusTag(run.state)}</div></div>
+    <h2>${h(taskLabel(run.input))}</h2>
+    <div class="actions run-controls">
+      ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
+      ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
+      ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
+      ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
+    </header>`);
+  markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
+  markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
+    ${run.output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
+      <h3>任务结果</h3>
+      ${run.output ? `<p class="reading">${h(run.output)}</p>` : ""}
+      ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
+      ${current.artifacts.map((item) => artifactLink(item, canManage && !!run.groupId)).join("")}</section>` : ""}`);
+}
+
+function drawTimeline(current: Selection) {
+  $("#event-status").textContent = current.connection;
+  markup($("#timeline"), current.events.size ? [...current.events.values()].map((event) => {
+    const label = event.type === "run.state_changed" ? labels[event.state]
+      : event.type === "action.required" ? "请求用户处理" : "已共享产物";
+    return `<li><span>${h(label)}</span><time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
+  }).join("") : "<li class=\"muted\">正在读取记录。</li>");
+}
+
+function subscribe(current: Selection) {
+  const status = (caption: string) => {
+    if (selection === current) { current.connection = caption; drawTimeline(current); }
+  };
+  function reload() {
+    clearTimeout(current.reload);
+    current.reload = setTimeout(() => void refreshDetail(current).catch((error: unknown) => {
+      if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
+    }), 55);
+  }
+  current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events`, 0, (event) => {
+    if (selection !== current) return;
+    current.events.set(event.id, event);
+    if (event.type === "run.state_changed" && isDone(event.state)) {
+      current.stream?.close();
+      status("归档完成");
+    } else drawTimeline(current);
+    reload();
+  }, (state) => status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]));
+}
+
+function newBot() {
+  const dialog = controls("新建 Bot", `<form id="new-bot" class="sheet-body">
+    <label>Bot 名称<input name="name" required maxlength="100"></label>
+    <label>Bot 指令<textarea name="instructions" required maxlength="4000" rows="4"></textarea></label>
+    <button class="primary" type="submit">创建 Bot</button></form>`);
+  const form = $<HTMLFormElement>("#new-bot");
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(form, async () => {
+      const get = formValues(form);
+      const bot = await api<Bot>("/api/bots", { name: get("name"), instructions: get("instructions") });
+      workspace?.bots.push(bot);
+      dialog.close();
+      newTask(bot.id);
+    });
+  };
+}
+
+function newTask(botId = "") {
+  if (!workspace?.bots.length) return newBot();
+  const dialog = controls("新建任务", `<form id="new-task" class="sheet-body">
+    <label>执行 Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
+    <label>任务说明<textarea name="input" rows="5" required maxlength="12000" placeholder="描述你希望 Bot 交付的结果"></textarea></label>
+    <label>关联会话<select name="conversationId"><option value="">无，作为独立任务运行</option></select></label>
+    <button class="primary" type="submit">提交任务</button></form>`);
+  const form = $<HTMLFormElement>("#new-task");
+  const bots = $<HTMLSelectElement>('[name="botId"]', form);
+  const conversations = $<HTMLSelectElement>('[name="conversationId"]', form);
+  const without = '<option value="">无，作为独立任务运行</option>';
+  let lookup = 0;
+  let draft: { signature: string; key: string; conversationId?: string } | undefined;
+  if (botId) bots.value = botId;
+  async function loadConversations() {
+    const serial = ++lookup;
+    const id = bots.value;
+    conversations.innerHTML = without;
+    conversations.disabled = true;
+    try {
+      const items = await api<Conversation[]>(`/api/bots/${segment(id)}/conversations`);
+      if (serial !== lookup) return;
+      conversations.innerHTML = without + choiceOptions(items.map((item, index) =>
+        ({ id: item.id, name: `会话 ${items.length - index}` }))) + '<option value="new">新建会话</option>';
+    } catch (error) { if (serial === lookup) notice(error); }
+    finally { if (serial === lookup) conversations.disabled = false; }
+  }
+  bots.onchange = () => void loadConversations();
+  void loadConversations();
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(form, async () => {
+      const get = formValues(form);
+      const bot = get("botId");
+      const input = get("input");
+      const target = get("conversationId");
+      const signature = JSON.stringify([bot, input, target]);
+      if (draft?.signature !== signature) draft = { signature, key: crypto.randomUUID() };
+      if (target === "new" && !draft.conversationId) {
+        draft.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, {})).id;
+      }
+      const run = await api<Run>("/api/runs", { botId: bot, input, key: draft.key,
+        conversationId: target === "new" ? draft.conversationId : target || undefined });
+      dialog.close();
+      state = undefined;
+      $<HTMLSelectElement>("#state-filter").value = "";
+      await refreshList();
+      await select(run.id);
+    });
+  };
+}
+
+async function resolveAction(id: string, decision: string, text?: string) {
+  const current = selection;
+  await api(`/api/actions/${segment(id)}`, { decision, text });
+  if (current && selection === current) await refreshDetail(current);
+}
+
+async function perform(button: HTMLButtonElement) {
+  const { cmd, id = "" } = button.dataset;
+  const current = selection;
+  switch (cmd) {
+    case "retry-boot": return boot();
+    case "sign-out":
+      await api("/api/sign-out", {});
+      clearSelection();
+      clearInterval(timer);
+      workspace = undefined;
+      listSequence++;
+      page = { items: [], before: null };
+      state = undefined;
+      return signIn();
+    case "select": return select(id);
+    case "create-bot": return newBot();
+    case "create-task": return newTask();
+    case "refresh": return Promise.all([refreshList(), current ? refreshDetail(current) : undefined]);
+    case "older": return refreshList(true);
+    case "cancel":
+      await api(`${pathOf(id)}/cancel`, {});
+      if (current?.id === id) await refreshDetail(current);
+      break;
+    case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
+    case "publish":
+      await api(`/api/artifacts/${segment(id)}/publish`, {});
+      if (current) await refreshDetail(current);
+      break;
+    case "desktop":
+      return openDesktop({ botId: id, name: button.dataset.name ?? "Bot", runId: button.dataset.run || undefined,
+        actionId: button.dataset.action || undefined }, () => { if (current) void refreshDetail(current).catch(notice); });
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cmd]") : null;
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  void perform(button).catch(notice).finally(() => { button.disabled = false; });
+});
+document.addEventListener("submit", (event) => {
+  if (!(event.target instanceof HTMLFormElement) || !event.target.matches(".answer-form")) return;
+  event.preventDefault();
+  const form = event.target;
+  const answer = formValues(form)("answer");
+  if (answer) void submitted(form, () => resolveAction(form.dataset.id!, "answer", answer));
+});
+window.addEventListener("popstate", () => {
+  if (!workspace) return;
+  const id = selectedFromHash();
+  if (id) void select(id, false);
+  else { clearSelection(); drawList(); drawEmpty(); }
+});
+void boot();

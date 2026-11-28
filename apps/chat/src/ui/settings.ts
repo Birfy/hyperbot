@@ -1,6 +1,6 @@
 import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, Memory,
   Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
-import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "./view.js";
+import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
 export async function botSettings(botId: string, name: string) {
   const path = `/api/bots/${segment(botId)}`;

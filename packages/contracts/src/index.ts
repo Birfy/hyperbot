@@ -136,6 +136,7 @@ export type GroupEvent = { id: number; groupId: string; at: string } & (
 );
 
 export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
+export interface RunQuery { before?: string; limit?: number; state?: RunState }
 export interface Run {
   id: string;
   botId: string;
@@ -148,6 +149,14 @@ export interface Run {
   output: string | null;
   error: string | null;
 }
+export interface RunSummary {
+  run: Run;
+  botName: string;
+  groupName: string | null;
+  createdAt: string | null;
+  canManage: boolean;
+}
+export interface RunPage { items: RunSummary[]; before: string | null }
 
 export type RunEvent = {
   id: number;

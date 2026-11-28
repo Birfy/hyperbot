@@ -1,4 +1,5 @@
-import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
+import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent, type RunPage,
+  type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
@@ -238,8 +239,8 @@ export class HyperbotClient {
     return this.request(`/v1/conversations?botId=${encodeURIComponent(botId)}`);
   }
 
-  createRun(botId: string, input: string, key: string): Promise<Run> {
-    return this.request("/v1/runs", { botId, input }, key);
+  createRun(botId: string, input: string, key: string, conversationId?: string): Promise<Run> {
+    return this.request("/v1/runs", { botId, input, conversationId }, key);
   }
 
   sendMessage(conversationId: string, input: string, key: string): Promise<Run> {
@@ -252,6 +253,19 @@ export class HyperbotClient {
 
   getRun(id: string): Promise<Run> {
     return this.request(`/v1/runs/${encodeURIComponent(id)}`);
+  }
+
+  runs({ before, limit, state }: RunQuery = {}): Promise<RunPage> {
+    const query = new URLSearchParams();
+    if (before !== undefined) query.set("before", before);
+    if (limit !== undefined) query.set("limit", String(limit));
+    if (state !== undefined) query.set("state", state);
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/v1/runs${suffix}`);
+  }
+
+  runSummary(id: string): Promise<RunSummary> {
+    return this.request(`/v1/runs/${encodeURIComponent(id)}/summary`);
   }
 
   async cancelRun(id: string): Promise<Run> {

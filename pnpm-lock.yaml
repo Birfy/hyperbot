@@ -20,12 +20,9 @@ importers:
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@hyperbot/sdk':
+      '@hyperbot/local-app':
         specifier: workspace:*
-        version: link:../../packages/sdk
-      fastify:
-        specifier: ^5.6.2
-        version: 5.12.8
+        version: link:../../packages/local-app
     devDependencies:
       playwright:
         specifier: 1.65.1
@@ -52,6 +49,19 @@ importers:
         specifier: ^5.6.2
         version: 5.12.8
 
+  examples/task-app:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@hyperbot/local-app':
+        specifier: workspace:*
+        version: link:../../packages/local-app
+    devDependencies:
+      playwright:
+        specifier: 1.65.1
+        version: 1.65.1
+
   packages/contracts: {}
 
   packages/core:
@@ -59,6 +69,18 @@ importers:
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
+
+  packages/local-app:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      fastify:
+        specifier: ^5.6.2
+        version: 5.12.8
 
   packages/sdk:
     dependencies:

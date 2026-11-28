@@ -14,11 +14,14 @@ import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
 import { LocalTextTools, MemoryArtifactStore, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
-import { field, issue, requestKey } from "./http.js";
-import { isTerminal } from "@hyperbot/contracts";
+import { field, issue, requestKey, value } from "./http.js";
+import { isTerminal, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { Store } from "./store.js";
+
+const runStates: readonly RunState[] =
+  ["queued", "running", "waiting_user", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
 
 interface Options {
   store: Store;
@@ -91,6 +94,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts",
+      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
@@ -147,10 +151,17 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   }
 
   app.post("/v1/runs", async (request, reply) => {
-    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const { principal } = request;
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);
-    if (!botId || !store.ownsBot(botId, request.principal.userId)) return issue(reply, 404, "bot_not_found");
-    return submit(reply, botId, null, field(request.body, "input", 12_000), request.headers["idempotency-key"], request.principal);
+    if (!botId || !store.ownsBot(botId, principal.userId)) return issue(reply, 404, "bot_not_found");
+    const conversationId = field(request.body, "conversationId", 64);
+    if (value(request.body, "conversationId") !== undefined) {
+      if (!conversationId) return issue(reply, 400, "invalid_conversation_id");
+      const conversation = store.getConversation(conversationId, principal.userId);
+      if (!conversation || conversation.botId !== botId) return issue(reply, 404, "conversation_not_found");
+    }
+    return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000), request.headers["idempotency-key"], principal);
   });
   app.post<{ Params: { id: string } }>("/v1/conversations/:id/messages", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
@@ -162,6 +173,18 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");
   });
+  app.get<{ Querystring: { before?: unknown; limit?: unknown; state?: unknown } }>("/v1/runs", async ({ principal, query }, reply) => {
+    if (!principal.scopes.includes("bots") && !principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
+    const { before, state } = query;
+    const limit = query.limit === undefined ? 40 : typeof query.limit === "string" && /^\d{1,3}$/.test(query.limit) ? Number(query.limit) : 0;
+    if (limit < 1 || limit > 100 || (before !== undefined && (typeof before !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(before)))
+      || (state !== undefined && (typeof state !== "string" || !runStates.some((allowed) => allowed === state)))) {
+      return issue(reply, 400, "invalid_run_query");
+    }
+    return store.visibleRuns(principal, { before, limit, state: state as RunState | undefined }) ?? issue(reply, 400, "invalid_run_cursor");
+  });
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) =>
+    store.visibleRunSummary(params.id, principal) ?? issue(reply, 404, "run_not_found"));
   app.post<{ Params: { id: string } }>("/v1/runs/:id/cancel", async ({ params, principal }, reply) => {
     const run = store.visibleRun(params.id, principal);
     if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");

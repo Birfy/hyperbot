@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 
 const input = process.argv.slice(2).join(" ");
-const token = process.env.HYPERBOT_API_TOKEN;
+const token = process.env.HYPERBOT_TASK_CREDENTIAL || process.env.HYPERBOT_API_TOKEN;
 if (!input || !token) {
-  console.error("Set HYPERBOT_API_TOKEN and pass a task as the command argument.");
+  console.error("Set HYPERBOT_TASK_CREDENTIAL or HYPERBOT_API_TOKEN and pass the task on the command line.");
   process.exit(1);
 }
 

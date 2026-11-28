@@ -157,6 +157,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
 
   // Resolve from a second SDK client while the UI stream is offline.
   await context.setOffline(true);
+  await page.getByText("连接已断开", { exact: true }).waitFor();
   const [waiting] = await userClient.listActions(run.id);
   assert.equal(waiting.kind, "approval");
   await userClient.resolveAction(waiting.id, { decision: "approve" });

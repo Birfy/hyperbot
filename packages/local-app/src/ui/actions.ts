@@ -1,0 +1,34 @@
+import type { ActionRequest, Artifact } from "@hyperbot/contracts";
+import { desktopButton } from "./desktop.js";
+import { h, segment } from "./view.js";
+
+export function actionCard(action: ActionRequest, botName: string) {
+  const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
+  const title = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
+  const details = action.toolName === "save_text_artifact"
+    ? `<p class="tool-name">写入文件 · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`
+    : `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
+  const body = action.kind === "approval" ? `${details}
+    <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">允许这一次</button>
+    <button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="deny">拒绝</button></div>`
+    : action.kind === "takeover" ? `<p>${h(action.parameters.reason)}</p>${desktopButton(action.botId, botName, action.runId, action.id)}`
+      : `<p>${h(action.parameters.question)}</p>${options.length ? `<div class="actions">${options.map((text) =>
+        `<button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="answer" data-answer="${h(text)}">${h(text)}</button>`).join("")}</div>`
+        : `<form class="inline-form answer-form" data-id="${h(action.id)}"><input name="answer" maxlength="2000" required aria-label="回答"><button type="submit">提交回答</button></form>`}`;
+  return `<section class="action-card" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
+}
+
+export function artifactLink(artifact: Artifact, canPublish: boolean) {
+  return `<div class="artifact"><a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
+    ${artifact.published ? '<span class="muted">已共享</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">共享到群聊</button>` : ""}</div>`;
+}
+
+export function failure(error: string) {
+  const explanations: Record<string, string> = {
+    execution_failed: "执行器返回失败。可以在新消息中重新提交。",
+    worker_unavailable: "执行器暂时不可用。",
+    action_expired: "等待回复超时。", tool_outcome_unknown: "工具执行结果待核对。",
+    continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",
+  };
+  return explanations[error] ?? error;
+}

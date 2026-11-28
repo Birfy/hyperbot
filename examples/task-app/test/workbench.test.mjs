@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import test from "node:test";
+import { chromium } from "playwright";
+import { createChatApp } from "../../../apps/chat/dist/server.js";
+import { createApi } from "../../../apps/server/dist/api.js";
+import { Store } from "../../../apps/server/dist/store.js";
+import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
+import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
+import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
+import { start } from "../../../tests/support/process.mjs";
+import { createTaskApp } from "../dist/server.js";
+
+const ownerKey = "workbench-browser-owner-token";
+const workerKey = "workbench-browser-worker-token";
+const output = "test-results/task";
+
+function tool(id, name, args) {
+  return { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+}
+
+async function fixtureModel(t) {
+  let requests = 0;
+  const server = createServer(async (request, response) => {
+    const bytes = [];
+    for await (const chunk of request) bytes.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(bytes).toString("utf8"));
+    const user = messages.find(({ role }) => role === "user")?.content;
+    const input = typeof user === "string" && user.startsWith("{") ? JSON.parse(user).current_request : user;
+    const previous = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
+    let message = { role: "assistant", content: "独立任务已完成。" };
+    if (input === "生成交接清单") {
+      if (!previous.has("choose")) message = tool("choose", "ask_user", { question: "清单使用哪种格式？", options: ["Markdown", "纯文本"] });
+      else if (!previous.has("write")) message = tool("write", "save_text_artifact", {
+        name: "交接清单.md", text: "# 交接清单\n已确认交付。\n", format: "markdown",
+      });
+      else message = { role: "assistant", content: "交接清单已经交付。" };
+    } else if (input === "留在待办") {
+      message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: `chatcmpl-workbench-${++requests}`, object: "chat.completion", created: 1, model: "workbench-model",
+      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}/v1`;
+}
+
+async function submitTask(page, input, attach = false) {
+  await page.getByRole("button", { name: /新建任务/ }).click();
+  const dialog = page.getByRole("dialog", { name: "新建任务" });
+  await dialog.getByLabel("任务说明").fill(input);
+  if (attach) await dialog.getByLabel("关联会话").selectOption({ label: "会话 1" });
+  await dialog.getByRole("button", { name: "提交任务" }).click();
+  await page.getByRole("heading", { name: input, level: 2 }).waitFor();
+}
+
+test("task workbench and chat continue the same authorized Agent Core run across independent app credentials", {
+  timeout: 100_000,
+}, async (t) => {
+  await mkdir(output, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  const context = await browser.newContext({ viewport: { width: 1310, height: 900 }, acceptDownloads: true });
+  await context.tracing.start({ screenshots: true, snapshots: true });
+  t.after(async () => {
+    try { await context.tracing.stop({ path: join(output, "trace.zip") }); }
+    finally { await browser.close(); }
+  });
+  const modelUrl = await fixtureModel(t);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_WORKER_PORT: "0",
+    HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: modelUrl, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const store = new Store(":memory:");
+  const server = createApi({
+    token: ownerKey, store, runtime: new WorkerRuntime(new URL(worker.address), workerKey),
+    compressor: new RecentTurns(), retriever: new KeywordMemories(), memories: store,
+  });
+  t.after(() => server.close());
+  const baseUrl = await server.listen({ host: "127.0.0.1", port: 0 });
+  const admin = new HyperbotClient(baseUrl, ownerKey);
+  const owner = await admin.createUser("Taylor");
+  const chatApp = await admin.createApplication("Chat browser", ["bots"]);
+  const taskApp = await admin.createApplication("Task browser", ["bots", "computers"]);
+  const chatCredential = await admin.issueAppCredential(chatApp.id, owner.id);
+  const taskCredential = await admin.issueAppCredential(taskApp.id, owner.id);
+  const sdk = new HyperbotClient(baseUrl, taskCredential);
+  const bot = await sdk.createBot("Field Notes", "Collect and deliver the user's notes.");
+  await sdk.setBotTool(bot.id, "ask_user", true);
+  await sdk.setBotTool(bot.id, "save_text_artifact", true);
+  const conversation = await sdk.createConversation(bot.id);
+  const chatKey = "workbench-browser-chat-access";
+  const taskKey = "workbench-browser-task-access";
+  const chat = createChatApp({ baseUrl, accessKey: chatKey, credential: chatCredential });
+  const workbench = createTaskApp({ baseUrl, accessKey: taskKey, credential: taskCredential });
+  t.after(() => Promise.all([chat.close(), workbench.close()]));
+  const chatUrl = await chat.listen({ host: "127.0.0.1", port: 0 });
+  const taskUrl = await workbench.listen({ host: "127.0.0.1", port: 0 });
+  const page = await context.newPage();
+  const chatPage = await context.newPage();
+  const errors = [];
+  for (const tab of [page, chatPage]) {
+    tab.setDefaultTimeout(12_000);
+    tab.on("pageerror", (error) => errors.push(error.message));
+  }
+  assert.equal((await page.request.get(`${taskUrl}/api/runs`)).status(), 401);
+  await page.goto(taskUrl);
+  await page.getByLabel("访问密钥").fill(taskKey);
+  await page.getByRole("button", { name: "进入工作台" }).click();
+  await page.getByRole("heading", { name: "任务", exact: true }).waitFor();
+  assert(!String(await page.content()).includes(taskCredential));
+
+  await submitTask(page, "生成交接清单", true);
+  await page.getByText("清单使用哪种格式？").waitFor();
+  const [attached] = await sdk.listRuns(conversation.id);
+  assert.equal(attached.conversationId, conversation.id);
+  assert(page.url().endsWith(`#run/${attached.id}`));
+
+  await chatPage.goto(`${chatUrl}/#bot/${bot.id}/${conversation.id}`);
+  await chatPage.getByLabel("访问密钥").fill(chatKey);
+  await chatPage.getByRole("button", { name: "继续" }).click();
+  await chatPage.getByRole("button", { name: "Markdown", exact: true }).click();
+  await page.getByRole("region", { name: "请求确认" }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  await page.screenshot({ path: join(output, "desktop-approval.png") });
+  await page.getByRole("button", { name: "允许这一次" }).click();
+  await page.getByText("交接清单已经交付。", { exact: true }).waitFor();
+  await chatPage.getByText("交接清单已经交付。", { exact: true }).waitFor();
+  assert.equal(await page.locator("#timeline").getByText("请求用户处理", { exact: true }).count(), 2);
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: /交接清单\.md/ }).click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "交接清单.md");
+  assert.equal(await readFile(await file.path(), "utf8"), "# 交接清单\n已确认交付。\n");
+
+  await submitTask(page, "留在待办");
+  await page.getByText("需要人工确认是否继续。").waitFor();
+  const parked = (await sdk.runs({ state: "waiting_user" })).items[0].run;
+  assert.equal(parked.conversationId, null);
+  await submitTask(page, "运行另一个任务");
+  await page.getByText("独立任务已完成。", { exact: true }).waitFor();
+  await page.getByLabel("任务状态").selectOption("waiting_user");
+  const queue = page.locator("#task-list");
+  await queue.getByRole("button", { name: /留在待办/ }).click();
+  await page.getByRole("button", { name: "停止任务" }).click();
+  await page.locator("#detail-heading").getByText("已取消", { exact: true }).waitFor();
+  assert.equal((await sdk.getRun(parked.id)).state, "cancelled");
+  assert.deepEqual((await sdk.listRuns(conversation.id)).map(({ id }) => id), [attached.id]);
+
+  await page.getByLabel("任务状态").selectOption("");
+  const linked = queue.getByRole("button", { name: /生成交接清单/ });
+  await linked.click();
+  await page.getByRole("button", { name: "电脑", exact: true }).click();
+  await page.getByRole("dialog", { name: "Field Notes的电脑" }).getByText("桌面未启用").first().waitFor();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await page.screenshot({ path: join(output, "mobile-result.png"), fullPage: true });
+  assert.deepEqual(errors, [], worker.diagnostics());
+});

@@ -10,18 +10,38 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type Memory, type Run, type RunEvent, type RunState,
+  type GroupChatPage, type GroupDispatch, type Memory, type Run, type RunEvent, type RunPage, type RunQuery,
+  type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
+const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
+  WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
+  WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+  THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  input, CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
-    WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
-    WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
-    THEN 'waiting_child' ELSE state END AS state, output, error`;
+  input, ${projectedState} AS state, output, error`;
+const visibleRunFilter = `(
+  (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = ?))
+  OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
+    WHERE group_id = runs.group_id AND kind = 'user' AND member_id = ?))
+)`;
+const summaryColumns = `${runColumns}, owner_id = ? AS canManage,
+  (SELECT name FROM bots WHERE id = runs.bot_id) AS botName,
+  (SELECT name FROM groups WHERE id = runs.group_id) AS groupName,
+  (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
+type SummaryRow = Run & Omit<RunSummary, "run" | "canManage"> & { canManage: number };
+
+function visibility(principal: Principal): [number, string, number, string] {
+  return [Number(principal.scopes.includes("bots")), principal.userId, Number(principal.scopes.includes("groups")), principal.userId];
+}
+
+function runSummary({ botName, groupName, createdAt, canManage, ...run }: SummaryRow): RunSummary {
+  return { run, botName, groupName, createdAt, canManage: canManage === 1 };
+}
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
   origin_connection_id AS originConnectionId,
   handoff_bot_id AS handoffBotId, handoff_text AS handoffText`;
@@ -128,13 +148,29 @@ export class Store implements MemoryStore {
   }
 
   visibleRun(id: string, principal: Principal): Run | undefined {
-    const run = this.getRun(id);
-    if (!run) return undefined;
-    if (run.groupId) {
-      return principal.scopes.includes("groups") && this.groups.hasMember(run.groupId, "user", principal.userId)
-        ? run : undefined;
-    }
-    return principal.scopes.includes("bots") && this.ownsBot(run.botId, principal.userId) ? run : undefined;
+    return this.db.get(`SELECT ${runColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}`, id, ...visibility(principal));
+  }
+
+  visibleRunSummary(id: string, principal: Principal): RunSummary | undefined {
+    const row = this.db.get<SummaryRow>(`
+      SELECT ${summaryColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}
+    `, principal.userId, id, ...visibility(principal));
+    return row && runSummary(row);
+  }
+
+  visibleRuns(principal: Principal, { before, state, limit = 40 }: RunQuery): RunPage | undefined {
+    const allowed = visibility(principal);
+    const cursor = before ? this.db.get<{ cursor: number }>(`
+      SELECT rowid AS cursor FROM runs WHERE id = ? AND ${visibleRunFilter}
+    `, before, ...allowed) : undefined;
+    if (before && !cursor) return undefined;
+    const rows = this.db.all<SummaryRow>(`
+      SELECT ${summaryColumns} FROM runs WHERE ${visibleRunFilter}
+      AND (? IS NULL OR rowid < ?) AND (? IS NULL OR ${projectedState} = ?)
+      ORDER BY rowid DESC LIMIT ?
+    `, principal.userId, ...allowed, cursor?.cursor ?? null, cursor?.cursor ?? null, state ?? null, state ?? null, limit + 1);
+    const items = rows.slice(0, limit).map(runSummary);
+    return { items, before: rows.length > limit ? items.at(-1)!.run.id : null };
   }
 
   enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin) {

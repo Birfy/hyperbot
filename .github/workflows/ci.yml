@@ -51,7 +51,7 @@ jobs:
       - run: pnpm test:desktops
 
   reference-chat:
-    name: Reference chat browser flows
+    name: Reference application browser flows
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -72,12 +72,18 @@ jobs:
       - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
       - run: pnpm build
       - run: pnpm build:chat
+      - run: pnpm build:task
       - run: pnpm test:chat
+        env:
+          HYPERBOT_TEST_PYTHON: python
+      - run: pnpm test:task
         env:
           HYPERBOT_TEST_PYTHON: python
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: reference-chat-browser-evidence
-          path: test-results/chat/
+          name: reference-application-browser-evidence
+          path: |
+            test-results/chat/
+            test-results/task/
           if-no-files-found: ignore

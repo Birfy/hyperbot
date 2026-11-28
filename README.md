@@ -17,6 +17,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 每个 Bot 有固定的电脑身份。启用桌面后，Bot 可按需唤醒自己的 Linux 桌面，查看画面并操作浏览器。用户可临时接管，归还后原任务继续。
 - 文本和 Markdown 产物由基座保存，可查询、下载，或显式发布到任务所在群。应用通过运行和群事件更新界面。
 - 可选聊天参考插件提供 Bot 联系人、私聊、群成员、点名接力、待办、电脑预览、文件与自动化设置。
+- 可选任务工作台可直接向 Bot 下发任务，按状态筛选，处理确认并下载结果。任务可关联到用户拥有的私聊会话。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
@@ -70,6 +71,19 @@ pnpm chat
 浏览器打开 [本地聊天插件](http://127.0.0.1:8710) 并登录。左侧创建 Bot 或群聊。私聊可在历史会话间切换。群内从成员面板添加 Bot 和真人，在编辑区按 `@` 打开点名选择器，选择一个 Bot 后可指定接手 Bot。审批、接管请求和文件随任务显示，也可从「待我处理」返回原任务。桌面按 Bot 分开，从私聊标题或群内任务卡打开。[OpenMausBot 快速导览](https://docs.openmausbot.com/docs/getting-started/quick-tour)
 
 插件默认使用 `HYPERBOT_API_URL=http://127.0.0.1:8701`，只在 `127.0.0.1` 监听。它通过公开 SDK 调用基座，私聊历史、群消息和任务状态随基座持久化。
+
+## 启动任务工作台
+
+为工作台注册应用并签发用户凭据，在 `.env` 设置 `HYPERBOT_TASK_CREDENTIAL`。用独立随机值设置 `HYPERBOT_TASK_ACCESS_KEY`。使用 `bots` 范围创建独立任务和关联私聊会话，添加 `groups` 可查看有访问权限的群任务，添加 `computers` 可在任务里打开自己的 Bot 电脑。
+
+```sh
+pnpm build:task
+pnpm task
+```
+
+浏览器打开 [本地任务工作台](http://127.0.0.1:8720) 并登录。选择 Bot 新建任务，可选关联已有会话或新建会话。工作台用同一份基座记录显示运行状态、执行记录、待办、接力关系与交付文件。给同一用户签发聊天和工作台凭据后，可以在聊天里回答任务提出的问题，再回到工作台继续审批和下载。停止任务、打开电脑和发布文件仍按基座权限处理。
+
+其它应用可用 SDK 的 `runs` 查询任务列表并分页，`runSummary` 获取当前用户可见的任务详情。向 `createRun` 传入可选的会话 ID 时，基座校验会话和 Bot 都归当前用户，且该会话属于所选 Bot。
 
 ## 接入群聊应用
 
@@ -167,6 +181,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 | `packages/sdk` | API 客户端及 SSE 游标 |
 | `apps/server` | API、SQLite、任务队列和 Worker 适配 |
 | `apps/chat` | 可选的独立聊天参考插件 |
+| `examples/task-app` | 可选的独立任务工作台 |
 | `apps/computer-image` | Linux 桌面镜像及输入控制 |
 | `workers/agent` | Python 请求校验和 Jiuwen 执行器 |
 | `examples/task-app.mjs` | 只通过 SDK 调用的任务示例 |
@@ -194,6 +209,13 @@ pnpm test:chat
 ```
 
 聊天浏览器测试使用真实 Agent Core Worker 和确定性模型端点，覆盖创建 Bot 后聊天、断线恢复、群成员及接力、审批、文件共享和电脑接管。在 `test-results/chat` 保存桌面与窄屏截图及 Playwright trace。可用 `HYPERBOT_BROWSER_PATH` 选择本机浏览器。CI 运行同一套测试并保留证据。
+
+```sh
+pnpm build:task
+pnpm test:task
+```
+
+工作台浏览器测试同时启动工作台和聊天插件，用独立凭据在两个应用处理同一个 Agent Core 任务，验证会话关联、待办、下载及取消。测试截图和 trace 保存到 `test-results/task`。
 
 ### 华为云真实模型测试
 

@@ -1,15 +1,18 @@
 import type { ActionRequest, Artifact, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
   GroupMember, GroupMessage, LocalUser, Run } from "@hyperbot/contracts";
-import { desktopButton, openDesktop } from "./desktop.js";
+import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
+import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations, botSettings, connections } from "./settings.js";
-import { $, api, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, notice, segment, submitted, time } from "./view.js";
+import { $, api, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, notice, observeEvents,
+  segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+import type { RunEvent } from "@hyperbot/contracts";
 
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
 type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
-  artifacts: Map<string, Artifact[]>; before: string | null; events?: EventSource; reload?: ReturnType<typeof setTimeout>;
+  artifacts: Map<string, Artifact[]>; before: string | null; events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
 const root = $("#app");
@@ -146,7 +149,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       drawMentions(current);
       drawLog(current);
       void refreshArtifacts(current, Array.from(current.runs.values()).slice(-8).map(({ id }) => id));
-      subscribe(current, `${path}/events?cursor=${page.eventCursor}`);
+      subscribe(current, `${path}/events`, page.eventCursor);
     }
     if (thread === current) $<HTMLButtonElement>("#send-message").disabled = false;
   } catch (error) {
@@ -311,16 +314,10 @@ async function refreshPrivate(current: Thread) {
   void refreshArtifacts(current, runs.filter(({ state }) => isDone(state) || state === "waiting_user").slice(-8).map(({ id }) => id));
 }
 
-function subscribe(current: Thread, path: string) {
-  const source = new EventSource(path);
-  current.events = source;
-  const status = (text: string) => { if (thread === current) $("#connection-state").textContent = text; };
-  source.onopen = () => status("已连接");
-  source.onerror = () => status("正在重连…");
-  source.addEventListener("unavailable", () => { source.close(); status("会话暂时不可用"); });
-  source.onmessage = ({ data }) => {
+function subscribe(current: Thread, path: string, cursor = 0) {
+  current.events = observeEvents<GroupEvent | RunEvent>(path, cursor, (event) => {
     if (thread !== current) return;
-    if (current.kind === "group") applyGroupEvent(current, JSON.parse(data) as GroupEvent);
+    if ("groupId" in event) applyGroupEvent(current, event);
     clearTimeout(current.reload);
     current.reload = setTimeout(() => {
       if (thread !== current) return;
@@ -330,7 +327,11 @@ function subscribe(current: Thread, path: string) {
       else drawLog(current);
       void refreshInbox();
     }, 55);
-  };
+  }, (status) => {
+    if (thread !== current) return;
+    const captions = { connected: "已连接", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "会话暂时不可用" };
+    $("#connection-state").textContent = captions[status];
+  });
 }
 
 function applyGroupEvent(current: Thread, event: GroupEvent) {
@@ -378,27 +379,6 @@ async function refreshInbox() {
   if (thread) drawLog(thread);
 }
 
-function actionCard(action: ActionRequest) {
-  const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
-  const title = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
-  const details = action.toolName === "save_text_artifact"
-    ? `<p class="tool-name">写入文件 · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`
-    : `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
-  const body = action.kind === "approval" ? `${details}
-    <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">允许这一次</button>
-    <button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="deny">拒绝</button></div>`
-    : action.kind === "takeover" ? `<p>${h(action.parameters.reason)}</p>${desktopButton(action.botId, nameOf(action.botId), action.runId, action.id)}`
-      : `<p>${h(action.parameters.question)}</p>${options.length ? `<div class="actions">${options.map((text) =>
-        `<button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="answer" data-answer="${h(text)}">${h(text)}</button>`).join("")}</div>`
-        : `<form class="inline-form answer-form" data-id="${h(action.id)}"><input name="answer" maxlength="2000" required aria-label="回答"><button type="submit">提交回答</button></form>`}`;
-  return `<section class="action-card" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
-}
-
-function artifactLink(artifact: Artifact, canPublish: boolean) {
-  return `<div class="artifact"><a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
-    ${artifact.published ? '<span class="muted">已共享</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">共享到群聊</button>` : ""}</div>`;
-}
-
 function runCard(current: Thread, run: Run, owned: boolean) {
   const stage = run.parentRunId ? "接手" : run.childRunId ? "发起接力" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
@@ -413,18 +393,8 @@ function runCard(current: Thread, run: Run, owned: boolean) {
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
-    ${action.map(actionCard).join("")}
+    ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => artifactLink(item, owned && current.kind === "group")).join("")}</section>`;
-}
-
-function failure(error: string) {
-  const explanations: Record<string, string> = {
-    execution_failed: "执行器返回失败。可以在新消息中重新提交。",
-    worker_unavailable: "执行器暂时不可用。",
-    action_expired: "等待回复超时。", tool_outcome_unknown: "工具执行结果待核对。",
-    continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",
-  };
-  return explanations[error] ?? error;
 }
 
 function drawLog(current: Thread, forceScroll = false) {
@@ -548,7 +518,7 @@ async function openAction(id: string) {
   }
   const artifacts = await api<Artifact[]>(`/api/runs/${segment(id)}/artifacts`);
   controls(nameOf(run.botId), `<div class="sheet-body"><p>${h(run.input)}</p><span class="status">${h(labels[run.state])}</span>
-    ${inbox.filter(({ runId }) => runId === run.id).map(actionCard).join("")}
+    ${inbox.filter(({ runId }) => runId === run.id).map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => artifactLink(item, false)).join("")}</div>`);
 }
 

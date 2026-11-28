@@ -1,0 +1,18 @@
+{
+  "name": "@hyperbot/local-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./view": "./dist/ui/view.js",
+    "./desktop": "./dist/ui/desktop.js",
+    "./actions": "./dist/ui/actions.js"
+  },
+  "dependencies": {
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/sdk": "workspace:*",
+    "fastify": "^5.6.2"
+  }
+}
