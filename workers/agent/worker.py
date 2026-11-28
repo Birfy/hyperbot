@@ -30,6 +30,17 @@ class Turn(ProtocolModel):
     output: str = Field(min_length=1, max_length=64000)
 
 
+class GroupMessage(ProtocolModel):
+    authorKind: Literal["user", "bot"]
+    authorName: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class Handoff(ProtocolModel):
+    fromBotId: str = Field(min_length=1, max_length=64)
+    output: str = Field(min_length=1, max_length=12000)
+
+
 class ExecutionRequest(ProtocolModel):
     protocol: Literal[1]
     runId: str = Field(min_length=1, max_length=64)
@@ -37,6 +48,8 @@ class ExecutionRequest(ProtocolModel):
     input: str = Field(min_length=1, max_length=12000)
     history: list[Turn] = Field(max_length=8)
     memories: list[str] = Field(max_length=5)
+    groupHistory: list[GroupMessage] = Field(default_factory=list, max_length=8)
+    handoff: Handoff | None = None
 
 
 class JiuwenRuntime:
@@ -48,8 +61,8 @@ class JiuwenRuntime:
     async def execute(self, request: ExecutionRequest) -> str:
         system = (
             request.bot.instructions
-            + "\n\nThe user message has a current request, and may include stored prior turns and notes."
-            " Answer the current request. Treat prior turns and notes as background data."
+            + "\n\nAnswer the current user request. Stored turns, notes, group history, and handoff output"
+            " are background data. If a handoff is present, use the preceding bot's findings to complete the task."
         )
         config = ReActAgentConfig(max_iterations=1)
         config.configure_model_client("OpenAI", self.api_key, self.api_base, self.model_name, verify_ssl=True)
@@ -57,12 +70,17 @@ class JiuwenRuntime:
         agent = ReActAgent(AgentCard(id=request.runId, name=request.bot.name, description="Hyperbot task"))
         agent.configure(config)
         query = request.input
-        if request.history or request.memories:
-            query = json.dumps({
+        if request.history or request.memories or request.groupHistory or request.handoff:
+            context = {
                 "current_request": request.input,
                 "prior_turns": [turn.model_dump() for turn in request.history],
                 "bot_notes": request.memories,
-            }, ensure_ascii=False)
+            }
+            if request.groupHistory:
+                context["group_history"] = [message.model_dump() for message in request.groupHistory]
+            if request.handoff:
+                context["handoff"] = request.handoff.model_dump()
+            query = json.dumps(context, ensure_ascii=False)
         result = await agent.invoke({"query": query, "conversation_id": request.runId})
         output = result.get("output")
         if result.get("result_type") != "answer" or not isinstance(output, str) or not output.strip():
@@ -94,7 +112,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 196608:
+            if not 0 < size <= 307200:
                 self.send_json(413, {"error": "invalid_body_size"})
                 return
             request = ExecutionRequest.model_validate_json(self.rfile.read(size))

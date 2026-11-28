@@ -1,12 +1,37 @@
 export interface Bot { id: string; name: string; instructions: string }
 export interface Conversation { id: string; botId: string }
 export interface Memory { id: string; botId: string; text: string }
+export interface LocalUser { id: string; name: string }
+export type AppScope = "bots" | "groups";
+export interface Application { id: string; name: string; scopes: AppScope[] }
+export interface Group { id: string; name: string; ownerId: string }
+export type MemberKind = "user" | "bot";
+export interface GroupMember { kind: MemberKind; id: string; name: string }
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  authorKind: MemberKind;
+  authorId: string;
+  authorName: string;
+  text: string;
+  mentionedBotIds: string[];
+  at: string;
+  runId: string | null;
+}
+export interface GroupDispatch { message: GroupMessage; runs: Run[] }
+export type GroupEvent = { id: number; groupId: string; at: string } & (
+  | { type: "group.message.created"; message: GroupMessage }
+  | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state">; sourceMessageId: string }
+);
 
-export type RunState = "queued" | "running" | "succeeded" | "failed" | "interrupted";
+export type RunState = "queued" | "running" | "waiting_child" | "succeeded" | "failed" | "interrupted";
 export interface Run {
   id: string;
   botId: string;
   conversationId: string | null;
+  groupId: string | null;
+  parentRunId: string | null;
+  childRunId: string | null;
   input: string;
   state: RunState;
   output: string | null;
@@ -33,6 +58,8 @@ export interface ExecutionRequest {
   input: string;
   history: Turn[];
   memories: string[];
+  groupHistory?: Pick<GroupMessage, "authorKind" | "authorName" | "text">[];
+  handoff?: { fromBotId: string; output: string };
 }
 
 export interface ExecutionResult {

@@ -8,8 +8,10 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - Bot 创建、私聊、独立任务、SQLite 异步队列和结果。任务提交需要幂等键。服务重启后重新领取待运行任务，已开始的任务标记为中断。
 - 每个 Bot 独立的手动记忆与关键词检索。私聊按当前会话注入近期完成轮次。Agent 执行、历史压缩、记忆存储和召回是可替换的 TypeScript 接口。
 - 每次运行提供可续接的状态 SSE，SDK 示例用相同接口提交任务和读取结果。
+- 群成员包含真人和 Bot。群消息可以显式点名多个 Bot。指定一个接手 Bot 时，首个 Bot 先执行，接手 Bot 继承阶段结果并向原群交付一次最终回复。群级 SSE 可回放来自不同客户端的消息和任务状态。
+- 应用登记与可撤销的服务端凭据。每条凭据绑定一个应用和一个本地用户，按应用范围、资源归属与群成员身份授权。
 
-首个切片只监听回环地址，采用单实例队列和单用户 API 凭据。SDK 通过应用服务端接入，应用身份隔离和细粒度授权将在多用户接入阶段实现。执行当前为文本回复，SSE 推送持久化的运行状态。
+基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
 ## 本地运行
 
@@ -49,6 +51,33 @@ pnpm example "给我列出三项产品发布前的检查"
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
+## 接入群聊应用
+
+用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。应用能力范围可包含 `bots` 和 `groups`。前者允许使用该用户自己的 Bot、私聊和记忆，后者允许进入该用户所在的群。凭据返回一次，由应用服务端保管。
+
+```ts
+const user = await admin.createUser("Alice");
+const app = await admin.createApplication("Chat", ["bots", "groups"]);
+const credential = await admin.issueAppCredential(app.id, user.id);
+const client = new HyperbotClient(baseUrl, credential);
+
+const group = await client.createGroup("晨报");
+const researcher = await client.createBot("研究", "整理输入中的事实与来源。");
+const writer = await client.createBot("编辑", "依据交接材料写简报。");
+await client.addGroupMember(group.id, "bot", researcher.id);
+await client.addGroupMember(group.id, "bot", writer.id);
+const dispatch = await client.postGroupMessage(group.id, {
+  input: "整理今天的输入并生成简报",
+  mentionedBotIds: [researcher.id],
+  handoffBotId: writer.id,
+}, crypto.randomUUID());
+const result = await client.waitForRun(dispatch.runs[0].id);
+```
+
+群主可加入其他本地用户和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息，交接发给接手者的是当前任务和阶段结果。私聊历史和 Bot 私有记忆只用于相应的私有执行。
+
+群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -67,6 +96,6 @@ pnpm build
 pnpm test
 ```
 
-测试启动真实服务和 Python Worker，用本地模型端点验证执行、重投、对话上下文、跨 Bot 记忆隔离、SSE 回放和数据库重启恢复。可用 `HYPERBOT_TEST_PYTHON` 选择测试解释器。GitHub Actions 配置在每个 PR 和提交到 `main` 时运行同样的检查。
+测试启动真实服务和 Python Worker，用本地模型端点验证执行、重投、群成员身份、双 Bot 接力、私有上下文隔离和 SSE 回放。迁移与恢复测试覆盖旧数据、启动中的接力及应用权限撤销。可用 `HYPERBOT_TEST_PYTHON` 选择测试解释器。GitHub Actions 配置在每个 PR 和提交到 `main` 时运行同样的检查。
 
-后续先加入应用与用户权限、群成员和 Bot 接力，再接入模块化工具、Composio、定时和 Webhook。独立电脑、预览和人工接管使用基座契约接入。聊天参考插件和任务工作台分别增加体验测试。
+后续接入模块化工具、Composio、定时和 Webhook。独立电脑、预览和人工接管使用基座契约接入。聊天参考插件和任务工作台分别增加体验测试。

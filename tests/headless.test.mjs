@@ -165,4 +165,92 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.equal((await reopened.getRun(interrupted.id)).state, "interrupted");
   assert.equal((await reopened.waitForRun(queued.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
   assert.equal(upstreamRequests.filter((item) => item.messages.at(-1).content === "interrupted").length, 0);
+
+  const alice = await reopened.createUser("Alice");
+  const bob = await reopened.createUser("Bob");
+  const chat = await reopened.createApplication("Chat client", ["groups", "bots"]);
+  const taskDesk = await reopened.createApplication("Task desk", ["groups"]);
+  const aliceChat = new HyperbotClient(restarted.address, await reopened.issueAppCredential(chat.id, alice.id));
+  const aliceDesk = new HyperbotClient(restarted.address, await reopened.issueAppCredential(taskDesk.id, alice.id));
+  const bobDesk = new HyperbotClient(restarted.address, await reopened.issueAppCredential(taskDesk.id, bob.id));
+  await assert.rejects(aliceChat.createUser("unauthorized"), { status: 403 });
+  await assert.rejects(aliceDesk.createBot("unauthorized", "only group scope"), { status: 403 });
+  assert.deepEqual(await aliceChat.listBots(), []);
+  await assert.rejects(aliceChat.listRuns(conversation.id), { status: 404 });
+
+  const researcher = await aliceChat.createBot("Researcher", "Collect facts.");
+  const editor = await aliceChat.createBot("Editor", "Write the final result.");
+  await aliceChat.addMemory(researcher.id, "apples private note");
+  await aliceChat.addMemory(editor.id, "apples private editor note");
+  const group = await aliceChat.createGroup("Daily Report");
+  await aliceChat.addGroupMember(group.id, "bot", researcher.id);
+  await aliceChat.addGroupMember(group.id, "bot", editor.id);
+  await assert.rejects(aliceChat.addGroupMember(group.id, "bot", a.id), { status: 404 });
+  await assert.rejects(bobDesk.listGroupMessages(group.id), { status: 404 });
+  await aliceChat.addGroupMember(group.id, "user", bob.id);
+  assert.deepEqual((await bobDesk.listGroupMembers(group.id)).map(({ name }) => name),
+    ["Alice", "Researcher", "Editor", "Bob"]);
+  await assert.rejects(bobDesk.removeGroupMember(group.id, "bot", researcher.id), { status: 404 });
+
+  const messageOnly = await bobDesk.postGroupMessage(group.id, { input: "Start with today's public numbers" }, randomUUID());
+  assert.deepEqual(messageOnly.runs, []);
+  assert.equal(messageOnly.message.authorName, "Bob");
+  await assert.rejects(aliceDesk.postGroupMessage(group.id, { input: "invalid", mentionedBotIds: [a.id] }, randomUUID()),
+    { status: 404 });
+  const beforeHandoff = upstreamRequests.length;
+  const submission = { input: "Research apples and hand off a final report", mentionedBotIds: [researcher.id], handoffBotId: editor.id };
+  const groupKey = randomUUID();
+  const original = await aliceChat.postGroupMessage(group.id, submission, groupKey);
+  const retry = await aliceDesk.postGroupMessage(group.id, submission, groupKey);
+  const root = original.runs[0];
+  assert.equal(original.message.id, retry.message.id);
+  assert.equal(root.id, retry.runs[0].id);
+  await assert.rejects(aliceDesk.postGroupMessage(group.id, { ...submission, handoffBotId: undefined }, groupKey), { status: 409 });
+  const handoffStates = [];
+  const completed = await bobDesk.waitForRun(root.id, ({ state }) => handoffStates.push(state), AbortSignal.timeout(20_000));
+  assert.deepEqual(handoffStates, ["queued", "running", "waiting_child", "succeeded"]);
+  assert.equal(completed.output, `reply-${beforeHandoff + 2}`);
+  const child = await aliceDesk.getRun(completed.childRunId);
+  assert.equal(child.parentRunId, root.id);
+  assert.equal(child.botId, editor.id);
+  assert.equal(upstreamRequests.length, beforeHandoff + 2);
+  const researchContext = JSON.parse(upstreamRequests[beforeHandoff].messages.at(-1).content);
+  const editorContext = JSON.parse(upstreamRequests[beforeHandoff + 1].messages.at(-1).content);
+  assert.deepEqual(researchContext.group_history, [
+    { authorKind: "user", authorName: "Bob", text: "Start with today's public numbers" },
+  ]);
+  assert.deepEqual(researchContext.bot_notes, []);
+  assert.deepEqual(editorContext.bot_notes, []);
+  assert.deepEqual(editorContext.handoff, { fromBotId: researcher.id, output: `reply-${beforeHandoff + 1}` });
+  assert.equal(editorContext.group_history, undefined);
+  const afterHandoff = await aliceDesk.listGroupMessages(group.id, messageOnly.message.id);
+  assert.deepEqual(afterHandoff.map(({ authorName, runId }) => [authorName, runId]), [["Alice", null], ["Editor", child.id]]);
+  const groupEvents = [];
+  for await (const event of bobDesk.groupEvents(group.id, 0, AbortSignal.timeout(5_000))) {
+    groupEvents.push(event);
+    if (event.type === "group.message.created" && event.message.runId === child.id) break;
+  }
+  assert.deepEqual(groupEvents.filter((event) => event.type === "group.run.state_changed" && event.run.id === root.id)
+    .map(({ run }) => run.state), ["queued", "running", "waiting_child", "succeeded"]);
+  const resumed = [];
+  for await (const event of bobDesk.groupEvents(group.id, groupEvents[0].id, AbortSignal.timeout(5_000))) {
+    resumed.push(event);
+    if (event.id === groupEvents.at(-1).id) break;
+  }
+  assert.deepEqual(resumed, groupEvents.slice(1));
+
+  const multi = await bobDesk.postGroupMessage(group.id,
+    { input: "Two independent replies", mentionedBotIds: [researcher.id, researcher.id, editor.id] }, randomUUID());
+  assert.equal(multi.runs.length, 2);
+  for (const run of multi.runs) {
+    assert.equal((await bobDesk.waitForRun(run.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  }
+  assert.deepEqual(new Set((await aliceDesk.listGroupMessages(group.id, multi.message.id)).map(({ authorId }) => authorId)),
+    new Set([researcher.id, editor.id]));
+  await aliceChat.removeGroupMember(group.id, "user", bob.id);
+  await assert.rejects(bobDesk.getRun(root.id), { status: 404 });
+  await assert.rejects(Array.fromAsync(bobDesk.events(root.id)), { status: 404 });
+  await reopened.disableApplication(chat.id);
+  await assert.rejects(aliceChat.listGroups(), { status: 401 });
+  assert.equal((await aliceDesk.getRun(root.id)).output, completed.output);
 });

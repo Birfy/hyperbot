@@ -1,4 +1,5 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
+import type { Application, AppScope, Group, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -11,6 +12,53 @@ export class HyperbotClient {
 
   async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[] }> {
     return this.request("/v1/capabilities");
+  }
+
+  createUser(name: string): Promise<LocalUser> {
+    return this.request("/v1/admin/users", { name });
+  }
+
+  createApplication(name: string, scopes: AppScope[]): Promise<Application> {
+    return this.request("/v1/admin/apps", { name, scopes });
+  }
+
+  async issueAppCredential(appId: string, userId: string): Promise<string> {
+    const result = await this.request<{ token: string }>(`/v1/admin/apps/${encodeURIComponent(appId)}/credentials`, { userId });
+    return result.token;
+  }
+
+  async disableApplication(appId: string): Promise<void> {
+    await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}`, { method: "DELETE" });
+  }
+
+  listGroups(): Promise<Group[]> {
+    return this.request("/v1/groups");
+  }
+
+  createGroup(name: string): Promise<Group> {
+    return this.request("/v1/groups", { name });
+  }
+
+  listGroupMembers(groupId: string): Promise<GroupMember[]> {
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/members`);
+  }
+
+  async addGroupMember(groupId: string, kind: MemberKind, memberId: string): Promise<void> {
+    await this.fetch(`/v1/groups/${encodeURIComponent(groupId)}/members/${kind}/${encodeURIComponent(memberId)}`, { method: "PUT" });
+  }
+
+  async removeGroupMember(groupId: string, kind: MemberKind, memberId: string): Promise<void> {
+    await this.fetch(`/v1/groups/${encodeURIComponent(groupId)}/members/${kind}/${encodeURIComponent(memberId)}`, { method: "DELETE" });
+  }
+
+  listGroupMessages(groupId: string, after?: string): Promise<GroupMessage[]> {
+    const cursor = after ? `?after=${encodeURIComponent(after)}` : "";
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages${cursor}`);
+  }
+
+  postGroupMessage(groupId: string, message: { input: string; mentionedBotIds?: string[]; handoffBotId?: string },
+                   key: string): Promise<GroupDispatch> {
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages`, message, key);
   }
 
   listBots(): Promise<Bot[]> {
@@ -53,8 +101,15 @@ export class HyperbotClient {
     await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}`, { method: "DELETE" });
   }
 
-  async *events(runId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {
-    const path = `/v1/runs/${encodeURIComponent(runId)}/events`;
+  events(runId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {
+    return this.stream(`/v1/runs/${encodeURIComponent(runId)}/events`, cursor, signal);
+  }
+
+  groupEvents(groupId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<GroupEvent> {
+    return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events`, cursor, signal);
+  }
+
+  private async *stream<T>(path: string, cursor: number, signal?: AbortSignal): AsyncGenerator<T> {
     const response = await this.fetch(path, { headers: { "Last-Event-ID": String(cursor) }, signal });
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
@@ -67,7 +122,7 @@ export class HyperbotClient {
         while (end !== -1) {
           const data = buffer.slice(0, end).split("\n").find((line) => line.startsWith("data: "));
           buffer = buffer.slice(end + 2);
-          if (data) yield JSON.parse(data.slice(6)) as RunEvent;
+          if (data) yield JSON.parse(data.slice(6)) as T;
           end = buffer.indexOf("\n\n");
         }
       }

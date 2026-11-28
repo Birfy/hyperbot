@@ -1,128 +1,151 @@
 import { randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
-import type { Bot, Conversation, Memory, Run, RunEvent, RunState, Turn } from "@hyperbot/contracts";
+import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
+import { Sqlite, migrateGroups, migrateV1 } from "./database.js";
+import { GroupStore } from "./groups.js";
+import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState, Turn } from "@hyperbot/contracts";
 import type { MemoryStore } from "@hyperbot/core";
 
-type SqlValue = string | number | null;
-const runColumns = "id, bot_id AS botId, conversation_id AS conversationId, input, state, output, error";
+const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
+  parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
+  input, CASE WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+    THEN 'waiting_child' ELSE state END AS state, output, error`;
+const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
+  handoff_bot_id AS handoffBotId, handoff_text AS handoffText`;
+type RunRecord = Run & {
+  ownerId: string; appId: string | null; originMessageId: string | null;
+  handoffBotId: string | null; handoffText: string | null;
+};
+type GroupSubmission =
+  | { dispatch: GroupDispatch; created: boolean }
+  | { error: "idempotency_conflict" | "bot_not_in_group" };
 const memoryColumns = "id, bot_id AS botId, text";
 
 export class Store implements MemoryStore {
-  private readonly db: DatabaseSync;
+  private readonly db: Sqlite;
+  readonly access: AccessStore;
+  readonly groups: GroupStore;
 
   constructor(path: string) {
-    this.db = new DatabaseSync(path);
+    this.db = new Sqlite(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
-    const version = this.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    if (version === 0) this.migrate();
-    else if (version !== 1) throw new Error("Unsupported Hyperbot database version");
+    const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
+    if (version === 0) migrateV1(this.db);
+    if (version === 0 || version === 1) migrateGroups(this.db);
+    else if (version !== 2) throw new Error("Unsupported Hyperbot database version");
+    this.access = new AccessStore(this.db);
+    this.groups = new GroupStore(this.db);
   }
 
-  private migrate(): void {
-    this.db.exec(`
-      BEGIN;
-      CREATE TABLE bots (
-        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, instructions TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE conversations (
-        id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id)
-      ) STRICT;
-      CREATE TABLE memories (
-        id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id), text TEXT NOT NULL
-      ) STRICT;
-      CREATE INDEX memories_by_bot ON memories(bot_id);
-      CREATE TABLE runs (
-        id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id),
-        conversation_id TEXT REFERENCES conversations(id), input TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'interrupted')),
-        output TEXT, error TEXT, request_key TEXT NOT NULL UNIQUE
-      ) STRICT;
-      CREATE INDEX runs_by_state ON runs(state);
-      CREATE INDEX runs_by_conversation ON runs(conversation_id);
-      CREATE TABLE events (
-        id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
-        state TEXT NOT NULL, at TEXT NOT NULL
-      ) STRICT;
-      CREATE INDEX events_by_run ON events(run_id, id);
-      PRAGMA user_version = 1;
-      COMMIT;
-    `);
-  }
-
-  private get<T>(sql: string, ...values: SqlValue[]): T | undefined {
-    return this.db.prepare(sql).get(...values) as T | undefined;
-  }
-
-  private all<T>(sql: string, ...values: SqlValue[]): T[] {
-    return this.db.prepare(sql).all(...values) as T[];
-  }
-
-  private transaction<T>(action: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = action();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  createBot(name: string, instructions: string): Bot {
+  createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
     const bot = { id: randomUUID(), name, instructions };
-    this.db.prepare("INSERT INTO bots VALUES (?, ?, ?)").run(bot.id, bot.name, bot.instructions);
+    this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id) VALUES (?, ?, ?, ?)")
+      .run(bot.id, bot.name, bot.instructions, ownerId);
     return bot;
   }
 
   getBot(id: string): Bot | undefined {
-    return this.get("SELECT id, name, instructions FROM bots WHERE id = ?", id);
+    return this.db.get("SELECT id, name, instructions FROM bots WHERE id = ?", id);
   }
 
-  listBots(): Bot[] {
-    return this.all("SELECT id, name, instructions FROM bots ORDER BY rowid");
+  ownsBot(id: string, ownerId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM bots WHERE id = ? AND owner_id = ?", id, ownerId);
   }
 
-  createConversation(botId: string): Conversation {
+  listBots(ownerId: string): Bot[] {
+    return this.db.all("SELECT id, name, instructions FROM bots WHERE owner_id = ? ORDER BY rowid", ownerId);
+  }
+
+  createConversation(botId: string, ownerId: string): Conversation {
     const conversation = { id: randomUUID(), botId };
-    this.db.prepare("INSERT INTO conversations VALUES (?, ?)").run(conversation.id, botId);
+    this.db.prepare("INSERT INTO conversations (id, bot_id, owner_id) VALUES (?, ?, ?)").run(conversation.id, botId, ownerId);
     return conversation;
   }
 
-  getConversation(id: string): Conversation | undefined {
-    return this.get("SELECT id, bot_id AS botId FROM conversations WHERE id = ?", id);
+  getConversation(id: string, ownerId: string): Conversation | undefined {
+    return this.db.get("SELECT id, bot_id AS botId FROM conversations WHERE id = ? AND owner_id = ?", id, ownerId);
   }
 
   getRun(id: string): Run | undefined {
-    return this.get(`SELECT ${runColumns} FROM runs WHERE id = ?`, id);
+    return this.db.get(`SELECT ${runColumns} FROM runs WHERE id = ?`, id);
   }
 
   listRuns(conversationId: string): Run[] {
-    return this.all(`SELECT ${runColumns} FROM runs WHERE conversation_id = ? ORDER BY rowid`, conversationId);
+    return this.db.all(`SELECT ${runColumns} FROM runs WHERE conversation_id = ? ORDER BY rowid`, conversationId);
   }
 
-  enqueue(botId: string, conversationId: string | null, input: string, key: string) {
-    return this.transaction(() => {
-      const existing = this.get<Run>(`SELECT ${runColumns} FROM runs WHERE request_key = ?`, key);
+  visibleRun(id: string, principal: Principal): Run | undefined {
+    const run = this.getRun(id);
+    if (!run) return undefined;
+    if (run.groupId) {
+      return principal.scopes.includes("groups") && this.groups.hasMember(run.groupId, "user", principal.userId)
+        ? run : undefined;
+    }
+    return principal.scopes.includes("bots") && this.ownsBot(run.botId, principal.userId) ? run : undefined;
+  }
+
+  enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin) {
+    return this.db.transaction(() => {
+      const scopedKey = String.fromCharCode(1) + JSON.stringify([principal.userId, key]);
+      // V1 rows stored the owner's request key verbatim. Keep old reminders idempotent.
+      const existing = this.db.get<Run>(`
+        SELECT ${runColumns} FROM runs WHERE request_key = ?
+        OR (request_key = ? AND owner_id = 'local-owner' AND application_id IS NULL AND group_id IS NULL)
+        ORDER BY CASE WHEN request_key = ? THEN 0 ELSE 1 END LIMIT 1
+      `, scopedKey, principal.userId === localOwnerId ? key : null, scopedKey);
       if (existing) {
-        if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) {
-          return undefined;
-        }
+        if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) return undefined;
         return { run: existing, created: false };
       }
-      const run: Run = { id: randomUUID(), botId, conversationId, input, state: "queued", output: null, error: null };
-      this.db.prepare(`
-        INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key)
-        VALUES (?, ?, ?, ?, 'queued', ?)
-      `).run(run.id, botId, conversationId, input, key);
-      this.addEvent(run.id, "queued");
-      return { run, created: true };
+      return { run: this.insertRun({ botId, conversationId, input, key: scopedKey, principal }), created: true };
     });
   }
 
+  postGroup(groupId: string, input: string, mentionedBotIds: string[], handoffBotId: string | null,
+            key: string, principal: Principal): GroupSubmission {
+    return this.db.transaction(() => {
+      const existing = this.groups.messageForKey(groupId, principal.userId, key);
+      if (existing) {
+        const rootRuns = this.db.all<Run>(`
+          SELECT ${runColumns} FROM runs WHERE origin_message_id = ? AND parent_run_id IS NULL ORDER BY rowid
+        `, existing.id);
+        const handoff = rootRuns[0] && this.runRecord(rootRuns[0].id)?.handoffBotId;
+        if (existing.text !== input || JSON.stringify(existing.mentionedBotIds) !== JSON.stringify(mentionedBotIds)
+          || (handoff ?? null) !== handoffBotId) return { error: "idempotency_conflict" };
+        return { dispatch: { message: existing, runs: rootRuns }, created: false };
+      }
+
+      const targets = handoffBotId ? [...mentionedBotIds, handoffBotId] : mentionedBotIds;
+      if (targets.some((id) => !this.groups.hasMember(groupId, "bot", id))) return { error: "bot_not_in_group" };
+      const author = this.access.getUser(principal.userId)!;
+      const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null);
+      const runs = mentionedBotIds.map((botId) => this.insertRun({
+        botId, input, key: `group:${message.id}:${botId}`, principal,
+        groupId, originMessageId: message.id, handoffBotId,
+      }));
+      return { dispatch: { message, runs }, created: true };
+    });
+  }
+
+  private insertRun(options: {
+    botId: string; input: string; key: string; principal: Pick<Principal, "userId" | "appId">;
+    conversationId?: string | null; groupId?: string | null; originMessageId?: string | null;
+    parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
+  }): Run {
+    const id = randomUUID();
+    this.db.prepare(`
+      INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
+        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
+      options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
+      options.handoffBotId ?? null, options.handoffText ?? null);
+    this.addEvent(id, "queued");
+    return this.getRun(id)!;
+  }
+
   claim(): Run | undefined {
-    return this.transaction(() => {
-      const run = this.get<Run>(`SELECT ${runColumns} FROM runs WHERE state = 'queued' ORDER BY rowid LIMIT 1`);
+    return this.db.transaction(() => {
+      const run = this.db.get<Run>(`SELECT ${runColumns} FROM runs WHERE state = 'queued' ORDER BY rowid LIMIT 1`);
       if (!run) return undefined;
       this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
       this.addEvent(run.id, "running");
@@ -130,46 +153,110 @@ export class Store implements MemoryStore {
     });
   }
 
+  canExecute(id: string): boolean {
+    const run = this.runRecord(id);
+    return !!run && this.authorized(run);
+  }
+
+  executionContext(id: string): Pick<ExecutionRequest, "groupHistory" | "handoff"> {
+    const run = this.runRecord(id);
+    if (!run?.groupId || !run.originMessageId) return {};
+    if (run.parentRunId && run.handoffText !== null) {
+      const parent = this.getRun(run.parentRunId)!;
+      return { handoff: { fromBotId: parent.botId, output: run.handoffText } };
+    }
+    const groupHistory = this.groups.before(run.groupId, run.originMessageId).slice(0, 8).reverse()
+      .map(({ authorKind, authorName, text }) => ({ authorKind, authorName, text: text.slice(0, 1_000).toWellFormed() }));
+    return groupHistory.length ? { groupHistory } : {};
+  }
+
   finish(id: string, state: "succeeded" | "failed", output: string | null, error: string | null): void {
-    this.transaction(() => {
-      const change = this.db.prepare(
-        "UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ? AND state = 'running'",
-      ).run(state, output, error, id);
-      if (change.changes) this.addEvent(id, state);
+    this.db.transaction(() => {
+      const run = this.runRecord(id);
+      if (run?.state !== "running") return;
+      if (!this.authorized(run)) {
+        this.settle(run, "failed", null, "execution_authorization_revoked");
+        return;
+      }
+      if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
+        if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
+          this.settle(run, "failed", null, "handoff_bot_unavailable");
+          return;
+        }
+        this.insertRun({
+          groupId: run.groupId, originMessageId: run.originMessageId, botId: run.handoffBotId, input: run.input,
+          parentRunId: id, key: `handoff:${id}`, principal: { userId: run.ownerId, appId: run.appId },
+          handoffText: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output,
+        });
+        this.addEvent(id, "waiting_child");
+        return;
+      }
+      this.settle(run, state, output, error);
+      if (state === "succeeded" && output && run.groupId) {
+        const bot = this.getBot(run.botId)!;
+        this.groups.insert(run.groupId, "bot", bot.id, bot.name, output, [], null, id);
+      }
     });
   }
 
   interruptStaleRuns(): void {
-    this.transaction(() => {
-      const stale = this.all<{ id: string }>("SELECT id FROM runs WHERE state = 'running'");
-      this.db.prepare("UPDATE runs SET state = 'interrupted', error = 'host_restarted' WHERE state = 'running'").run();
-      for (const { id } of stale) this.addEvent(id, "interrupted");
+    this.db.transaction(() => {
+      const stale = this.db.all<RunRecord>(`
+        SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
+        AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+      `);
+      for (const run of stale) this.settle(run, "interrupted", null, "host_restarted");
     });
+  }
+
+  private runRecord(id: string): RunRecord | undefined {
+    return this.db.get(`SELECT ${runColumns}, ${executionColumns} FROM runs WHERE id = ?`, id);
+  }
+
+  private authorized(run: RunRecord): boolean {
+    if (!this.access.canUse(run.appId, run.groupId ? "groups" : "bots")) return false;
+    if (!run.groupId) return this.ownsBot(run.botId, run.ownerId);
+    return this.groups.hasMember(run.groupId, "bot", run.botId)
+      && this.groups.hasMember(run.groupId, "user", run.ownerId);
+  }
+
+  private settle(run: Run, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
+    const update = this.db.prepare("UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ? AND state = 'running'");
+    if (update.run(state, output, error, run.id).changes) this.addEvent(run.id, state);
+    if (run.parentRunId && update.run(state, output, error, run.parentRunId).changes) this.addEvent(run.parentRunId, state);
   }
 
   turnsBefore(run: Run): Turn[] {
     if (!run.conversationId) return [];
-    return this.all<Turn>(`
+    return this.db.all<Turn>(`
       SELECT input, output FROM runs WHERE conversation_id = ? AND state = 'succeeded'
       AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT 32
     `, run.conversationId, run.id).reverse();
   }
 
   private addEvent(runId: string, state: RunState): void {
-    this.db.prepare("INSERT INTO events (run_id, state, at) VALUES (?, ?, ?)").run(
-      runId, state, new Date().toISOString(),
+    const at = new Date().toISOString();
+    this.db.prepare("INSERT INTO events (run_id, state, at) VALUES (?, ?, ?)").run(runId, state, at);
+    const group = this.db.get<{ groupId: string; messageId: string }>(
+      "SELECT group_id AS groupId, origin_message_id AS messageId FROM runs WHERE id = ? AND group_id IS NOT NULL", runId,
     );
+    if (group) {
+      const { id, botId, parentRunId, childRunId } = this.getRun(runId)!;
+      this.groups.addEvent(group.groupId, {
+        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state }, sourceMessageId: group.messageId,
+      }, at);
+    }
   }
 
   eventsAfter(runId: string, cursor: number): RunEvent[] {
-    return this.all(`
+    return this.db.all(`
       SELECT id, 'run.state_changed' AS type, run_id AS runId, state, at FROM events
       WHERE run_id = ? AND id > ? ORDER BY id
     `, runId, cursor);
   }
 
   listMemories(botId: string, limit = 500): Memory[] {
-    return this.all(`SELECT ${memoryColumns} FROM memories WHERE bot_id = ? ORDER BY rowid DESC LIMIT ?`, botId, limit);
+    return this.db.all(`SELECT ${memoryColumns} FROM memories WHERE bot_id = ? ORDER BY rowid DESC LIMIT ?`, botId, limit);
   }
 
   addMemory(botId: string, text: string): Memory {

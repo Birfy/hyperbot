@@ -1,7 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
-import { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
 import Fastify, { type FastifyReply } from "fastify";
+import { localAdmin, type Principal } from "./access.js";
+import { registerAdminApi } from "./admin-api.js";
+import { registerGroupApi } from "./group-api.js";
+import { serveEvents } from "./events.js";
+import { field, issue, requestKey } from "./http.js";
 import { isTerminal } from "@hyperbot/contracts";
 import type { AgentRuntime, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
@@ -16,28 +19,25 @@ interface Options {
   token: string;
 }
 
-function field(body: unknown, name: string, max: number): string | undefined {
-  if (!body || typeof body !== "object") return undefined;
-  const value: unknown = Reflect.get(body, name);
-  return typeof value === "string" && value.trim() && value.length <= max ? value.trim() : undefined;
-}
-
-function issue(reply: FastifyReply, status: number, code: string) {
-  return reply.code(status).send({ error: code });
-}
-
 export function createApi({ store, runtime, compressor, memories, retriever, token }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error) => {
     app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
   });
   const expected = Buffer.from(`Bearer ${token}`);
+  app.decorateRequest("principal");
+  function authorize(header: string | undefined) {
+    const provided = Buffer.from(header ?? "");
+    if (provided.length === expected.length && timingSafeEqual(provided, expected)) return localAdmin;
+    return header?.startsWith("Bearer ") ? store.access.resolve(header.slice(7)) : undefined;
+  }
   app.addHook("onRequest", async (request, reply) => {
-    const provided = Buffer.from(request.headers.authorization ?? "");
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    const principal = authorize(request.headers.authorization);
+    if (!principal) {
       reply.header("WWW-Authenticate", "Bearer");
       return issue(reply, 401, "unauthorized");
     }
+    request.principal = principal;
     reply.header("Cache-Control", "no-store");
   });
   app.addHook("onReady", async () => {
@@ -49,103 +49,96 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     store.close();
   });
 
-  app.get("/v1/capabilities", async () => ({
-    apiVersion: 1, execution: "openjiuwen", features: ["direct-runs", "private-conversations", "bot-memory", "run-events"],
+  registerAdminApi(app, store.access);
+  registerGroupApi(app, store, () => queue.wake(), authorize);
+  app.get("/v1/capabilities", async ({ principal }) => ({
+    apiVersion: 1, execution: "openjiuwen", features: [
+      "run-events",
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory"] : []),
+      ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
+    ],
   }));
-  app.get("/v1/bots", async () => store.listBots());
+  app.get("/v1/bots", async (request, reply) => {
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    return store.listBots(request.principal.userId);
+  });
   app.post("/v1/bots", async (request, reply) => {
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const name = field(request.body, "name", 100);
     const instructions = field(request.body, "instructions", 4_000);
     if (!name || !instructions) return issue(reply, 400, "invalid_bot");
-    return reply.code(201).send(store.createBot(name, instructions));
+    return reply.code(201).send(store.createBot(name, instructions, request.principal.userId));
   });
   app.post("/v1/conversations", async (request, reply) => {
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);
-    if (!botId || !store.getBot(botId)) return issue(reply, 404, "bot_not_found");
-    return reply.code(201).send(store.createConversation(botId));
+    if (!botId || !store.ownsBot(botId, request.principal.userId)) return issue(reply, 404, "bot_not_found");
+    return reply.code(201).send(store.createConversation(botId, request.principal.userId));
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
-    if (!store.getConversation(request.params.id)) return issue(reply, 404, "conversation_not_found");
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    if (!store.getConversation(request.params.id, request.principal.userId)) return issue(reply, 404, "conversation_not_found");
     return store.listRuns(request.params.id);
   });
 
-  function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown) {
-    if (typeof key !== "string" || !/^[\x21-\x7e]{1,128}$/.test(key) || typeof input !== "string") {
+  function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal) {
+    if (!requestKey(key) || typeof input !== "string") {
       return issue(reply, 400, "invalid_run_or_idempotency_key");
     }
-    const accepted = store.enqueue(botId, conversationId, input, key);
+    const accepted = store.enqueue(botId, conversationId, input, key, principal);
     if (!accepted) return issue(reply, 409, "idempotency_conflict");
     queue.wake();
     return reply.code(accepted.created ? 202 : 200).send(accepted.run);
   }
 
   app.post("/v1/runs", async (request, reply) => {
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(request.body, "botId", 64);
-    if (!botId || !store.getBot(botId)) return issue(reply, 404, "bot_not_found");
-    return submit(reply, botId, null, field(request.body, "input", 12_000), request.headers["idempotency-key"]);
+    if (!botId || !store.ownsBot(botId, request.principal.userId)) return issue(reply, 404, "bot_not_found");
+    return submit(reply, botId, null, field(request.body, "input", 12_000), request.headers["idempotency-key"], request.principal);
   });
   app.post<{ Params: { id: string } }>("/v1/conversations/:id/messages", async (request, reply) => {
-    const conversation = store.getConversation(request.params.id);
+    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const conversation = store.getConversation(request.params.id, request.principal.userId);
     if (!conversation) return issue(reply, 404, "conversation_not_found");
     return submit(reply, conversation.botId, conversation.id,
-      field(request.body, "input", 12_000), request.headers["idempotency-key"]);
+      field(request.body, "input", 12_000), request.headers["idempotency-key"], request.principal);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
-    return store.getRun(request.params.id) ?? issue(reply, 404, "run_not_found");
+    return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;
-    if (!store.getRun(id)) return issue(reply, 404, "run_not_found");
-    const header = request.headers["last-event-id"] ?? "0";
-    const cursor = Number(header);
-    if (!/^\d+$/.test(String(header)) || !Number.isSafeInteger(cursor)) {
-      return issue(reply, 400, "invalid_event_cursor");
-    }
-    const abort = new AbortController();
-    reply.raw.once("close", () => abort.abort());
-    reply.type("text/event-stream; charset=utf-8").header("X-Accel-Buffering", "no");
-    return reply.send(Readable.from(streamEvents(store, id, cursor, abort.signal)));
+    if (!store.visibleRun(id, request.principal)) return issue(reply, 404, "run_not_found");
+    return serveEvents(reply, request.headers["last-event-id"], () => {
+      const principal = authorize(request.headers.authorization);
+      return !!principal && !!store.visibleRun(id, principal);
+    }, (cursor) => ({
+      events: store.eventsAfter(id, cursor),
+      done: isTerminal(store.getRun(id)!.state),
+    }));
   });
 
   app.get<{ Params: { id: string } }>("/v1/bots/:id/memories", async (request, reply) => {
     const { id } = request.params;
-    if (!store.getBot(id)) return issue(reply, 404, "bot_not_found");
+    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) return issue(reply, 404, "bot_not_found");
     return memories.listMemories(id);
   });
   app.post<{ Params: { id: string } }>("/v1/bots/:id/memories", async (request, reply) => {
     const { id } = request.params;
-    if (!store.getBot(id)) return issue(reply, 404, "bot_not_found");
+    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) return issue(reply, 404, "bot_not_found");
     const text = field(request.body, "text", 1_000);
     if (!text) return issue(reply, 400, "invalid_memory");
     return reply.code(201).send(memories.addMemory(id, text));
   });
   app.delete<{ Params: { id: string; memoryId: string } }>("/v1/bots/:id/memories/:memoryId", async (request, reply) => {
     const { id, memoryId } = request.params;
+    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) {
+      return issue(reply, 404, "bot_not_found");
+    }
     if (!memories.deleteMemory(id, memoryId)) return issue(reply, 404, "memory_not_found");
     return reply.code(204).send();
   });
 
   return app;
-}
-
-async function* streamEvents(store: Store, id: string, cursor: number, signal: AbortSignal) {
-  const deadline = Date.now() + 25_000;
-  yield ": connected\n\n";
-  while (!signal.aborted) {
-    const events = store.eventsAfter(id, cursor);
-    const terminal = isTerminal(store.getRun(id)!.state);
-    for (const event of events) {
-      cursor = event.id;
-      yield `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
-      if (isTerminal(event.state)) return;
-    }
-    // Exhausting replay with a terminal cursor also closes the feed.
-    if (terminal || Date.now() >= deadline) return;
-    try {
-      await sleep(120, undefined, { signal });
-    } catch (error) {
-      if (signal.aborted) return;
-      throw error;
-    }
-  }
 }

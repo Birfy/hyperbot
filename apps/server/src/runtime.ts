@@ -58,12 +58,17 @@ export class Queue {
 
       let output: string;
       try {
+        if (!this.store.canExecute(run.id)) {
+          this.store.finish(run.id, "failed", null, "execution_authorization_revoked");
+          continue;
+        }
         const bot = this.store.getBot(run.botId);
         if (!bot) throw new Error("Bot unavailable");
         const result = await this.runtime.execute({
           protocol: 1, runId: run.id, bot, input: run.input,
           history: this.compressor.compact(this.store.turnsBefore(run)),
-          memories: this.retriever.retrieve(run.input, this.memories.listMemories(bot.id, 100)),
+          memories: run.groupId ? [] : this.retriever.retrieve(run.input, this.memories.listMemories(bot.id, 100)),
+          ...this.store.executionContext(run.id),
         });
         output = result.output;
       } catch (error) {

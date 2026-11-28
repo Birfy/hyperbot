@@ -1,0 +1,104 @@
+import { DatabaseSync } from "node:sqlite";
+
+type SqlValue = string | number | null;
+
+export class Sqlite extends DatabaseSync {
+  get<T>(sql: string, ...values: SqlValue[]): T | undefined {
+    return this.prepare(sql).get(...values) as T | undefined;
+  }
+
+  all<T>(sql: string, ...values: SqlValue[]): T[] {
+    return this.prepare(sql).all(...values) as T[];
+  }
+
+  transaction<T>(action: () => T): T {
+    this.exec("BEGIN IMMEDIATE");
+    try {
+      const result = action();
+      this.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+export function migrateV1(db: Sqlite): void {
+  db.exec(`
+    BEGIN;
+    CREATE TABLE bots (
+      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, instructions TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE conversations (
+      id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id)
+    ) STRICT;
+    CREATE TABLE memories (
+      id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id), text TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX memories_by_bot ON memories(bot_id);
+    CREATE TABLE runs (
+      id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id),
+      conversation_id TEXT REFERENCES conversations(id), input TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'interrupted')),
+      output TEXT, error TEXT, request_key TEXT NOT NULL UNIQUE
+    ) STRICT;
+    CREATE INDEX runs_by_state ON runs(state);
+    CREATE INDEX runs_by_conversation ON runs(conversation_id);
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+      state TEXT NOT NULL, at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX events_by_run ON events(run_id, id);
+    PRAGMA user_version = 1;
+    COMMIT;
+  `);
+}
+
+export function migrateGroups(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT;
+    INSERT INTO users VALUES ('local-owner', 'Local owner');
+    CREATE TABLE applications (
+      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, scopes TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE TABLE app_credentials (
+      token_hash TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
+      user_id TEXT NOT NULL REFERENCES users(id)
+    ) STRICT;
+    CREATE TABLE groups (
+      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id)
+    ) STRICT;
+    CREATE TABLE group_members (
+      group_id TEXT NOT NULL REFERENCES groups(id), kind TEXT NOT NULL CHECK (kind IN ('user', 'bot')),
+      member_id TEXT NOT NULL, PRIMARY KEY (group_id, kind, member_id)
+    ) STRICT;
+    CREATE INDEX group_members_by_identity ON group_members(kind, member_id);
+    CREATE TABLE group_messages (
+      id TEXT PRIMARY KEY NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id),
+      author_kind TEXT NOT NULL CHECK (author_kind IN ('user', 'bot')), author_id TEXT NOT NULL,
+      author_name TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, at TEXT NOT NULL,
+      request_key TEXT, run_id TEXT UNIQUE REFERENCES runs(id),
+      UNIQUE (group_id, author_id, request_key)
+    ) STRICT;
+    CREATE INDEX group_messages_by_group ON group_messages(group_id);
+    CREATE TABLE group_events (
+      id INTEGER PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id), at TEXT NOT NULL, data TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX group_events_by_group ON group_events(group_id, id);
+    ALTER TABLE bots ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local-owner';
+    ALTER TABLE conversations ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local-owner';
+    ALTER TABLE runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local-owner';
+    ALTER TABLE runs ADD COLUMN application_id TEXT REFERENCES applications(id);
+    ALTER TABLE runs ADD COLUMN group_id TEXT REFERENCES groups(id);
+    ALTER TABLE runs ADD COLUMN origin_message_id TEXT REFERENCES group_messages(id);
+    ALTER TABLE runs ADD COLUMN parent_run_id TEXT REFERENCES runs(id);
+    ALTER TABLE runs ADD COLUMN handoff_bot_id TEXT REFERENCES bots(id);
+    ALTER TABLE runs ADD COLUMN handoff_text TEXT;
+    CREATE INDEX runs_by_group ON runs(group_id);
+    CREATE INDEX runs_by_origin_message ON runs(origin_message_id);
+    CREATE UNIQUE INDEX runs_by_parent ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL;
+    PRAGMA user_version = 2;
+  `));
+}

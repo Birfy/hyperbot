@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import type { Group, GroupEvent, GroupMember, GroupMessage, MemberKind } from "@hyperbot/contracts";
+import type { Sqlite } from "./database.js";
+
+type MessageRow = Omit<GroupMessage, "mentionedBotIds"> & { mentionedBotIds: string };
+type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
+  | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">;
+const messageColumns = `id, group_id AS groupId, author_kind AS authorKind, author_id AS authorId,
+  author_name AS authorName, text, mentions AS mentionedBotIds, at, run_id AS runId`;
+
+export class GroupStore {
+  constructor(private db: Sqlite) {}
+
+  create(name: string, ownerId: string): Group {
+    return this.db.transaction(() => {
+      const group = { id: randomUUID(), name, ownerId };
+      this.db.prepare("INSERT INTO groups VALUES (?, ?, ?)").run(group.id, group.name, group.ownerId);
+      this.addMember(group.id, "user", ownerId);
+      return group;
+    });
+  }
+
+  list(userId: string): Group[] {
+    return this.db.all(`
+      SELECT g.id, g.name, g.owner_id AS ownerId FROM groups g JOIN group_members m ON m.group_id = g.id
+      WHERE m.kind = 'user' AND m.member_id = ? ORDER BY g.rowid
+    `, userId);
+  }
+
+  get(id: string): Group | undefined {
+    return this.db.get("SELECT id, name, owner_id AS ownerId FROM groups WHERE id = ?", id);
+  }
+
+  addMember(groupId: string, kind: MemberKind, id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO group_members VALUES (?, ?, ?)").run(groupId, kind, id);
+  }
+
+  removeMember(groupId: string, kind: MemberKind, id: string): boolean {
+    return this.db.prepare("DELETE FROM group_members WHERE group_id = ? AND kind = ? AND member_id = ?")
+      .run(groupId, kind, id).changes === 1;
+  }
+
+  hasMember(groupId: string, kind: MemberKind, id: string): boolean {
+    return !!this.db.get("SELECT 1 FROM group_members WHERE group_id = ? AND kind = ? AND member_id = ?", groupId, kind, id);
+  }
+
+  members(groupId: string): GroupMember[] {
+    return this.db.all(`
+      SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name
+      FROM group_members m
+      LEFT JOIN users u ON m.kind = 'user' AND u.id = m.member_id
+      LEFT JOIN bots b ON m.kind = 'bot' AND b.id = m.member_id
+      WHERE m.group_id = ? ORDER BY m.rowid
+    `, groupId);
+  }
+
+  messageForKey(groupId: string, userId: string, key: string): GroupMessage | undefined {
+    const row = this.db.get<MessageRow>(`
+      SELECT ${messageColumns} FROM group_messages WHERE group_id = ? AND author_id = ? AND request_key = ?
+    `, groupId, userId, key);
+    return row && this.decode(row);
+  }
+
+  messages(groupId: string, after?: string): GroupMessage[] | undefined {
+    const offset = after && this.db.get<{ cursor: number }>(
+      "SELECT rowid AS cursor FROM group_messages WHERE group_id = ? AND id = ?", groupId, after,
+    );
+    if (after && !offset) return undefined;
+    return this.db.all<MessageRow>(`
+      SELECT ${messageColumns} FROM group_messages WHERE group_id = ? AND rowid > ? ORDER BY rowid LIMIT 100
+    `, groupId, offset ? offset.cursor : 0).map((row) => this.decode(row));
+  }
+
+  before(groupId: string, messageId: string): GroupMessage[] {
+    return this.db.all<MessageRow>(`
+      SELECT ${messageColumns} FROM group_messages WHERE group_id = ?
+      AND rowid < (SELECT rowid FROM group_messages WHERE id = ?)
+      ORDER BY rowid DESC LIMIT 12
+    `, groupId, messageId).map((row) => this.decode(row));
+  }
+
+  insert(groupId: string, authorKind: MemberKind, authorId: string, authorName: string, text: string,
+         mentionedBotIds: string[], key: string | null, runId: string | null): GroupMessage {
+    const message = { id: randomUUID(), groupId, authorKind, authorId, authorName, text,
+      mentionedBotIds, at: new Date().toISOString(), runId };
+    this.db.prepare(`
+      INSERT INTO group_messages (id, group_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(message.id, groupId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), message.at, key, runId);
+    this.addEvent(groupId, { type: "group.message.created", message }, message.at);
+    return message;
+  }
+
+  addEvent(groupId: string, content: EventContent, at: string): void {
+    this.db.prepare("INSERT INTO group_events (group_id, at, data) VALUES (?, ?, ?)").run(groupId, at, JSON.stringify(content));
+  }
+
+  eventsAfter(groupId: string, cursor: number): GroupEvent[] {
+    return this.db.all<{ id: number; at: string; data: string }>(
+      "SELECT id, at, data FROM group_events WHERE group_id = ? AND id > ? ORDER BY id LIMIT 100", groupId, cursor,
+    ).map(({ id, at, data }) => ({ id, at, groupId, ...JSON.parse(data) as EventContent }));
+  }
+
+  private decode(row: MessageRow): GroupMessage {
+    return { ...row, mentionedBotIds: JSON.parse(row.mentionedBotIds) as string[] };
+  }
+}

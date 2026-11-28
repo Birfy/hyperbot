@@ -1,0 +1,96 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { MemberKind } from "@hyperbot/contracts";
+import type { Principal } from "./access.js";
+import { serveEvents } from "./events.js";
+import { field, issue, requestKey, value } from "./http.js";
+import type { Store } from "./store.js";
+
+function isId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
+}
+
+function isKind(kind: string): kind is MemberKind {
+  return kind === "user" || kind === "bot";
+}
+
+export function registerGroupApi(app: FastifyInstance, store: Store, wake: () => void,
+                                 authorize: (header: string | undefined) => Principal | undefined) {
+  const { groups } = store;
+
+  function canRead(id: string, { principal }: FastifyRequest): boolean {
+    return principal.scopes.includes("groups") && groups.hasMember(id, "user", principal.userId);
+  }
+
+  function isOwner(id: string, request: FastifyRequest): boolean {
+    return canRead(id, request) && groups.get(id)?.ownerId === request.principal.userId;
+  }
+
+  app.get("/v1/groups", async (request, reply) => {
+    if (!request.principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
+    return groups.list(request.principal.userId);
+  });
+  app.post("/v1/groups", async (request, reply) => {
+    if (!request.principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
+    const name = field(request.body, "name", 100);
+    if (!name) return issue(reply, 400, "invalid_group");
+    return reply.code(201).send(groups.create(name, request.principal.userId));
+  });
+  app.get<{ Params: { id: string } }>("/v1/groups/:id/members", async (request, reply) => {
+    const { id } = request.params;
+    if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    return groups.members(id);
+  });
+  type MemberParams = { id: string; kind: string; memberId: string };
+  app.put<{ Params: MemberParams }>("/v1/groups/:id/members/:kind/:memberId", async (request, reply) => {
+    const { id, kind, memberId } = request.params;
+    if (!isOwner(id, request)) return issue(reply, 404, "group_not_found");
+    if (!isKind(kind)) return issue(reply, 400, "invalid_member_kind");
+    const exists = kind === "bot" ? store.ownsBot(memberId, request.principal.userId) : store.access.getUser(memberId);
+    if (!exists) return issue(reply, 404, "member_not_found");
+    groups.addMember(id, kind, memberId);
+    return reply.code(204).send();
+  });
+  app.delete<{ Params: MemberParams }>("/v1/groups/:id/members/:kind/:memberId", async (request, reply) => {
+    const { id, kind, memberId } = request.params;
+    if (!isOwner(id, request)) return issue(reply, 404, "group_not_found");
+    if (!isKind(kind)) return issue(reply, 400, "invalid_member_kind");
+    if (kind === "user" && memberId === request.principal.userId) return issue(reply, 409, "cannot_remove_group_owner");
+    if (!groups.removeMember(id, kind, memberId)) return issue(reply, 404, "member_not_found");
+    return reply.code(204).send();
+  });
+  app.get<{ Params: { id: string }; Querystring: { after?: unknown } }>("/v1/groups/:id/messages", async (request, reply) => {
+    const { id } = request.params;
+    if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    const after = request.query.after;
+    if (after !== undefined && !isId(after)) return issue(reply, 400, "invalid_message_cursor");
+    return groups.messages(id, after) ?? issue(reply, 400, "invalid_message_cursor");
+  });
+  app.get<{ Params: { id: string } }>("/v1/groups/:id/events", async (request, reply) => {
+    const { id } = request.params;
+    if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    return serveEvents(reply, request.headers["last-event-id"], () => {
+      const principal = authorize(request.headers.authorization);
+      return !!principal?.scopes.includes("groups") && groups.hasMember(id, "user", principal.userId);
+    }, (cursor) => ({ events: groups.eventsAfter(id, cursor) }));
+  });
+  app.post<{ Params: { id: string } }>("/v1/groups/:id/messages", async (request, reply) => {
+    const { id } = request.params;
+    if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    const input = field(request.body, "input", 12_000);
+    const key = request.headers["idempotency-key"];
+    if (!input || !requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
+    const mentions = value(request.body, "mentionedBotIds") ?? [];
+    if (!Array.isArray(mentions) || mentions.length > 8 || !mentions.every(isId)) {
+      return issue(reply, 400, "invalid_mentions");
+    }
+    const mentionedBotIds = [...new Set(mentions)].sort();
+    const handoff = value(request.body, "handoffBotId");
+    if (handoff !== undefined && (!isId(handoff) || mentionedBotIds.length !== 1 || handoff === mentionedBotIds[0])) {
+      return issue(reply, 400, "invalid_handoff");
+    }
+    const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal);
+    if ("error" in result) return issue(reply, result.error === "bot_not_in_group" ? 404 : 409, result.error);
+    wake();
+    return reply.code(result.created ? 201 : 200).send(result.dispatch);
+  });
+}
