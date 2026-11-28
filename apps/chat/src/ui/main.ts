@@ -1,5 +1,5 @@
 import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
-  GroupMember, GroupMessage, LocalUser, ResultDelivery, Run } from "@hyperbot/contracts";
+  GroupMember, GroupMessage, LocalUser, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
@@ -523,7 +523,8 @@ function renderGroup(current: Thread) {
     return `<article class="turn"><div class="line ${mine ? "own" : "answer"}">
       ${mine ? "" : avatar(message.authorName, message.authorKind, memberAvatarUrl(current, message.authorId))}
       <div class="message-content"><div class="byline"><strong>${h(message.authorName)}</strong>
-        ${message.authorKind === "bot" ? "<span>Bot</span>" : ""}<time datetime="${h(message.at)}">${time(message.at)}</time></div>
+        ${message.authorKind === "bot" ? "<span>Bot</span>" : message.authorSubjectKind ? "<span>服务主体</span>" : ""}
+        <time datetime="${h(message.at)}">${time(message.at)}</time></div>
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
         ${message.artifacts?.map(fileLink).join("") ?? ""}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
@@ -585,11 +586,11 @@ function showMembers(current: Thread) {
   const remaining = overview.bots.filter((bot) => !current.members.some(({ id }) => id === bot.id));
   const dialog = controls("群成员", `<div class="sheet-body">
     <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
-      <small>${member.kind === "bot" ? "Bot" : member.id === ownerId ? "真人 · 群主" : "真人"}</small></div>
+      <small>${member.kind === "bot" ? "Bot" : `${member.subjectKind ? "服务主体" : "真人"}${member.id === ownerId ? " · 群主" : ""}`}</small></div>
       ${owner && member.id !== ownerId ? `<button type="button" data-member-id="${h(member.id)}" data-kind="${member.kind}" aria-label="移除 ${h(member.name)}">移除</button>` : ""}</li>`).join("")}</ul>
     ${owner ? `<form id="add-bot" class="inline-form"><label>添加 Bot<select name="memberId" required>
         ${choiceOptions(remaining, '<option value="">选择 Bot</option>')}</select></label><button type="submit" ${remaining.length ? "" : "disabled"}>添加</button></form>
-      <form id="add-human" class="inline-form"><label>真人用户 ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">添加</button></form>` : ""}
+      <form id="add-human" class="inline-form"><label>真人或服务主体 ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">添加</button></form>` : ""}
   </div>`);
   const path = `/api/groups/${segment(current.id)}/members`;
   async function updated() {
@@ -620,31 +621,70 @@ async function showInbox() {
 }
 
 async function openAction(id: string) {
-  const run = await api<Run>(`/api/runs/${segment(id)}`);
-  if (run.groupId || run.conversationId) {
+  const path = `/api/runs/${segment(id)}`;
+  const { run, botName } = await api<RunSummary>(path + "/summary");
+  if (run.groupId || (run.conversationId && overview.bots.some(({ id: botId }) => botId === run.botId))) {
     const group = run.groupId;
     ($("#sheet") as HTMLDialogElement).close();
     await select({ kind: group ? "group" : "bot", id: group ?? run.botId, conversationId: run.conversationId ?? undefined }, "push");
     const item = [...document.querySelectorAll<HTMLElement>("[data-run-id]")].find(({ dataset }) => dataset.runId === id);
     if (item) { item.scrollIntoView({ block: "center" }); return; }
   }
-  const artifacts = await api<Artifact[]>(`/api/runs/${segment(id)}/artifacts`);
-  const output = run.output ?? run.outputPreview;
-  controls(nameOf(run.botId), `<div class="sheet-body"><p>${h(run.input)}</p><span class="status">${h(labels[run.state])}</span>
-    ${output ? `<div class="message-text">${h(output)}</div>` : ""}
-    ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
-    ${inbox.filter(({ runId }) => runId === run.id).map((item) => actionCard(item, nameOf(item.botId))).join("")}
-    ${artifacts.map((item) => artifactLink(item, false)).join("")}</div>`);
+  const artifacts = await api<Artifact[]>(path + "/artifacts");
+  const dialog = controls(botName, '<div id="detached-run" class="sheet-body"></div>');
+  const detail = $<HTMLElement>("#detached-run", dialog);
+  let previousMarkup = "";
+  function render(current: Run, actions: ActionRequest[], files: Artifact[]) {
+    const output = current.output ?? current.outputPreview;
+    const markup = `<p>${h(current.input)}</p><span class="status">${h(labels[current.state])}</span>
+      ${output ? `<div class="message-text">${h(output)}</div>` : ""}
+      ${current.error && current.state !== "cancelled" ? `<p class="muted">${h(failure(current.error))}</p>` : ""}
+      ${actions.map((item) => actionCard(item, botName)).join("")}
+      ${files.map((item) => artifactLink(item, false)).join("")}`;
+    if (previousMarkup !== markup) {
+      detail.innerHTML = markup;
+      previousMarkup = markup;
+    }
+  }
+  render(run, inbox.filter(({ runId }) => runId === id), artifacts);
+  if (isDone(run.state)) return;
+  let refresh: ReturnType<typeof setTimeout>;
+  let revision = 0;
+  const feed = observeEvents<RunEvent>(path + "/events", 0, () => {
+    clearTimeout(refresh);
+    refresh = setTimeout(() => void update(), 100);
+  }, (status) => {
+    if (status === "unavailable" && detail.isConnected) {
+      revision += 1;
+      clearTimeout(refresh);
+      detail.textContent = "当前无法访问该任务。";
+    }
+  });
+  function close() {
+    clearTimeout(refresh);
+    feed.close();
+  }
+  async function update() {
+    if (!detail.isConnected || !dialog.open) return close();
+    const request = ++revision;
+    try {
+      const [current, actions, files] = await Promise.all([
+        api<Run>(path), api<ActionRequest[]>(`/api/actions?runId=${segment(id)}`), api<Artifact[]>(path + "/artifacts"),
+      ]);
+      if (!detail.isConnected || !dialog.open || request !== revision) return;
+      render(current, actions, files);
+      if (isDone(current.state)) close();
+    } catch (error) {
+      if (detail.isConnected && dialog.open && request === revision) notice(error);
+    }
+  }
+  dialog.addEventListener("close", close, { once: true });
 }
 
 async function resolveAction(id: string, decision: string, text?: string) {
-  const action = inbox.find((item) => item.id === id);
   await api(`/api/actions/${segment(id)}`, { decision, text });
   await refreshInbox();
   if (thread?.kind === "bot") await refreshPrivate(thread);
-  if (action && ($("#sheet") as HTMLDialogElement).open && $("#sheet").querySelector(".action-card")) {
-    await openAction(action.runId);
-  }
 }
 
 async function perform(button: HTMLButtonElement) {

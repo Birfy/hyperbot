@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
+import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
-  migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials } from "./database.js";
+  migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -21,7 +21,7 @@ import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
+  type GroupChatPage, type GroupDispatch, type GroupMessage, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
@@ -41,23 +41,28 @@ const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, grou
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
-  (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = ?))
+  (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND ${subjectManages("bots.owner_id")}))
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
     WHERE group_id = runs.group_id AND kind = 'user' AND member_id = ?))
 )`;
-const summaryColumns = `${runColumns}, owner_id = ? AS canManage,
+const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("runs.owner_id")} AS canManage,
   (SELECT name FROM bots WHERE id = runs.bot_id) AS botName,
   (SELECT name FROM groups WHERE id = runs.group_id) AS groupName,
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
-type SummaryRow = Run & Omit<RunSummary, "run" | "canManage"> & { canManage: number };
+type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string };
 
-function visibility(principal: Principal): [number, string, number, string] {
-  return [Number(principal.scopes.includes("bots")), principal.userId, Number(principal.scopes.includes("groups")), principal.userId];
+function visibility({ scopes, userId }: Principal): [number, string, string, number, string] {
+  return [Number(scopes.includes("bots")), userId, userId, Number(scopes.includes("groups")), userId];
 }
 
-function runSummary({ botName, groupName, createdAt, canManage, ...run }: SummaryRow): RunSummary {
-  return { run, botName, groupName, createdAt, canManage: canManage === 1 };
+function runSummary({ botName, groupName, createdAt, canManage, ownerId, ...run }: SummaryRow, userId: string): RunSummary {
+  return { run, botName, groupName, createdAt, canManage: canManage === 1,
+    ...(canManage && ownerId !== userId ? { delegated: true } : {}) };
+}
+
+function agentGroupMessage({ authorSubjectKind, authorName, ...message }: GroupMessage): Omit<GroupMessage, "authorSubjectKind"> {
+  return { ...message, authorName: authorSubjectKind === "service" ? Array.from(`[Service] ${authorName}`).slice(0, 100).join("") : authorName };
 }
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
   origin_connection_id AS originConnectionId,
@@ -106,7 +111,7 @@ export class Store implements MemoryStore {
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
-      migrateApplicationCredentials];
+      migrateApplicationCredentials, migrateServicePrincipals];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -168,6 +173,16 @@ export class Store implements MemoryStore {
     return !!this.db.get("SELECT 1 FROM bots WHERE id = ? AND owner_id = ?", id, ownerId);
   }
 
+  canOperateBot(id: string, subjectId: string): boolean {
+    return !!this.db.get(`SELECT 1 FROM bots WHERE id = ? AND ${subjectManages("bots.owner_id")}`, id, subjectId, subjectId);
+  }
+
+  operatorRevision(resource: "bots" | "runs", id: string, userId: string): number | undefined {
+    return this.db.get<{ revision: number }>(`SELECT u.operator_revision AS revision
+      FROM ${resource} r JOIN users u ON u.id = r.owner_id
+      WHERE r.id = ? AND u.principal_kind = 'service' AND u.operator_id = ?`, id, userId)?.revision;
+  }
+
   listBots(ownerId: string): Bot[] {
     return this.db.all<BotRow>(`SELECT ${botColumns} FROM bots WHERE owner_id = ? ORDER BY rowid`, ownerId).map(botView);
   }
@@ -223,8 +238,8 @@ export class Store implements MemoryStore {
   visibleRunSummary(id: string, principal: Principal): RunSummary | undefined {
     const row = this.db.get<SummaryRow>(`
       SELECT ${summaryColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}
-    `, principal.userId, id, ...visibility(principal));
-    return row && runSummary(row);
+    `, principal.userId, principal.userId, id, ...visibility(principal));
+    return row && runSummary(row, principal.userId);
   }
 
   visibleRuns(principal: Principal, { before, state, limit = 40 }: RunQuery): RunPage | undefined {
@@ -237,8 +252,8 @@ export class Store implements MemoryStore {
       SELECT ${summaryColumns} FROM runs WHERE ${visibleRunFilter}
       AND (? IS NULL OR rowid < ?) AND (? IS NULL OR ${projectedState} = ?)
       ORDER BY rowid DESC LIMIT ?
-    `, principal.userId, ...allowed, cursor?.cursor ?? null, cursor?.cursor ?? null, state ?? null, state ?? null, limit + 1);
-    const items = rows.slice(0, limit).map(runSummary);
+    `, principal.userId, principal.userId, ...allowed, cursor?.cursor ?? null, cursor?.cursor ?? null, state ?? null, state ?? null, limit + 1);
+    const items = rows.slice(0, limit).map((row) => runSummary(row, principal.userId));
     return { items, before: rows.length > limit ? items.at(-1)!.run.id : null };
   }
 
@@ -523,13 +538,13 @@ export class Store implements MemoryStore {
       conversationId: run.conversationId, triggerSource: run.triggerSource };
   }
 
-  resolveAction(action: ActionRequest, resolution: ActionResolution, image?: string): ActionRequest {
+  resolveAction(action: ActionRequest, resolution: ActionResolution, actor?: { id: string; image?: string }): ActionRequest {
     const resolved = this.db.transaction(() => {
-      const resolved = this.tools.resolve(action, resolution);
+      const resolved = this.tools.resolve(action, resolution, actor?.id);
       if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
       return resolved;
     });
-    if (image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, image);
+    if (actor?.image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, actor.image);
     return resolved;
   }
 
@@ -627,6 +642,10 @@ export class Store implements MemoryStore {
 
   isRunOwner(runId: string, userId: string): boolean {
     return !!this.db.get("SELECT 1 FROM runs WHERE id = ? AND owner_id = ?", runId, userId);
+  }
+
+  canManageRun(runId: string, userId: string): boolean {
+    return !!this.db.get(`SELECT 1 FROM runs WHERE id = ? AND ${subjectManages("runs.owner_id")}`, runId, userId, userId);
   }
 
   canExecute(id: string): boolean {
@@ -860,7 +879,7 @@ export class Store implements MemoryStore {
     if (run.groupId) {
       const record = this.runRecord(run.id);
       if (!record?.originMessageId || run.parentRunId) return [];
-      return this.groups.before(run.groupId, record.originMessageId).reverse().map(({ id, authorKind, authorName, text }) => ({
+      return this.groups.before(run.groupId, record.originMessageId).reverse().map(agentGroupMessage).map(({ id, authorKind, authorName, text }) => ({
         kind: "group_message", id, value: { authorKind, authorName, text },
       }));
     }
@@ -900,14 +919,16 @@ export class Store implements MemoryStore {
   private agentGroupContext(run: RunRecord) {
     if (!run.groupId || !run.originMessageId) return undefined;
     const group = this.groups.get(run.groupId);
-    const message = this.groups.message(run.groupId, run.originMessageId);
+    const entry = this.groups.message(run.groupId, run.originMessageId);
     const frozen = this.db.get<{ snapshot: string }>(`
       SELECT c.snapshot FROM agent_requests a JOIN context_snapshots c ON c.execution_id = a.context_execution_id
       WHERE a.run_id = ? AND a.attempt = ? AND c.run_id = a.run_id AND c.attempt = a.attempt`, run.id, run.attempt ?? 0);
-    if (!group || !message || !frozen) return undefined;
+    if (!group || !entry || !frozen) return undefined;
+    const message = agentGroupMessage(entry);
     const snapshot = JSON.parse(frozen.snapshot) as ContextSnapshot;
     const allowed = new Set(snapshot.fragments.flatMap((fragment) => fragment.kind === "source" ? [fragment.sourceId] : []));
-    const messages = run.parentRunId ? [] : this.groups.before(group.id, message.id).reverse().filter(({ id }) => allowed.has(id));
+    const messages = run.parentRunId ? []
+      : this.groups.before(group.id, message.id).reverse().filter(({ id }) => allowed.has(id)).map(agentGroupMessage);
     const mentionedBotIds = [...new Set([...message.mentionedBotIds, run.botId])];
     const source = run.parentRunId ? { ...message, text: "", artifacts: [], mentionedBotIds } : { ...message, mentionedBotIds };
     return { groupId: group.id, name: group.name, source, messages };

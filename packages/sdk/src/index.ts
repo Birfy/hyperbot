@@ -4,7 +4,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
 import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
-  MemberKind } from "@hyperbot/contracts";
+  MemberKind, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
@@ -36,6 +36,17 @@ export class HyperbotClient {
 
   createUser(name: string): Promise<LocalUser> {
     return this.request("/v1/admin/users", { name });
+  }
+
+  createServicePrincipal(name: string, operatorId?: string): Promise<ServicePrincipal> {
+    return this.request("/v1/admin/service-principals", { name, operatorId });
+  }
+
+  async setServiceOperator(id: string, operatorId: string | null): Promise<ServicePrincipal> {
+    const response = await this.fetch(`/v1/admin/service-principals/${encodeURIComponent(id)}/operator`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ operatorId }),
+    });
+    return await response.json() as ServicePrincipal;
   }
 
   createApplication(name: string, scopes: AppScope[], options?: { allowedOrigins?: string[] }): Promise<ApplicationRegistration> {
@@ -239,8 +250,8 @@ export class HyperbotClient {
     });
   }
 
-  botComputer(botId: string): Promise<BotComputer> {
-    return this.request(this.computerPath(botId));
+  botComputer(botId: string, runId?: string): Promise<BotComputer> {
+    return this.request(this.computerPath(botId) + (runId ? `?runId=${encodeURIComponent(runId)}` : ""));
   }
 
   wakeComputer(botId: string): Promise<BotComputer> {
@@ -251,8 +262,8 @@ export class HyperbotClient {
     return this.request(`${this.computerPath(botId)}/sleep`, {});
   }
 
-  computerFrame(botId: string, signal?: AbortSignal): Promise<Response> {
-    return this.fetch(`${this.computerPath(botId)}/frame`, { signal });
+  computerFrame(botId: string, signal?: AbortSignal, runId?: string): Promise<Response> {
+    return this.fetch(`${this.computerPath(botId)}/frame` + (runId ? `?runId=${encodeURIComponent(runId)}` : ""), { signal });
   }
 
   takeOverComputer(botId: string, target: { runId?: string; actionId?: string } = {}): Promise<ComputerLease> {

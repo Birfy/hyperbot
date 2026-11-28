@@ -1,6 +1,6 @@
 import type { RunState } from "@hyperbot/contracts";
-import { mountActions, mountAssets, mountDesktop, openLocalApp, stream, validKey,
-  type Cursor, type Key, type Id, type LocalApp, type LocalAppOptions } from "@hyperbot/local-app";
+import { mountActions, mountAssets, mountDesktop, openLocalApp, validKey,
+  type Key, type Id, type LocalApp, type LocalAppOptions } from "@hyperbot/local-app";
 
 export function createTaskApp(options: LocalAppOptions): LocalApp {
   const { app, client } = openLocalApp(options, "hyperbot_task_session");
@@ -25,8 +25,5 @@ export function createTaskApp(options: LocalAppOptions): LocalApp {
     if (!validKey(body?.key)) return reply.code(400).send({ error: "invalid_request" });
     return client.createRun(body.botId, body.input, body.key, body.conversationId);
   });
-  app.get<Id>("/api/runs/:id/summary", ({ params }) => client.runSummary(params.id));
-  app.get<Cursor>("/api/runs/:id/events", (request, reply) =>
-    stream(request, reply, (cursor, signal) => client.events(request.params.id, cursor, signal)));
   return app;
 }

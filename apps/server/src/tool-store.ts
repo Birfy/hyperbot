@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ActionRequest, ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
+import { subjectManages } from "./access.js";
 
 export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
 export interface ToolCallRecord {
@@ -21,12 +22,14 @@ export interface PreparedCall extends WorkerToolCall {
   binding?: string;
 }
 
-type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt" | "connectionId"> & {
+type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt" | "connectionId" | "resolvedBy" | "resolvedAt"> & {
   parameters: string; resolution: string | null; expiresAt: number; connectionId: string | null;
+  resolvedBy: string | null; resolvedAt: string | null;
 };
 const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName,
   CASE WHEN c.name = 'computer_request_takeover' THEN 'takeover' ELSE a.kind END AS kind, a.status,
-  c.parameters, a.expires_at AS expiresAt, a.resolution, g.connection_id AS connectionId FROM action_requests a
+  c.parameters, a.expires_at AS expiresAt, a.resolution, a.resolved_by AS resolvedBy, a.resolved_at AS resolvedAt,
+  g.connection_id AS connectionId FROM action_requests a
   JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
@@ -126,15 +129,16 @@ export class ToolStore {
 
   pendingActions(userId: string, runId?: string): ActionRequest[] {
     return this.db.all<ActionRow>(`
-      ${actionSelect} WHERE r.owner_id = ? AND a.status = 'pending' AND (? IS NULL OR r.id = ?)
+      ${actionSelect} WHERE ${subjectManages("r.owner_id")} AND a.status = 'pending' AND (? IS NULL OR r.id = ?)
       ORDER BY a.rowid LIMIT 100
-    `, userId, runId ?? null, runId ?? null).map((row) => this.decodeAction(row));
+    `, userId, userId, runId ?? null, runId ?? null).map((row) => this.decodeAction(row));
   }
 
-  resolve(action: ActionRequest, resolution: ActionResolution): ActionRequest {
+  resolve(action: ActionRequest, resolution: ActionResolution, actorId?: string): ActionRequest {
     const status = resolution.decision === "approve" ? "approved" : resolution.decision === "deny" ? "denied" : "answered";
-    this.db.prepare("UPDATE action_requests SET status = ?, resolution = ? WHERE id = ? AND status = 'pending'")
-      .run(status, JSON.stringify(resolution), action.id);
+    this.db.prepare(`UPDATE action_requests SET status = ?, resolution = ?, resolved_by = ?, resolved_at = ?
+      WHERE id = ? AND status = 'pending'`)
+      .run(status, JSON.stringify(resolution), actorId ?? null, new Date().toISOString(), action.id);
     const toolStatus = resolution.decision === "approve" ? "ready" : resolution.decision === "deny" ? "denied" : "complete";
     const result = resolution.decision === "answer" ? resolution.text
       : resolution.decision === "deny" ? "The user declined this tool call." : null;
@@ -195,8 +199,9 @@ export class ToolStore {
   }
 
   private decodeAction(row: ActionRow): ActionRequest {
-    const { connectionId, expiresAt, parameters, resolution, ...action } = row;
+    const { connectionId, expiresAt, parameters, resolution, resolvedBy, resolvedAt, ...action } = row;
     return { ...action, ...(connectionId ? { connectionId } : {}), expiresAt: new Date(expiresAt).toISOString(),
+      ...(resolvedBy && resolvedAt ? { resolvedBy, resolvedAt } : {}),
       parameters: JSON.parse(parameters) as Record<string, unknown>,
       resolution: resolution ? JSON.parse(resolution) as ActionResolution : null };
   }

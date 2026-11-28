@@ -24,6 +24,19 @@ export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runI
       if (!name) return issue(reply, 400, "invalid_name");
       return reply.code(201).send(access.createUser(name));
     });
+    admin.post("/service-principals", async ({ body }, reply) => {
+      const name = field(body, "name", 100);
+      const rawOperator = value(body, "operatorId");
+      const operator = field(body, "operatorId", 64);
+      if (!name) return issue(reply, 400, "invalid_name");
+      if (rawOperator != null && (!operator || !access.isHuman(operator))) return issue(reply, 400, "invalid_service_operator");
+      return reply.code(201).send(access.createServicePrincipal(name, operator ?? null));
+    });
+    admin.put<{ Params: { id: string } }>("/service-principals/:id/operator", async ({ params, body }, reply) => {
+      const operator = value(body, "operatorId") === null ? null : field(body, "operatorId", 64);
+      if (operator !== null && (!operator || !access.isHuman(operator))) return issue(reply, 400, "invalid_service_operator");
+      return access.setServiceOperator(params.id, operator) ?? issue(reply, 404, "service_principal_not_found");
+    });
     admin.get("/apps", async () => access.listApplications());
     admin.post("/apps", async (request, reply) => {
       const name = field(request.body, "name", 100);

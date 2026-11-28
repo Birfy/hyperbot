@@ -2,13 +2,18 @@ import { randomUUID } from "node:crypto";
 import type { ArtifactReference, Group, GroupEvent, GroupMember, GroupMessage, MemberKind } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
-type MessageRow = Omit<GroupMessage, "mentionedBotIds" | "artifacts"> & { mentionedBotIds: string; attachments: string };
+type MessageRow = Omit<GroupMessage, "mentionedBotIds" | "artifacts" | "authorSubjectKind"> & {
+  mentionedBotIds: string; attachments: string; authorIsService: number;
+};
 type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
   | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">
   | Pick<Extract<GroupEvent, { type: "group.run.output_changed" }>, "type" | "runId" | "change">
   | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">;
+const serviceAuthor = `author_kind = 'user' AND EXISTS (SELECT 1 FROM users
+  WHERE id = group_messages.author_id AND principal_kind = 'service')`;
 const messageColumns = `id, group_id AS groupId, author_kind AS authorKind, author_id AS authorId,
-  author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId, attachments`;
+  author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId, attachments,
+  ${serviceAuthor} AS authorIsService`;
 
 export class GroupStore {
   constructor(private db: Sqlite) {}
@@ -47,13 +52,16 @@ export class GroupStore {
   }
 
   members(groupId: string): GroupMember[] {
-    return this.db.all<Omit<GroupMember, "hasAvatar"> & { hasAvatar: number }>(`
-      SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name, b.avatar IS NOT NULL AS hasAvatar
+    return this.db.all<Omit<GroupMember, "hasAvatar"> & { hasAvatar: number; isService: number | null }>(`
+      SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name, b.avatar IS NOT NULL AS hasAvatar,
+        u.principal_kind = 'service' AS isService
       FROM group_members m
       LEFT JOIN users u ON m.kind = 'user' AND u.id = m.member_id
       LEFT JOIN bots b ON m.kind = 'bot' AND b.id = m.member_id
       WHERE m.group_id = ? ORDER BY m.rowid
-    `, groupId).map(({ hasAvatar, ...member }) => hasAvatar ? { ...member, hasAvatar: true } : member);
+    `, groupId).map(({ hasAvatar, isService, ...member }) => ({
+      ...member, ...(hasAvatar ? { hasAvatar: true } : {}), ...(isService ? { subjectKind: "service" } : {}),
+    }));
   }
 
   messageForKey(groupId: string, userId: string, key: string): GroupMessage | undefined {
@@ -105,13 +113,13 @@ export class GroupStore {
   insert(groupId: string, authorKind: MemberKind, authorId: string, authorName: string, text: string,
          mentionedBotIds: string[], key: string | null, runId: string | null, source: GroupMessage["source"] = "chat",
          artifacts: ArtifactReference[] = []): GroupMessage {
-    const message = { id: randomUUID(), groupId, authorKind, authorId, authorName, text,
-      mentionedBotIds, at: new Date().toISOString(), runId, source, ...(artifacts.length ? { artifacts } : {}) };
-    this.db.prepare(`
+    const row = this.db.get<MessageRow>(`
       INSERT INTO group_messages (id, group_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(message.id, groupId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), message.at, key, runId, source,
-      JSON.stringify(artifacts));
+      RETURNING ${messageColumns}
+    `, randomUUID(), groupId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), new Date().toISOString(),
+    key, runId, source, JSON.stringify(artifacts))!;
+    const message = this.decode(row);
     this.addEvent(groupId, { type: "group.message.created", message }, message.at);
     return message;
   }
@@ -127,8 +135,9 @@ export class GroupStore {
     ).map(({ id, at, data }) => ({ id, at, groupId, ...JSON.parse(data) as EventContent }));
   }
 
-  private decode({ attachments, mentionedBotIds, ...row }: MessageRow): GroupMessage {
+  private decode({ attachments, mentionedBotIds, authorIsService, ...row }: MessageRow): GroupMessage {
     const artifacts = JSON.parse(attachments) as ArtifactReference[];
-    return { ...row, mentionedBotIds: JSON.parse(mentionedBotIds) as string[], ...(artifacts.length ? { artifacts } : {}) };
+    return { ...row, mentionedBotIds: JSON.parse(mentionedBotIds) as string[],
+      ...(authorIsService ? { authorSubjectKind: "service" } : {}), ...(artifacts.length ? { artifacts } : {}) };
   }
 }

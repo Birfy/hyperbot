@@ -6,13 +6,36 @@ import { field, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
 
-type BotRoute = { Params: { id: string } };
+type BotRoute = { Params: { id: string }; Querystring: { runId?: string } };
 
 export function registerComputerApi(app: FastifyInstance, store: Store, computers: ComputerManager | undefined, wake: () => void) {
   function owned(request: FastifyRequest<BotRoute>) {
     const { principal, params } = request;
     if (!principal.scopes.includes("computers") || !store.ownsBot(params.id, principal.userId)) return undefined;
     return store.computer(params.id);
+  }
+
+  function humanComputer(request: FastifyRequest<BotRoute>) {
+    const { principal, params } = request;
+    if (!store.access.isHuman(principal.userId) || !store.access.canUsePrincipal(principal, "computers")
+      || !store.canOperateBot(params.id, principal.userId)) return undefined;
+    return store.computer(params.id);
+  }
+
+  function managedRun(request: FastifyRequest<BotRoute>, runId: string) {
+    const { principal } = request;
+    const run = store.visibleRun(runId, principal);
+    return run?.botId === request.params.id && store.canManageRun(runId, principal.userId)
+      && store.access.canUsePrincipal(principal, run.groupId ? "groups" : "bots");
+  }
+
+  function viewTarget(request: FastifyRequest<BotRoute>) {
+    const id = owned(request);
+    if (id) return { id };
+    const runId = field(request.query, "runId", 64);
+    const delegated = humanComputer(request);
+    if (delegated && runId && store.canExecute(runId) && managedRun(request, runId)) return { id: delegated, runId };
+    return undefined;
   }
 
   function token(request: FastifyRequest) {
@@ -30,9 +53,13 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
   }
 
   app.get<BotRoute>("/v1/bots/:id/computer", async (request, reply) => {
-    const id = owned(request);
-    if (!id) return issue(reply, 404, "computer_not_found");
-    return computers?.describe(id) ?? { ...id, state: "disabled", width: 0, height: 0, leaseExpiresAt: null, runId: null };
+    const target = viewTarget(request);
+    if (!target) return issue(reply, 404, "computer_not_found");
+    const status = computers?.describe(target.id)
+      ?? { ...target.id, state: "disabled", width: 0, height: 0, leaseExpiresAt: null, runId: null };
+    if (!target.runId) return status;
+    return { ...status, requiresLeaseForFrame: true, runId: target.runId,
+      leaseExpiresAt: status.runId === target.runId ? status.leaseExpiresAt : null };
   });
   if (!computers) {
     app.route<BotRoute>({ method: ["GET", "POST", "DELETE"], url: "/v1/bots/:id/computer/:action",
@@ -51,17 +78,17 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     return perform(reply, () => computers.sleep(id));
   });
   app.get<BotRoute>("/v1/bots/:id/computer/frame", async (request, reply) => {
-    const id = owned(request);
-    if (!id) return issue(reply, 404, "computer_not_found");
+    const target = viewTarget(request);
+    if (!target) return issue(reply, 404, "computer_not_found");
     return perform(reply, async () => {
-      const frame = await computers.view(id);
-      if (!owned(request) || !store.access.canUsePrincipal(request.principal, "computers")) return issue(reply, 404, "computer_not_found");
+      const frame = await computers.view(target.id, request.principal, target.runId);
+      if (!viewTarget(request) || !store.access.canUsePrincipal(request.principal, "computers")) return issue(reply, 404, "computer_not_found");
       if (!validComputerFrame(frame)) return issue(reply, 503, "computer_frame_unavailable");
       return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(frame));
     });
   });
   app.post<BotRoute>("/v1/bots/:id/computer/lease", async (request, reply) => {
-    const id = owned(request);
+    const id = humanComputer(request);
     if (!id) return issue(reply, 404, "computer_not_found");
     const body = request.body;
     const explicitRun = field(body, "runId", 64);
@@ -73,13 +100,13 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if (actionId && (!action || action.kind !== "takeover" || action.botId !== id.botId
       || (explicitRun && action.runId !== explicitRun))) return issue(reply, 404, "action_not_found");
     const runId = explicitRun ?? action?.runId ?? null;
-    if (runId && (!store.visibleRun(runId, request.principal) || !store.isRunOwner(runId, request.principal.userId))) {
+    if (runId && !managedRun(request, runId)) {
       return issue(reply, 404, "run_not_found");
     }
     return perform(reply, async () => reply.code(201).send(await computers.acquire(id, request.principal, runId, actionId ?? null)));
   });
   app.post<BotRoute>("/v1/bots/:id/computer/input", async (request, reply) => {
-    const id = owned(request);
+    const id = humanComputer(request);
     if (!id) return issue(reply, 404, "computer_not_found");
     const lease = token(request);
     if (!lease) return issue(reply, 409, "computer_lease_invalid");
@@ -91,17 +118,18 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     });
   });
   app.delete<BotRoute>("/v1/bots/:id/computer/lease", async (request, reply) => {
-    const id = owned(request);
+    const id = humanComputer(request);
     if (!id) return issue(reply, 404, "computer_not_found");
     const lease = token(request);
     if (!lease) return issue(reply, 409, "computer_lease_invalid");
     return perform(reply, async () => {
       const { actionId, frame } = await computers.release(id, request.principal, lease);
       const action = actionId ? store.tools.action(actionId) : undefined;
-      if (action?.status === "pending" && store.canExecute(action.runId) && store.isRunOwner(action.runId, request.principal.userId)
+      if (action?.status === "pending" && store.canExecute(action.runId) && managedRun(request, action.runId)
         && store.access.canUsePrincipal(request.principal, "computers")) {
         const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;
-        store.resolveAction(action, { decision: "answer", text: "The user handed the computer back. Continue from the current screen." }, image);
+        store.resolveAction(action, { decision: "answer", text: "The user handed the computer back. Continue from the current screen." },
+          { id: request.principal.userId, image });
         wake();
       }
       return reply.code(204).send();

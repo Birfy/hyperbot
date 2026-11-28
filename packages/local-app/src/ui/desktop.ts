@@ -26,6 +26,7 @@ export function openDesktop(target: Target, returned: () => void) {
     <form id="desktop-url" class="inline-form" hidden><input name="url" type="url" aria-label="打开网页地址" autocomplete="off"
       placeholder="https://"><button type="submit">打开网页</button></form></div>`, $("#desktop") as HTMLDialogElement);
   const path = `/api/bots/${segment(target.botId)}/computer`;
+  const query = target.runId ? `?runId=${segment(target.runId)}` : "";
   const screen = $<HTMLImageElement>("#desktop-frame");
   const state = $("#desktop-status");
   const controller = new AbortController();
@@ -45,8 +46,11 @@ export function openDesktop(target: Target, returned: () => void) {
     const active = localLease();
     state.textContent = computer ? statusLabels[computer.state] : "读取状态";
     const canWake = computer && ["sleeping", "fault"].includes(computer.state);
-    $<HTMLButtonElement>("#wake-desktop").disabled = busy || !canWake;
-    $<HTMLButtonElement>("#sleep-desktop").disabled = busy || computer?.state !== "ready";
+    const wake = $<HTMLButtonElement>("#wake-desktop");
+    const sleep = $<HTMLButtonElement>("#sleep-desktop");
+    wake.hidden = sleep.hidden = !!computer?.requiresLeaseForFrame;
+    wake.disabled = busy || !canWake;
+    sleep.disabled = busy || computer?.state !== "ready";
     const take = $<HTMLButtonElement>("#take-desktop");
     take.hidden = !!active;
     take.disabled = busy || !computer || computer.state === "disabled" || computer.state === "starting";
@@ -57,7 +61,11 @@ export function openDesktop(target: Target, returned: () => void) {
     $("#desktop-url").hidden = !active;
     screen.classList.toggle("interactive", !!active);
     $("#desktop-owner").textContent = active ? "你正在操作。点击画面可输入鼠标和键盘操作。" : "";
-    if (computer && ["disabled", "sleeping", "starting", "fault"].includes(computer.state)) {
+    if (computer?.requiresLeaseForFrame && !active) {
+      screen.hidden = true;
+      $("#desktop-empty").hidden = false;
+      $("#desktop-empty").textContent = "接管后可查看桌面画面。";
+    } else if (computer && ["disabled", "sleeping", "starting", "fault"].includes(computer.state)) {
       screen.hidden = true;
       $("#desktop-empty").hidden = false;
       $("#desktop-empty").textContent = statusLabels[computer.state];
@@ -68,12 +76,12 @@ export function openDesktop(target: Target, returned: () => void) {
     if (reading || controller.signal.aborted) return;
     reading = true;
     try {
-      computer = await api<BotComputer>(path);
+      computer = await api<BotComputer>(path + query);
       if (controller.signal.aborted) return;
       if (computer.state !== "takeover" && !busy) leases.delete(target.botId);
       render();
-      if (["ready", "agent", "takeover"].includes(computer.state)) {
-        const frame = await request(`${path}/frame`, { signal: controller.signal });
+      if (["ready", "agent", "takeover"].includes(computer.state) && (!computer.requiresLeaseForFrame || localLease())) {
+        const frame = await request(`${path}/frame${query}`, { signal: controller.signal });
         const blob = await frame.blob();
         if (controller.signal.aborted) return;
         const next = URL.createObjectURL(blob);
@@ -84,6 +92,13 @@ export function openDesktop(target: Target, returned: () => void) {
         objectUrl = next;
       }
     } catch (error) {
+      if (computer?.requiresLeaseForFrame) {
+        screen.hidden = true;
+        screen.removeAttribute("src");
+        $("#desktop-empty").hidden = false;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = undefined;
+      }
       if (!controller.signal.aborted) state.textContent = error instanceof Error ? error.message : String(error);
     } finally {
       reading = false;

@@ -265,14 +265,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     store.visibleRunSummary(params.id, principal) ?? issue(reply, 404, "run_not_found"));
   app.get<{ Params: { id: string }; Querystring: { attempt?: unknown } }>("/v1/runs/:id/context", async ({ params, principal, query }, reply) => {
     const run = store.visibleRun(params.id, principal);
-    if (!run || !store.isRunOwner(params.id, principal.userId)) return issue(reply, 404, "run_not_found");
+    if (!run || !store.canManageRun(params.id, principal.userId)) return issue(reply, 404, "run_not_found");
     const attempt = typeof query.attempt === "string" && /^\d+$/.test(query.attempt) ? Number(query.attempt) : undefined;
     if (query.attempt !== undefined && !Number.isSafeInteger(attempt)) return issue(reply, 400, "invalid_run_attempt");
     return store.runContext(run, attempt) ?? issue(reply, 404, "run_context_not_found");
   });
   app.post<{ Params: { id: string } }>("/v1/runs/:id/cancel", async ({ params, principal }, reply) => {
     const run = store.visibleRun(params.id, principal);
-    if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");
+    if (!run || !store.canManageRun(run.id, principal.userId)) return issue(reply, 404, "run_not_found");
     const result = store.cancelRun(run);
     for (const stopped of result.stopped) queue.cancel(stopped.runId, stopped.pause);
     return result.run;

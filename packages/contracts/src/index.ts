@@ -40,7 +40,8 @@ export interface Memory {
   createdFrom: MemorySource;
   updatedFrom: MemorySource;
 }
-export interface LocalUser { id: string; name: string }
+export interface LocalUser { id: string; name: string; kind?: "service"; operatorId?: string | null }
+export interface ServicePrincipal extends LocalUser { kind: "service"; operatorId: string | null }
 export type AppScope = "bots" | "groups" | "connections" | "computers";
 export interface Application { id: string; name: string; scopes: AppScope[] }
 export interface ApplicationRegistration extends Application { allowedOrigins: string[]; enabled: boolean }
@@ -155,13 +156,14 @@ export interface ScheduleOccurrence {
 }
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
-export interface GroupMember { kind: MemberKind; id: string; name: string; hasAvatar?: boolean }
+export interface GroupMember { kind: MemberKind; id: string; name: string; hasAvatar?: boolean; subjectKind?: "service" }
 
 export type ComputerState = "disabled" | "sleeping" | "starting" | "ready" | "agent" | "takeover" | "fault";
 export interface BotComputer {
   id: string; botId: string; state: ComputerState; width: number; height: number;
   leaseExpiresAt: string | null;
   runId: string | null;
+  requiresLeaseForFrame?: true;
 }
 export interface ComputerLease {
   token: string; computerId: string; expiresAt: string;
@@ -177,6 +179,7 @@ export interface GroupMessage {
   id: string;
   groupId: string;
   authorKind: MemberKind;
+  authorSubjectKind?: "service";
   authorId: string;
   authorName: string;
   source?: "chat" | "webhook" | "schedule" | "composio" | "artifact";
@@ -227,6 +230,7 @@ export interface RunSummary {
   groupName: string | null;
   createdAt: string | null;
   canManage: boolean;
+  delegated?: true;
 }
 export interface RunPage { items: RunSummary[]; before: string | null }
 export interface HyperbotHealth {
@@ -269,6 +273,8 @@ export interface ActionRequest {
   parameters: Record<string, unknown>;
   expiresAt: string;
   resolution: ActionResolution | null;
+  resolvedBy?: string;
+  resolvedAt?: string;
 }
 export type ActionResolution = { decision: "approve" | "deny" } | { decision: "answer"; text: string };
 

@@ -35,6 +35,8 @@ export function automationLabel(run: Pick<Run, "triggerSource" | "triggerName">)
 const errors: Record<string, string> = {
   hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",
   invalid_access_key: "应用访问密钥有误。",
+  human_session_required: "此应用需要使用真人账号登录。",
+  human_action_required: "请由获准的真人账号处理。",
   unauthorized: "基座凭据失效，请检查插件配置。",
   sign_in_required: "登录已过期，请刷新并重新登录。",
   network_offline: "连接中断。恢复网络后可以重试。",

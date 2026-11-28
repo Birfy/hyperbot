@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { ApplicationCredential, ApplicationRegistration, AppScope, IssuedApplicationCredential, LocalUser } from "@hyperbot/contracts";
+import type { ApplicationCredential, ApplicationRegistration, AppScope, IssuedApplicationCredential, LocalUser, ServicePrincipal } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
 export const localOwnerId = "local-owner";
@@ -18,18 +18,42 @@ type ApplicationRow = Omit<ApplicationRegistration, "enabled" | "scopes" | "allo
   & { enabled: number; scopes: string; allowedOrigins: string };
 const applicationColumns = "id, name, scopes, enabled, allowed_origins AS allowedOrigins";
 const credentialColumns = "id, application_id AS applicationId, user_id AS userId, label, created_at AS createdAt, revoked_at AS revokedAt";
+const subjectColumns = "id, name, principal_kind AS kind, operator_id AS operatorId";
+type SubjectRow = Omit<ServicePrincipal, "kind"> & { kind: "user" | "service" };
+
+export function subjectManages(ownerColumn: "runs.owner_id" | "bots.owner_id" | "r.owner_id"): string {
+  return `(${ownerColumn} = ? OR EXISTS (SELECT 1 FROM users subject
+    WHERE subject.id = ${ownerColumn} AND subject.principal_kind = 'service' AND subject.operator_id = ?))`;
+}
 
 export class AccessStore {
   constructor(private db: Sqlite) {}
 
   createUser(name: string): LocalUser {
     const user = { id: randomUUID(), name };
-    this.db.prepare("INSERT INTO users VALUES (?, ?)").run(user.id, user.name);
+    this.db.prepare("INSERT INTO users (id, name) VALUES (?, ?)").run(user.id, user.name);
     return user;
   }
 
   getUser(id: string): LocalUser | undefined {
-    return this.db.get("SELECT id, name FROM users WHERE id = ?", id);
+    const row = this.db.get<SubjectRow>(`SELECT ${subjectColumns} FROM users WHERE id = ?`, id);
+    return row && (row.kind === "service" ? { ...row, kind: "service" } : { id: row.id, name: row.name });
+  }
+
+  isHuman(id: string): boolean {
+    return !!this.db.get("SELECT 1 FROM users WHERE id = ? AND principal_kind = 'user'", id);
+  }
+
+  createServicePrincipal(name: string, operatorId: string | null): ServicePrincipal {
+    const subject: ServicePrincipal = { id: randomUUID(), name, kind: "service", operatorId };
+    this.db.prepare("INSERT INTO users (id, name, principal_kind, operator_id) VALUES (?, ?, 'service', ?)")
+      .run(subject.id, name, operatorId);
+    return subject;
+  }
+
+  setServiceOperator(id: string, operatorId: string | null): ServicePrincipal | undefined {
+    return this.db.get(`UPDATE users SET operator_revision = operator_revision + (operator_id IS NOT ?), operator_id = ?
+      WHERE id = ? AND principal_kind = 'service' RETURNING ${subjectColumns}`, operatorId, operatorId, id);
   }
 
   createApplication(name: string, scopes: AppScope[], allowedOrigins: string[] = []): ApplicationRegistration {

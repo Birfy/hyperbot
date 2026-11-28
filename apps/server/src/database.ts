@@ -496,3 +496,14 @@ export function migrateApplicationCredentials(db: Sqlite): void {
     PRAGMA user_version = 23;
   `));
 }
+
+export function migrateServicePrincipals(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE users ADD COLUMN principal_kind TEXT NOT NULL DEFAULT 'user' CHECK (principal_kind IN ('user', 'service'));
+    ALTER TABLE users ADD COLUMN operator_id TEXT REFERENCES users(id);
+    ALTER TABLE users ADD COLUMN operator_revision INTEGER NOT NULL DEFAULT 0 CHECK (operator_revision >= 0);
+    ALTER TABLE action_requests ADD COLUMN resolved_by TEXT REFERENCES users(id);
+    ALTER TABLE action_requests ADD COLUMN resolved_at TEXT;
+    PRAGMA user_version = 24;
+  `));
+}

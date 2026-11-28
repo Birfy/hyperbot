@@ -170,7 +170,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
-  const { backend, client } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken), { persistentAgent: true });
+  const { backend, client, address } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken), { persistentAgent: true });
   assert((await client.capabilities()).features.includes("persistent-agent"));
   const bot = await client.createBot("Atlas", "Use the desktop");
   const other = await client.createBot("Scout", "Work independently");
@@ -204,4 +204,43 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   const closedLease = await client.takeOverComputer(bot.id, { actionId: cancelledAction.id });
   assert.equal((await client.cancelRun(cancelled.id)).state, "cancelled");
   await assert.rejects(client.sendComputerInput(bot.id, closedLease.token, input), { status: 409 });
+
+  const operator = await client.createUser("Service operator");
+  const relief = await client.createUser("Replacement operator");
+  const subject = await client.createServicePrincipal("Service desktop runner", operator.id);
+  const desktopApp = await client.createApplication("Desktop app", ["bots", "computers"]);
+  const authenticate = async (id) => new HyperbotClient(address, await client.issueAppCredential(desktopApp.id, id));
+  const service = await authenticate(subject.id);
+  const firstOperator = await authenticate(operator.id);
+  const newOperator = await authenticate(relief.id);
+  const serviceBot = await service.createBot("Service Atlas", "Use the desktop");
+  await service.setBotTool(serviceBot.id, "computer_view", true);
+  await service.setBotTool(serviceBot.id, "computer_request_takeover", true);
+  const serviceRun = await service.createRun(serviceBot.id, "Inspect desktop", randomUUID());
+  const serviceAction = await takeOverAction(firstOperator, serviceRun.id);
+  const target = { runId: serviceRun.id, actionId: serviceAction.id };
+  await assert.rejects(service.takeOverComputer(serviceBot.id, target), { status: 404 });
+  await assert.rejects(firstOperator.botComputer(serviceBot.id), { status: 404 });
+  await assert.rejects(firstOperator.takeOverComputer(serviceBot.id), { status: 404 });
+  assert.equal((await firstOperator.botComputer(serviceBot.id, serviceRun.id)).requiresLeaseForFrame, true);
+  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id),
+    { status: 409, code: "computer_lease_required" });
+  await assert.rejects(newOperator.takeOverComputer(serviceBot.id, target), { status: 404 });
+  const oldLease = await firstOperator.takeOverComputer(serviceBot.id, target);
+  await assert.rejects(service.computerFrame(serviceBot.id), { status: 409, code: "computer_taken_over" });
+  const frame = await firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id);
+  assert.equal(Buffer.from(await frame.arrayBuffer()).toString("base64"), png);
+  await client.setServiceOperator(subject.id, null);
+  await client.setServiceOperator(subject.id, operator.id);
+  await assert.rejects(firstOperator.sendComputerInput(serviceBot.id, oldLease.token, input),
+    { status: 409, code: "computer_lease_invalid" });
+  const renewed = await firstOperator.takeOverComputer(serviceBot.id, target);
+  await client.setServiceOperator(subject.id, relief.id);
+  await assert.rejects(firstOperator.sendComputerInput(serviceBot.id, renewed.token, input), { status: 404 });
+  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id), { status: 404 });
+  await assert.rejects(firstOperator.returnComputer(serviceBot.id, renewed.token), { status: 404 });
+  const nextLease = await newOperator.takeOverComputer(serviceBot.id, target);
+  await newOperator.sendComputerInput(serviceBot.id, nextLease.token, input);
+  await newOperator.returnComputer(serviceBot.id, nextLease.token);
+  assert.equal((await service.waitForRun(serviceRun.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
 });

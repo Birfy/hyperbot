@@ -193,7 +193,7 @@ async function refreshDetail(current: Selection) {
   const [summary, actions, artifacts, inputs, deliveries] = await Promise.all([
     summaryResult, api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
     api<Artifact[]>(`${path}/artifacts`), supports("group-artifacts") ? api<Artifact[]>(`${path}/input-artifacts`) : [],
-    summaryResult.then(({ canManage, run }) => canManage && run.groupId && supports("result-delivery")
+    summaryResult.then(({ canManage, delegated, run }) => canManage && !delegated && run.groupId && supports("result-delivery")
       ? api<ResultDelivery[]>(`${path}/deliveries`) : []),
   ]);
   if (selection !== current || generation !== current.sequence) return;
@@ -218,7 +218,8 @@ async function refreshDetail(current: Selection) {
 function drawDetail(current: Selection) {
   const summary = current.summary;
   if (!summary) return;
-  const { run, botName, canManage, createdAt } = summary;
+  const { run, botName, canManage, delegated, createdAt } = summary;
+  const canPublish = canManage && !delegated;
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
@@ -230,7 +231,7 @@ function drawDetail(current: Selection) {
     <div class="actions run-controls">
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
-      ${canManage && supports("handoff-retry") && run.parentRunId && run.state === "failed"
+      ${canPublish && supports("handoff-retry") && run.parentRunId && run.state === "failed"
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
       ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
@@ -242,7 +243,7 @@ function drawDetail(current: Selection) {
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
-      ${current.artifacts.map((item) => artifactLink(item, canManage && !!run.groupId)).join("")}</section>` : ""}
+      ${current.artifacts.map((item) => artifactLink(item, canPublish && !!run.groupId)).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
       const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"

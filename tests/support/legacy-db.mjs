@@ -1,6 +1,7 @@
 import { Sqlite, migrateV1 } from "../../apps/server/dist/database.js";
 
 export function revertApplicationCredentials(db) {
+  revertServicePrincipals(db);
   db.exec(`
     ALTER TABLE connector_links DROP COLUMN credential_id;
     ALTER TABLE connector_links DROP COLUMN request_origin;
@@ -13,6 +14,16 @@ export function revertApplicationCredentials(db) {
     DROP TABLE app_credentials;
     ALTER TABLE app_credentials_v22 RENAME TO app_credentials;
     DROP INDEX runs_by_application;
+  `);
+}
+
+export function revertServicePrincipals(db) {
+  db.exec(`
+    ALTER TABLE action_requests DROP COLUMN resolved_at;
+    ALTER TABLE action_requests DROP COLUMN resolved_by;
+    ALTER TABLE users DROP COLUMN operator_id;
+    ALTER TABLE users DROP COLUMN operator_revision;
+    ALTER TABLE users DROP COLUMN principal_kind;
   `);
 }
 

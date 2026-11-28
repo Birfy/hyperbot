@@ -276,12 +276,16 @@ test("native group handoff keeps scoped context and resumes after both processes
   ({ id: foreignGroupId } = await client.createGroup("Unrelated room"));
   await client.addGroupMember(group.id, "bot", scout.id);
   await client.addGroupMember(group.id, "bot", writerId);
+  const service = await client.createServicePrincipal("Briefing feed", (await client.currentUser()).id);
+  const feeder = await client.createApplication("Feed", ["groups"]);
+  await client.addGroupMember(group.id, "user", service.id);
+  const feedClient = new HyperbotClient(host.address, await client.issueAppCredential(feeder.id, service.id));
   await client.setBotTool(scout.id, "save_text_artifact", true);
   await client.setBotTool(writerId, "ask_user", true);
   await client.postGroupMessage(foreignGroupId, { input: foreign, mentionedBotIds: [] }, randomUUID());
-  await client.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
+  await feedClient.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
   const original = "先研究再交接这条群消息";
-  const { runs: [parent] } = await client.postGroupMessage(group.id, {
+  const { runs: [parent] } = await feedClient.postGroupMessage(group.id, {
     input: original, mentionedBotIds: [scout.id], handoffBotId: writerId,
   }, randomUUID());
   await client.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
@@ -301,7 +305,7 @@ test("native group handoff keeps scoped context and resumes after both processes
     assert.fail(`The group run did not reach its expected state\n${diagnostics()}`);
   }
   const approval = await waitFor(async () => (await client.listActions(parent.id)).find(({ kind }) => kind === "approval"));
-  await client.resolveAction(approval.id, { decision: "approve" });
+  assert.equal((await client.resolveAction(approval.id, { decision: "approve" })).resolvedBy, service.operatorId);
   const childId = await waitFor(async () => (await client.getRun(parent.id)).childRunId);
   const question = await waitFor(async () => (await client.listActions(childId)).find(({ kind }) => kind === "clarification"));
   const [artifact] = await client.listArtifacts(parent.id);
@@ -338,6 +342,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   assert.equal(judging.length, 2);
   const contents = ({ body }) => body.messages.map(({ content }) => content).join("\n");
   assert(contents(scoutCalls[0]).includes(before));
+  assert(contents(scoutCalls[0]).includes("[Service] Briefing feed"));
   assert(scoutCalls.at(-1).results.get("current-group")?.includes(before));
   assert.match(scoutCalls.at(-1).results.get("foreign-group"), /forbidden|outside/i);
   assert(contents(writerCalls[0]).includes(handoff));

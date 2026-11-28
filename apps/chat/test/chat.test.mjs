@@ -268,10 +268,16 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const admin = new HyperbotClient(baseUrl, adminToken);
   const user = await admin.createUser("Alice");
   const other = await admin.createUser("Bob");
+  const service = await admin.createServicePrincipal("Report service", user.id);
   const appEntry = await admin.createApplication("Reference chat", ["bots", "groups", "computers"]);
   const credential = await admin.issueAppCredential(appEntry.id, user.id);
   const userClient = new HyperbotClient(baseUrl, credential);
   const peerClient = new HyperbotClient(baseUrl, await admin.issueAppCredential(appEntry.id, other.id));
+  const serviceCredential = await admin.issueAppCredential(appEntry.id, service.id);
+  const serviceClient = new HyperbotClient(baseUrl, serviceCredential);
+  const serviceChat = createChatApp({ baseUrl, accessKey, credential: serviceCredential });
+  t.after(() => serviceChat.close());
+  const serviceWebsite = await serviceChat.listen({ host: "127.0.0.1", port: 0 });
   const chat = createChatApp({ baseUrl, accessKey, credential });
   t.after(() => chat.close());
   const website = await chat.listen({ host: "127.0.0.1", port: 0 });
@@ -282,6 +288,12 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
 
   assert.equal((await page.request.get(`${website}/api/overview`)).status(), 401);
   assert.equal((await page.request.post(`${website}/api/sign-in`, { data: { key: accessKey } })).status(), 403);
+  const serviceLogin = await page.request.post(`${serviceWebsite}/api/sign-in`, {
+    headers: { origin: serviceWebsite }, data: { key: accessKey },
+  });
+  assert.equal(serviceLogin.status(), 403);
+  assert.deepEqual(await serviceLogin.json(), { error: "human_session_required" });
+  assert.equal(serviceLogin.headers()["set-cookie"], undefined);
   await page.goto(website);
   await page.getByLabel("访问密钥").fill(accessKey);
   await page.getByRole("button", { name: "继续" }).click();
@@ -363,10 +375,17 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     await members.locator("#add-bot").getByRole("button", { name: "添加" }).click();
     await members.getByRole("button", { name: `移除 ${name}` }).waitFor();
   }
-  await members.getByLabel("真人用户 ID").fill(other.id);
+  await members.getByLabel("真人或服务主体 ID").fill(other.id);
   await members.locator("#add-human").getByRole("button", { name: "添加" }).click();
   await members.getByRole("button", { name: "移除 Bob" }).waitFor();
+  await members.getByLabel("真人或服务主体 ID").fill(service.id);
+  await members.locator("#add-human").getByRole("button", { name: "添加" }).click();
+  await members.getByRole("listitem").filter({ hasText: "Report service" }).getByText("服务主体", { exact: true }).waitFor();
   await members.getByRole("button", { name: "关闭" }).click();
+  const [serviceGroup] = await serviceClient.listGroups();
+  await serviceClient.postGroupMessage(serviceGroup.id, { input: "测试服务身份的消息" }, "service-source");
+  const serviceMessage = page.locator("article").filter({ hasText: "测试服务身份的消息" });
+  await serviceMessage.getByText("服务主体", { exact: true }).waitFor();
   await page.getByRole("button", { name: "自动化" }).click();
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByText("新建定时任务", { exact: true }).click();
@@ -442,6 +461,22 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByText("请复查这份简报", { exact: true }).waitFor();
   const referenced = (await peerClient.listGroupMessages(group.id)).find(({ text }) => text === "请复查这份简报");
   assert.deepEqual(referenced.artifacts.map(({ id }) => id), [published.id]);
+
+  const serviceBot = await serviceClient.createBot("Briefing service", "Generate reports.");
+  await serviceClient.setBotTool(serviceBot.id, "ask_user", true);
+  await serviceClient.setBotTool(serviceBot.id, "save_text_artifact", true);
+  const serviceConversation = await serviceClient.createConversation(serviceBot.id);
+  const privateRun = await serviceClient.sendMessage(serviceConversation.id, "生成一份简报", "service-briefing");
+  const approvalDeadline = AbortSignal.timeout(10_000);
+  while (!(await userClient.listActions(privateRun.id)).length) await sleep(40, undefined, { signal: approvalDeadline });
+  await page.getByRole("button", { name: /待我处理/ }).click();
+  await page.getByRole("dialog", { name: "待我处理" }).getByRole("button", { name: "打开任务" }).click();
+  const serviceTask = page.getByRole("dialog", { name: "Briefing service" });
+  await serviceTask.getByRole("button", { name: "Markdown", exact: true }).click();
+  await serviceTask.getByRole("button", { name: "允许这一次" }).click();
+  await serviceTask.getByText("简报已交付。", { exact: true }).waitFor();
+  await serviceTask.getByRole("link", { name: "团队简报.md" }).waitFor();
+  await serviceTask.getByRole("button", { name: "关闭" }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "展开导航" }).waitFor();

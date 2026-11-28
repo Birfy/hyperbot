@@ -148,6 +148,22 @@ const client = new HyperbotClient(baseUrl, token, { origin });
 
 轮换时先签发替代凭据，再用 `revokeAppCredential(app.id, credential.id)` 撤销旧凭据。撤销会关闭旧凭据的事件流和电脑接管。已受理任务继续按应用和用户的授权运行。停用整个应用会终止其尚未完成的任务，可能已发出的工具操作会标为待核对。其他获准应用仍可读取保存的历史和产物。
 
+### 无界面服务主体
+
+用 `createServicePrincipal(name, operatorId?)` 为自动化登记独立身份，再用该身份的 ID 签发应用凭据。服务可拥有自己的 Bot、私聊和群，并通过 API、定时任务和签名 Webhook 提交任务，订阅进度和读取产物。群成员清单和发言会标记服务主体。
+
+```ts
+const reviewer = await admin.createUser("审批人");
+const service = await admin.createServicePrincipal("晨报服务", reviewer.id);
+const app = await admin.createApplication("晨报自动化", ["bots", "groups", "computers"]);
+const token = await admin.issueAppCredential(app.id, service.id);
+const automation = new HyperbotClient(baseUrl, token);
+```
+
+每个服务可指定一名真人处理人。处理人用自己的凭据和具备相应能力的应用读取任务与私有产物、取消任务、处理澄清和审批。群任务还要求处理人是该群成员。任务级电脑接管同样要求 `computers` 能力，处理人接管后才能查看服务 Bot 的桌面画面。服务凭据走服务端 API。聊天插件和任务工作台登录、人工审批和电脑接管使用真人凭据。
+
+需要人工处理的任务会停在 `waiting_user`，直到处理人完成操作或行动请求到期。管理者可用 `setServiceOperator(service.id, reviewer.id)` 指定或更换处理人，传 `null` 撤销。更换会使旧处理人的接管租约失效。审批和答复结果会记录实际处理人及时间。
+
 ## 接入群聊应用
 
 用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件，`computers` 用于用户拥有的 Bot 电脑。凭据返回一次，由应用服务端保管。
@@ -171,7 +187,7 @@ const dispatch = await client.postGroupMessage(group.id, {
 const result = await client.waitForRun(dispatch.runs[0].id);
 ```
 
-群主可加入其他本地用户和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息。私聊历史和 Bot 私有记忆只用于相应的私有执行。
+群主可加入其他本地用户、服务主体和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息。私聊历史和 Bot 私有记忆只用于相应的私有执行。
 
 配置接手 Bot 后，父阶段可以通过 `delegate` 提交接手指令、摘要和选中的文件 ID。接手任务使用自己的 Bot 配置，通过 `read_artifact` 读取获准文件。纯文本接力转发阶段摘要。接手失败后，原发起人可用 `retryHandoff` 以相同的接手任务 ID 重新执行已保存的交付输入。重试请求支持幂等键。
 

@@ -7,7 +7,10 @@ import type { Store } from "./store.js";
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
 type HumanPrincipal = Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">;
-type HumanLease = HumanPrincipal & { digest: Buffer; runId: string | null; actionId: string | null; expiresAt: number };
+type HumanLease = HumanPrincipal & {
+  digest: Buffer; runId: string | null; actionId: string | null; expiresAt: number;
+  botOperatorRevision?: number; runOperatorRevision?: number;
+};
 type Desktop = Identity & {
   state: ViewState; touched: number; uses: number; gate: Mutex; human?: HumanLease; agentRunId?: string;
   humanClipboard?: boolean;
@@ -94,16 +97,30 @@ export class ComputerManager {
     });
   }
 
-  async view(identity: Identity): Promise<Uint8Array> {
-    return this.use(identity, (desktop) => this.readFrame(desktop));
+  async view(identity: Identity, principal: Principal, delegatedRun?: string): Promise<Uint8Array> {
+    return this.use(identity, async (desktop) => {
+      const assertAccess = () => {
+        this.prune(desktop);
+        const lease = desktop.human;
+        if (delegatedRun && (!lease || lease.runId !== delegatedRun || !sameHolder(lease, principal))) {
+          throw new ComputerError("computer_lease_required", 409);
+        }
+        if (lease && !this.store.access.isHuman(principal.userId)) throw new ComputerError("computer_taken_over");
+      };
+      assertAccess();
+      const frame = await this.readFrame(desktop);
+      assertAccess();
+      return frame;
+    });
   }
 
   async acquire(identity: Identity, principal: Principal, runId: string | null, actionId: string | null): Promise<ComputerLease> {
     return this.use(identity, async (desktop) => {
-      await this.ensureReady(desktop);
       const valid = () => this.allowedHuman(principal, desktop.botId)
-        && (!runId || this.allowedRun(runId, principal.userId, desktop.botId))
+        && (runId ? this.allowedRun(runId, principal, desktop.botId) : this.store.ownsBot(desktop.botId, principal.userId))
         && (!actionId || this.pendingTakeover(desktop.botId, runId, actionId));
+      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      await this.ensureReady(desktop);
       if (!valid()) throw new ComputerError("computer_not_found", 404);
       this.prune(desktop);
       if (desktop.human && (!sameHolder(desktop.human, principal)
@@ -116,7 +133,9 @@ export class ComputerManager {
       if (runId) desktop.agentRunId = runId;
       desktop.humanClipboard = true;
       desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId,
-        credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId };
+        credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId,
+        botOperatorRevision: this.store.operatorRevision("bots", desktop.botId, principal.userId),
+        runOperatorRevision: runId ? this.store.operatorRevision("runs", runId, principal.userId) : undefined };
       return { token, computerId: desktop.id, expiresAt: new Date(expiresAt).toISOString() };
     });
   }
@@ -187,7 +206,8 @@ export class ComputerManager {
   private requireAgent(desktop: Desktop, scope: ToolScope): void {
     const current = this.store.toolScope(scope.runId);
     if (!current || current.botId !== desktop.botId || current.userId !== scope.userId || current.appId !== scope.appId
-      || !this.allowedHuman(scope, desktop.botId)) throw new ComputerError("computer_not_found", 404);
+      || !this.store.access.canUse(scope.appId, "computers")
+      || !this.store.ownsBot(desktop.botId, scope.userId)) throw new ComputerError("computer_not_found", 404);
     if (desktop.human) throw new ComputerError("computer_taken_over");
     if (desktop.agentRunId && desktop.agentRunId !== scope.runId) throw new ComputerError("computer_in_use");
   }
@@ -261,13 +281,16 @@ export class ComputerManager {
   private prune(desktop: Desktop): void {
     const lease = desktop.human;
     if (lease && (lease.expiresAt <= this.clock() || !this.allowedHuman(lease, desktop.botId)
-      || (lease.runId && !this.allowedRun(lease.runId, lease.userId, desktop.botId))
+      || this.store.operatorRevision("bots", desktop.botId, lease.userId) !== lease.botOperatorRevision
+      || (lease.runId && !this.allowedRun(lease.runId, lease, desktop.botId))
+      || (lease.runId && this.store.operatorRevision("runs", lease.runId, lease.userId) !== lease.runOperatorRevision)
       || (lease.actionId && !this.pendingTakeover(desktop.botId, lease.runId, lease.actionId)))) desktop.human = undefined;
     if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) desktop.agentRunId = undefined;
   }
 
   private allowedHuman(principal: HumanPrincipal, botId: string): boolean {
-    return this.store.access.canUsePrincipal(principal, "computers") && this.store.ownsBot(botId, principal.userId);
+    return this.store.access.isHuman(principal.userId) && this.store.access.canUsePrincipal(principal, "computers")
+      && this.store.canOperateBot(botId, principal.userId);
   }
 
   private activeRun(id: string, botId: string): boolean {
@@ -275,8 +298,11 @@ export class ComputerManager {
     return !!run && run.botId === botId && !isTerminal(run.state) && run.state !== "waiting_child" && this.store.canExecute(id);
   }
 
-  private allowedRun(id: string, user: string, botId: string): boolean {
-    return this.activeRun(id, botId) && this.store.isRunOwner(id, user);
+  private allowedRun(id: string, principal: HumanPrincipal, botId: string): boolean {
+    if (!this.activeRun(id, botId) || !this.store.canManageRun(id, principal.userId)) return false;
+    const group = this.store.getRun(id)?.groupId;
+    return group ? this.store.access.canUsePrincipal(principal, "groups") && this.store.groups.hasMember(group, "user", principal.userId)
+      : this.store.access.canUsePrincipal(principal, "bots");
   }
 
   private leaseDigest(token: string): Buffer {

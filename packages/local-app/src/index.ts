@@ -68,6 +68,9 @@ export function openLocalApp({ baseUrl, credential, accessKey, applicationOrigin
     if (typeof body?.key !== "string" || !timingSafeEqual(digest(body.key), expectedAccess)) {
       return reply.code(401).send({ error: "invalid_access_key" });
     }
+    if ((await client.currentUser()).kind === "service") {
+      return reply.code(403).send({ error: "human_session_required" });
+    }
     const expires = String(Date.now() + maxAge * 1000);
     return reply.header("Set-Cookie", `${cookie}=${expires}.${sign(expires)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`)
       .code(204).send();
@@ -93,6 +96,9 @@ export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, s
 
 export function mountActions(app: FastifyInstance, client: HyperbotClient) {
   app.get<Id>("/api/runs/:id", ({ params }) => client.getRun(params.id));
+  app.get<Id>("/api/runs/:id/summary", ({ params }) => client.runSummary(params.id));
+  app.get<Cursor>("/api/runs/:id/events", (request, reply) =>
+    stream(request, reply, (cursor, signal) => client.events(request.params.id, cursor, signal)));
   app.post<Id>("/api/runs/:id/cancel", ({ params }) => client.cancelRun(params.id));
   app.post<WithBody<Key>>("/api/runs/:id/retry-handoff", ({ params, body }, reply) =>
     validKey(body?.key) ? client.retryHandoff(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
@@ -108,12 +114,13 @@ export function mountActions(app: FastifyInstance, client: HyperbotClient) {
 }
 
 export function mountDesktop(app: FastifyInstance, client: HyperbotClient) {
-  app.get<Id>("/api/bots/:id/computer", ({ params }) => client.botComputer(params.id));
-  app.get<Id>("/api/bots/:id/computer/frame", async (request, reply) => {
+  type DesktopQuery = Id & { Querystring: { runId?: string } };
+  app.get<DesktopQuery>("/api/bots/:id/computer", ({ params, query }) => client.botComputer(params.id, query.runId));
+  app.get<DesktopQuery>("/api/bots/:id/computer/frame", async (request, reply) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     reply.raw.once("close", abort);
-    try { return await bytes(reply, await client.computerFrame(request.params.id, controller.signal)); }
+    try { return await bytes(reply, await client.computerFrame(request.params.id, controller.signal, request.query.runId)); }
     finally { reply.raw.off("close", abort); }
   });
   app.post<Id>("/api/bots/:id/computer/wake", ({ params }) => client.wakeComputer(params.id));

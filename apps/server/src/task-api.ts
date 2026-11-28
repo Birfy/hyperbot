@@ -19,9 +19,9 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
                                 artifacts: ArtifactStore, wake: () => void) {
   const { tools } = store;
   const usable = ({ principal }: FastifyRequest, runId: string) =>
-    !!store.visibleRun(runId, principal) && store.isRunOwner(runId, principal.userId);
+    !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
   const artifactAccess = ({ principal }: FastifyRequest, runId: string, published: boolean) =>
-    !!store.visibleRun(runId, principal) && (published || store.isRunOwner(runId, principal.userId));
+    !!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId));
 
   app.get<{ Params: { id: string } }>("/v1/bots/:id/tools", async ({ params, principal }, reply) => {
     if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
@@ -40,6 +40,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
 
   app.get<{ Querystring: { runId?: string } }>("/v1/actions", async (request) => {
     const { principal, query } = request;
+    if (!store.access.isHuman(principal.userId)) return [];
     return tools.pendingActions(principal.userId, query.runId)
       .filter((action) => usable(request, action.runId) && store.canExecute(action.runId)
         && Date.parse(action.expiresAt) > Date.now()).map((action) => {
@@ -52,6 +53,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
   app.post<{ Params: { id: string } }>("/v1/actions/:id/resolve", async (request, reply) => {
     const action = tools.action(request.params.id);
     if (!action || !usable(request, action.runId)) return issue(reply, 404, "action_not_found");
+    if (!store.access.isHuman(request.principal.userId)) return issue(reply, 403, "human_action_required");
     if (action.kind === "takeover") return issue(reply, 409, "computer_handback_required");
     const resolution = getResolution(action, request.body);
     if (!resolution) return issue(reply, 400, "invalid_action_response");
@@ -63,19 +65,19 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
       wake();
       return issue(reply, 409, "action_unavailable");
     }
-    const updated = store.resolveAction(action, resolution);
+    const updated = store.resolveAction(action, resolution, { id: request.principal.userId });
     wake();
     return updated;
   });
 
   app.get<{ Params: { id: string } }>("/v1/runs/:id/artifacts", async ({ params, principal }, reply) => {
     if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
-    return tools.artifacts(params.id, store.isRunOwner(params.id, principal.userId));
+    return tools.artifacts(params.id, store.canManageRun(params.id, principal.userId));
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/input-artifacts", async ({ params, principal }, reply) => {
     if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
-    const ownsRun = store.isRunOwner(params.id, principal.userId);
-    return store.authorizedInputArtifacts(params.id).filter(({ published }) => published || ownsRun);
+    const canManage = store.canManageRun(params.id, principal.userId);
+    return store.authorizedInputArtifacts(params.id).filter(({ published }) => published || canManage);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/deliveries", async ({ params, principal }, reply) =>
     store.listResultDeliveries(params.id, principal) ?? issue(reply, 404, "run_not_found"));
@@ -87,7 +89,8 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
   });
   app.post<{ Params: { id: string } }>("/v1/artifacts/:id/publish", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);
-    if (!artifact || !usable(request, artifact.runId)) return issue(reply, 404, "artifact_not_found");
+    if (!artifact || !store.visibleRun(artifact.runId, request.principal)
+      || !store.isRunOwner(artifact.runId, request.principal.userId)) return issue(reply, 404, "artifact_not_found");
     if (!artifact.groupId) return issue(reply, 409, "artifact_has_no_group");
     if (!store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
     const published = store.publishArtifact(artifact.id, request.principal);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -45,6 +45,123 @@ async function action(client, runId) {
     await sleep(25, undefined, { signal: deadline });
   }
 }
+
+test("service credentials submit API, scheduled and signed runs and delegate intervention to a human with access", async (t) => {
+  const token = adminToken;
+  let now = Date.parse("2027-03-05T00:00:00Z");
+  const store = new Store(":memory:");
+  const runtime = {
+    async execute(request) {
+      return { protocol: 1, runId: request.runId, continuation: "approval", tools: [{
+        interruptId: "save", callId: "file", name: "save_text_artifact",
+        parameters: { name: "report.md", text: "# Results", format: "markdown" },
+      }] };
+    },
+    async resume(runId, _continuation, replies) {
+      assert.match(replies[0].content, /Artifact ID:/);
+      return { protocol: 1, runId, output: "Report saved." };
+    },
+    async discard() {},
+  };
+  const app = createApi({ store, token, runtime, memories: store, retriever: new KeywordMemories(),
+    compressor: new RecentTurns(), clock: () => now, schedulePollMs: 20 });
+  t.after(() => app.close());
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const admin = new HyperbotClient(base, token);
+  const reviewer = await admin.createUser("Reviewer");
+  const observer = await admin.createUser("Observer");
+  const service = await admin.createServicePrincipal("Morning reports", reviewer.id);
+  assert.equal(service.kind, "service");
+  await assert.rejects(admin.createServicePrincipal("Invalid", service.id), { status: 400, code: "invalid_service_operator" });
+  const appForService = await admin.createApplication("Scheduler host", ["bots", "groups"]);
+  const appForPeople = await admin.createApplication("Review workbench", ["bots", "groups"]);
+  const appForPrivate = await admin.createApplication("Private only", ["bots"]);
+  const credential = async (application, subject) => new HyperbotClient(base, await admin.issueAppCredential(application.id, subject.id));
+  const robot = await credential(appForService, service);
+  const human = await credential(appForPeople, reviewer);
+  const foreign = await credential(appForPeople, observer);
+  const privateOnly = await credential(appForPrivate, reviewer);
+  assert.deepEqual(await robot.currentUser(), service);
+  assert.deepEqual(await human.currentUser(), reviewer);
+  await assert.rejects(robot.setServiceOperator(service.id, observer.id), { status: 403 });
+  const bot = await robot.createBot("Writer", "Write reports");
+  await robot.setBotTool(bot.id, "save_text_artifact", true);
+
+  const direct = await robot.createRun(bot.id, "Write a private report", randomUUID());
+  const directAction = await action(human, direct.id);
+  assert.deepEqual(await robot.listActions(direct.id), []);
+  await assert.rejects(robot.resolveAction(directAction.id, { decision: "approve" }), { status: 403, code: "human_action_required" });
+  await assert.rejects(foreign.getRun(direct.id), { status: 404 });
+  await assert.rejects(human.getBot(bot.id), { status: 404 });
+  const directApproved = await human.resolveAction(directAction.id, { decision: "approve" });
+  assert.equal(directApproved.resolvedBy, reviewer.id);
+  assert.ok(Number.isFinite(Date.parse(directApproved.resolvedAt)));
+  assert.deepEqual(await human.resolveAction(directAction.id, { decision: "approve" }), directApproved);
+  assert.equal((await robot.waitForRun(direct.id, undefined, AbortSignal.timeout(5_000))).output, "Report saved.");
+  const [directArtifact] = await human.listArtifacts(direct.id);
+  assert.equal(await (await human.downloadArtifact(directArtifact.id)).text(), "# Results");
+
+  const group = await robot.createGroup("Morning briefing");
+  await robot.addGroupMember(group.id, "bot", bot.id);
+  await robot.addGroupMember(group.id, "user", observer.id);
+  const { message, runs: [groupChat] } = await robot.postGroupMessage(group.id,
+    { input: "Write a group report", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal(message.authorSubjectKind, "service");
+  assert.equal((await foreign.listGroupMessages(group.id))[0].authorSubjectKind, "service");
+  assert.equal((await foreign.listGroupMembers(group.id)).find(({ id }) => id === service.id).subjectKind, "service");
+  await assert.rejects(human.getRun(groupChat.id), { status: 404 });
+  await robot.addGroupMember(group.id, "user", reviewer.id);
+  const groupAction = await action(human, groupChat.id);
+  assert.equal((await human.runSummary(groupChat.id)).delegated, true);
+  assert.deepEqual(await foreign.listActions(groupChat.id), []);
+  await assert.rejects(privateOnly.resolveAction(groupAction.id, { decision: "approve" }), { status: 404 });
+  await admin.setServiceOperator(service.id, observer.id);
+  await assert.rejects(human.getRun(direct.id), { status: 404 });
+  assert.equal((await human.runSummary(groupChat.id)).canManage, false);
+  await assert.rejects(human.resolveAction(groupAction.id, { decision: "approve" }), { status: 404 });
+  assert.equal((await foreign.resolveAction(groupAction.id, { decision: "approve" })).resolvedBy, observer.id);
+  assert.equal((await foreign.waitForRun(groupChat.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+
+  const schedule = await robot.createSchedule({ name: "Daily report", botId: bot.id, groupId: group.id,
+    instruction: "Scheduled report", startAtLocal: "2027-03-05T00:01", cadence: "daily", timeZone: "UTC" });
+  now += 60_000;
+  const deadline = AbortSignal.timeout(5_000);
+  let occurrence;
+  while (!(occurrence = (await robot.scheduleHistory(schedule.id)).find(({ mode }) => mode === "automatic"))) {
+    await sleep(20, undefined, { signal: deadline });
+  }
+  assert.equal((await robot.getRun(occurrence.runId)).triggerSource, "schedule");
+  await foreign.resolveAction((await action(foreign, occurrence.runId)).id, { decision: "approve" });
+  assert.equal((await robot.waitForRun(occurrence.runId, undefined, deadline)).state, "succeeded");
+
+  const hook = await robot.createWebhook({ name: "Incoming data", botId: bot.id, groupId: group.id, instruction: "Webhook report" });
+  const stamp = String(Math.floor(Date.now() / 1000));
+  const payload = "{}";
+  const eventId = randomUUID();
+  const signature = createHmac("sha256", hook.secret).update(`${stamp}\n${eventId}\n${payload}`).digest("hex");
+  const received = await fetch(`${base}/v1/hooks/${hook.rule.id}`, { method: "POST", body: payload, headers: {
+    "content-type": "application/json", "x-hyperbot-event-id": eventId, "x-hyperbot-timestamp": stamp,
+    "x-hyperbot-signature": `v1=${signature}`,
+  } });
+  assert.equal(received.status, 202);
+  const { runId } = await received.json();
+  const webhookAction = await action(foreign, runId);
+  await admin.setServiceOperator(service.id, null);
+  await assert.rejects(foreign.resolveAction(webhookAction.id, { decision: "approve" }), { status: 404 });
+  assert.equal((await robot.getRun(runId)).state, "waiting_user");
+  await admin.setServiceOperator(service.id, reviewer.id);
+  await human.resolveAction(webhookAction.id, { decision: "approve" });
+  assert.equal((await robot.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+  const sources = (await human.listGroupMessages(group.id)).filter(({ authorId }) => authorId === service.id);
+  assert.deepEqual(sources.map(({ source, authorSubjectKind }) => [source, authorSubjectKind]),
+    [["chat", "service"], ["schedule", "service"], ["webhook", "service"]]);
+  const events = human.groupEvents(group.id, 0, AbortSignal.timeout(5_000));
+  try {
+    const { value: event } = await events.next();
+    assert.equal(event.type, "group.message.created");
+    assert.equal(event.message.authorSubjectKind, "service");
+  } finally { await events.return(); }
+});
 
 test("origin updates and credential revocation close event streams while approved applications retain the task", async (t) => {
   const resumes = [];
