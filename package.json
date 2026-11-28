@@ -1,0 +1,18 @@
+{
+  "name": "hyperbot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "node --test tests/*.test.mjs",
+    "start": "node apps/server/dist/main.js",
+    "example": "node examples/task-app.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}
