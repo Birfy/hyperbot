@@ -230,7 +230,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 
 应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。规则可绑定同一 Bot 的私聊，或绑定群聊并指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
 
-可用 `pnpm test:composio` 单独验证已授权账号对测试仓库的真实读取。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发这一只读测试。
+运行 `pnpm test:composio`，用已授权的 Composio 账号从 Hyperbot 群聊经 Agent Core 读取测试仓库。验收通过回调确认账号状态，并核对固定仓库参数、独立应用的权限和本地授权撤销。测试使用本地确定性模型。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发此只读验收。
 
 ## 代码入口
 
@@ -311,5 +311,5 @@ pnpm test:performance
 ### CI 和候选发布验证
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
-- `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、真实 Composio 仓库只读和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
+- `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
 - `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。候选验证从 `previous_sdk_sha` 指定的历史提交构建 SDK，使用它连接从独立目录启动的无界面包，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。旧 SDK 验证通过后，Actions 提供包含 Node.js 基座和 Python Worker 的 `headless-candidate` 压缩包。
