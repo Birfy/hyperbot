@@ -381,6 +381,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 在支持文件传输的桌面上，可为 Bot 启用 `computer_export_file` 和 `computer_stage_artifact`。前者在审批后将 `Downloads` 或 `Exports` 中的完成文件复制为私有产物，后者在审批后将本任务获准引用的文件复制为 Bot 电脑内的只读临时副本。每份文件上限为 8 MiB。群发布和下载沿用产物授权，二进制文件可原样下载。桌面休眠后，已保存的产物仍可访问，临时副本可以从任务附件重新复制。
 
+如果活跃桌面名额已满，或目标电脑正被接管，Agent 的桌面调用会进入 `waiting_computer`。等待期间释放任务执行槽，保留原调用及获准的参数。名额恢复后，基座重新核对权限，再在该 Bot 的电脑执行。取消等待中的任务会关闭原调用。
+
 收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板并继续原任务。支持图像的模型会收到当前截图，纯文本模型可以重新读取窗口。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中。 [OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
 
 ## 接入 Composio

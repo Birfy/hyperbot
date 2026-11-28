@@ -45,6 +45,8 @@ const stageArtifact = {
     properties: { artifact_id: { type: "string", pattern: "^[a-f0-9-]{36}$" } } },
 } satisfies ToolDefinition;
 
+export class WaitingForComputer extends Error {}
+
 function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
   if (bytes.byteLength <= 100_000 && /\.(txt|md|csv|json|log)$/i.test(name)) {
     try {
@@ -70,6 +72,19 @@ export class DesktopTools implements ToolProvider {
   available(name: string, scope: ToolScope): boolean {
     return this.store.ownsBot(scope.botId, scope.userId) && this.store.access.canUse(scope, "computers")
       && (name !== stageArtifact.name || this.store.authorizedInputArtifacts(scope.runId).length > 0);
+  }
+
+  async prepare(name: string, scope: ToolScope, signal: AbortSignal): Promise<string | undefined> {
+    const identity = this.store.computer(scope.botId);
+    if (!identity || !this.available(name, scope)) return "This run does not have access to the Bot's computer.";
+    try {
+      await this.computers.reserveForAgent(identity, scope, signal);
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof ComputerError)) throw error;
+      if (["computer_capacity_reached", "computer_taken_over", "computer_in_use"].includes(error.code)) throw new WaitingForComputer();
+      return `Desktop unavailable (${error.code}).`;
+    }
   }
 
   async execute(name: string, parameters: Record<string, unknown>, scope: ToolContext): Promise<ToolResult> {

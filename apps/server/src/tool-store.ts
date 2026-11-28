@@ -122,6 +122,11 @@ export class ToolStore {
     return this.db.prepare("UPDATE tool_calls SET status = 'executing' WHERE id = ? AND status = 'ready'").run(id).changes === 1;
   }
 
+  denyUnstartedCall(id: string, content: string): boolean {
+    return this.db.prepare("UPDATE tool_calls SET status = 'denied', content = ? WHERE id = ? AND status = 'ready'")
+      .run(content, id).changes === 1;
+  }
+
   finishCall(id: string, status: "complete" | "failed" | "unknown", content: string): boolean {
     return this.db.prepare("UPDATE tool_calls SET status = ?, content = ? WHERE id = ? AND status = 'executing'")
       .run(status, content, id).changes === 1;

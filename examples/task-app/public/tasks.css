@@ -98,7 +98,7 @@ button:disabled { cursor: default; opacity: .55; }
   border-radius: 20px; font-size: .72rem; font-weight: 650; white-space: nowrap;
 }
 .status[data-state="running"], .status[data-state="waiting_child"] { background: #e9eef6; color: #355680; }
-.status[data-state="waiting_user"] { background: #f8edcf; color: #765220; }
+.status[data-state="waiting_user"], .status[data-state="waiting_computer"] { background: #f8edcf; color: #765220; }
 .status[data-state="succeeded"] { background: #dceedf; color: #275e43; }
 .status[data-state="failed"], .status[data-state="interrupted"] { background: #f7e6e1; color: #8b3d34; }
 .action-card { background: #fffbeb; border-color: #eee0b9; }

@@ -9,7 +9,7 @@ export const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { hour: 
 export const segment = (value: string) => encodeURIComponent(value);
 export const isDone = (state: RunState) => ["succeeded", "failed", "interrupted", "cancelled"].includes(state);
 export const labels: Record<RunState, string> = {
-  queued: "排队中", running: "运行中", waiting_user: "等待你处理", waiting_child: "接力中",
+  queued: "排队中", running: "运行中", waiting_user: "等待你处理", waiting_computer: "等待电脑", waiting_child: "接力中",
   succeeded: "完成", failed: "执行失败", interrupted: "任务中断", cancelled: "已取消",
 };
 

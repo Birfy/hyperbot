@@ -725,3 +725,10 @@ export function migrateActionInbox(db: Sqlite): void {
     PRAGMA user_version = 31;
   `));
 }
+
+export function migrateDesktopWait(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE tool_pauses ADD COLUMN desktop_retry_at INTEGER;
+    PRAGMA user_version = 32;
+  `));
+}

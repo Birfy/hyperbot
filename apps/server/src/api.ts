@@ -32,7 +32,7 @@ import { failureStage } from "./run-diagnostics.js";
 import { Store } from "./store.js";
 
 const runStates: readonly RunState[] =
-  ["queued", "running", "waiting_user", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
+  ["queued", "running", "waiting_user", "waiting_computer", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
 
 interface Options {
   store: Store;
@@ -67,10 +67,11 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
   const memoryEnabled = features.enabled("bot-memory");
   const contextEnabled = features.enabled("context-history");
+  const desktopTools = computers && new DesktopTools(store, computers, artifacts);
   const tools = installedTools ?? new ToolRegistry([
     ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
     ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
-    ...(computers ? [new DesktopTools(store, computers, artifacts)] : []),
+    ...(desktopTools ? [desktopTools] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true });
@@ -96,7 +97,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
     else app.log.error({ event: "queue.error", code }, "Job queue failed");
-  }, tools, artifacts, maxActiveRuns, agentState);
+  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools);
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");

@@ -55,6 +55,7 @@ function revertAutomationRetries(db) {
   db.exec("PRAGMA foreign_keys = OFF");
   try {
     db.exec(`
+      ALTER TABLE tool_pauses DROP COLUMN desktop_retry_at;
       DROP TABLE automation_retries;
       ALTER TABLE runs DROP COLUMN queue_order;
       ALTER TABLE runs DROP COLUMN desktop_input_started;

@@ -44,10 +44,11 @@ async function host(t, runtime, options) {
   const backend = new FixtureDesktop();
   const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
   const app = createApi({ store, computers, runtime, token: ownerToken, memories: store,
-    compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: options?.persistentAgent });
+    compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: options?.persistentAgent,
+    maxActiveRuns: options?.maxActiveRuns });
   t.after(() => app.close());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  return { backend, address, client: new HyperbotClient(address, ownerToken) };
+  return { backend, address, store, client: new HyperbotClient(address, ownerToken) };
 }
 
 async function takeOverAction(client, id) {
@@ -60,6 +61,67 @@ async function takeOverAction(client, id) {
     await sleep(35, undefined, { signal });
   }
 }
+
+test("desktop contention parks the original tool without holding a model slot or repeating input", { timeout: 20_000 }, async (t) => {
+  const modelCalls = [];
+  const resumes = [];
+  const input = { type: "move", x: 42, y: 12 };
+  const runtime = {
+    async execute(request) {
+      modelCalls.push(request.runId);
+      if (request.input === "plain task") return { protocol: 1, runId: request.runId, output: "Text work finished" };
+      assert(request.tools.some(({ name }) => name === "computer_input"));
+      return { protocol: 1, runId: request.runId, continuation: "desktop-move", tools: [{
+        name: "computer_input", interruptId: "mouse", callId: "move-once", parameters: input,
+      }] };
+    },
+    async resume(runId, _continuation, replies) {
+      resumes.push(runId);
+      assert.equal(replies[0].ok, true);
+      return { protocol: 1, runId, output: "Desktop work finished" };
+    },
+  };
+  const { backend, store, client } = await host(t, runtime, { limit: 1, maxActiveRuns: 1 });
+  const owner = await client.createBot("Held desktop", "Wait for the human.");
+  const waiter = await client.createBot("Waiting desktop", "Use this Bot's own desktop.");
+  const text = await client.createBot("Text bot", "Write the requested reply.");
+  const waitingComputer = await client.botComputer(waiter.id);
+  const lease = await client.takeOverComputer(owner.id);
+  await client.setBotTool(waiter.id, "computer_input", true);
+
+  async function waitingRun(label) {
+    const run = await client.createRun(waiter.id, label, randomUUID());
+    const signal = AbortSignal.timeout(5_000);
+    for (;;) {
+      const current = await client.getRun(run.id);
+      if (current.state === "waiting_computer") return run;
+      assert(["queued", "running"].includes(current.state), current.error ?? current.state);
+      await sleep(25, undefined, { signal });
+    }
+  }
+  const cancelled = await waitingRun("Cancel the stalled desktop task");
+  const firstCall = store.tools.calls(store.tools.pause(cancelled.id))[0];
+  assert.equal(firstCall.status, "ready");
+  assert.equal((await client.health()).queue.waitingComputer, 1);
+  const unrelated = await client.createRun(text.id, "plain task", randomUUID());
+  const finish = (run) => client.waitForRun(run.id, undefined, AbortSignal.timeout(6_000));
+  assert.equal((await finish(unrelated)).output, "Text work finished");
+  assert.deepEqual(await backend.running(), [lease.computerId]);
+  assert.equal(backend.inputByDesktop.size, 0);
+  assert.equal((await client.cancelRun(cancelled.id)).state, "cancelled");
+
+  const resumed = await waitingRun("Complete after the slot frees up");
+  assert.equal(store.tools.calls(store.tools.pause(resumed.id))[0].status, "ready");
+  await client.returnComputer(owner.id, lease.token);
+  assert.equal((await finish(resumed)).output, "Desktop work finished");
+  assert.deepEqual(await backend.running(), [waitingComputer.id]);
+  assert.deepEqual([...backend.inputByDesktop], [[waitingComputer.id, [input]]]);
+  assert.deepEqual(modelCalls, [cancelled.id, unrelated.id, resumed.id]);
+  assert.deepEqual(resumes, [resumed.id]);
+  assert.deepEqual((await Array.fromAsync(client.events(resumed.id))).map(({ state }) => state),
+    ["queued", "running", "waiting_computer", "running", "succeeded"]);
+  assert.equal((await client.getRun(cancelled.id)).state, "cancelled");
+});
 
 test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", { timeout: 20_000 }, async (t) => {
   let now = Date.now();

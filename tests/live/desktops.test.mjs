@@ -271,7 +271,9 @@ test("two real Linux desktops isolate files and login through host restart, slee
     const run = await client.createRun(bot.id, "List browser tabs", randomUUID());
     return (await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000))).output;
   }
-  assert.match(await browserTabs(alpha), /user has the desktop/);
+  const waiting = await client.createRun(alpha.id, "List browser tabs", randomUUID());
+  await eventually("The Agent did not wait for the human to release the desktop", async () =>
+    (await client.getRun(waiting.id)).state === "waiting_computer");
   const visibleTabs = JSON.parse(await browserTabs(beta));
   assert(visibleTabs.some(({ url }) => url === `${fixtureUrl}/read`));
   assert(!visibleTabs.some(({ url }) => url === `${fixtureUrl}/set`));
@@ -281,6 +283,10 @@ test("two real Linux desktops isolate files and login through host restart, slee
   assert.doesNotMatch(await pointer(first), /^X=151\nY=241/m);
   assert.equal((await client.cancelRun(runA.id)).state, "cancelled");
   await assert.rejects(client.sendComputerInput(alpha.id, activeLease.token, { type: "move", x: 160, y: 250 }), { status: 409 });
+  const released = await client.waitForRun(waiting.id, undefined, AbortSignal.timeout(10_000));
+  const alphaTabs = JSON.parse(released.output);
+  assert(alphaTabs.some(({ url }) => url === `${fixtureUrl}/host-restarted`));
+  assert(!alphaTabs.some(({ url }) => url === `${fixtureUrl}/read`));
 
   const sleepStarted = performance.now();
   assert.equal((await client.sleepComputer(alpha.id)).state, "sleeping");

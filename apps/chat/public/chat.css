@@ -121,7 +121,7 @@ a { color: var(--accent-hover); text-underline-offset: 3px; }
 .run-header button, .artifact button { min-height: 28px; padding: 4px 7px; font-size: .76rem; }
 .run-stage { font-size: .81rem; font-weight: 700; }
 .status { display: inline-flex; width: fit-content; padding: 3px 8px; border-radius: 20px; background: #f0eefb; color: #51428f; font-size: .76rem; font-weight: 650; }
-.status[data-state="waiting_user"] { background: #fff2d4; color: #704b0f; }
+.status[data-state="waiting_user"], .status[data-state="waiting_computer"] { background: #fff2d4; color: #704b0f; }
 .status[data-state="succeeded"] { background: #e5f4ec; color: #28634c; }
 .status[data-state="failed"], .status[data-state="interrupted"] { background: #fde8ed; color: #8b3651; }
 .action-card { background: #fbf9ff; border-color: #ded7fa; }

@@ -6,7 +6,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
-  migrateAutomationRetries, migrateActionInbox } from "./database.js";
+  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -41,6 +41,8 @@ const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = ru
 const automationFeature = { schedule: "schedules", webhook: "webhooks", composio: "connector-triggers" } as const;
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
+  WHEN state = 'running' AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND p.desktop_retry_at IS NOT NULL)
+  THEN 'waiting_computer'
   WHEN state = 'running' AND ${hasHandoffChild}
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, CASE WHEN group_id IS NULL THEN conversation_id END AS conversationId, group_id AS groupId,
@@ -63,7 +65,7 @@ const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("ru
   (SELECT name FROM conversations WHERE id = runs.group_id) AS groupName,
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
-export type ClaimedRun = Run & { leaseId: string; workerId?: string };
+export type ClaimedRun = Run & { leaseId: string; workerId?: string; resumingComputerWait?: true };
 
 function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
   return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
@@ -135,7 +137,7 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox];
+      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -612,22 +614,24 @@ export class Store implements MemoryStore {
     return this.tools.hasPauses() || !!this.db.get("SELECT 1 FROM runs WHERE state = 'queued' LIMIT 1");
   }
 
-  queueState(): { queued: number; waitingUser: number; waitingChild: number } {
+  queueState(): { queued: number; waitingUser: number; waitingChild: number; waitingComputer?: number } {
     const counts = this.db.all<{ projected: RunState; total: number }>(`
       SELECT ${projectedState} AS projected, COUNT(*) AS total FROM runs WHERE state IN ('queued', 'running') GROUP BY projected
     `);
     const states = new Map(counts.map(({ projected, total }) => [projected, total]));
-    return { queued: states.get("queued") ?? 0, waitingUser: states.get("waiting_user") ?? 0, waitingChild: states.get("waiting_child") ?? 0 };
+    const waitingComputer = states.get("waiting_computer");
+    return { queued: states.get("queued") ?? 0, waitingUser: states.get("waiting_user") ?? 0, waitingChild: states.get("waiting_child") ?? 0,
+      ...(waitingComputer ? { waitingComputer } : {}) };
   }
 
   claim(workerId?: string): ClaimedRun | undefined {
     return this.db.transaction(() => {
       const resumable = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'running'
-        AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id)
+        AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND (p.desktop_retry_at IS NULL OR p.desktop_retry_at <= ?))
         AND NOT ${pendingUserAction} AND NOT ${isLeased}
         ORDER BY rowid LIMIT 1
-      `);
+      `, Date.now());
       const run = resumable ?? this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${isLeased} AND NOT EXISTS (
           SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
@@ -645,12 +649,35 @@ export class Store implements MemoryStore {
         this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
         this.addEvent(run.id, "running");
       }
-      return { ...run, state: "running", leaseId, workerId };
+      return { ...run, state: "running", leaseId, workerId,
+        ...(run.state === "waiting_computer" ? { resumingComputerWait: true } : {}) };
     });
   }
 
   releaseRunLease(run: ClaimedRun): void {
     this.db.prepare("DELETE FROM run_leases WHERE run_id = ? AND id = ?").run(run.id, run.leaseId);
+  }
+
+  waitForComputer(run: ClaimedRun, retryAt: number): void {
+    this.db.transaction(() => {
+      const previous = this.db.get<{ retryAt: number | null }>("SELECT desktop_retry_at AS retryAt FROM tool_pauses WHERE run_id = ?", run.id);
+      const changed = this.db.prepare(`UPDATE tool_pauses SET desktop_retry_at = ? WHERE run_id = ?
+        AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = tool_pauses.run_id AND id = ?)`).run(retryAt, run.id, run.leaseId).changes;
+      if (changed && previous?.retryAt === null) this.addEvent(run.id, "waiting_computer");
+    });
+  }
+
+  resumeFromComputerWait(run: ClaimedRun): void {
+    this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE tool_pauses SET desktop_retry_at = NULL WHERE run_id = ? AND desktop_retry_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = tool_pauses.run_id AND id = ?)`).run(run.id, run.leaseId).changes;
+      if (changed) this.addEvent(run.id, "running");
+    });
+  }
+
+  nextComputerRetry(): number | null {
+    return this.db.get<{ at: number | null }>(`SELECT MIN(desktop_retry_at) AS at FROM tool_pauses
+      WHERE NOT EXISTS (SELECT 1 FROM run_leases WHERE run_id = tool_pauses.run_id)`)!.at;
   }
 
   requeueUnstarted(run: ClaimedRun): void {
@@ -680,7 +707,7 @@ export class Store implements MemoryStore {
 
   toolScope(runId: string): ToolScope | undefined {
     const run = this.runRecord(runId);
-    if (!run || (run.state !== "running" && run.state !== "waiting_user") || !this.authorized(run)) return undefined;
+    if (!run || (run.state !== "running" && run.state !== "waiting_user" && run.state !== "waiting_computer") || !this.authorized(run)) return undefined;
     return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
       conversationId: run.conversationId, triggerSource: run.triggerSource };
   }
@@ -1029,7 +1056,7 @@ export class Store implements MemoryStore {
          options?: { memoryCommand?: boolean; failureStage?: RunFailureStage }): void {
     this.db.transaction(() => {
       const run = this.runRecord(id);
-      if (run?.state !== "running" && run?.state !== "waiting_user") return;
+      if (run?.state !== "running" && run?.state !== "waiting_user" && run?.state !== "waiting_computer") return;
       if (!this.authorized(run)) {
         this.settle(run, "failed", null, "execution_authorization_revoked");
         return;

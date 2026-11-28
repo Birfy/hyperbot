@@ -8,6 +8,7 @@ import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
+import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "./features.js";
 import { isWorkerMessage } from "./worker-protocol.js";
@@ -179,6 +180,7 @@ export class Queue {
   private wakeRequested = false;
   private stopping = false;
   private retryAfter = 0;
+  private computerRetry?: ReturnType<typeof setTimeout>;
   private readonly offered = new Map<string, ReadonlyMap<string, ToolOffer>>();
   private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
   private readonly controls = new Set<Promise<void>>();
@@ -194,6 +196,7 @@ export class Queue {
     private artifacts: ArtifactStore,
     private concurrency = 2,
     private agentState?: AgentStateBridge,
+    private desktopTools?: DesktopTools,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -217,6 +220,7 @@ export class Queue {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    clearTimeout(this.computerRetry);
     await this.scheduled;
     await Promise.all([...this.active.values()].map(({ done }) => done));
     await Promise.all(this.controls);
@@ -257,7 +261,10 @@ export class Queue {
     }
     while (this.active.size < this.concurrency) {
       const run = this.store.claim(workerId);
-      if (!run) return;
+      if (!run) {
+        this.scheduleComputerRetry();
+        return;
+      }
       const control = new AbortController();
       const done = Promise.resolve().then(() => this.process(run, control.signal)).finally(() => {
         try { this.store.releaseRunLease(run); }
@@ -268,6 +275,16 @@ export class Queue {
       }).catch((error: unknown) => this.report(error, run.id));
       this.active.set(run.id, { control, done, workerId });
     }
+  }
+
+  private scheduleComputerRetry(): void {
+    if (this.computerRetry || this.stopping) return;
+    const next = this.store.nextComputerRetry();
+    if (next === null) return;
+    this.computerRetry = setTimeout(() => {
+      this.computerRetry = undefined;
+      this.wake();
+    }, Math.max(1, next - Date.now())).unref();
   }
 
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
@@ -332,6 +349,10 @@ export class Queue {
       }
     } catch (error) {
       if (signal.aborted) return;
+      if (error instanceof WaitingForComputer) {
+        this.store.waitForComputer(run, Date.now() + 750);
+        return;
+      }
       if (error instanceof WorkerUnavailable) {
         this.retryAfter = Date.now() + 1_000;
         if (!pause) {
@@ -439,7 +460,7 @@ export class Queue {
     return this.continueTools(run, pause, control, target, enterExecution);
   }
 
-  private async continueTools(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
+  private async continueTools(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
                              enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume) throw new ContinuationUnavailable();
     for (const call of this.store.tools.calls(pause)) {
@@ -463,18 +484,38 @@ export class Queue {
     return this.runtime.resume(run.id, pause.continuation, replies, target);
   }
 
-  private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {
-    const offer = this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
+  private matchingTool(run: Run, call: ToolCallRecord): ToolOffer | undefined {
+    return this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
       && definition.version === call.version && (call.effect === null || definition.effect === call.effect)
       && (binding ?? null) === call.binding);
+  }
+
+  private async executeTool(run: ClaimedRun, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {
+    let offer = this.matchingTool(run, call);
+    let preparationFailure: string | undefined;
+    if (this.desktopTools && offer?.provider === this.desktopTools && offer.definition.effect !== "user_input"
+      && this.registry.valid(offer, call.parameters)) {
+      const scope = this.store.toolScope(run.id);
+      if (scope) {
+        const preparing = AbortSignal.any([control, AbortSignal.timeout(65_000)]);
+        preparationFailure = await withDeadline(this.desktopTools.prepare(call.name, scope, preparing), preparing);
+      }
+      offer = this.matchingTool(run, call);
+    }
+    control.throwIfAborted();
+    if (run.resumingComputerWait) {
+      this.store.resumeFromComputerWait(run);
+      delete run.resumingComputerWait;
+    }
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
-    if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");
-    const stillAllowed = context && offer && offer.definition.effect !== "user_input" && this.registry.valid(offer, call.parameters);
-    if (!stillAllowed) {
-      this.store.finishTool(call.id, "failed", "Tool permission was removed.");
+    if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure) {
+      if (!this.store.tools.denyUnstartedCall(call.id, preparationFailure ?? "Tool permission was removed.")) {
+        throw new Error("Tool was already claimed");
+      }
       return false;
     }
+    if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");
     try {
       const result = await withDeadline(this.registry.execute(offer, call.parameters, context), signal);
       signal.throwIfAborted();

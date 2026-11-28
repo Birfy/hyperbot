@@ -223,20 +223,28 @@ export class ComputerManager {
     });
   }
 
+  reserveForAgent(identity: Identity, scope: ToolScope, signal: AbortSignal): Promise<void> {
+    return this.use(identity, (desktop) => this.prepareAgentDesktop(desktop, scope, signal));
+  }
+
   private withAgentDesktop<T>(identity: Identity, scope: ToolScope, signal: AbortSignal,
                               operation: (desktop: Desktop) => Promise<T>): Promise<T> {
     return this.use(identity, async (desktop) => {
-      signal.throwIfAborted();
-      this.prune(desktop);
-      this.requireAgent(desktop, scope);
-      await this.ensureReady(desktop);
-      signal.throwIfAborted();
-      await this.clearHumanClipboard(desktop);
-      signal.throwIfAborted();
-      this.requireAgent(desktop, scope);
-      desktop.agentRunId = scope.runId;
+      await this.prepareAgentDesktop(desktop, scope, signal);
       return operation(desktop);
     });
+  }
+
+  private async prepareAgentDesktop(desktop: Desktop, scope: ToolScope, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    this.prune(desktop);
+    this.requireAgent(desktop, scope);
+    await this.ensureReady(desktop);
+    signal.throwIfAborted();
+    await this.clearHumanClipboard(desktop);
+    signal.throwIfAborted();
+    this.requireAgent(desktop, scope);
+    desktop.agentRunId = scope.runId;
   }
 
   private requireAgent(desktop: Desktop, scope: ToolScope): void {
