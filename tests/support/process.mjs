@@ -13,8 +13,9 @@ export async function stop(child) {
   }
 }
 
-export async function start(testContext, executable, file, env, label, { includeDiagnostics = true } = {}) {
+export async function start(testContext, executable, file, env, label, { includeDiagnostics = true, cwd } = {}) {
   const child = spawn(executable, [file], {
+    cwd,
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });

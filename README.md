@@ -262,7 +262,7 @@ docker build -t hyperbot-desktop:test apps/computer-image
 pnpm test:desktops
 ```
 
-桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。GitHub Actions 用独立任务执行同一测试。
+桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。交付场景由本地签名的 Composio 测试事件触发，经过 Agent Core、连接器测试仓库响应、Chromium 下载、审批和跨 Bot 附件交接。测试重投两次，再推进工作日时钟运行一次，核对群回复与产物。GitHub Actions 用独立任务执行同一测试并保留报告。
 
 ```sh
 pnpm --filter @hyperbot/chat exec playwright install chromium
@@ -289,3 +289,9 @@ pnpm test:modelarts
 ```
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
+
+### CI 和候选发布验证
+
+- `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
+- `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、真实 Composio 仓库只读和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
+- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。候选验证从 `previous_sdk_sha` 指定的历史提交构建 SDK，使用它连接从独立目录启动的无界面包，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。旧 SDK 验证通过后，Actions 提供包含 Node.js 基座和 Python Worker 的 `headless-candidate` 压缩包。

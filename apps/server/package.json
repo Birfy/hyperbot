@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": ["dist"],
   "dependencies": {
     "@composio/core": "0.32.0",
     "@hyperbot/contracts": "workspace:*",

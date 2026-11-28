@@ -5,10 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
 import { localAdmin } from "../apps/server/dist/access.js";
-import { migrateV1, Sqlite } from "../apps/server/dist/database.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { seedLegacyDatabase } from "./support/legacy-db.mjs";
 
 async function tempDb(t) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-groups-"));
@@ -40,16 +40,7 @@ test("group chat snapshots retain source runs, page stable history and resume at
 
 test("schema v1 upgrades in place and migrated private submissions stay idempotent", async (t) => {
   const path = await tempDb(t);
-  const legacy = new Sqlite(path);
-  migrateV1(legacy);
-  legacy.exec(`
-    INSERT INTO bots VALUES ('legacy-bot', 'Legacy', 'Legacy instructions');
-    INSERT INTO conversations VALUES ('legacy-private', 'legacy-bot');
-    INSERT INTO memories VALUES ('legacy-memory', 'legacy-bot', 'old note');
-    INSERT INTO runs VALUES ('legacy-run', 'legacy-bot', 'legacy-private', 'hello', 'succeeded', 'old answer', NULL, 'old-key');
-    INSERT INTO events (run_id, state, at) VALUES ('legacy-run', 'succeeded', '2026-11-28T00:00:00Z');
-  `);
-  legacy.close();
+  seedLegacyDatabase(path);
   let store = new Store(path);
   t.after(() => store.close());
   assert.equal(store.listBots(localAdmin.userId)[0].id, "legacy-bot");

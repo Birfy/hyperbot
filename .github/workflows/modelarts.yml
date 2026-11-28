@@ -2,6 +2,10 @@ name: Huawei Cloud MaaS smoke
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      HYPERBOT_MODEL_KEY:
+        required: false
 
 permissions:
   contents: read

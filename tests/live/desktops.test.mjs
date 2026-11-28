@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createApi } from "../../apps/server/dist/api.js";
+import { localAdmin } from "../../apps/server/dist/access.js";
 import { ComputerManager } from "../../apps/server/dist/computers.js";
 import { DockerComputerBackend } from "../../apps/server/dist/docker-computer.js";
+import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
 import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
 import { Store } from "../../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
@@ -27,11 +29,12 @@ from urllib.parse import urlsplit
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/download":
+        if path in {"/download", "/scheduled-download"}:
             data = bytes(range(256)) * 513
+            filename = "report.bin" if path == "/download" else "scheduled-report.bin"
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Disposition", 'attachment; filename="report.bin"')
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -197,7 +200,16 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   await client.returnComputer(alpha.id, revivedLease.token);
 });
 
-test("Agent Core exports a real Chromium download and hands it to a separate Bot desktop", { timeout: 120_000 }, async (t) => {
+test("a signed connector event and weekday schedule drive the same two-desktop delivery through Agent Core", { timeout: 150_000 }, async (t) => {
+  const repository = { owner: "fixture-owner", repo: "morning-report" };
+  const readRepo = "GITHUB_GET_A_REPOSITORY";
+  const trigger = "GITHUB_COMMIT_EVENT";
+  const authConfigId = "ac_desktop_fixture";
+  const connectedAccountId = "ca_desktop_fixture";
+  const remoteTriggerId = "ti_desktop_fixture";
+  const signingSecret = randomBytes(32).toString("hex");
+  const repositoryReads = [];
+  let download = { path: "download", name: "report.bin" };
   let reviewerId;
   let staged;
   const requests = [];
@@ -213,8 +225,9 @@ test("Agent Core exports a real Chromium download and hands it to a separate Bot
     ] });
     let reply;
     if (tools.has("delegate")) {
-      if (!results.has("download")) reply = call("download", "computer_input", { type: "open_url", url: `${fixtureUrl}/download` });
-      else if (!results.has("export")) reply = call("export", "computer_export_file", { path: "Downloads/report.bin" });
+      if (!results.has("connector-read")) reply = call("connector-read", readRepo, repository);
+      else if (!results.has("download")) reply = call("download", "computer_input", { type: "open_url", url: `${fixtureUrl}/${download.path}` });
+      else if (!results.has("export")) reply = call("export", "computer_export_file", { path: `Downloads/${download.name}` });
       else reply = call("delegate", "delegate", { bot_id: reviewerId, instruction: "在接手电脑上准备附件", summary: "已下载二进制报告",
         artifact_ids: [results.get("export").match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
     } else if (!results.has("stage")) {
@@ -236,9 +249,40 @@ test("Agent Core exports a real Chromium download and hands it to a separate Bot
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:");
   const backend = new DockerComputerBackend(image, cli);
+  const linkState = randomBytes(32).toString("base64url");
+  store.connections.saveLink(randomUUID(), linkState, localAdmin, "github", authConfigId, connectedAccountId, Date.now() + 300_000);
+  assert(store.connections.activateLink(store.connections.link(linkState)));
+  const verifier = new ComposioSdkTransport("desktop-integration-fixture-key");
+  const connector = new ComposioProvider(store, {
+    createTrigger: async (account, name, input, allowed) => {
+      assert.equal(account.remoteId, connectedAccountId);
+      assert.equal(name, trigger);
+      assert.deepEqual(input, repository);
+      assert(allowed());
+      return remoteTriggerId;
+    },
+    loadTool: async (name) => {
+      assert.equal(name, readRepo);
+      return { toolkit: "github", description: "Read the fixture repository", parameters: { type: "object",
+        properties: { owner: { type: "string" }, repo: { type: "string" } }, required: ["owner", "repo"], additionalProperties: false } };
+    },
+    execute: async (account, name, input, signal, allowed) => {
+      assert.equal(account.remoteId, connectedAccountId);
+      assert.equal(name, readRepo);
+      assert.deepEqual(input, repository);
+      assert(allowed() && !signal.aborted);
+      repositoryReads.push(input.repo);
+      return { full_name: `${input.owner}/${input.repo}` };
+    },
+    verifyEvent: (...args) => verifier.verifyEvent(...args),
+  }, readConnectorPolicy(JSON.stringify({
+    github: { authConfigId, tools: { [readRepo]: "read" }, triggers: [trigger] },
+  })), new URL("http://127.0.0.1"), signingSecret);
+  let now = Date.parse("2027-01-04T00:00:00Z");
   const api = createApi({
     store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    connector, clock: () => now, schedulePollMs: 25,
   });
   const names = [];
   t.after(async () => {
@@ -263,40 +307,73 @@ test("Agent Core exports a real Chromium download and hands it to a separate Bot
   await owner.setBotTool(scout.id, "computer_input", true);
   await owner.setBotTool(scout.id, "computer_export_file", true);
   await owner.setBotTool(reviewer.id, "computer_stage_artifact", true);
-  const { runs: [parent] } = await owner.postGroupMessage(group.id, {
-    input: "下载并交给审阅 Bot", mentionedBotIds: [scout.id], handoffBotId: reviewer.id,
-  }, randomUUID());
-  let approval;
-  await eventually("The first Bot did not request desktop export approval", async () => {
-    [approval] = await owner.listActions(parent.id);
-    return approval?.toolName === "computer_export_file";
+  const [account] = await owner.listConnections();
+  await owner.grantConnection(account.id, { botId: scout.id, groupId: group.id, tool: readRepo, fixedArguments: repository });
+  const target = { botId: scout.id, groupId: group.id, handoffBotId: reviewer.id, instruction: "检查提交并下载报告，交给审阅 Bot" };
+  await owner.createConnectorTrigger({
+    ...target, name: "Commit report", connectionId: account.id, trigger, triggerConfig: repository, payloadFields: ["message"],
   });
+  const schedule = await owner.createSchedule({
+    ...target, name: "Weekday report", cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
+  });
+  const eventId = "fixture-commit-1";
+  const event = JSON.stringify({
+    id: eventId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
+    metadata: { log_id: "desktop-log", trigger_slug: trigger, trigger_id: remoteTriggerId,
+      connected_account_id: connectedAccountId, auth_config_id: authConfigId, user_id: localAdmin.userId },
+  });
+  function deliver(valid = true) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", signingSecret).update(`${eventId}.${timestamp}.${event}`).digest("base64");
+    return fetch(new URL("/v1/hooks/composio", address), {
+      method: "POST", body: event, headers: { "content-type": "application/json", "webhook-id": eventId,
+        "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}${valid ? "" : "invalid"}`,
+        "x-composio-webhook-version": "V3" },
+    });
+  }
+  assert.equal((await deliver(false)).status, 401);
+  const accepted = await deliver();
+  assert.equal(accepted.status, 202);
+  const parent = await owner.getRun((await accepted.json()).runId);
+  assert.equal(parent.triggerSource, "composio");
+  async function approveFor(runId, toolName) {
+    let action;
+    await eventually(`Run ${runId} did not request ${toolName}`, async () => {
+      action = (await owner.listActions(runId)).find((item) => item.toolName === toolName);
+      return !!action;
+    });
+    return action;
+  }
+  async function handoffOf(runId) {
+    let childId;
+    await eventually(`Run ${runId} did not hand off`, async () => {
+      childId = (await owner.getRun(runId)).childRunId;
+      return !!childId;
+    });
+    return childId;
+  }
+  const approval = await approveFor(parent.id, "computer_export_file");
   assert.deepEqual(approval.parameters, { path: "Downloads/report.bin" });
   await assert.rejects(other.resolveAction(approval.id, { decision: "approve" }), { status: 404 });
   assert.deepEqual(await owner.listArtifacts(parent.id), []);
   const bytes = Buffer.alloc(256 * 513);
   for (let index = 0; index < bytes.length; index++) bytes[index] = index % 256;
   const hash = createHash("sha256").update(bytes).digest("hex");
-  await eventually("Chromium did not save the attachment", async () => {
-    const result = await docker("exec", first, "sha256sum", "/home/desktop/Downloads/report.bin").catch(() => "");
-    return result.startsWith(hash);
-  });
+  async function verifyDownload(name) {
+    await eventually(`Chromium did not save ${name}`, async () => {
+      const result = await docker("exec", first, "sha256sum", `/home/desktop/Downloads/${name}`).catch(() => "");
+      return result.startsWith(hash);
+    });
+  }
+  await verifyDownload("report.bin");
   await owner.resolveAction(approval.id, { decision: "approve" });
-  let childId;
-  await eventually("The reviewer did not receive the handoff", async () => {
-    childId = (await owner.getRun(parent.id)).childRunId;
-    return !!childId;
-  });
+  const childId = await handoffOf(parent.id);
   const [artifact] = await owner.listArtifacts(parent.id);
   assert.deepEqual([artifact.name, artifact.mediaType, artifact.size, artifact.published],
     ["report.bin", "application/octet-stream", bytes.length, false]);
   await assert.rejects(other.downloadArtifact(artifact.id), { status: 404 });
   assert.deepEqual(await other.listInputArtifacts(childId), []);
-  let importApproval;
-  await eventually("The reviewer did not request attachment approval", async () => {
-    [importApproval] = await owner.listActions(childId);
-    return importApproval?.toolName === "computer_stage_artifact";
-  });
+  const importApproval = await approveFor(childId, "computer_stage_artifact");
   assert.deepEqual(importApproval.parameters, { artifact_id: artifact.id });
   assert.deepEqual(importApproval.inputArtifact, { id: artifact.id, name: artifact.name });
   await owner.resolveAction(importApproval.id, { decision: "approve" });
@@ -326,4 +403,35 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   assert.deepEqual((await other.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
     .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId]]);
+  for (let replay = 0; replay < 2; replay++) {
+    const duplicate = await deliver();
+    assert.equal(duplicate.status, 200);
+    assert.deepEqual(await duplicate.json(), { runId: parent.id, duplicate: true });
+  }
+  assert.equal((await owner.groupChat(group.id)).runs.length, 2);
+
+  download = { path: "scheduled-download", name: "scheduled-report.bin" };
+  now += 60_000;
+  let occurrence;
+  await eventually("Weekday automation did not enqueue its run", async () => {
+    [occurrence] = await owner.scheduleHistory(schedule.id);
+    return occurrence?.status === "enqueued";
+  });
+  const scheduledExport = await approveFor(occurrence.runId, "computer_export_file");
+  assert.deepEqual(scheduledExport.parameters, { path: "Downloads/scheduled-report.bin" });
+  await verifyDownload("scheduled-report.bin");
+  await owner.resolveAction(scheduledExport.id, { decision: "approve" });
+  const nextChild = await handoffOf(occurrence.runId);
+  const [nextArtifact] = await owner.listArtifacts(occurrence.runId);
+  assert.equal(nextArtifact.name, "scheduled-report.bin");
+  const scheduledImport = await approveFor(nextChild, "computer_stage_artifact");
+  assert.deepEqual(scheduledImport.parameters, { artifact_id: nextArtifact.id });
+  await owner.resolveAction(scheduledImport.id, { decision: "approve" });
+  const next = await owner.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(25_000));
+  assert.deepEqual([next.state, next.triggerSource, next.groupId], ["succeeded", "schedule", group.id], worker.diagnostics());
+  assert(staged?.includes(nextChild));
+  await owner.publishArtifact(nextArtifact.id);
+  assert.deepEqual((await other.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
+    .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId], [reviewer.id, nextChild]]);
+  assert.deepEqual(repositoryReads, [repository.repo, repository.repo]);
 });

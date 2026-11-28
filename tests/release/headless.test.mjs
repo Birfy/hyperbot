@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import { seedLegacyDatabase } from "../support/legacy-db.mjs";
+import { modelReply } from "../support/openai.mjs";
+import { start, stop } from "../support/process.mjs";
+
+test("the previous SDK can use a packaged headless server after migrating a v1 database", { timeout: 65_000 }, async (t) => {
+  assert(process.env.HYPERBOT_HEADLESS_DIR && process.env.HYPERBOT_PREVIOUS_SDK,
+    "Provide the headless distribution and compiled entrypoint of the previous SDK");
+  const candidate = await realpath(process.env.HYPERBOT_HEADLESS_DIR);
+  const serverFile = join(candidate, "server", "dist", "main.js");
+  const workerFile = join(candidate, "worker", "worker.py");
+  const require = createRequire(serverFile);
+  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "fastify"]) {
+    assert((await realpath(require.resolve(name))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`), name);
+  }
+  for (const name of ["@hyperbot/chat", "@hyperbot/local-app", "@hyperbot/task-app", "playwright"]) {
+    assert.throws(() => require.resolve(name), { code: "MODULE_NOT_FOUND" });
+  }
+  const previous = await realpath(process.env.HYPERBOT_PREVIOUS_SDK);
+  const { HyperbotClient } = await import(pathToFileURL(previous).href);
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-release-"));
+  const db = join(directory, "migrated.sqlite");
+  let worker;
+  let host;
+  t.after(async () => {
+    await Promise.all([host && stop(host.child), worker && stop(worker.child)]);
+    await rm(directory, { recursive: true, force: true });
+  });
+  seedLegacyDatabase(db);
+
+  let modelCalls = 0;
+  const server = createServer(async (request, response) => {
+    const parts = [];
+    for await (const chunk of request) parts.push(chunk);
+    const body = JSON.parse(Buffer.concat(parts));
+    const hasFile = body.messages.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "release-file");
+    const message = hasFile ? { role: "assistant", content: "Headless result delivered." }
+      : { role: "assistant", content: null, tool_calls: [{ id: "release-file", type: "function", function: {
+        name: "save_text_artifact", arguments: JSON.stringify({ name: "candidate.md", text: "# Compatible release\n", format: "markdown" }),
+      } }] };
+    modelReply(response, body, message, { id: `release-${++modelCalls}`, model: "headless-fixture" });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const options = { cwd: directory };
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? fileURLToPath(new URL("../../.venv/bin/python", import.meta.url)), workerFile, {
+    HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
+  }, "Hyperbot worker listening at ", options);
+  const startHost = () => start(t, process.execPath, serverFile, {
+    HYPERBOT_DB: db, HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
+    HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
+    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ", options);
+  host = await startHost();
+  let client = new HyperbotClient(host.address, token);
+  assert.equal((await client.getRun("legacy-run")).output, "old answer");
+  assert.deepEqual((await client.listConversations("legacy-bot")).map(({ id }) => id), ["legacy-private"]);
+  const duplicateLegacy = await client.sendMessage("legacy-private", "hello", "old-key");
+  assert.equal(duplicateLegacy.id, "legacy-run");
+  const computer = await client.botComputer("legacy-bot");
+  await client.setBotTool("legacy-bot", "save_text_artifact", true);
+  const key = randomUUID();
+  const submitted = await client.sendMessage("legacy-private", "Save a headless candidate notes file", key);
+  let approval;
+  const deadline = AbortSignal.timeout(10_000);
+  while (!(approval = (await client.listActions(submitted.id))[0])) await sleep(30, undefined, { signal: deadline });
+  assert.equal(approval.toolName, "save_text_artifact");
+  await client.resolveAction(approval.id, { decision: "approve" });
+  const final = await client.waitForRun(submitted.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(final.output, "Headless result delivered.", worker.diagnostics());
+  const events = await Array.fromAsync(client.events(final.id));
+  assert.equal(events.at(-1).state, "succeeded");
+  assert.deepEqual(await Array.fromAsync(client.events(final.id, events.at(-2).id)), [events.at(-1)]);
+  const [artifact] = await client.listArtifacts(final.id);
+  assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
+
+  await stop(host.child);
+  host = await startHost();
+  client = new HyperbotClient(host.address, token);
+  assert.deepEqual(await client.botComputer("legacy-bot"), computer);
+  assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
+  assert.deepEqual(await client.listArtifacts(final.id), [artifact]);
+  assert.equal(modelCalls, 2);
+});
