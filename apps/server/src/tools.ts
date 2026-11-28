@@ -79,16 +79,17 @@ const textTools = [
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
   {
-    name: "ask_user", version: "1", description: "Ask the user for input and wait for the response.", effect: "user_input",
+    name: "ask_user", version: "1", description: "Ask one specific question when a task needs a decision or information from the user. Suspend this run until the user submits an answer. The result is that user's answer to the question.", effect: "user_input",
     parameters: {
       type: "object", properties: {
-        question: { type: "string", minLength: 1, maxLength: 1000 },
-        options: { type: "array", items: { type: "string", minLength: 1, maxLength: 160 }, uniqueItems: true, minItems: 2, maxItems: 5 },
+        question: { type: "string", minLength: 1, maxLength: 1000, description: "A single question in the user's language." },
+        options: { type: "array", items: { type: "string", minLength: 1, maxLength: 160 }, uniqueItems: true, minItems: 2, maxItems: 5,
+          description: "Give 2–5 choices only for a real selection. Omit this field for a free-text answer." },
       }, required: ["question"], additionalProperties: false,
     },
   },
   {
-    name: "save_text_artifact", version: "1", description: "Save a plain-text or Markdown deliverable to this task. The user will be asked to approve the file.", effect: "write",
+    name: "save_text_artifact", version: "1", description: "Request approval to save a requested plain-text or Markdown file. Report that it was saved only after this tool confirms success.", effect: "write",
     parameters: {
       type: "object", properties: {
         name: { type: "string", minLength: 1, maxLength: 120 },

@@ -38,7 +38,7 @@ pnpm install --frozen-lockfile
 pnpm build
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r workers/agent/requirements.txt
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
 在 `.env` 中填模型名称、API 基础地址和模型密钥。运行两次 `openssl rand -hex 32` 生成不同的 API 和 Worker 凭据。启动进程与运行示例前，在各终端加载同一份配置。
@@ -66,6 +66,18 @@ pnpm example "给我列出三项产品发布前的检查"
 ```
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
+
+### 个人 Bot
+
+基座与 Worker 启动后，从仓库根目录用 `.env` 中的本机 `HYPERBOT_API_TOKEN` 开始聊天。
+
+```sh
+pnpm bot "帮我把今天要做的事排个优先级"
+```
+
+首次运行会创建一个助手。之后沿用唯一的 Bot 和最近的私聊。如果已有多个 Bot，可用 `HYPERBOT_BOT_ID` 选择一个。交互终端会显示澄清问题和待审批内容。任务需要稍后处理时，可用 `pnpm bot --resume <任务 ID>` 查回原任务。
+
+个人提示词借鉴 OpenMausBot 对常驻角色、对话习惯和任务数据的区分。助手先给结果，用现有资料消除小疑问，在缺少关键决定时才发起澄清。只在工具确认后汇报已完成的操作。用 `pnpm test:modelarts` 通过真实模型回归这些行为。[OpenMausBot 提示词装配](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/system-prompt.ts) [OpenMausBot 对话习惯](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/reply-habits.ts)
 
 ### 运行诊断
 
@@ -493,7 +505,7 @@ pnpm build
 pnpm test:modelarts
 ```
 
-真实测试单独启动基座和 Worker，通过 SDK 校验流式回复中的随机标记，并等待一次真实工具调用，把用户答案提交给原任务以验证续跑。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
+真实测试单独启动基座和 Worker，用同一个个人 Bot 校验流式回复、澄清与续跑、记忆召回、当前指令优先、文件审批和外部事件的数据边界。测试也从终端命令发送消息，并在进程重启后确认 Bot、私聊和记忆仍可使用。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
 ### 真实依赖的群聊发布验收
 
