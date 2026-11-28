@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { KeywordMemories, RecentTurns } from "@hyperbot/core";
 import { createApi } from "./api.js";
@@ -9,6 +8,7 @@ import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "./c
 import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
+import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 
 process.umask(0o077);
 
@@ -26,9 +26,11 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
   || workerUrl.username || workerUrl.password) {
   throw new Error("HYPERBOT_WORKER_URL must be a loopback HTTP URL without credentials");
 }
-const path = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
+const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
+const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
+if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features);
 const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
@@ -56,6 +58,7 @@ const app = createApi({
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
   persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
 });
+if (unlock) app.addHook("onClose", async () => unlock());
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };
 process.once("SIGINT", stop);

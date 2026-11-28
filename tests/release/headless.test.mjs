@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,11 +9,12 @@ import { join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { promisify } from "node:util";
 import { seedLegacyDatabase } from "../support/legacy-db.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
-test("the previous SDK can use a packaged headless server after migrating a v1 database", { timeout: 65_000 }, async (t) => {
+test("the previous SDK can use a packaged headless server after migration and recovery", { timeout: 65_000 }, async (t) => {
   assert(process.env.HYPERBOT_HEADLESS_DIR && process.env.HYPERBOT_PREVIOUS_SDK,
     "Provide the headless distribution and compiled entrypoint of the previous SDK");
   const candidate = await realpath(process.env.HYPERBOT_HEADLESS_DIR);
@@ -58,8 +60,8 @@ test("the previous SDK can use a packaged headless server after migrating a v1 d
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
-  const startHost = () => start(t, process.execPath, serverFile, {
-    HYPERBOT_DB: db, HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
+  const startHost = (database = db) => start(t, process.execPath, serverFile, {
+    HYPERBOT_DB: database, HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
     HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
     HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
   }, "Hyperbot API listening at ", options);
@@ -92,5 +94,25 @@ test("the previous SDK can use a packaged headless server after migrating a v1 d
   assert.deepEqual(await client.botComputer("legacy-bot"), computer);
   assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
   assert.deepEqual(await client.listArtifacts(final.id), [artifact]);
+  assert.equal(modelCalls, 2);
+
+  await stop(host.child);
+  const bundle = join(directory, "backup");
+  const restoredDb = join(directory, "restored", "hyperbot.sqlite");
+  const maintenance = promisify(execFile);
+  const backupCli = join(candidate, "server", "dist", "backup-cli.js");
+  for (const [command, database] of [["create", db], ["verify", db], ["restore", restoredDb]]) {
+    const { stdout } = await maintenance(process.execPath, [backupCli, command, bundle], {
+      cwd: directory, env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "" },
+      timeout: 8_000,
+    });
+    assert.deepEqual(JSON.parse(stdout), { command, artifacts: 1, desktopProfiles: null });
+  }
+  host = await startHost(restoredDb);
+  client = new HyperbotClient(host.address, token);
+  assert.deepEqual(await client.botComputer("legacy-bot"), computer);
+  assert.equal((await client.getRun(final.id)).output, final.output);
+  assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
+  assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
   assert.equal(modelCalls, 2);
 });

@@ -9,12 +9,25 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const controller = "/usr/local/bin/hyperbot-desktop-control";
 const imageReference = /^[a-zA-Z0-9][a-zA-Z0-9_.@:/-]{0,240}$/;
 
+export function desktopContainerName(id: string): string {
+  if (!uuid.test(id)) throw new Error("Invalid computer identifier");
+  return `hyperbot-computer-${id}`;
+}
+
+export function desktopHomeVolume(id: string): string {
+  return `${desktopContainerName(id)}-home`;
+}
+
+export function validateDesktopImage(image: string): void {
+  if (!imageReference.test(image)) throw new Error("Invalid desktop image reference");
+}
+
 export class DockerComputerBackend implements ComputerBackend {
   readonly width = 1024;
   readonly height = 768;
 
   constructor(private readonly image: string, private readonly cli = "docker") {
-    if (!imageReference.test(image)) throw new Error("Invalid desktop image reference");
+    validateDesktopImage(image);
   }
 
   async running(): Promise<string[]> {
@@ -24,7 +37,7 @@ export class DockerComputerBackend implements ComputerBackend {
   }
 
   async start(id: string): Promise<void> {
-    const name = this.container(id);
+    const name = desktopContainerName(id);
     const existing = await this.command(["ps", "-a", "--filter", `label=${label}=${id}`, "--filter", `name=^/${name}$`,
       "--format", "{{.State}}"], { timeout: 6_000 });
     const state = existing.toString().trim();
@@ -41,7 +54,7 @@ export class DockerComputerBackend implements ComputerBackend {
         "--init", "--network", network, "--user", "10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=128m", "--pids-limit", "256", "--cpus", "1.5",
         "--memory", "1200m", "--shm-size", "256m",
-        "--mount", `type=volume,source=${name}-home,target=/home/desktop`, this.image], { timeout: 30_000 });
+        "--mount", `type=volume,source=${desktopHomeVolume(id)},target=/home/desktop`, this.image], { timeout: 30_000 });
     }
     const deadline = Date.now() + 12_000;
     while (true) {
@@ -56,13 +69,13 @@ export class DockerComputerBackend implements ComputerBackend {
   }
 
   async stop(id: string): Promise<void> {
-    const name = this.container(id);
+    const name = desktopContainerName(id);
     if (!(await this.running()).includes(id)) return;
     await this.command(["stop", "--time", "8", name], { timeout: 14_000 });
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array> {
-    const result = await this.command(["exec", this.container(id), "timeout", "--kill-after=1", "4",
+    const result = await this.command(["exec", desktopContainerName(id), "timeout", "--kill-after=1", "4",
       controller, "snapshot"], { timeout: 8_000, maxOutput: maxComputerFrameBytes, signal });
     if (!validComputerFrame(result)) throw new Error("Desktop returned an invalid PNG");
     return result;
@@ -72,17 +85,17 @@ export class DockerComputerBackend implements ComputerBackend {
     signal?.throwIfAborted();
     // Wait for the bounded in-container command before releasing the input gate.
     // Cancelling the CLI alone would leave its exec process running.
-    await this.command(["exec", "-i", this.container(id), "timeout", "--kill-after=1", "4",
+    await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "4",
       controller, "input"], { timeout: 9_000, input: JSON.stringify(action) });
   }
 
   async clearClipboard(id: string): Promise<void> {
-    await this.command(["exec", this.container(id), "timeout", "--kill-after=1", "4",
+    await this.command(["exec", desktopContainerName(id), "timeout", "--kill-after=1", "4",
       controller, "clear-clipboard"], { timeout: 8_000 });
   }
 
   exportFile(id: string, path: string, signal?: AbortSignal): Promise<Uint8Array> {
-    return this.command(["exec", "-i", this.container(id), "timeout", "--kill-after=1", "5", controller, "export-file"],
+    return this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "5", controller, "export-file"],
       { timeout: 9_000, maxOutput: maxDesktopArtifactBytes, input: JSON.stringify(path), signal });
   }
 
@@ -91,17 +104,12 @@ export class DockerComputerBackend implements ComputerBackend {
     if (bytes.byteLength > maxDesktopArtifactBytes) throw new Error("Desktop attachment is too large");
     signal?.throwIfAborted();
     // Allow the bounded in-container write to finish before relinquishing the desktop gate.
-    const result = await this.command(["exec", "-i", this.container(id), "timeout", "--kill-after=1", "7",
+    const result = await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "7",
       controller, "stage-artifact", runId, artifact.id, artifact.name], { timeout: 11_000, maxOutput: 1024, input: bytes });
     signal?.throwIfAborted();
     const expected = `/tmp/hyperbot-inputs/${runId}/${artifact.id}/${artifact.name}`;
     if (result.toString("utf8").trimEnd() !== expected) throw new Error("Desktop returned an invalid attachment path");
     return expected;
-  }
-
-  private container(id: string): string {
-    if (!uuid.test(id)) throw new Error("Invalid computer identifier");
-    return `hyperbot-computer-${id}`;
   }
 
   private command(args: string[], options: { timeout: number; input?: string | Uint8Array; maxOutput?: number; signal?: AbortSignal }): Promise<Buffer> {

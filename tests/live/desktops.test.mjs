@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,9 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { createApi } from "../../apps/server/dist/api.js";
 import { localAdmin } from "../../apps/server/dist/access.js";
+import { createBackup, restoreBackup } from "../../apps/server/dist/backup.js";
 import { ComputerManager } from "../../apps/server/dist/computers.js";
+import { DockerDesktopArchives } from "../../apps/server/dist/desktop-archives.js";
 import { DockerComputerBackend } from "../../apps/server/dist/docker-computer.js";
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
 import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
@@ -119,9 +121,11 @@ function screenshot(response) {
   });
 }
 
-test("two real Linux desktops isolate network, input, home and browser login through sleep/wake", { timeout: 150_000 }, async (t) => {
+test("two real Linux desktops isolate network, input, files and login through sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
   await docker("image", "inspect", image);
-  const store = new Store(":memory:");
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-desktop-backup-"));
+  const database = join(directory, "source.sqlite");
+  const store = new Store(database);
   const backend = new DockerComputerBackend(image, cli);
   const names = [];
   const runtime = {
@@ -135,13 +139,16 @@ test("two real Linux desktops isolate network, input, home and browser login thr
     },
     async resume(runId, _continuation, [result]) { return { protocol: 1, runId, output: result.content }; },
   };
-  const app = createApi({
+  let app = createApi({
     store, token: accessToken, computers: new ComputerManager(store, backend), memories: store,
     runtime,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
   t.after(async () => {
-    try { await app.close(); } finally { await Promise.all(names.map(cleanDesktop)); }
+    try { await app?.close(); }
+    finally {
+      await Promise.all([rm(directory, { recursive: true, force: true }), ...names.map(cleanDesktop)]);
+    }
   });
   const client = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), accessToken);
   const alpha = await client.createBot("Alpha", "Operate the first desktop.");
@@ -237,6 +244,50 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   await client.sendComputerInput(alpha.id, revivedLease.token, { type: "open_url", url: `${fixtureUrl}/read` });
   await saw(first, "/read fixture=alpha");
   await client.returnComputer(alpha.id, revivedLease.token);
+  const bundle = join(directory, "bundle");
+  const restoredDatabase = join(directory, "restored", "hyperbot.sqlite");
+  const archives = new DockerDesktopArchives(image, cli);
+  await assert.rejects(createBackup(database, bundle, archives), /Sleep the computer/);
+  await Promise.all([alpha, beta].map(({ id }) => client.sleepComputer(id)));
+  await app.close();
+  app = undefined;
+  assert.deepEqual(await createBackup(database, bundle, archives), { artifacts: 0, desktopProfiles: 2 });
+  await assert.rejects(restoreBackup(bundle, restoredDatabase, archives), /already exists/);
+  await assert.rejects(readFile(restoredDatabase), { code: "ENOENT" });
+  // Remove the isolated test desktops to simulate loss of the original Docker volumes.
+  await Promise.all(names.map(cleanDesktop));
+  let transferred = 0;
+  await assert.rejects(restoreBackup(bundle, restoredDatabase, {
+    checkRestore: (...args) => archives.checkRestore(...args),
+    restore: (...args) => {
+      if (++transferred === 2) throw new Error("Simulated failure between profile imports");
+      return archives.restore(...args);
+    },
+  }), /Simulated failure/);
+  await assert.rejects(readFile(restoredDatabase), { code: "ENOENT" });
+  await assert.rejects(runFile(process.execPath, ["apps/server/dist/main.js"], {
+    env: { ...process.env, HYPERBOT_DB: restoredDatabase, HYPERBOT_API_TOKEN: accessToken,
+      HYPERBOT_WORKER_TOKEN: "backup-desktop-test-worker-token", HYPERBOT_PORT: "0" }, timeout: 5_000,
+  }), { stderr: /restore is unfinished/ });
+  assert.deepEqual(await restoreBackup(bundle, restoredDatabase, archives), { artifacts: 0, desktopProfiles: 2 });
+  const recovered = new Store(restoredDatabase);
+  app = createApi({
+    store: recovered, token: accessToken, computers: new ComputerManager(recovered, backend), memories: recovered,
+    runtime, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+  });
+  const restored = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), accessToken);
+  assert.deepEqual(await Promise.all([alpha, beta].map(async ({ id }) => (await restored.botComputer(id)).id)),
+    identities.map(({ id }) => id));
+  await Promise.all([alpha, beta].map(({ id }) => restored.wakeComputer(id)));
+  await docker("exec", first, "test", "-f", "/home/desktop/alpha-only");
+  await assert.rejects(docker("exec", second, "test", "-e", "/home/desktop/alpha-only"));
+  await Promise.all(names.map(startFixture));
+  for (const [bot, container, cookie] of [[alpha, first, "fixture=alpha"], [beta, second, "[empty]"]]) {
+    const lease = await restored.takeOverComputer(bot.id);
+    await restored.sendComputerInput(bot.id, lease.token, { type: "open_url", url: `${fixtureUrl}/restored` });
+    await saw(container, `/restored ${cookie}`);
+    await restored.returnComputer(bot.id, lease.token);
+  }
   await writePerformanceReport("test-results/performance/desktops.json", {
     image, hostPlatform: process.platform, hostArch: process.arch, coldStartToReadyMs: distribution(readyMs),
     twoColdStartsToBothFramesMs: bothFramesMs, oneStopMs: sleepMs, oneWakeWithProfileMs: wakeMs,

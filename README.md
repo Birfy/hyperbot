@@ -65,6 +65,22 @@ pnpm example "给我列出三项产品发布前的检查"
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
+### 备份与恢复
+
+先让该实例的 Bot 电脑休眠，再正常停止基座。基座与备份命令共享数据目录锁，防止边写边复制。命令从 SQLite 复制一份完整数据库，按数据库中的产物记录复制文件，并核对数据和桌面归档的 SHA-256。进程异常退出后系统会释放目录锁。[Node.js SQLite 备份接口](https://nodejs.org/docs/latest-v24.x/api/sqlite.html#sqlitebackup-sourceDb-path-options)
+
+```sh
+HYPERBOT_DB=data/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local \
+  pnpm backup create /backup/hyperbot-2026-11-29
+pnpm backup verify /backup/hyperbot-2026-11-29
+HYPERBOT_DB=/srv/hyperbot-restored/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local \
+  pnpm backup restore /backup/hyperbot-2026-11-29
+```
+
+含桌面的备份和恢复需要同一个兼容桌面镜像。恢复在目标 Docker 引擎中按原 `computer_id` 重建各自独立的用户目录卷。同名已有卷会保留，恢复命令会提示换用空目标。纯无界面部署可以省略 `HYPERBOT_DESKTOP_IMAGE`，命令输出 `desktopProfiles: null` 表示该备份只包含数据库与产物。如果只是临时关闭桌面工具，创建备份时仍可设置桌面镜像以保留已存在的卷。[Docker 卷备份与恢复](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)
+
+恢复使用新数据库路径，最后才发布数据库。恢复中断时，用同一个备份和目标路径重新运行命令。完成后，将基座的 `HYPERBOT_DB` 指向恢复的数据库，并按原部署配置 Worker、模型和连接器凭据。备份内含应用数据、Webhook 密钥和浏览器档案，请存放在受控目录。
+
 ## 选择部署能力
 
 `HYPERBOT_DISABLED_FEATURES` 接受逗号分隔的能力 ID，启动时校验。空值沿用默认装配，例如设置 `HYPERBOT_DISABLED_FEATURES=webhooks,bot-memory` 可保留私聊、群聊和定时任务，同时关闭 Webhook 与 Bot 记忆。

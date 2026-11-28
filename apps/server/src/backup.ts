@@ -1,0 +1,232 @@
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import { chmod, copyFile, link, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
+import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerName } from "./data-directory.js";
+import type { DesktopArchives } from "./desktop-archives.js";
+
+const databaseName = "hyperbot.sqlite";
+const manifestName = "manifest.json";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const digest = /^[0-9a-f]{64}$/;
+
+type Entry = { id: string; sha256: string };
+type Manifest = { version: 1; databaseSha256: string; artifacts: Entry[]; desktops: Entry[] | null };
+type Contents = { artifacts: { id: string; size: number }[]; computers: string[] };
+type Restore = { operation: string; backup: string; databasePath: string };
+type Verified = { manifest: Manifest; manifestSha256: string };
+export type BackupSummary = { artifacts: number; desktopProfiles: number | null };
+
+function summarize(manifest: Manifest): BackupSummary {
+  return { artifacts: manifest.artifacts.length, desktopProfiles: manifest.desktops?.length ?? null };
+}
+
+function contents(path: string): Contents {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(({ name }) => name));
+    if (!tables.has("bots") || !tables.has("runs") || db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
+      throw new Error("The snapshot is not a valid Hyperbot database");
+    }
+    if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("The snapshot has invalid database references");
+    const artifacts = tables.has("artifacts")
+      ? db.prepare("SELECT id, size FROM artifacts ORDER BY id").all() as { id: string; size: number }[] : [];
+    const computers = tables.has("bot_computers")
+      ? db.prepare("SELECT id FROM bot_computers ORDER BY id").all().map(({ id }) => id as string) : [];
+    if (artifacts.some(({ id, size }) => !uuid.test(id) || !Number.isSafeInteger(size) || size < 0)
+      || computers.some((id) => !uuid.test(id))) throw new Error("The snapshot has invalid artifact or computer metadata");
+    return { artifacts, computers };
+  } finally { db.close(); }
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function hasJournal(path: string): Promise<boolean> {
+  return (await Promise.all(["-wal", "-shm", "-journal"].map((suffix) => fileExists(path + suffix)))).some(Boolean);
+}
+
+async function fileDigest(path: string, size?: number): Promise<string> {
+  const entry = await lstat(path);
+  if (!entry.isFile() || (size !== undefined && entry.size !== size)) {
+    throw new Error(`Invalid backup file: ${basename(path)}`);
+  }
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function markedEntries(value: unknown): value is Entry[] {
+  return Array.isArray(value) && value.every((entry: unknown) => record(entry)
+    && typeof entry.id === "string" && uuid.test(entry.id)
+    && typeof entry.sha256 === "string" && digest.test(entry.sha256))
+    && new Set(value.map(({ id }: Entry) => id)).size === value.length;
+}
+
+async function checkEntries(root: string, entries: Entry[], suffix = "", sizes?: Map<string, number>): Promise<void> {
+  for (const { id, sha256 } of entries) {
+    const path = join(root, id + suffix);
+    if (await fileDigest(path, sizes?.get(id)) !== sha256) throw new Error(`Backup checksum mismatch: ${basename(path)}`);
+  }
+}
+
+async function copyArtifacts(source: string, target: string, entries: Entry[]): Promise<void> {
+  await mkdir(target, { mode: 0o700 });
+  for (const { id } of entries) {
+    await copyFile(join(source, id), join(target, id), constants.COPYFILE_EXCL);
+  }
+}
+
+async function verifiedBackup(directory: string): Promise<Verified> {
+  const path = join(directory, manifestName);
+  if (!(await lstat(path)).isFile()) throw new Error("Invalid Hyperbot backup manifest");
+  const raw = await readFile(path);
+  const value: unknown = JSON.parse(raw.toString("utf8"));
+  if (!record(value) || value.version !== 1 || typeof value.databaseSha256 !== "string" || !digest.test(value.databaseSha256)
+    || !markedEntries(value.artifacts) || (value.desktops !== null && !markedEntries(value.desktops))) {
+    throw new Error("Invalid Hyperbot backup manifest");
+  }
+  const manifest = value as Manifest;
+  const db = join(directory, databaseName);
+  if (await hasJournal(db)) throw new Error("A backup database must be self-contained without SQLite journals");
+  if (await fileDigest(db) !== manifest.databaseSha256) throw new Error("Backup checksum mismatch: database");
+  const data = contents(db);
+  const sizes = new Map(data.artifacts.map(({ id, size }) => [id, size]));
+  const computerIds = new Set(data.computers);
+  if (manifest.artifacts.length !== sizes.size || manifest.artifacts.some(({ id }) => !sizes.has(id))
+    || manifest.desktops?.some(({ id }) => !computerIds.has(id))) throw new Error("Backup manifest does not match the database");
+  await checkEntries(join(directory, "artifacts"), manifest.artifacts, "", sizes);
+  if (manifest.desktops) await checkEntries(join(directory, "desktops"), manifest.desktops, ".tar");
+  return { manifest, manifestSha256: createHash("sha256").update(raw).digest("hex") };
+}
+
+export async function verifyBackup(directory: string): Promise<BackupSummary> {
+  return summarize((await verifiedBackup(directory)).manifest);
+}
+
+export async function createBackup(database: string, destination: string, desktops?: DesktopArchives): Promise<BackupSummary> {
+  const source = dataFile(database);
+  const directory = dirname(source);
+  const output = resolve(destination);
+  const unlock = lockDataDirectory(directory);
+  try {
+    requireRestoredDirectory(directory);
+    if (!(await lstat(source)).isFile()) throw new Error("The Hyperbot database must be a regular file");
+    await mkdir(output, { mode: 0o700 });
+    try {
+      const snapshot = join(output, databaseName);
+      const db = new DatabaseSync(source, { readOnly: true });
+      try { await backup(db, snapshot); } finally { db.close(); }
+      await chmod(snapshot, 0o600);
+      const standalone = new DatabaseSync(snapshot);
+      try { standalone.exec("PRAGMA journal_mode = DELETE"); } finally { standalone.close(); }
+      const data = contents(snapshot);
+      const profiles = desktops ? await desktops.captureIds(data.computers) : [];
+      const manifest: Manifest = { version: 1, databaseSha256: await fileDigest(snapshot), artifacts: [], desktops: desktops ? [] : null };
+      const artifactOutput = join(output, "artifacts");
+      await mkdir(artifactOutput, { mode: 0o700 });
+      for (const { id, size } of data.artifacts) {
+        const input = join(directory, "artifacts", id);
+        const target = join(artifactOutput, id);
+        const sha256 = await fileDigest(input, size);
+        await copyFile(input, target, constants.COPYFILE_EXCL);
+        manifest.artifacts.push({ id, sha256 });
+      }
+      if (desktops && manifest.desktops) {
+        const profileOutput = join(output, "desktops");
+        await mkdir(profileOutput, { mode: 0o700 });
+        for (const id of profiles) {
+          const target = join(profileOutput, `${id}.tar`);
+          await desktops.capture(id, target);
+          manifest.desktops.push({ id, sha256: await fileDigest(target) });
+        }
+      }
+      // A manifest is the completion marker for this otherwise uncommitted directory.
+      const pending = join(output, ".manifest.json");
+      await writeFile(pending, JSON.stringify(manifest) + "\n", { flag: "wx", mode: 0o600 });
+      await rename(pending, join(output, manifestName));
+      return summarize(manifest);
+    } catch (error) {
+      await rm(output, { recursive: true, force: true });
+      throw error;
+    }
+  } finally { unlock(); }
+}
+
+async function restoreState(path: string, backupId: string, database: string): Promise<Restore | undefined> {
+  if (!await fileExists(path)) return undefined;
+  if (!(await lstat(path)).isFile()) throw new Error("Invalid Hyperbot restore marker");
+  const value: unknown = JSON.parse(await readFile(path, "utf8"));
+  if (!record(value) || typeof value.operation !== "string" || !uuid.test(value.operation)
+    || value.backup !== backupId || value.databasePath !== database) {
+    throw new Error("An unfinished restore requires its original backup and database path");
+  }
+  return value as Restore;
+}
+
+export async function restoreBackup(source: string, database: string, desktops?: DesktopArchives): Promise<BackupSummary> {
+  const input = resolve(source);
+  const output = dataFile(database);
+  const directory = dirname(output);
+  const artifacts = join(directory, "artifacts");
+  const marker = join(directory, restoreMarkerName);
+  const unlock = lockDataDirectory(directory);
+  try {
+    const { manifest, manifestSha256 } = await verifiedBackup(input);
+    const profiles = manifest.desktops?.map(({ id }) => id) ?? [];
+    if (profiles.length && !desktops) throw new Error("Configure HYPERBOT_DESKTOP_IMAGE to restore desktop profiles");
+    if (await hasJournal(output)) {
+      throw new Error("Restore requires a new database path without existing SQLite journals");
+    }
+    let attempt = await restoreState(marker, manifestSha256, output);
+    if (!attempt) {
+      if (await fileExists(output) || await fileExists(artifacts)) {
+        throw new Error("Restore requires a new database path and no existing artifacts directory");
+      }
+      attempt = { operation: randomUUID(), backup: manifestSha256, databasePath: output };
+      if (profiles.length) await desktops!.checkRestore(profiles, attempt.operation);
+      const pending = join(directory, `.hyperbot-marker-${attempt.operation}`);
+      await writeFile(pending, JSON.stringify(attempt), { flag: "wx", mode: 0o600 });
+      try { await link(pending, marker); } finally { await rm(pending, { force: true }); }
+    }
+    const stage = join(directory, `.hyperbot-restore-${attempt.operation}`);
+    if (await fileExists(output)) {
+      // SQLite is published last. A crash after publication only needs to finish cleanup.
+      if (await fileDigest(output) !== manifest.databaseSha256) throw new Error("The restore destination database has changed");
+    } else {
+      if (profiles.length) {
+        await desktops!.checkRestore(profiles, attempt.operation);
+        for (const id of profiles) await desktops!.restore(id, join(input, "desktops", `${id}.tar`), attempt.operation);
+      }
+      await rm(stage, { recursive: true, force: true });
+      await mkdir(stage, { mode: 0o700 });
+      if (await fileExists(artifacts)) {
+        await checkEntries(artifacts, manifest.artifacts);
+      } else {
+        const pendingArtifacts = join(stage, "artifacts");
+        await copyArtifacts(join(input, "artifacts"), pendingArtifacts, manifest.artifacts);
+        await checkEntries(pendingArtifacts, manifest.artifacts);
+        await rename(pendingArtifacts, artifacts);
+      }
+      const pendingDatabase = join(stage, databaseName);
+      await copyFile(join(input, databaseName), pendingDatabase, constants.COPYFILE_EXCL);
+      if (await fileDigest(pendingDatabase) !== manifest.databaseSha256) throw new Error("Backup checksum mismatch: database");
+      await link(pendingDatabase, output);
+    }
+    await rm(stage, { recursive: true, force: true });
+    await rm(marker);
+    return summarize(manifest);
+  } finally { unlock(); }
+}
