@@ -11,6 +11,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 群成员包含真人和 Bot。群消息可以显式点名多个 Bot。指定一个接手 Bot 时，首个 Bot 先执行，接手 Bot 继承阶段结果并向原群交付一次最终回复。群级 SSE 可回放来自不同客户端的消息和任务状态。
 - 应用登记与可撤销的服务端凭据。每条凭据绑定一个应用和一个本地用户，按应用范围、资源归属与群成员身份授权。
 - 通用 Webhook 通过原始请求体验签，按规则与外部事件 ID 去重。入队、群触发记录和接收回执在同一事务提交。
+- 定时任务支持单次、每天、工作日、每周、暂停和立即运行。日程按 IANA 时区计算，与 Webhook 共用队列和群结果投递。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
@@ -93,6 +94,12 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可通过普通 SDK 查询获准的运行状态。
 
+## 创建定时任务
+
+应用用 `createSchedule` 传入 `startAtLocal`、`timeZone` 和 `cadence`。例如 `2026-11-30T09:00`、`Asia/Shanghai` 和 `weekdays` 表示从指定日期开始每个工作日九点运行。工作日指周一至周五。日程可选群及接手 Bot。`nextRunAt` 是 UTC 时间，便于应用按用户时区显示。
+
+`setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销。服务离线错过的周期会跳过，同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -124,4 +131,4 @@ pnpm test:modelarts
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
-后续接入定时、模块化工具和 Composio。独立电脑、预览和人工接管使用基座契约接入。聊天参考插件和任务工作台分别增加体验测试。
+后续接入模块化工具、Composio、独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。

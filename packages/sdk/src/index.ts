@@ -1,6 +1,7 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
 import type { Application, AppScope, Group, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -48,6 +49,32 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`, { method: "POST" });
     const result = await response.json() as { secret: string };
     return result.secret;
+  }
+
+  createSchedule(spec: ScheduleSpec): Promise<Schedule> {
+    return this.request("/v1/schedules", spec);
+  }
+
+  listSchedules(): Promise<Schedule[]> {
+    return this.request("/v1/schedules");
+  }
+
+  async setScheduleEnabled(id: string, enabled: boolean): Promise<Schedule> {
+    const response = await this.fetch(`/v1/schedules/${encodeURIComponent(id)}/state`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
+    });
+    return await response.json() as Schedule;
+  }
+
+  scheduleHistory(id: string): Promise<ScheduleOccurrence[]> {
+    return this.request(`/v1/schedules/${encodeURIComponent(id)}/history`);
+  }
+
+  async runScheduleNow(id: string, key: string): Promise<ScheduleOccurrence> {
+    const response = await this.fetch(`/v1/schedules/${encodeURIComponent(id)}/run`, {
+      method: "POST", headers: { "idempotency-key": key },
+    });
+    return await response.json() as ScheduleOccurrence;
   }
 
   listGroups(): Promise<Group[]> {

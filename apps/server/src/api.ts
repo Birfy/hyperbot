@@ -4,6 +4,7 @@ import { localAdmin, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
+import { registerScheduleApi } from "./schedule-api.js";
 import { serveEvents } from "./events.js";
 import { field, issue, requestKey } from "./http.js";
 import { isTerminal } from "@hyperbot/contracts";
@@ -18,9 +19,11 @@ interface Options {
   memories: MemoryStore;
   retriever: MemoryRetriever;
   token: string;
+  clock?: () => number;
+  schedulePollMs?: number;
 }
 
-export function createApi({ store, runtime, compressor, memories, retriever, token }: Options) {
+export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error) => {
     app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
@@ -54,10 +57,11 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerAdminApi(app, store.access);
   registerGroupApi(app, store, () => queue.wake(), authorize);
   registerWebhookApi(app, store, () => queue.wake());
+  registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs);
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events",
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks"] : []),
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
     ],
   }));

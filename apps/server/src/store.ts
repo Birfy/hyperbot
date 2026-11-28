@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
-import { Sqlite, migrateGroups, migrateV1, migrateWebhooks } from "./database.js";
+import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules } from "./database.js";
 import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
-import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState, Turn, WebhookReceipt } from "@hyperbot/contracts";
+import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
+import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState,
+  Schedule, ScheduleOccurrence, Turn, WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore } from "@hyperbot/core";
 
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
@@ -19,6 +21,7 @@ type RunRecord = Run & {
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" };
+type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "groupId" | "handoffBotId" | "name">;
 const memoryColumns = "id, bot_id AS botId, text";
 
 export class Store implements MemoryStore {
@@ -26,18 +29,19 @@ export class Store implements MemoryStore {
   readonly access: AccessStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
+  readonly schedules: ScheduleStore;
 
   constructor(path: string) {
     this.db = new Sqlite(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    if (version === 0) migrateV1(this.db);
-    if (version === 0 || version === 1) migrateGroups(this.db);
-    if (version === 0 || version === 1 || version === 2) migrateWebhooks(this.db);
-    else if (version !== 3) throw new Error("Unsupported Hyperbot database version");
+    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules];
+    if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
+    for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
+    this.schedules = new ScheduleStore(this.db);
   }
 
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
@@ -146,16 +150,67 @@ export class Store implements MemoryStore {
       }
       const prior = this.webhooks.findDelivery(rule.id, eventId);
       if (prior) return prior.payloadHash === rawDigest ? { runId: prior.runId, duplicate: true } : "conflict";
-      const author = this.access.getUser(rule.userId)!;
-      const kickoff = rule.groupId && this.groups.insert(rule.groupId, "user", author.id, author.name,
-        `Webhook · ${rule.name}`, [rule.botId], null, null, "webhook");
-      const run = this.insertRun({
-        botId: rule.botId, groupId: rule.groupId, handoffBotId: rule.handoffBotId, input,
-        originMessageId: kickoff ? kickoff.id : null, key: `webhook:${rule.id}:${eventId}`, principal: rule,
-      });
+      const run = this.enqueueAutomation(rule, "webhook", input, `webhook:${rule.id}:${eventId}`);
       this.webhooks.recordDelivery(rule.id, eventId, rawDigest, run.id);
       return { runId: run.id, duplicate: false };
     });
+  }
+
+  processScheduledRun(id: string, now: number, activeSince: number): ScheduleOccurrence | undefined {
+    return this.db.transaction(() => {
+      const rule = this.schedules.get(id);
+      if (!rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
+      const due = rule.nextDue;
+      const key = `automatic:${due}`;
+      let occurrence: ScheduleOccurrence;
+      if (due < activeSince || now - due > 60_000) {
+        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "missed", null);
+      } else if (!this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "authorization_revoked", null);
+      } else if (this.schedules.hasActiveRun(id)) {
+        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "busy", null);
+      } else {
+        const run = this.enqueueAutomation(rule, "schedule", rule.instruction, `schedule:${id}:${key}`);
+        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "enqueued", run.id);
+      }
+      this.schedules.advance(id, nextScheduledAt(rule, now));
+      return occurrence;
+    });
+  }
+
+  runScheduleNow(id: string, key: string, now: number): ScheduleOccurrence | undefined {
+    return this.db.transaction(() => {
+      const rule = this.schedules.get(id);
+      if (!rule || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) return undefined;
+      const occurrenceKey = `manual:${key}`;
+      const prior = this.schedules.findOccurrence(id, occurrenceKey);
+      if (prior) return prior;
+      const run = this.enqueueAutomation(rule, "schedule", rule.instruction, `schedule:${id}:${occurrenceKey}`);
+      return this.schedules.recordOccurrence(id, occurrenceKey, now, "manual", "enqueued", run.id);
+    });
+  }
+
+  setScheduleEnabled(id: string, enabled: boolean, now: number): Schedule {
+    return this.db.transaction(() => {
+      const rule = this.schedules.get(id)!;
+      if (!!rule.enabled === enabled) return this.schedules.view(rule);
+      if (enabled && rule.nextDue !== null && rule.nextDue < now) {
+        const due = rule.nextDue;
+        this.schedules.recordOccurrence(id, `automatic:${due}`, due, "automatic", "missed", null);
+        this.schedules.advance(id, nextScheduledAt(rule, now - 1));
+      }
+      this.schedules.setEnabled(id, enabled);
+      return this.schedules.view(this.schedules.get(id)!);
+    });
+  }
+
+  private enqueueAutomation(target: AutomationTarget, source: "webhook" | "schedule", input: string, key: string): Run {
+    const { groupId, botId, handoffBotId } = target;
+    const author = this.access.getUser(target.userId)!;
+    const label = source === "webhook" ? "Webhook" : "Schedule";
+    const kickoff = groupId && this.groups.insert(groupId, "user", author.id, author.name,
+      `${label} · ${target.name}`, [botId], null, null, source);
+    return this.insertRun({ botId, groupId, handoffBotId, input, originMessageId: kickoff ? kickoff.id : null, key, principal: target });
   }
 
   private insertRun(options: {

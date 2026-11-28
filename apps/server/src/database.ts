@@ -121,3 +121,24 @@ export function migrateWebhooks(db: Sqlite): void {
     PRAGMA user_version = 3;
   `));
 }
+
+export function migrateSchedules(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE schedules (
+      id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), application_id TEXT REFERENCES applications(id),
+      name TEXT NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id), group_id TEXT REFERENCES groups(id),
+      handoff_bot_id TEXT REFERENCES bots(id), instruction TEXT NOT NULL, start_at_local TEXT NOT NULL, time_zone TEXT NOT NULL,
+      cadence TEXT NOT NULL CHECK (cadence IN ('once', 'daily', 'weekly', 'weekdays')),
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)), next_due INTEGER
+    ) STRICT;
+    CREATE INDEX schedules_by_owner ON schedules(owner_id);
+    CREATE INDEX schedules_due ON schedules(enabled, next_due);
+    CREATE TABLE schedule_occurrences (
+      id TEXT PRIMARY KEY NOT NULL, schedule_id TEXT NOT NULL REFERENCES schedules(id), occurrence_key TEXT NOT NULL,
+      scheduled_at TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('automatic', 'manual')),
+      status TEXT NOT NULL CHECK (status IN ('enqueued', 'missed', 'busy', 'authorization_revoked')),
+      run_id TEXT UNIQUE REFERENCES runs(id), UNIQUE (schedule_id, occurrence_key)
+    ) STRICT;
+    PRAGMA user_version = 4;
+  `));
+}

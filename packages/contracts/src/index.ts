@@ -24,6 +24,31 @@ export interface WebhookRule {
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
 export interface WebhookReceipt { runId: string; duplicate: boolean }
+export type ScheduleCadence = "once" | "daily" | "weekly" | "weekdays";
+export interface ScheduleSpec {
+  name: string;
+  botId: string;
+  instruction: string;
+  groupId?: string;
+  handoffBotId?: string;
+  startAtLocal: string;
+  timeZone: string;
+  cadence: ScheduleCadence;
+}
+export interface Schedule extends Omit<ScheduleSpec, "groupId" | "handoffBotId"> {
+  id: string;
+  groupId: string | null;
+  handoffBotId: string | null;
+  enabled: boolean;
+  nextRunAt: string | null;
+}
+export interface ScheduleOccurrence {
+  id: string;
+  scheduledAt: string;
+  mode: "automatic" | "manual";
+  status: "enqueued" | "missed" | "busy" | "authorization_revoked";
+  runId: string | null;
+}
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
 export interface GroupMember { kind: MemberKind; id: string; name: string }
