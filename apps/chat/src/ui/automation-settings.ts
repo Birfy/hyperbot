@@ -1,0 +1,258 @@
+import type { AppConnection, AutomationDelivery, AutomationDestination, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
+  Group, GroupMember, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
+import { failure } from "@hyperbot/local-app/actions";
+import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
+
+type IssuedWebhook = { id: string; secret: string; rotated?: true };
+
+export async function automations(bots: Bot[], groups: Group[], features: readonly string[], issued?: IssuedWebhook) {
+  const schedulesEnabled = features.includes("schedules");
+  const webhooksEnabled = features.includes("webhooks");
+  const connectorsEnabled = features.includes("connector-triggers");
+  const [schedules, hooks, triggers, accounts, toolkits] = await Promise.all([
+    schedulesEnabled ? api<Schedule[]>("/api/schedules") : [],
+    webhooksEnabled ? api<WebhookRule[]>("/api/webhooks") : [],
+    connectorsEnabled ? api<ConnectorTrigger[]>("/api/connector-triggers") : [],
+    connectorsEnabled ? api<AppConnection[]>("/api/connections") : [],
+    connectorsEnabled ? api<ConnectorToolkit[]>("/api/connectors") : [],
+  ]);
+  const triggerChoices = (toolkit: string) => toolkits.find(({ slug }) => slug === toolkit)?.triggers ?? [];
+  const triggerAccounts = accounts.filter(({ status, toolkit }) => status === "active" && triggerChoices(toolkit).length > 0);
+  const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
+  const destinationOptions = (conversations: Conversation[] = []) => choiceOptions([
+    ...conversations.map(({ id }, index) => ({ id: `private:${id}`, name: `私聊会话 ${conversations.length - index}` })),
+    ...groups.map(({ id, name }) => ({ id: `group:${id}`, name })),
+  ], '<option value="">仅保存任务结果</option>');
+  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "Bot";
+  const destination = ({ groupId, conversationId, handoffBotId }: Schedule | WebhookRule | ConnectorTrigger) => {
+    const channel = conversationId ? "私聊会话" : groupId ? groups.find(({ id }) => id === groupId)?.name ?? "群聊" : "任务结果";
+    return handoffBotId ? `${channel} · 接手 Bot ${botName(handoffBotId)}` : channel;
+  };
+  const emptyHandoff = '<option value="">不接力</option>';
+  const common = `<label>名称<input name="name" required maxlength="100"></label>
+    <div class="form-row"><label>执行 Bot<select name="botId" required>${botOptions}</select></label>
+    <label>投递到<select name="destination">${destinationOptions()}</select></label></div>
+    ${features.includes("bot-handoff") ? `<label data-handoff hidden>接手 Bot<select name="handoffBotId">${emptyHandoff}</select></label>` : ""}
+    <label>任务指令<textarea name="instruction" rows="3" required maxlength="4000"></textarea></label>`;
+  const payload = '<label>允许注入的字段，用逗号分隔<input name="payload" placeholder="event, title, url"></label>';
+  const dialog = controls("自动化", `<div class="sheet-body">
+    ${issued ? `<section class="action-card"><h3>${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
+      <label>接收路径<input value="/v1/hooks/${h(issued.id)}" readonly></label>
+      <label>签名密钥，仅显示一次<input value="${h(issued.secret)}" readonly></label></section>` : ""}
+    ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
+    ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
+      <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
+      <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
+        ${schedule.enabled ? "暂停" : "恢复"}</button><button type="button" data-schedule="${h(schedule.id)}" data-mode="run">立即运行</button>
+        <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">运行记录</button></div>
+      <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有定时任务。</p>'}
+    ${bots.length ? `<details><summary>新建定时任务</summary><form id="new-schedule">${common}
+      <div class="form-row"><label>开始时间<input name="startAtLocal" type="datetime-local" required></label>
+      <label>时区<input name="timeZone" required value="${h(Intl.DateTimeFormat().resolvedOptions().timeZone)}"></label></div>
+      <label>重复<select name="cadence"><option value="once">一次</option><option value="daily">每天</option><option value="weekdays">工作日</option>
+        <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>` : ""}
+    ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
+      <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.enabled ? "启用" : "停用"}</small>
+      <code>/v1/hooks/${h(hook.id)}</code><div class="actions">
+        <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">运行记录</button>
+        ${hook.enabled ? `<button type="button" data-disable-event="webhooks" data-id="${h(hook.id)}">停用</button>` : ""}</div>
+      ${hook.enabled ? `<details><summary>轮换签名密钥</summary><p>轮换后，调用方须使用新密钥签名。</p>
+        <button type="button" data-rotate-hook="${h(hook.id)}">轮换并停用旧密钥</button></details>` : ""}
+      <div class="history" hidden></div></li>`).join("")}</ul>`
+      : '<p class="muted">还没有 Webhook。</p>'}
+      ${bots.length ? `<details><summary>新建 Webhook</summary><form id="new-hook">${common}${payload}
+        <button type="submit" class="primary">创建 Webhook</button></form></details>` : ""}</section>` : ""}
+    ${connectorsEnabled ? `<section class="settings-section"><h3>Composio 应用事件</h3>
+      ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
+        <small>${h(botName(trigger.botId))} · ${h(destination(trigger))} · ${trigger.enabled ? "启用" : "停用"}</small><code>${h(trigger.trigger)}</code>
+        <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">运行记录</button>
+          ${trigger.enabled ? `<button type="button" data-disable-event="connector-triggers" data-id="${h(trigger.id)}">停用</button>` : ""}</div>
+        <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有应用事件规则。</p>'}
+      ${triggerAccounts.length && bots.length ? `<details><summary>订阅应用事件</summary><form id="new-trigger">
+        <label>授权账号<select name="connectionId" required>${choiceOptions(triggerAccounts.map(({ id, toolkit }) => ({
+          id, name: `${toolkit} · ${id.slice(0, 8)}`,
+        })), '<option value="">选择账号</option>')}</select></label>
+        <label>事件类型<select name="trigger" required><option value="">选择事件类型</option></select></label>
+        <label>事件配置（JSON）<textarea name="triggerConfig" rows="2" placeholder='{"owner":"team","repo":"example"}'></textarea></label>
+        ${common}${payload}<button type="submit" class="primary">订阅事件</button></form></details>` : ""}
+      ${!triggerAccounts.length ? '<p class="muted">在「已连接应用」授权支持事件订阅的账号后，可创建规则。</p>' : ""}</section>` : ""}
+    </div>`);
+
+  function bindDestinations(form: HTMLFormElement | null) {
+    if (!form) return;
+    const bot = $<HTMLSelectElement>('select[name="botId"]', form);
+    const target = $<HTMLSelectElement>('select[name="destination"]', form);
+    const handoffField = form.querySelector<HTMLElement>("[data-handoff]");
+    let revision = 0;
+    let handoffRevision = 0;
+    async function refreshHandoff() {
+      if (!handoffField) return;
+      const current = ++handoffRevision;
+      const selection = $<HTMLSelectElement>("select", handoffField);
+      const previous = selection.value;
+      const value = target.value;
+      selection.innerHTML = emptyHandoff;
+      handoffField.hidden = true;
+      if (!bot.value || !value.startsWith("group:")) return;
+      try {
+        const members = await api<GroupMember[]>(`/api/groups/${segment(value.slice("group:".length))}/members`);
+        if (current !== handoffRevision || !form?.isConnected) return;
+        const candidates = members.filter(({ kind, id }) => kind === "bot" && id !== bot.value);
+        if (!candidates.length) return;
+        selection.innerHTML = choiceOptions(candidates, emptyHandoff);
+        if (candidates.some(({ id }) => id === previous)) selection.value = previous;
+        handoffField.hidden = false;
+      } catch (error) {
+        if (current === handoffRevision && form?.isConnected) notice(error);
+      }
+    }
+    target.onchange = () => void refreshHandoff();
+    bot.onchange = async () => {
+      const current = ++revision;
+      const group = target.value.startsWith("group:") ? target.value : "";
+      target.innerHTML = destinationOptions();
+      target.value = group;
+      void refreshHandoff();
+      if (!bot.value || !features.includes("automation-private-destination")) return;
+      try {
+        const conversations = await api<Conversation[]>(`/api/bots/${segment(bot.value)}/conversations`);
+        if (current !== revision || !form.isConnected) return;
+        const previous = target.value;
+        target.innerHTML = destinationOptions(conversations);
+        target.value = previous;
+      } catch (error) {
+        if (current === revision && form.isConnected) notice(error);
+      }
+    };
+  }
+
+  function deliveryTarget(value: ReturnType<typeof formValues>): AutomationDestination {
+    const dest = value("destination");
+    if (dest.startsWith("private:")) return { conversationId: dest.slice("private:".length) };
+    if (dest.startsWith("group:")) return { groupId: dest.slice("group:".length), handoffBotId: value("handoffBotId") || undefined };
+    return {};
+  }
+
+  const inputFields = (value: ReturnType<typeof formValues>) => ({
+    name: value("name"), botId: value("botId"), ...deliveryTarget(value), instruction: value("instruction"),
+  });
+  const payloadFields = (input: string) => input.split(/[,，]/).map((field) => field.trim()).filter(Boolean);
+  const scheduleForm = dialog.querySelector<HTMLFormElement>("#new-schedule");
+  bindDestinations(scheduleForm);
+  if (scheduleForm) scheduleForm.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(scheduleForm, async () => {
+      const value = formValues(scheduleForm);
+      await api("/api/schedules", {
+        ...inputFields(value),
+        startAtLocal: value("startAtLocal"), timeZone: value("timeZone"), cadence: value("cadence") as ScheduleCadence,
+      });
+      await automations(bots, groups, features);
+    });
+  };
+  const hookForm = dialog.querySelector<HTMLFormElement>("#new-hook");
+  bindDestinations(hookForm);
+  if (hookForm) hookForm.onsubmit = (event) => {
+    event.preventDefault();
+    void submitted(hookForm, async () => {
+      const value = formValues(hookForm);
+      const result = await api<WebhookRegistration>("/api/webhooks", {
+        ...inputFields(value), payloadFields: payloadFields(value("payload")),
+      });
+      await automations(bots, groups, features, { id: result.rule.id, secret: result.secret });
+    });
+  };
+  const triggerForm = dialog.querySelector<HTMLFormElement>("#new-trigger");
+  bindDestinations(triggerForm);
+  if (triggerForm) {
+    const account = $<HTMLSelectElement>('select[name="connectionId"]', triggerForm);
+    const trigger = $<HTMLSelectElement>('select[name="trigger"]', triggerForm);
+    account.onchange = () => {
+      const selected = triggerAccounts.find(({ id }) => id === account.value);
+      const choices = selected ? triggerChoices(selected.toolkit) : [];
+      trigger.innerHTML = choiceOptions(choices.map((name) => ({ id: name, name })), '<option value="">选择事件类型</option>');
+    };
+    triggerForm.onsubmit = (event) => {
+      event.preventDefault();
+      void submitted(triggerForm, async () => {
+        const value = formValues(triggerForm);
+        const triggerConfig = jsonObject(value("triggerConfig"), "事件配置应为 JSON 对象。");
+        await api("/api/connector-triggers", {
+          ...inputFields(value), connectionId: value("connectionId"), trigger: value("trigger"),
+          triggerConfig, payloadFields: payloadFields(value("payload")),
+        });
+        await automations(bots, groups, features);
+      });
+    };
+  }
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-schedule]")) button.onclick = async () => {
+    button.disabled = true;
+    const id = button.dataset.schedule!;
+    const path = `/api/schedules/${segment(id)}`;
+    try {
+      if (button.dataset.mode === "toggle") {
+        await api(path, { enabled: button.dataset.enabled !== "true" }, "PUT");
+        await automations(bots, groups, features);
+      } else {
+        if (button.dataset.mode === "run") await api(`${path}/run`, { key: crypto.randomUUID() });
+        const history = await api<ScheduleOccurrence[]>(`${path}/history`);
+        showAutomationHistory(button, history.map((item) => ({
+          at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
+          runId: item.runId, error: item.runError,
+        })));
+      }
+    } catch (error) { notice(error); }
+    finally { button.disabled = false; }
+  };
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-event-history], button[data-disable-event], button[data-rotate-hook]")) {
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const { disableEvent, eventHistory, id, rotateHook } = button.dataset;
+        if (rotateHook) {
+          const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, undefined, "POST");
+          await automations(bots, groups, features, { id: rotateHook, secret, rotated: true });
+        } else if (disableEvent) {
+          await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");
+          await automations(bots, groups, features);
+        } else {
+          const history = await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`);
+          showAutomationHistory(button, history.map((item) => ({
+            at: item.acceptedAt, eventId: item.eventId, label: labels[item.runState], runId: item.runId, error: item.runError,
+          })));
+        }
+      } catch (error) { notice(error); }
+      finally { button.disabled = false; }
+    };
+  }
+}
+
+function jsonObject(source: string, message: string): Record<string, unknown> {
+  let value: unknown;
+  try { value = source ? JSON.parse(source) : {}; } catch { throw new Error(message); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(message);
+  return value as Record<string, unknown>;
+}
+
+function showAutomationHistory(button: HTMLButtonElement, rows: {
+  at: string; eventId?: string; label: string; runId: string | null; error?: string | null;
+}[]) {
+  const slot = button.closest("li")?.querySelector<HTMLElement>(".history");
+  if (!slot) return;
+  slot.hidden = false;
+  slot.innerHTML = rows.length ? rows.slice(0, 10).map((row) => `<p>${h(new Date(row.at).toLocaleString())} · ${h(row.label)}
+    ${row.eventId ? `<code>${h(row.eventId)}</code>` : ""}
+    ${row.runId ? `<button type="button" data-cmd="open-action" data-id="${h(row.runId)}">打开任务</button>` : ""}
+    ${row.error && row.error !== "cancelled" ? `<small>${h(failure(row.error))}</small>` : ""}</p>`).join("")
+    : "<p>还没有运行记录。</p>";
+}
+function localSchedule(schedule: Schedule) {
+  if (!schedule.nextRunAt) return "没有下一次执行";
+  return new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: schedule.timeZone })
+    .format(new Date(schedule.nextRunAt)) + " " + schedule.timeZone;
+}
+
+function occurrence(status: ScheduleOccurrence["status"]) {
+  return { enqueued: "已触发", missed: "错过执行", busy: "已有任务在运行", authorization_revoked: "授权已撤销",
+    capability_unavailable: "投递所需能力已关闭" }[status];
+}

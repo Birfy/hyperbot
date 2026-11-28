@@ -4,7 +4,7 @@ import { isTerminal, type Bot, type BotEdit, type Conversation, type HyperbotHea
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, LocalUser, MemberKind } from "@hyperbot/contracts";
-import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
 export class HyperbotHttpError extends Error {
@@ -77,6 +77,10 @@ export class HyperbotClient {
     return this.request("/v1/connector-triggers");
   }
 
+  connectorTriggerHistory(id: string): Promise<AutomationDelivery[]> {
+    return this.request(`/v1/connector-triggers/${encodeURIComponent(id)}/history`);
+  }
+
   createConnectorTrigger(spec: ConnectorTriggerSpec): Promise<ConnectorTrigger> {
     return this.request("/v1/connector-triggers", spec);
   }
@@ -91,6 +95,10 @@ export class HyperbotClient {
 
   listWebhooks(): Promise<WebhookRule[]> {
     return this.request("/v1/webhooks");
+  }
+
+  webhookHistory(id: string): Promise<AutomationDelivery[]> {
+    return this.request(`/v1/webhooks/${encodeURIComponent(id)}/history`);
   }
 
   async disableWebhook(id: string): Promise<void> {

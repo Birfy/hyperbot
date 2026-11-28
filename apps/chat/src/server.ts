@@ -1,4 +1,4 @@
-import type { BotEdit, ConnectionGrantSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
+import type { BotEdit, ConnectionGrantSpec, ConnectorTriggerSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
 import { bytes, mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
   type Cursor, type Id, type Key, type LocalApp, type LocalAppOptions, type WithBody } from "@hyperbot/local-app";
 
@@ -9,6 +9,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     "/chat.css": [new URL("../public/chat.css", import.meta.url), "text/css; charset=utf-8"],
     "/main.js": [new URL("./ui/main.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/settings.js": [new URL("./ui/settings.js", import.meta.url), "text/javascript; charset=utf-8"],
+    "/automation-settings.js": [new URL("./ui/automation-settings.js", import.meta.url), "text/javascript; charset=utf-8"],
   });
 
   app.get("/api/overview", async () => {
@@ -78,11 +79,20 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   app.post<WithBody<Key>>("/api/schedules/:id/run", ({ params, body }) => client.runScheduleNow(params.id, body.key));
   app.get("/api/webhooks", () => client.listWebhooks());
   app.post<{ Body: WebhookSpec }>("/api/webhooks", ({ body }) => client.createWebhook(body));
+  app.get<Id>("/api/webhooks/:id/history", ({ params }) => client.webhookHistory(params.id));
+  app.post<Id>("/api/webhooks/:id/rotate-secret", async ({ params }) => ({ secret: await client.rotateWebhookSecret(params.id) }));
   app.delete<Id>("/api/webhooks/:id", async ({ params }, reply) => {
     await client.disableWebhook(params.id);
     return reply.code(204).send();
   });
   app.get("/api/connectors", () => client.connectorToolkits());
+  app.get("/api/connector-triggers", () => client.listConnectorTriggers());
+  app.post<{ Body: ConnectorTriggerSpec }>("/api/connector-triggers", ({ body }) => client.createConnectorTrigger(body));
+  app.get<Id>("/api/connector-triggers/:id/history", ({ params }) => client.connectorTriggerHistory(params.id));
+  app.delete<Id>("/api/connector-triggers/:id", async ({ params }, reply) => {
+    await client.disableConnectorTrigger(params.id);
+    return reply.code(204).send();
+  });
   app.get("/api/connections", () => client.listConnections());
   app.post<{ Body: { toolkit: string } }>("/api/connections", ({ body }) => client.connectToolkit(body.toolkit));
   app.get<Id>("/api/connections/:id/grants", ({ params }) => client.listConnectionGrants(params.id));

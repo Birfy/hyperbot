@@ -18,6 +18,14 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     return webhooks.list(principal.userId, principal.scopes.includes("groups"));
   });
 
+  app.get<{ Params: { id: string } }>("/v1/webhooks/:id/history", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    if (!webhooks.owns(params.id, principal.userId, principal.scopes.includes("groups"))) {
+      return issue(reply, 404, "webhook_not_found");
+    }
+    return store.automationDeliveries("webhook", params.id, principal);
+  });
+
   app.post("/v1/webhooks", async ({ body, principal }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(body, "botId", 64);

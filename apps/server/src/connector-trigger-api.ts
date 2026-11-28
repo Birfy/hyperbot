@@ -11,10 +11,21 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
   if (!secret) return;
   const { connectorTriggers } = store;
   const allowed = ({ principal }: FastifyRequest) => principal.scopes.includes("connections") && principal.scopes.includes("bots");
+  const owned = (id: string, { principal }: FastifyRequest) => {
+    const rule = connectorTriggers.get(id);
+    return rule?.userId === principal.userId && (!rule.groupId || principal.scopes.includes("groups")) ? rule : undefined;
+  };
 
   app.get("/v1/connector-triggers", async (request, reply) => {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
     return connectorTriggers.list(request.principal.userId, request.principal.scopes.includes("groups"));
+  });
+
+  app.get<{ Params: { id: string } }>("/v1/connector-triggers/:id/history", async (request, reply) => {
+    if (!allowed(request)) return issue(reply, 403, "scope_required");
+    const { id } = request.params;
+    if (!owned(id, request)) return issue(reply, 404, "connector_trigger_not_found");
+    return store.automationDeliveries("composio", id, request.principal);
   });
 
   app.post("/v1/connector-triggers", async (request, reply) => {
@@ -62,10 +73,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
 
   app.delete<{ Params: { id: string } }>("/v1/connector-triggers/:id", async (request, reply) => {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
-    const rule = connectorTriggers.get(request.params.id);
-    if (!rule || rule.userId !== request.principal.userId || (rule.groupId && !request.principal.scopes.includes("groups"))) {
-      return issue(reply, 404, "connector_trigger_not_found");
-    }
+    const rule = owned(request.params.id, request);
+    if (!rule) return issue(reply, 404, "connector_trigger_not_found");
     connectorTriggers.disable(rule.id);
     try {
       await connector.transport.disableTrigger(rule.remoteId);

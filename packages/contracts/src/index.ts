@@ -107,6 +107,13 @@ export interface WebhookRule extends SavedAutomationDestination {
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
 export interface WebhookReceipt { runId: string; duplicate: boolean }
+export interface AutomationDelivery {
+  eventId: string;
+  acceptedAt: string;
+  runId: string;
+  runState: RunState;
+  runError: string | null;
+}
 export type ScheduleCadence = "once" | "daily" | "weekly" | "weekdays";
 export interface ScheduleSpec extends AutomationDestination {
   name: string;
@@ -127,6 +134,8 @@ export interface ScheduleOccurrence {
   mode: "automatic" | "manual";
   status: "enqueued" | "missed" | "busy" | "authorization_revoked" | "capability_unavailable";
   runId: string | null;
+  runState?: RunState;
+  runError?: string | null;
 }
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";

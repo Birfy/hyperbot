@@ -184,7 +184,7 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 | `X-Hyperbot-Timestamp` | Unix 秒，服务端接受五分钟偏差 |
 | `X-Hyperbot-Signature` | `v1=` 加 HMAC-SHA256 小写十六进制，签名输入为 `时间戳 + 换行 + 事件 ID + 换行 + 原始请求体字节`。使用发放密钥的原字符串作为 HMAC 密钥 |
 
-首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可通过普通 SDK 查询获准的运行状态。
+首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可用 `webhookHistory` 查询最近 100 条有权访问的接收记录，包括事件 ID、接收时间、任务 ID 和当前状态。停用或轮换密钥后仍可查询已接收记录。
 
 ## 创建定时任务
 
@@ -192,7 +192,9 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 应用用 `createSchedule` 传入 `startAtLocal`、`timeZone` 和 `cadence`。例如 `2026-11-30T09:00`、`Asia/Shanghai` 和 `weekdays` 表示从指定日期开始每个工作日九点运行。工作日指周一至周五。日程可选群及接手 Bot。`nextRunAt` 是 UTC 时间，便于应用按用户时区显示。
 
-`setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销。服务离线错过的周期会跳过，同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
+`setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销，以及有权查看的任务的当前执行状态。服务离线错过的周期会跳过，同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
+
+聊天插件的「自动化」支持给目标群选择接手 Bot、订阅已授权的 Composio 应用事件、轮换 Webhook 密钥，并通过运行记录打开对应任务。接入其他应用时可用 `connectorTriggerHistory` 查询 Composio 规则最近 100 条有权访问的接收记录。
 
 ## 工具与待处理动作
 

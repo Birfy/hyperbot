@@ -80,7 +80,7 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
   app.get<{ Params: { id: string } }>("/v1/schedules/:id/history", async (request, reply) => {
     const { id } = request.params;
     if (!owned(id, request)) return issue(reply, 404, "schedule_not_found");
-    return schedules.history(id);
+    return store.scheduleHistory(id, request.principal);
   });
   app.post<{ Params: { id: string } }>("/v1/schedules/:id/run", async (request, reply) => {
     const { id } = request.params;

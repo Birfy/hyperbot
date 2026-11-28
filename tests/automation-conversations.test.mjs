@@ -218,6 +218,8 @@ test("v19 automation rules and delivery keys survive migration with their trigge
   store = new Store(path);
   assert.equal(store.getBot(bot.id).profileVersion, 1);
   assert.equal(store.getRun(parent.id).botProfileVersion, 1);
+  assert.deepEqual(store.automationDeliveries("webhook", hook.id, localAdmin)
+    .map(({ eventId, runId, runState }) => [eventId, runId, runState]), [["incoming", parent.id, "waiting_child"]]);
   const restored = store.webhooks.get(hook.id);
   assert.deepEqual([restored.name, restored.groupId, restored.conversationId], ["Current rule name", group.id, null]);
   assert.deepEqual([store.schedules.get(schedule.id).name, store.schedules.get(schedule.id).conversationId], [schedule.name, null]);

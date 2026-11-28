@@ -190,6 +190,8 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const receipt = await accepted.json();
   assert.equal((await deliver()).status, 200);
   const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
+  const [entry] = await owner.connectorTriggerHistory(rule.id);
+  assert.deepEqual([entry.eventId, entry.runId, entry.runState], ["msg_execution", run.id, "succeeded"]);
   assert.deepEqual(JSON.parse(run.input), { instruction: "Review the event", webhook_data: { message: "Ship" } });
   assert.deepEqual([run.triggerSource, run.triggerName], ["composio", "Commit"]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
@@ -207,6 +209,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.deepEqual([privateRun.conversationId, privateRun.groupId, privateRun.triggerSource, privateRun.triggerName],
     [conversation.id, null, "composio", "Private commits"]);
   assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);
+  assert.deepEqual((await owner.connectorTriggerHistory(rule.id)).map(({ runId }) => runId), [privateRun.id, run.id]);
+  const privateApp = await owner.createApplication("Private automation history", ["bots", "connections"]);
+  const privateReader = new HyperbotClient(base, await owner.issueAppCredential(privateApp.id, (await owner.currentUser()).id));
+  assert.deepEqual((await privateReader.connectorTriggerHistory(rule.id)).map(({ runId }) => runId), [privateRun.id]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
   assert.equal((await deliver()).status, 200);
   assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);

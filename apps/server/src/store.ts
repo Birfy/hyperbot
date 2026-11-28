@@ -19,7 +19,7 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
-  type Bot, type BotEdit, type ContextSource, type Conversation,
+  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
@@ -301,9 +301,36 @@ export class Store implements MemoryStore {
       && (!handoffBotId || (handoffBotId !== botId && this.groups.hasMember(groupId, "bot", handoffBotId)));
   }
 
+  automationDeliveries(source: "webhook" | "composio", ruleId: string, principal: Principal): AutomationDelivery[] {
+    const deliveries = source === "webhook"
+      ? "SELECT rowid AS ordinal, external_id AS eventId, at AS acceptedAt, run_id AS runId FROM webhook_deliveries WHERE webhook_id = ?"
+      : "SELECT rowid AS ordinal, event_id AS eventId, accepted_at AS acceptedAt, run_id AS runId FROM connector_trigger_deliveries WHERE trigger_id = ?";
+    return this.db.all(`
+      SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError
+      FROM (${deliveries}) d JOIN runs ON runs.id = d.runId WHERE ${visibleRunFilter}
+      ORDER BY d.ordinal DESC LIMIT 100
+    `, ruleId, ...visibility(principal));
+  }
+
+  scheduleHistory(id: string, principal: Principal): ScheduleOccurrence[] {
+    const entries = this.schedules.history(id);
+    const runIds = entries.flatMap(({ runId }) => runId ? [runId] : []);
+    if (!runIds.length) return entries;
+    const outcomes = this.db.all<Pick<Run, "id" | "state" | "error">>(`
+      SELECT id, ${projectedState} AS state, error FROM runs
+      WHERE id IN (${runIds.map(() => "?").join(", ")}) AND ${visibleRunFilter}
+    `, ...runIds, ...visibility(principal));
+    const byId = new Map(outcomes.map((outcome) => [outcome.id, outcome]));
+    return entries.map((entry) => {
+      if (!entry.runId) return entry;
+      const run = byId.get(entry.runId);
+      return run ? { ...entry, runState: run.state, runError: run.error } : { ...entry, runId: null };
+    });
+  }
+
   fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
-      if (!this.features.enabled("webhooks") || !this.webhooks.get(rule.id)
+      if (!this.features.enabled("webhooks") || this.webhooks.get(rule.id)?.secret !== rule.secret
         || !this.canConfigureAutomation(rule, rule.botId, rule)) {
         return "unavailable";
       }

@@ -33,6 +33,11 @@ export class WebhookStore {
     return row && this.decode(row);
   }
 
+  owns(id: string, userId: string, allowGroups: boolean): boolean {
+    return !!this.db.get("SELECT 1 FROM webhooks WHERE id = ? AND owner_id = ? AND (? = 1 OR group_id IS NULL)",
+      id, userId, Number(allowGroups));
+  }
+
   list(userId: string, allowGroups: boolean): WebhookRule[] {
     return this.db.all<RuleRow>(`
       SELECT ${ruleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid

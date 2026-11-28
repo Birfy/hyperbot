@@ -2,7 +2,8 @@ import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Gro
   GroupMember, GroupMessage, LocalUser, ResultDelivery, Run } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
-import { automations, botAvatarUrl, botSettings, connections } from "./settings.js";
+import { automations } from "./automation-settings.js";
+import { botAvatarUrl, botSettings, connections } from "./settings.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
   segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
@@ -117,7 +118,7 @@ function drawNav() {
     ${has("group-chat") ? `<section><div class="nav-title"><h2>群聊</h2>
       <button class="icon-button" type="button" data-cmd="new-group" aria-label="新建群聊">＋</button></div>${collection(overview.groups, "group")}</section>` : ""}
     <div class="nav-utilities">
-      ${has("schedules") || has("webhooks") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>自动化</button>` : ""}
+      ${has("schedules") || has("webhooks") || has("connector-triggers") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>自动化</button>` : ""}
       ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>已连接应用</button>` : ""}
     </div>`;
 }
@@ -628,7 +629,10 @@ async function openAction(id: string) {
     if (item) { item.scrollIntoView({ block: "center" }); return; }
   }
   const artifacts = await api<Artifact[]>(`/api/runs/${segment(id)}/artifacts`);
+  const output = run.output ?? run.outputPreview;
   controls(nameOf(run.botId), `<div class="sheet-body"><p>${h(run.input)}</p><span class="status">${h(labels[run.state])}</span>
+    ${output ? `<div class="message-text">${h(output)}</div>` : ""}
+    ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${inbox.filter(({ runId }) => runId === run.id).map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => artifactLink(item, false)).join("")}</div>`);
 }

@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createApi } from "../../../apps/server/dist/api.js";
+import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../../apps/server/dist/composio.js";
 import { ComputerManager } from "../../../apps/server/dist/computers.js";
 import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
 import { Store } from "../../../apps/server/dist/store.js";
@@ -80,15 +81,31 @@ async function message(page, text) {
 
 test("chat adapts when schedules and Bot memory are disabled separately from webhooks and tools", { timeout: 30_000 }, async (t) => {
   const store = new Store(":memory:", new FeatureSwitches("schedules,bot-memory"));
+  const triggerSlug = "GITHUB_COMMIT_EVENT";
+  const signingKey = "browser-project-signing-key";
+  const verifier = new ComposioSdkTransport("browser-project-fixture");
+  const disabledTriggers = [];
+  const connector = new ComposioProvider(store, {
+    async createTrigger(account, slug, config) {
+      assert.deepEqual([account.remoteId, slug, config], ["ca_browser_github", triggerSlug, { owner: "demo", repo: "updates" }]);
+      return "ti_browser_github";
+    },
+    async disableTrigger(id) { disabledTriggers.push(id); },
+    verifyEvent(raw, headers, key) { return verifier.verifyEvent(raw, headers, key); },
+  }, readConnectorPolicy(JSON.stringify({ github: { authConfigId: "ac_browser", tools: {}, triggers: [triggerSlug] } })),
+  new URL("https://hyperbot.example"), signingKey);
   const base = createApi({
-    token: adminToken, store, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    token: adminToken, store, connector, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
     runtime: { execute: async ({ runId }) => ({ protocol: 1, runId, output: "会话仍可运行。" }) },
   });
   t.after(() => base.close());
   const address = await base.listen({ port: 0, host: "127.0.0.1" });
   const admin = new HyperbotClient(address, adminToken);
   const user = await admin.createUser("Tester");
-  const app = await admin.createApplication("Minimal chat", ["bots", "groups"]);
+  const app = await admin.createApplication("Minimal chat", ["bots", "groups", "connections"]);
+  store.connections.saveLink("browser-link", "browser-state", { userId: user.id, appId: app.id },
+    "github", "ac_browser", "ca_browser_github", Date.now() + 60_000);
+  assert.equal(store.connections.activateLink(store.connections.link("browser-state")), true);
   const credential = await admin.issueAppCredential(app.id, user.id);
   const sdk = new HyperbotClient(address, credential);
   const chat = createChatApp({ baseUrl: address, credential, accessKey });
@@ -119,11 +136,12 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByRole("heading", { name: "Webhook" }).waitFor();
   assert.equal(await automations.getByRole("heading", { name: "定时任务" }).count(), 0);
   await automations.getByText("新建 Webhook", { exact: true }).click();
-  await automations.getByLabel("名称", { exact: true }).fill("私聊通知");
-  await automations.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
-  await automations.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
-  await automations.getByLabel("任务指令").fill("处理自动化通知");
-  await automations.getByRole("button", { name: "创建 Webhook" }).click();
+  const hookForm = automations.locator("#new-hook");
+  await hookForm.getByLabel("名称", { exact: true }).fill("私聊通知");
+  await hookForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
+  await hookForm.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
+  await hookForm.getByLabel("任务指令").fill("处理自动化通知");
+  await hookForm.getByRole("button", { name: "创建 Webhook" }).click();
   const secret = await automations.getByLabel("签名密钥，仅显示一次").inputValue();
   const path = await automations.getByLabel("接收路径").inputValue();
   const [rule] = await sdk.listWebhooks();
@@ -133,15 +151,72 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByRole("button", { name: "关闭" }).click();
   const timestamp = String(Math.floor(Date.now() / 1000));
   const eventId = "fixture-private-event";
-  const signature = createHmac("sha256", secret).update(`${timestamp}\n${eventId}\n{}`).digest("hex");
-  const response = await fetch(new URL(path, address), {
-    method: "POST", body: "{}", headers: { "content-type": "application/json", "x-hyperbot-event-id": eventId,
-      "x-hyperbot-timestamp": timestamp, "x-hyperbot-signature": `v1=${signature}` },
-  });
+  function deliver(key) {
+    const signature = createHmac("sha256", key).update(`${timestamp}\n${eventId}\n{}`).digest("hex");
+    return fetch(new URL(path, address), {
+      method: "POST", body: "{}", headers: { "content-type": "application/json", "x-hyperbot-event-id": eventId,
+        "x-hyperbot-timestamp": timestamp, "x-hyperbot-signature": `v1=${signature}` },
+    });
+  }
+  const response = await deliver(secret);
   assert.equal(response.status, 202);
+  const receipt = await response.json();
+  await sdk.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   await page.getByText("Webhook · 私聊通知", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await automations.getByRole("button", { name: "运行记录", exact: true }).click();
+  await automations.getByText(eventId, { exact: true }).waitFor();
+  await automations.getByText("轮换签名密钥", { exact: true }).click();
+  await automations.getByRole("button", { name: "轮换并停用旧密钥" }).click();
+  await automations.getByRole("heading", { name: "Webhook 密钥已轮换" }).waitFor();
+  const rotated = await automations.getByLabel("签名密钥，仅显示一次").inputValue();
+  assert.notEqual(rotated, secret);
+  assert.equal((await deliver(secret)).status, 401);
+  assert.deepEqual(await (await deliver(rotated)).json(), { runId: receipt.runId, duplicate: true });
+  await automations.getByRole("button", { name: "关闭" }).click();
   await message(page, "继续私聊");
   await page.getByText("会话仍可运行。", { exact: true }).nth(1).waitFor();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await automations.getByText("订阅应用事件", { exact: true }).click();
+  const triggerForm = automations.locator("#new-trigger");
+  const [account] = await sdk.listConnections();
+  await triggerForm.getByLabel("授权账号").selectOption(account.id);
+  await triggerForm.getByLabel("事件类型").selectOption(triggerSlug);
+  await triggerForm.getByLabel("事件配置（JSON）").fill('{"owner":"demo","repo":"updates"}');
+  await triggerForm.getByLabel("名称", { exact: true }).fill("提交提醒");
+  await triggerForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
+  await triggerForm.getByLabel("任务指令").fill("汇总本次提交。");
+  await triggerForm.getByRole("button", { name: "订阅事件" }).click();
+  const triggerRow = automations.getByRole("listitem").filter({ hasText: "提交提醒" });
+  await triggerRow.getByText(triggerSlug, { exact: true }).waitFor();
+  const [trigger] = await sdk.listConnectorTriggers();
+  assert.deepEqual([trigger.conversationId, trigger.trigger], [null, triggerSlug]);
+  await triggerRow.getByRole("button", { name: "运行记录" }).click();
+  await triggerRow.getByText("还没有运行记录。", { exact: true }).waitFor();
+  const externalId = "msg_browser_commit";
+  const raw = JSON.stringify({
+    id: externalId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Updates" },
+    metadata: { log_id: "log_browser", trigger_slug: triggerSlug, trigger_id: "ti_browser_github",
+      connected_account_id: "ca_browser_github", auth_config_id: "ac_browser", user_id: user.id },
+  });
+  const sentAt = String(Math.floor(Date.now() / 1000));
+  const signed = createHmac("sha256", signingKey).update(`${externalId}.${sentAt}.${raw}`).digest("base64");
+  const eventResponse = await fetch(new URL("/v1/hooks/composio", address), { method: "POST", body: raw, headers: {
+    "content-type": "application/json", "webhook-id": externalId, "webhook-timestamp": sentAt,
+    "webhook-signature": `v1,${signed}`, "x-composio-webhook-version": "V3",
+  } });
+  assert.equal(eventResponse.status, 202);
+  await sdk.waitForRun((await eventResponse.json()).runId, undefined, AbortSignal.timeout(5_000));
+  await triggerRow.getByRole("button", { name: "运行记录" }).click();
+  await triggerRow.getByText(externalId, { exact: true }).waitFor();
+  await triggerRow.getByRole("button", { name: "打开任务" }).click();
+  const finished = page.getByRole("dialog", { name: "Field Scout", exact: true });
+  await finished.getByText("会话仍可运行。", { exact: true }).waitFor();
+  await finished.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await triggerRow.getByRole("button", { name: "停用" }).click();
+  await triggerRow.getByText(/· 停用$/).waitFor();
+  assert.deepEqual(disabledTriggers, ["ti_browser_github"]);
 });
 
 test("reference chat uses the base SDK for private chat, replay, approval, group handoff and computer takeover", {
@@ -291,12 +366,28 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await members.locator("#add-human").getByRole("button", { name: "添加" }).click();
   await members.getByRole("button", { name: "移除 Bob" }).waitFor();
   await members.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  const automations = page.getByRole("dialog", { name: "自动化" });
+  await automations.getByText("新建定时任务", { exact: true }).click();
+  const scheduleForm = automations.locator("#new-schedule");
+  await scheduleForm.getByLabel("名称", { exact: true }).fill("工作日接力");
+  await scheduleForm.getByLabel("执行 Bot").selectOption({ label: "Atlas" });
+  await scheduleForm.getByLabel("投递到").selectOption({ label: "简报小组" });
+  await scheduleForm.getByLabel("接手 Bot").selectOption({ label: "Quill" });
+  await scheduleForm.getByLabel("任务指令").fill("写一份晨报");
+  await scheduleForm.getByLabel("开始时间").fill("2099-12-29T08:00");
+  await scheduleForm.getByLabel("重复").selectOption("weekdays");
+  await scheduleForm.getByRole("button", { name: "创建日程" }).click();
+  await automations.getByText("工作日接力", { exact: true }).waitFor();
+  const [schedule] = await userClient.listSchedules();
+  assert.equal(schedule.handoffBotId, (await userClient.listBots()).find(({ name }) => name === "Quill").id);
+  await automations.getByRole("button", { name: "关闭" }).click();
   const field = page.getByRole("textbox", { name: "消息" });
   await field.focus();
   await field.press("@");
   await page.getByRole("checkbox", { name: "Atlas", exact: true }).check();
   await page.getByRole("button", { name: "完成", exact: true }).click();
-  await page.getByLabel("接手 Bot").selectOption({ label: "Quill" });
+  await page.locator("#composer").getByLabel("接手 Bot").selectOption({ label: "Quill" });
   await message(page, "发起群聊接力");
   await page.getByText("群聊回复待投递", { exact: true }).waitFor();
   await page.reload();

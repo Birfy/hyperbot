@@ -88,6 +88,7 @@ test("SDK schedules a group run, pauses and resumes, and makes run-now idempoten
     if (!automatic) await sleep(20, undefined, { signal: timeout });
   }
   assert.equal((await client.waitForRun(automatic.runId, undefined, timeout)).output, "ready");
+  assert.deepEqual((await client.scheduleHistory(recurring.id)).map(({ runState }) => runState), ["succeeded", "succeeded", undefined]);
   const messages = await client.listGroupMessages(group.id);
   assert.deepEqual(messages.map(({ source, text }) => [source, text]), [
     ["schedule", "Schedule · Reports"], ["chat", "ready"],

@@ -53,6 +53,7 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   });
   assert.deepEqual(await current.listWebhooks(), [registration.rule]);
   assert.deepEqual(await other.listWebhooks(), []);
+  await assert.rejects(other.webhookHistory(registration.rule.id), { status: 404 });
   await assert.rejects(other.disableWebhook(registration.rule.id), { status: 404 });
   assert.equal((await fetch(new URL("/v1/webhooks", origin))).status, 401);
 
@@ -64,6 +65,7 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.equal((await delivery(origin, registration, "bad-json", "{")).status, 400);
   assert.equal((await delivery(origin, registration, "bad-shape", "[]")).status, 422);
   assert.deepEqual(await current.listGroupMessages(group.id), []);
+  assert.deepEqual(await current.webhookHistory(registration.rule.id), []);
 
   const simultaneous = await Promise.all([delivery(origin, registration, "evt-01", body), delivery(origin, registration, "evt-01", body)]);
   assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200, 202]);
@@ -82,6 +84,10 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   const messages = await current.listGroupMessages(group.id);
   assert.deepEqual(messages.map(({ source, authorName, text }) => [source, authorName, text]),
     [["webhook", "Automation tester", "Webhook · Reporting event"], ["chat", "Edit", "answer-2"]]);
+  const history = await current.webhookHistory(registration.rule.id);
+  assert.equal(history.length, 1);
+  assert.ok(Number.isFinite(Date.parse(history[0].acceptedAt)));
+  assert.deepEqual(history[0], { acceptedAt: history[0].acceptedAt, eventId: "evt-01", runId: run.id, runState: "succeeded", runError: null });
   const rotated = { ...registration, secret: await current.rotateWebhookSecret(registration.rule.id) };
   assert.equal((await delivery(origin, registration, "evt-01", body)).status, 401);
   const afterRotation = await delivery(origin, rotated, "evt-01", body);
@@ -89,6 +95,7 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.deepEqual(await afterRotation.json(), { runId: run.id, duplicate: true });
   await current.disableWebhook(registration.rule.id);
   assert.equal((await delivery(origin, rotated, "after-disable", body)).status, 404);
+  assert.deepEqual(await current.webhookHistory(registration.rule.id), history);
 
   const appWebhook = await current.createWebhook({ name: "App owned", botId: bot.id, instruction: "Execute." });
   await admin.disableApplication(chat.id);
