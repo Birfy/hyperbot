@@ -38,7 +38,7 @@ test("a parked run keeps its conversation order, can be leased once and survives
   store.finish(unrelated.id, "succeeded", "Other work completed.", null);
   store.releaseRunLease(separateClaim);
 
-  const [action] = store.tools.pendingActions(localAdmin.userId, parked.id);
+  const [action] = store.actions.pending(localAdmin.userId, Date.now(), () => true, parked.id);
   store.resolveAction(action, { decision: "answer", text: "Yes" });
   const resumed = store.claim();
   assert.equal(resumed.id, parked.id);

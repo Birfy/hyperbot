@@ -5,6 +5,8 @@ import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import type { ToolRegistry } from "./tools.js";
 import { featureUnavailable } from "./features.js";
+import { serveEvents } from "./events.js";
+import type { Principal } from "./access.js";
 
 function getResolution(action: ActionRequest, body: unknown): ActionResolution | undefined {
   const decision = value(body, "decision");
@@ -16,10 +18,13 @@ function getResolution(action: ActionRequest, body: unknown): ActionResolution |
 }
 
 export function registerTaskApi(app: FastifyInstance, store: Store, registry: ToolRegistry,
-                                artifacts: ArtifactStore, wake: () => void) {
-  const { tools } = store;
-  const usable = ({ principal }: FastifyRequest, runId: string) =>
+                                artifacts: ArtifactStore, wake: () => void,
+                                authorize: (request: FastifyRequest) => Principal | undefined) {
+  const { actions, tools } = store;
+  const usable = (principal: Principal, runId: string) =>
     !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
+  const human = (principal: Principal | undefined): principal is Principal =>
+    !!principal && store.access.isHuman(principal.userId);
   const artifactAccess = ({ principal }: FastifyRequest, runId: string, published: boolean) =>
     !!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId));
   const sharedApp = ({ principal }: FastifyRequest) => principal.appId
@@ -45,21 +50,37 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     return reply.code(204).send();
   });
 
-  app.get<{ Querystring: { runId?: string } }>("/v1/actions", async (request) => {
-    const { principal, query } = request;
-    if (!store.access.isHuman(principal.userId)) return [];
-    return tools.pendingActions(principal.userId, query.runId)
-      .filter((action) => usable(request, action.runId) && store.canExecute(action.runId)
-        && Date.parse(action.expiresAt) > Date.now()).map((action) => {
-        if (action.toolName !== "computer_stage_artifact") return action;
-        const artifact = store.authorizedInputArtifacts(action.runId).find(({ id }) => id === action.parameters.artifact_id);
-        return artifact ? { ...action, inputArtifact: { id: artifact.id, name: artifact.name } } : action;
+  function pending(principal: Principal, runId?: string): ActionRequest[] {
+    if (!human(principal)) return [];
+    return actions.pending(principal.userId, Date.now(),
+      (id) => usable(principal, id) && store.canExecute(id), runId).map((action) => {
+      if (action.toolName !== "computer_stage_artifact") return action;
+      const artifact = store.authorizedInputArtifacts(action.runId).find(({ id }) => id === action.parameters.artifact_id);
+      return artifact ? { ...action, inputArtifact: { id: artifact.id, name: artifact.name } } : action;
+    });
+  }
+
+  app.get<{ Querystring: { runId?: string } }>("/v1/actions", async ({ principal, query }) => pending(principal, query.runId));
+  app.get("/v1/actions/inbox", async ({ principal }, reply) => {
+    if (!human(principal)) return issue(reply, 403, "human_action_required");
+    return { items: pending(principal), eventCursor: actions.cursor() };
+  });
+  app.get("/v1/actions/events", async (request, reply) => {
+    if (!human(request.principal)) return issue(reply, 403, "human_action_required");
+    let scanned = 0;
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: "actions" },
+      () => human(authorize(request)), (cursor) => {
+        const principal = authorize(request);
+        if (!human(principal)) return { events: [], done: true };
+        const page = actions.events(principal.userId, Math.max(cursor, scanned), (id) => usable(principal, id));
+        scanned = page.scanned;
+        return page;
       });
   });
 
   app.post<{ Params: { id: string } }>("/v1/actions/:id/resolve", async (request, reply) => {
-    const action = tools.action(request.params.id);
-    if (!action || !usable(request, action.runId)) return issue(reply, 404, "action_not_found");
+    const action = actions.get(request.params.id);
+    if (!action || !usable(request.principal, action.runId)) return issue(reply, 404, "action_not_found");
     if (!store.access.isHuman(request.principal.userId)) return issue(reply, 403, "human_action_required");
     if (action.kind === "takeover") return issue(reply, 409, "computer_handback_required");
     const resolution = getResolution(action, request.body);

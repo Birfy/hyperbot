@@ -96,7 +96,7 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if ((value(body, "runId") !== undefined && !explicitRun) || (value(body, "actionId") !== undefined && !actionId)) {
       return issue(reply, 400, "invalid_takeover_target");
     }
-    const action = actionId ? store.tools.action(actionId) : undefined;
+    const action = actionId ? store.actions.get(actionId) : undefined;
     if (actionId && (!action || action.kind !== "takeover" || action.botId !== id.botId
       || (explicitRun && action.runId !== explicitRun))) return issue(reply, 404, "action_not_found");
     const runId = explicitRun ?? action?.runId ?? null;
@@ -124,7 +124,7 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if (!lease) return issue(reply, 409, "computer_lease_invalid");
     return perform(reply, async () => {
       const { actionId, frame } = await computers.release(id, request.principal, lease);
-      const action = actionId ? store.tools.action(actionId) : undefined;
+      const action = actionId ? store.actions.get(actionId) : undefined;
       if (action?.status === "pending" && store.canExecute(action.runId) && managedRun(request, action.runId)
         && store.access.canUsePrincipal(request.principal, "computers")) {
         const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;

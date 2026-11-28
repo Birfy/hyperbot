@@ -718,3 +718,10 @@ export function migrateAutomationRetries(db: Sqlite): void {
     db.exec("PRAGMA foreign_keys = ON");
   }
 }
+
+export function migrateActionInbox(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE INDEX IF NOT EXISTS events_by_action ON events(id) WHERE kind IN ('action.required', 'action.resolved', 'action.expired');
+    PRAGMA user_version = 31;
+  `));
+}

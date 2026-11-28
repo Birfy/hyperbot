@@ -1,4 +1,4 @@
-export type EventTopic = `${"run" | "conversation" | "group" | "messages"}:${string}`;
+export type EventTopic = "actions" | `${"run" | "conversation" | "group" | "messages"}:${string}`;
 
 /** In-process wakeups. The event stream still reads its rows from SQLite. */
 export class EventUpdates {

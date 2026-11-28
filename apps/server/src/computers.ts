@@ -314,7 +314,7 @@ export class ComputerManager {
   }
 
   private pendingTakeover(botId: string, runId: string | null, actionId: string): boolean {
-    const action = this.store.tools.action(actionId);
+    const action = this.store.actions.get(actionId);
     return action?.kind === "takeover" && action.status === "pending" && action.runId === runId
       && action.botId === botId && Date.parse(action.expiresAt) > this.clock();
   }

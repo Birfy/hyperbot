@@ -6,7 +6,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
-  migrateAutomationRetries } from "./database.js";
+  migrateAutomationRetries, migrateActionInbox } from "./database.js";
+import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -22,7 +23,7 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
-import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
+import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
@@ -119,6 +120,7 @@ export class Store implements MemoryStore {
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
   readonly tools: ToolStore;
+  readonly actions: ActionInbox;
   readonly connections: ConnectionStore;
   readonly connectorTriggers: ConnectorTriggerStore;
 
@@ -133,7 +135,7 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries];
+      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -145,6 +147,7 @@ export class Store implements MemoryStore {
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
     this.tools = new ToolStore(this.db);
+    this.actions = new ActionInbox(this.db);
     this.connections = new ConnectionStore(this.db);
     this.connectorTriggers = new ConnectorTriggerStore(this.db);
   }
@@ -663,8 +666,9 @@ export class Store implements MemoryStore {
       this.clearRunOutput(runId);
       if (this.tools.pause(runId)) this.tools.clearPause(runId);
       const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId);
+      for (const action of actions) this.actions.open(action, expiresAt);
       if (actions.length) this.addEvent(runId, "waiting_user");
-      for (const id of actions) this.addDetailEvent(runId, "action.required", id);
+      for (const { id } of actions) this.addDetailEvent(runId, "action.required", id);
     });
   }
 
@@ -681,12 +685,15 @@ export class Store implements MemoryStore {
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, actor?: { id: string; image?: string }): ActionRequest {
-    const resolved = this.db.transaction(() => {
-      const resolved = this.tools.resolve(action, resolution, actor?.id);
+    const changed = this.db.transaction(() => {
+      if (!this.actions.resolve(action.id, resolution, actor?.id)) return false;
+      if (!this.tools.answerCall(action.id, resolution)) throw new Error("The tool call is no longer pending");
+      this.addDetailEvent(action.runId, "action.resolved", action.id);
       if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
-      return resolved;
+      return true;
     });
-    if (actor?.image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, actor.image);
+    const resolved = this.actions.get(action.id)!;
+    if (changed && actor?.image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, actor.image);
     return resolved;
   }
 
@@ -878,7 +885,7 @@ export class Store implements MemoryStore {
       for (const id of [root.id, root.childRunId]) {
         if (!id || !abort.run(id).changes) continue;
         const pause = this.tools.pause(id);
-        this.tools.interrupt(id);
+        this.interruptTools(id);
         this.clearRunOutput(id);
         this.addEvent(id, "cancelled");
         stopped.push({ runId: id, pause });
@@ -924,7 +931,7 @@ export class Store implements MemoryStore {
       }
       if (!this.tools.finishCall(callId, "complete", "Delegation accepted.")) return false;
       this.startHandoff(run, delegation);
-      this.tools.interrupt(id);
+      this.interruptTools(id);
       return true;
     });
   }
@@ -1047,7 +1054,7 @@ export class Store implements MemoryStore {
       }
       this.startHandoff(run, { botId: run.handoffBotId, artifactIds: [],
         summary: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output });
-      if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
+      if (this.tools.pause(run.id)) this.interruptTools(run.id);
       return;
     }
     this.settle(run, state, output, error, false, stage);
@@ -1122,7 +1129,7 @@ export class Store implements MemoryStore {
     const update = this.db.prepare(`UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ?
       AND (state = 'running' OR (? AND state = 'queued'))`);
     if (update.run(state, output, error, run.id, Number(allowQueued)).changes) {
-      if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
+      if (this.tools.pause(run.id)) this.interruptTools(run.id);
       this.clearRunOutput(run.id);
       this.addEvent(run.id, state, false, stage);
     }
@@ -1333,7 +1340,9 @@ export class Store implements MemoryStore {
       SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId, payload FROM events
       WHERE ${scope} AND id > ? ORDER BY id
     `, id, cursor).map(({ id, type, runId, state, at, referenceId, payload }) => {
-      if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
+      if (type === "action.required" || type === "action.resolved" || type === "action.expired") {
+        return { id, runId, at, type, actionId: referenceId };
+      }
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
       if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
       const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string; failureStage?: RunFailureStage } : undefined;
@@ -1342,11 +1351,18 @@ export class Store implements MemoryStore {
     });
   }
 
-  private addDetailEvent(runId: string, type: "action.required" | "artifact.published", referenceId: string): void {
+  private interruptTools(runId: string): void {
+    const expired = this.actions.expire(runId);
+    this.tools.interrupt(runId);
+    for (const id of expired) this.addDetailEvent(runId, "action.expired", id);
+  }
+
+  private addDetailEvent(runId: string, type: ActionInboxEvent["type"] | "artifact.published", referenceId: string): void {
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, reference_id) VALUES (?, '', ?, ?, ?)")
       .run(runId, new Date().toISOString(), type, referenceId);
     const run = this.db.get<Pick<Run, "conversationId">>("SELECT conversation_id AS conversationId FROM runs WHERE id = ?", runId);
     this.runEventChanged(runId, run?.conversationId);
+    if (type !== "artifact.published") this.db.eventChanged("actions");
   }
 
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility) {

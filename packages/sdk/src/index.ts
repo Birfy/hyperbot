@@ -1,7 +1,7 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
-import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
+import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactShare, BotComputer, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
@@ -341,6 +341,14 @@ export class HyperbotClient {
 
   listActions(runId?: string): Promise<ActionRequest[]> {
     return this.request(`/v1/actions${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`);
+  }
+
+  actionInbox(): Promise<ActionInboxSnapshot> {
+    return this.request("/v1/actions/inbox");
+  }
+
+  actionEvents(cursor = 0, signal?: AbortSignal): AsyncGenerator<ActionInboxEvent> {
+    return this.stream("/v1/actions/events", cursor, signal);
   }
 
   resolveAction(id: string, resolution: ActionResolution): Promise<ActionRequest> {

@@ -93,7 +93,7 @@ test("automation retry enters behind existing turns and blocks completed or unce
         definition: { name, version: "1", description: "Test write", effect: "write", parameters: {} },
       }], Date.now() + 10_000);
       const [action] = store.tools.calls(store.tools.pause(active.id));
-      store.tools.resolve(store.tools.action(action.id), { decision: "approve" });
+      store.resolveAction(store.actions.get(action.id), { decision: "approve" });
       assert.equal(store.tools.beginCall(action.id), true);
       if (stage === "completed-write") {
         store.finishTool(action.id, "complete", "Already written");

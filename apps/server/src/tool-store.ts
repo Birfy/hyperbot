@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ActionRequest, ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
+import type { ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
-import { subjectManages } from "./access.js";
 
 export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
 export interface ToolCallRecord {
@@ -23,15 +22,6 @@ export interface PreparedCall extends WorkerToolCall {
   binding?: string;
 }
 
-type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt" | "connectionId" | "resolvedBy" | "resolvedAt"> & {
-  parameters: string; resolution: string | null; expiresAt: number; connectionId: string | null;
-  resolvedBy: string | null; resolvedAt: string | null;
-};
-const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName,
-  CASE WHEN c.name = 'computer_request_takeover' THEN 'takeover' ELSE a.kind END AS kind, a.status,
-  c.parameters, a.expires_at AS expiresAt, a.resolution, a.resolved_by AS resolvedBy, a.resolved_at AS resolvedAt,
-  g.connection_id AS connectionId FROM action_requests a
-  JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
 const pauseSelect = `SELECT run_id AS runId, continuation, expires_at AS expiresAt, worker_id AS workerId,
@@ -53,10 +43,10 @@ export class ToolStore {
   }
 
   createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
-              workerId?: string, nativeExecutionId?: string): string[] {
+              workerId?: string, nativeExecutionId?: string): { id: string; kind: "approval" | "clarification" }[] {
     this.db.prepare("INSERT INTO tool_pauses (run_id, continuation, expires_at, worker_id, native_execution_id) VALUES (?, ?, ?, ?, ?)")
       .run(runId, continuation, expiresAt, workerId ?? null, nativeExecutionId ?? null);
-    const actions: string[] = [];
+    const actions: { id: string; kind: "approval" | "clarification" }[] = [];
     const attempt = this.db.get<{ attempt: number }>("SELECT execution_attempt AS attempt FROM runs WHERE id = ?", runId)!.attempt;
     for (const call of calls) {
       const id = randomUUID();
@@ -70,10 +60,7 @@ export class ToolStore {
         JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.",
         call.binding ?? null, attempt, effect ?? null);
       if (status === "pending") {
-        this.db.prepare(`
-          INSERT INTO action_requests (id, kind, status, expires_at) VALUES (?, ?, 'pending', ?)
-        `).run(id, effect === "write" ? "approval" : "clarification", expiresAt);
-        actions.push(id);
+        actions.push({ id, kind: effect === "write" ? "approval" : "clarification" });
       }
     }
     return actions;
@@ -117,39 +104,18 @@ export class ToolStore {
 
   interrupt(runId: string): void {
     this.db.prepare(`
-      UPDATE action_requests SET status = 'expired' WHERE status = 'pending' AND id IN
-      (SELECT id FROM tool_calls WHERE run_id = ?)
-    `).run(runId);
-    this.db.prepare(`
       UPDATE tool_calls SET status = CASE WHEN status = 'executing' THEN 'unknown' ELSE 'denied' END
       WHERE run_id = ? AND status IN ('pending', 'ready', 'executing')
     `).run(runId);
     this.clearPause(runId);
   }
 
-  action(id: string): ActionRequest | undefined {
-    const row = this.db.get<ActionRow>(`${actionSelect} WHERE a.id = ?`, id);
-    return row && this.decodeAction(row);
-  }
-
-  pendingActions(userId: string, runId?: string): ActionRequest[] {
-    return this.db.all<ActionRow>(`
-      ${actionSelect} WHERE ${subjectManages("r.owner_id")} AND a.status = 'pending' AND (? IS NULL OR r.id = ?)
-      ORDER BY a.rowid LIMIT 100
-    `, userId, userId, runId ?? null, runId ?? null).map((row) => this.decodeAction(row));
-  }
-
-  resolve(action: ActionRequest, resolution: ActionResolution, actorId?: string): ActionRequest {
-    const status = resolution.decision === "approve" ? "approved" : resolution.decision === "deny" ? "denied" : "answered";
-    this.db.prepare(`UPDATE action_requests SET status = ?, resolution = ?, resolved_by = ?, resolved_at = ?
-      WHERE id = ? AND status = 'pending'`)
-      .run(status, JSON.stringify(resolution), actorId ?? null, new Date().toISOString(), action.id);
+  answerCall(id: string, resolution: ActionResolution): boolean {
     const toolStatus = resolution.decision === "approve" ? "ready" : resolution.decision === "deny" ? "denied" : "complete";
     const result = resolution.decision === "answer" ? resolution.text
       : resolution.decision === "deny" ? "The user declined this tool call." : null;
-    this.db.prepare("UPDATE tool_calls SET status = ?, content = ? WHERE id = ? AND status = 'pending'")
-      .run(toolStatus, result, action.id);
-    return this.action(action.id)!;
+    return this.db.prepare("UPDATE tool_calls SET status = ?, content = ? WHERE id = ? AND status = 'pending'")
+      .run(toolStatus, result, id).changes === 1;
   }
 
   beginCall(id: string): boolean {
@@ -212,11 +178,4 @@ export class ToolStore {
     return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'executing' LIMIT 1", runId);
   }
 
-  private decodeAction(row: ActionRow): ActionRequest {
-    const { connectionId, expiresAt, parameters, resolution, resolvedBy, resolvedAt, ...action } = row;
-    return { ...action, ...(connectionId ? { connectionId } : {}), expiresAt: new Date(expiresAt).toISOString(),
-      ...(resolvedBy && resolvedAt ? { resolvedBy, resolvedAt } : {}),
-      parameters: JSON.parse(parameters) as Record<string, unknown>,
-      resolution: resolution ? JSON.parse(resolution) as ActionResolution : null };
-  }
 }

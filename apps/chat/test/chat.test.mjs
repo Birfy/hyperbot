@@ -514,7 +514,9 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const privateRun = await serviceClient.sendMessage(serviceConversation.id, "生成一份简报", "service-briefing");
   const approvalDeadline = AbortSignal.timeout(10_000);
   while (!(await userClient.listActions(privateRun.id)).length) await sleep(40, undefined, { signal: approvalDeadline });
-  await page.getByRole("button", { name: /待我处理/ }).click();
+  const inboxBadge = page.getByRole("button", { name: /待我处理\s*1/ });
+  await inboxBadge.waitFor();
+  await inboxBadge.click();
   await page.getByRole("dialog", { name: "待我处理" }).getByRole("button", { name: "打开任务" }).click();
   const serviceTask = page.getByRole("dialog", { name: "Briefing service" });
   await serviceTask.getByRole("button", { name: "Markdown", exact: true }).click();
@@ -522,6 +524,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await serviceTask.getByText("简报已交付。", { exact: true }).waitFor();
   await serviceTask.getByRole("link", { name: "团队简报.md" }).waitFor();
   await serviceTask.getByRole("button", { name: "关闭" }).click();
+  await inboxBadge.waitFor({ state: "hidden" });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "展开导航" }).waitFor();

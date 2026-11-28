@@ -174,7 +174,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   }
   if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs, scheduleSource);
   else registerUnavailable(app, "schedules", "/v1/schedules");
-  registerTaskApi(app, store, tools, artifacts, () => queue.wake());
+  registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize);
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
@@ -207,6 +207,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "message-quotes"] : []),

@@ -296,8 +296,7 @@ export type RunEvent = {
   at: string;
 } & ({ type: "run.state_changed"; state: RunState; attempt?: number; error?: string; failureStage?: RunFailureStage }
   | { type: "run.output_changed"; change: RunOutputChange }
-  | { type: "action.required"; actionId: string }
-  | { type: "artifact.published"; artifactId: string });
+  | { type: "artifact.published"; artifactId: string }) | ActionInboxEvent;
 
 export interface ToolDefinition {
   name: string;
@@ -324,6 +323,11 @@ export interface ActionRequest {
   resolvedAt?: string;
 }
 export type ActionResolution = { decision: "approve" | "deny" } | { decision: "answer"; text: string };
+export interface ActionInboxSnapshot { items: ActionRequest[]; eventCursor: number }
+type ActionInboxEventKind = "action.required" | "action.resolved" | "action.expired";
+export type ActionInboxEvent = {
+  [Kind in ActionInboxEventKind]: { type: Kind; id: number; runId: string; actionId: string; at: string };
+}[ActionInboxEventKind];
 
 export type ArtifactMediaType = "text/plain" | "text/markdown" | "application/octet-stream";
 export interface Artifact {

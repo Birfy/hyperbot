@@ -1,4 +1,4 @@
-import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
+import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
   GroupEvent, GroupMember, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure, failureStageName } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -23,6 +23,9 @@ const root = $("#app");
 let overview: Overview;
 let thread: Thread | undefined;
 let inbox: ActionRequest[] = [];
+let inboxFeed: EventFeed | undefined;
+let inboxRefresh: ReturnType<typeof setTimeout> | undefined;
+let inboxVersion = 0;
 let generation = 0;
 const drafts = new Map<string, { input: string; key: string }>();
 const has = (feature: string) => overview.features.includes(feature);
@@ -91,7 +94,7 @@ async function start() {
   const initial = selectionFromHash() ?? defaultSelection();
   if (initial) await select(initial);
   else emptyWorkspace();
-  void refreshInbox();
+  void startInbox();
 }
 
 function defaultSelection(): Selection | undefined {
@@ -414,7 +417,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
         if (!(error instanceof ChatError) || error.code !== "network_offline") notice(error);
       });
       else drawLog(current);
-      void refreshInbox();
+      if (!inboxFeed) void refreshInbox();
     }, 55);
   }, (status) => {
     if (thread !== current) return;
@@ -481,10 +484,9 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
   if (thread === current) drawLog(current);
 }
 
-async function refreshInbox() {
-  try { inbox = await api<ActionRequest[]>("/api/actions"); }
-  catch { return; }
-  if (!overview || !document.querySelector("#nav-items")) return;
+function updateInbox(items: ActionRequest[]) {
+  inbox = items;
+  if (!document.querySelector("#nav-items")) return;
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>("#nav-items button") : null;
   const cmd = focused?.dataset.cmd;
   const id = focused?.dataset.id;
@@ -492,6 +494,42 @@ async function refreshInbox() {
   if (cmd) [...document.querySelectorAll<HTMLElement>("#nav-items button")].find((button) =>
     button.dataset.cmd === cmd && button.dataset.id === id)?.focus({ preventScroll: true });
   if (thread) drawLog(thread);
+  const openInbox = document.querySelector<HTMLElement>("#sheet[open] #inbox-items");
+  if (openInbox) drawInbox(openInbox);
+}
+
+async function refreshInbox() {
+  const version = ++inboxVersion;
+  try {
+    const items = await api<ActionRequest[]>("/api/actions");
+    if (version === inboxVersion) updateInbox(items);
+  } catch { /* The next event or opening the inbox retries the snapshot. */ }
+}
+
+async function startInbox() {
+  const navigation = document.querySelector("#nav-items");
+  const version = ++inboxVersion;
+  inboxFeed?.close();
+  inboxFeed = undefined;
+  if (!has("action-inbox-events")) return refreshInbox();
+  const snapshot = await api<ActionInboxSnapshot>("/api/actions/inbox").catch(() => undefined);
+  if (navigation !== document.querySelector("#nav-items")) return;
+  if (snapshot && version === inboxVersion) updateInbox(snapshot.items);
+  const refresh = () => {
+    if (inboxRefresh) return;
+    inboxRefresh = setTimeout(() => {
+      inboxRefresh = undefined;
+      void refreshInbox();
+    }, 55);
+  };
+  inboxFeed = observeEvents<ActionInboxEvent>("/api/actions/events", snapshot?.eventCursor ?? 0, refresh, (status) => {
+    if (status === "connected") refresh();
+    if (status === "unavailable") {
+      inboxFeed = undefined;
+      inboxVersion++;
+      updateInbox([]);
+    }
+  });
 }
 
 function runCard(current: Thread, run: Run, owned: boolean) {
@@ -690,9 +728,25 @@ function showMembers(current: Thread) {
 
 async function showInbox() {
   await refreshInbox();
-  controls("待我处理", `<div class="sheet-body">${inbox.length ? inbox.map((action) => `<article class="inbox-entry">
+  const dialog = controls("待我处理", '<div class="sheet-body" id="inbox-items"></div>');
+  drawInbox($("#inbox-items", dialog));
+}
+
+function drawInbox(element: HTMLElement) {
+  const html = inbox.length ? inbox.map((action) => `<article class="inbox-entry">
     <div><strong>${h(nameOf(action.botId))}</strong><p>${h(action.parameters.question ?? action.parameters.reason ?? action.toolName)}</p></div>
-    <button type="button" data-cmd="open-action" data-id="${h(action.runId)}">打开任务</button></article>`).join("") : '<p class="muted">目前没有待处理的任务。</p>'}</div>`);
+    <button type="button" data-cmd="open-action" data-id="${h(action.runId)}" data-action="${h(action.id)}">打开任务</button></article>`).join("")
+    : '<p class="muted">目前没有待处理的任务。</p>';
+  if (element.innerHTML === html) return;
+  const focused = document.activeElement;
+  const active = focused instanceof HTMLElement && element.contains(focused) ? focused.dataset.action : undefined;
+  element.innerHTML = html;
+  if (active) {
+    const buttons = [...element.querySelectorAll<HTMLButtonElement>("button")];
+    const next = buttons.find((button) => button.dataset.action === active) ?? buttons[0]
+      ?? element.closest("dialog")?.querySelector<HTMLButtonElement>("[data-close]");
+    next?.focus({ preventScroll: true });
+  }
 }
 
 async function openAction(id: string) {
@@ -773,6 +827,11 @@ async function perform(button: HTMLButtonElement) {
     case "sign-out":
       await api("/api/sign-out", {});
       current?.events?.close();
+      inboxFeed?.close();
+      inboxFeed = undefined;
+      clearTimeout(inboxRefresh);
+      inboxRefresh = undefined;
+      inboxVersion++;
       thread = undefined;
       inbox = [];
       drafts.clear();

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import type { ActionResolution, ComputerInput, GroupEvent, MemberKind, RunEvent } from "@hyperbot/contracts";
+import type { ActionResolution, ComputerInput, MemberKind } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
 export type LocalAppOptions = { baseUrl: string; credential: string; accessKey: string; applicationOrigin?: string };
@@ -110,6 +110,9 @@ export function mountActions(app: FastifyInstance, client: HyperbotClient) {
   app.post<{ Params: { id: string; deliveryId: string } }>("/api/runs/:id/deliveries/:deliveryId/retry",
     ({ params }) => client.retryResultDelivery(params.id, params.deliveryId));
   app.get<{ Querystring: { runId?: string } }>("/api/actions", ({ query }) => client.listActions(query.runId));
+  app.get("/api/actions/inbox", () => client.actionInbox());
+  app.get<Cursor>("/api/actions/events", (request, reply) =>
+    stream(request, reply, (cursor, signal) => client.actionEvents(cursor, signal)));
   app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body }) => client.resolveAction(params.id, body));
   app.post<Id>("/api/artifacts/:id/publish", ({ params }) => client.publishArtifact(params.id));
   app.get<Id>("/api/artifacts/:id/download", async ({ params }, reply) => bytes(reply, await client.downloadArtifact(params.id)));
@@ -147,7 +150,7 @@ export async function bytes(reply: FastifyReply, response: Response) {
 }
 
 export function stream(request: FastifyRequest<Cursor>, reply: FastifyReply,
-                       events: (cursor: number, signal: AbortSignal) => AsyncGenerator<GroupEvent | RunEvent>) {
+                       events: (cursor: number, signal: AbortSignal) => AsyncGenerator<{ id: number }>) {
   const rawCursor = request.headers["last-event-id"] || request.query.cursor || "0";
   const cursor = Number(rawCursor);
   if (typeof rawCursor !== "string" || !/^\d+$/.test(rawCursor) || !Number.isSafeInteger(cursor)) {

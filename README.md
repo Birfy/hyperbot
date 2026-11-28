@@ -335,6 +335,8 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 应用通过 `action.required` 事件发现待处理动作。任务发起人用 `listActions` 查看问题或待执行参数，用 `resolveAction` 提交 `approve`、`deny` 或 `answer`。相同的重复响应返回原处理结果。Python Worker 使用 Agent Core 的原生工具中断和继续接口。等待有时限。重启导致继续状态不可用时，任务标记为中断，已记录的工具结果保留，执行结果未知的写操作进入待核对状态。
 
+应用级待办通过 `actionInbox()` 读取快照，再用 `actionEvents(eventCursor, signal)` 订阅该真人账号获准处理的全部任务。新请求、处理和关闭事件可按游标重放。事件只含运行和动作引用，详情由待办接口按当前权限返回。聊天插件在其他会话或独立任务出现待办时更新侧栏，也会在其他获准应用处理后清除已关闭项。
+
 任务发起人可用 `cancelRun` 取消排队、运行和等待中的任务。取消会传递给 Worker，并关闭接力链中未完成的子任务及待处理动作。已经发出的外部写操作可能需要核对。
 
 应用用 `listArtifacts` 和 `downloadArtifact` 获取任务文件。群任务的产物默认向任务发起人开放，`publishArtifact` 将指定版本共享给当前群成员。产物字节保存在 SQLite 同级的 `artifacts` 目录，备份时一并保留该目录。
