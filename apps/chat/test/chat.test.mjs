@@ -15,6 +15,7 @@ import { FeatureSwitches } from "../../../apps/server/dist/features.js";
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { start } from "../../../tests/support/process.mjs";
+import { writePerformanceReport } from "../../../tests/support/performance.mjs";
 import { createChatApp } from "../dist/server.js";
 
 const adminToken = "hyperbot-browser-owner-fixture";
@@ -225,9 +226,18 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await settings.getByRole("button", { name: "关闭" }).click();
   await message(page, "生成一份简报");
   await page.getByRole("region", { name: "需要你的回答" }).waitFor();
+  const questionVisibleAt = Date.now();
   await page.screenshot({ path: join(output, "desktop-question.png") });
   const conversation = (await userClient.listConversations(atlas.id))[0];
   const [run] = await userClient.listRuns(conversation.id);
+  let questionPersistedAt;
+  for await (const event of userClient.events(run.id, 0, AbortSignal.timeout(10_000))) {
+    if (event.type === "action.required") {
+      questionPersistedAt = Date.parse(event.at);
+      break;
+    }
+  }
+  assert(Number.isFinite(questionPersistedAt) && questionVisibleAt >= questionPersistedAt);
   await page.reload();
   await page.getByText("需要哪种文件格式？", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Markdown", exact: true }).click();
@@ -242,8 +252,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(waiting.kind, "approval");
   await userClient.resolveAction(waiting.id, { decision: "approve" });
   await userClient.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  const reconnectStarted = performance.now();
   await context.setOffline(false);
   await page.getByText("简报已交付。", { exact: true }).waitFor({ timeout: 35_000 });
+  const reconnectMs = Math.round(performance.now() - reconnectStarted);
   assert.equal(await page.getByText("生成一份简报", { exact: true }).count(), 1);
   assert.equal(await page.getByText("简报已交付。", { exact: true }).count(), 1);
   const download = page.waitForEvent("download");
@@ -251,6 +263,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const file = await download;
   assert.equal(file.suggestedFilename(), "团队简报.md");
   assert.equal(await readFile(await file.path(), "utf8"), "# 团队简报\n已完成。\n");
+  await writePerformanceReport(join(output, "performance.json"), {
+    browser: browser.version(), persistedQuestionToVisibleMs: questionVisibleAt - questionPersistedAt,
+    reconnectToVisibleFinalResultMs: reconnectMs,
+  });
 
   await addBot(page, "Quill", "You are Quill. Deliver the handoff.");
   await page.getByRole("button", { name: "新建群聊" }).click();

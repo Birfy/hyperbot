@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsc -b",
     "test": "node --test tests/*.test.mjs",
+    "test:performance": "node --test tests/performance/*.test.mjs",
     "start": "node apps/server/dist/main.js",
     "build:chat": "pnpm --filter @hyperbot/chat build",
     "chat": "pnpm --filter @hyperbot/chat start",

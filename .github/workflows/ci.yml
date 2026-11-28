@@ -12,7 +12,7 @@ permissions:
 jobs:
   base:
     name: Headless base
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -35,11 +35,21 @@ jobs:
             --test-reporter=junit --test-reporter-destination=base-results.xml tests/*.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
+      - name: Verify latency on the headless baseline
+        run: pnpm test:performance
+        env:
+          HYPERBOT_TEST_PYTHON: python
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
           name: base-test-results
           path: base-results.xml
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ always() }}
+        with:
+          name: headless-performance-baseline
+          path: test-results/performance/headless.json
           if-no-files-found: ignore
 
   desktops:
@@ -47,7 +57,7 @@ jobs:
 
   reference-chat:
     name: Reference application browser flows
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

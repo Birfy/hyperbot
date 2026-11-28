@@ -297,6 +297,17 @@ pnpm test:modelarts
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
+### 性能基线
+
+```sh
+pnpm build
+pnpm test:performance
+```
+
+无界面性能测试启动实际 Node.js 基座和 Python PersistentAgent Worker，使用临时 SQLite 和本地确定性模型端点。报告记录进程冷启动、预热后的空闲 RSS 和 CPU、排队至运行、事件落库至 SDK 收到、断线后的完整回放，以及两个 Bot 并发完成的耗时。稳态包含 20 个样本，并发包含 5 组双任务。CI 固定使用 Ubuntu 24.04。提交至队列回执 p95 限制为 300 毫秒，提交至 SDK 看到运行状态 p95 限制为 1 秒。
+
+无界面报告保存在 `test-results/performance/headless.json`。浏览器回归单独记录事件落库至澄清卡可见、重新联网至结果可见。真实 Linux 桌面测试单独记录创建至首帧、休眠和带档案恢复。真实华为云测试单独记录首段输出和完成耗时。各报告随对应 CI 作业上传。
+
 ### CI 和候选发布验证
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。

@@ -16,6 +16,7 @@ import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js"
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
 import { start } from "../support/process.mjs";
+import { distribution, writePerformanceReport } from "../support/performance.mjs";
 
 const cli = process.env.HYPERBOT_DOCKER_COMMAND || "docker";
 const image = process.env.HYPERBOT_DESKTOP_IMAGE || "hyperbot-desktop:test";
@@ -121,8 +122,14 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   const beta = await client.createBot("Beta", "Operate the second desktop.");
   const identities = await Promise.all([alpha, beta].map(({ id }) => client.botComputer(id)));
   names.push(...identities.map(({ id }) => `hyperbot-computer-${id}`));
+  const firstWake = performance.now();
+  const readyMs = [];
   try {
-    await Promise.all([alpha, beta].map(({ id }) => client.wakeComputer(id)));
+    await Promise.all([alpha, beta].map(async ({ id }) => {
+      const started = performance.now();
+      assert.equal((await client.wakeComputer(id)).state, "ready");
+      readyMs.push(performance.now() - started);
+    }));
   } catch (cause) {
     const diagnostics = await Promise.all(names.map((name) => docker("logs", name).catch(({ stderr }) => stderr)));
     throw new Error(`Desktop startup failed: ${diagnostics.join("\n")}`, { cause });
@@ -130,6 +137,7 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   assert.notEqual(identities[0].id, identities[1].id);
   const [first, second] = names;
   const bothFrames = await Promise.all([alpha, beta].map(async ({ id }) => screenshot(await client.computerFrame(id))));
+  const bothFramesMs = Math.round(performance.now() - firstWake);
   assert(bothFrames.every((frame) => frame.length > 2_000));
 
   await Promise.all(names.map(startFixture));
@@ -189,15 +197,24 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   assert.equal((await client.cancelRun(runA.id)).state, "cancelled");
   await assert.rejects(client.sendComputerInput(alpha.id, activeLease.token, { type: "move", x: 160, y: 250 }), { status: 409 });
 
+  const sleepStarted = performance.now();
   assert.equal((await client.sleepComputer(alpha.id)).state, "sleeping");
+  const sleepMs = Math.round(performance.now() - sleepStarted);
+  assert.equal(await docker("inspect", first, "--format", "{{.State.Running}}"), "false");
   assert.equal((await client.botComputer(beta.id)).state, "ready");
+  const wakeStarted = performance.now();
   assert.equal((await client.wakeComputer(alpha.id)).id, identities[0].id);
+  const wakeMs = Math.round(performance.now() - wakeStarted);
   await docker("exec", first, "test", "-f", "/home/desktop/alpha-only");
   await startFixture(first);
   const revivedLease = await client.takeOverComputer(alpha.id);
   await client.sendComputerInput(alpha.id, revivedLease.token, { type: "open_url", url: `${fixtureUrl}/read` });
   await saw(first, "/read fixture=alpha");
   await client.returnComputer(alpha.id, revivedLease.token);
+  await writePerformanceReport("test-results/performance/desktops.json", {
+    image, hostPlatform: process.platform, hostArch: process.arch, coldStartToReadyMs: distribution(readyMs),
+    twoColdStartsToBothFramesMs: bothFramesMs, oneStopMs: sleepMs, oneWakeWithProfileMs: wakeMs,
+  });
 });
 
 test("a signed connector event and weekday schedule drive the same two-desktop delivery through Agent Core", { timeout: 150_000 }, async (t) => {
