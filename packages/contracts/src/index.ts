@@ -16,6 +16,9 @@ export interface BotEdit {
   expectedVersion?: number;
 }
 export interface Conversation { id: string; botId: string }
+export type ConversationDetails =
+  | (Conversation & { kind: "private"; ownerId: string; workspaceId: string })
+  | (Group & { kind: "group"; workspaceId: string });
 export type MemoryVisibility = "private" | "shared";
 export interface MemorySettings { tags?: string[]; visibility?: MemoryVisibility; pinned?: boolean }
 export interface MemoryEdit extends MemorySettings { text?: string; expectedVersion?: number }
@@ -191,9 +194,9 @@ export type ComputerInput =
   | { type: "key"; keys: string[] }
   | { type: "text"; text: string }
   | { type: "open_url"; url: string };
-export interface GroupMessage {
+export interface Message {
   id: string;
-  groupId: string;
+  conversationId: string;
   authorKind: MemberKind;
   authorSubjectKind?: "service";
   authorId: string;
@@ -204,6 +207,18 @@ export interface GroupMessage {
   artifacts?: ArtifactReference[];
   at: string;
   runId: string | null;
+}
+export interface GroupMessage extends Omit<Message, "conversationId"> { groupId: string }
+export interface ConversationMember extends GroupMember { role: "owner" | "member"; joinedAt: string | null }
+export interface MessageDispatch { message: Message; runs: Run[] }
+export interface ConversationPage {
+  messages: Message[];
+  runs: { sourceMessageId: string; run: Run }[];
+  eventCursor: number;
+  before: string | null;
+}
+export interface MessageEvent {
+  id: number; at: string; conversationId: string; type: "conversation.message.created"; message: Message;
 }
 export interface GroupDispatch { message: GroupMessage; runs: Run[] }
 export interface GroupMessageInput { input: string; mentionedBotIds?: string[]; handoffBotId?: string; artifactIds?: string[] }

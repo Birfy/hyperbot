@@ -128,8 +128,13 @@ test("workspace invitations bind one human credential to a registered app and of
 });
 
 test("sharing a workspace artifact grants only that file to one subject in one application", async (t) => {
+  const attachmentRequests = [];
   const { base, admin } = await serve(t, new Store(":memory:"), {
     async execute(request) {
+      if (request.input === "Read the private attachment") {
+        attachmentRequests.push(request);
+        return { protocol: 1, runId: request.runId, output: "Read" };
+      }
       return { protocol: 1, runId: request.runId, continuation: "share-artifact", tools: [{
         interruptId: "save", callId: "report", name: "save_text_artifact", parameters: {
           name: "private.md", text: "# Authorized copy", format: "markdown",
@@ -146,6 +151,7 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   const foreign = await admin.createUser("Outside recipient", outside.id);
   const publishing = await admin.createApplication("Publisher", ["bots"], { workspaceId: workspace.id });
   const reader = await admin.createApplication("Reader", ["groups"], { workspaceId: workspace.id });
+  const privateReaderApp = await admin.createApplication("Private reader", ["bots"], { workspaceId: workspace.id });
   const another = await admin.createApplication("Another client", ["bots", "groups"], { workspaceId: workspace.id });
   const outsider = await admin.createApplication("Outside", ["bots"], { workspaceId: outside.id });
   const credential = async (application, user) => new HyperbotClient(base, await admin.issueAppCredential(application.id, user.id));
@@ -153,6 +159,7 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   const peer = await credential(reader, recipient);
   const wrongPerson = await credential(reader, otherUser);
   const wrongApp = await credential(another, recipient);
+  const privateReader = await credential(privateReaderApp, recipient);
   const bot = await owner.createBot("Report", "Produce a file");
   await owner.setBotTool(bot.id, "save_text_artifact", true);
   const conversation = await owner.createConversation(bot.id);
@@ -179,6 +186,21 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   const group = await peer.createGroup("Recipients");
   await assert.rejects(peer.postGroupMessage(group.id, { input: "Forward unapproved file", artifactIds: [artifact.id] }, randomUUID()),
     { status: 404, code: "artifact_not_found" });
+  const readerBot = await privateReader.createBot("Private reader", "Read authorized input.");
+  const privateChat = await privateReader.createConversation(readerBot.id);
+  const input = { input: "Read the private attachment", artifactIds: [artifact.id] };
+  await assert.rejects(privateReader.postMessage(privateChat.id, input, randomUUID()), { status: 404, code: "artifact_not_found" });
+  const privateShare = await owner.shareArtifact(artifact.id, privateReaderApp.id, recipient.id);
+  await assert.rejects(wrongApp.postMessage(privateChat.id, input, randomUUID()), { status: 404, code: "artifact_not_found" });
+  const withAttachment = await privateReader.postMessage(privateChat.id, input, "scoped-file");
+  const [attached] = withAttachment.runs;
+  assert.equal((await privateReader.waitForRun(attached.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+  assert.deepEqual(withAttachment.message.artifacts.map(({ id }) => id), [artifact.id]);
+  assert.deepEqual(attachmentRequests[0].inputArtifacts.map(({ id }) => id), [artifact.id]);
+  await owner.revokeArtifactShare(artifact.id, privateShare.id);
+  assert.deepEqual(await privateReader.listInputArtifacts(attached.id), []);
+  assert.equal((await privateReader.postMessage(privateChat.id, input, "scoped-file")).message.id, withAttachment.message.id);
+  await assert.rejects(privateReader.postMessage(privateChat.id, input, "next-file"), { status: 404, code: "artifact_not_found" });
   await owner.revokeArtifactShare(artifact.id, share.id);
   assert.deepEqual(await peer.listSharedArtifacts(), []);
   await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });

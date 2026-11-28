@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { MemberKind } from "@hyperbot/contracts";
 import type { Principal } from "./access.js";
 import { serveEvents } from "./events.js";
@@ -6,8 +6,9 @@ import { sendBotAvatar } from "./bot-api.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
+import { conversationMessage } from "./groups.js";
 
-function isId(id: unknown): id is string {
+export function isConversationResourceId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
 }
 
@@ -71,7 +72,7 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
     const after = request.query.after;
-    if (after !== undefined && !isId(after)) return issue(reply, 400, "invalid_message_cursor");
+    if (after !== undefined && !isConversationResourceId(after)) return issue(reply, 400, "invalid_message_cursor");
     return groups.messages(id, after) ?? issue(reply, 400, "invalid_message_cursor");
   });
   app.get<{ Params: { id: string } }>("/v1/groups/:id/artifacts", async (request, reply) => {
@@ -82,7 +83,7 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
     const before = request.query.before;
-    if (before !== undefined && !isId(before)) return issue(reply, 400, "invalid_message_cursor");
+    if (before !== undefined && !isConversationResourceId(before)) return issue(reply, 400, "invalid_message_cursor");
     return store.groupChatPage(id, before) ?? issue(reply, 400, "invalid_message_cursor");
   });
   app.get<{ Params: { id: string } }>("/v1/groups/:id/events", async (request, reply) => {
@@ -96,26 +97,32 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
   app.post<{ Params: { id: string } }>("/v1/groups/:id/messages", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
-    const input = field(request.body, "input", 12_000);
-    const key = request.headers["idempotency-key"];
-    if (!input || !requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
-    const mentions = value(request.body, "mentionedBotIds") ?? [];
-    if (!Array.isArray(mentions) || mentions.length > 8 || !mentions.every(isId)) {
-      return issue(reply, 400, "invalid_mentions");
-    }
-    const mentionedBotIds = [...new Set(mentions)].sort();
-    const handoff = value(request.body, "handoffBotId");
-    if (handoff !== undefined && (!isId(handoff) || mentionedBotIds.length !== 1 || handoff === mentionedBotIds[0])) {
-      return issue(reply, 400, "invalid_handoff");
-    }
-    if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
-    const files = value(request.body, "artifactIds") ?? [];
-    if (!Array.isArray(files) || files.length > 8 || !files.every(isId)) return issue(reply, 400, "invalid_artifact_references");
-    const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());
-    if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
-    if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);
-    if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);
-    wake();
-    return reply.code(result.created ? 201 : 200).send(result.dispatch);
+    return submitGroupMessage(store, wake, id, request, reply);
   });
+}
+
+export function submitGroupMessage(store: Store, wake: () => void, id: string,
+                                   request: FastifyRequest, reply: FastifyReply, canonical = false) {
+  const input = field(request.body, "input", 12_000);
+  const key = request.headers["idempotency-key"];
+  if (!input || !requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
+  const mentions = value(request.body, "mentionedBotIds") ?? [];
+  if (!Array.isArray(mentions) || mentions.length > 8 || !mentions.every(isConversationResourceId)) {
+    return issue(reply, 400, "invalid_mentions");
+  }
+  const mentionedBotIds = [...new Set(mentions)].sort();
+  const handoff = value(request.body, "handoffBotId");
+  if (handoff !== undefined && (!isConversationResourceId(handoff) || mentionedBotIds.length !== 1 || handoff === mentionedBotIds[0])) {
+    return issue(reply, 400, "invalid_handoff");
+  }
+  if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
+  const files = value(request.body, "artifactIds") ?? [];
+  if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
+  const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());
+  if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
+  if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);
+  if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);
+  wake();
+  const { message, runs } = result.dispatch;
+  return reply.code(result.created ? 201 : 200).send(canonical ? { message: conversationMessage(message), runs } : result.dispatch);
 }

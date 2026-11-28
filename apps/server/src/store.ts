@@ -5,7 +5,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
-  migrateStorageBindings, migrateWorkspaces } from "./database.js";
+  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -15,13 +15,14 @@ import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
 import { GroupStore } from "./groups.js";
+import { ConversationStore } from "./conversations.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
-  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation,
+  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
@@ -38,7 +39,7 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
   WHEN state = 'running' AND ${hasHandoffChild}
   THEN 'waiting_child' ELSE state END`;
-const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
+const runColumns = `id, bot_id AS botId, CASE WHEN group_id IS NULL THEN conversation_id END AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
   trigger_source AS triggerSource, trigger_name AS triggerName, bot_profile_version AS botProfileVersion,
   input, ${projectedState} AS state, execution_attempt AS attempt,
@@ -50,12 +51,12 @@ const visibleRunFilter = `(
       SELECT 1 FROM bot_shares WHERE bot_id = runs.bot_id AND application_id = runs.application_id
         AND user_id = runs.owner_id AND revoked_at IS NULL))
   ))
-  OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
-    WHERE group_id = runs.group_id AND kind = 'user' AND member_id = ?))
+  OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_members
+    WHERE conversation_id = runs.group_id AND kind = 'user' AND member_id = ? AND left_at IS NULL))
 )`;
 const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("runs.owner_id")} AS canManage,
   (SELECT name FROM bots WHERE id = runs.bot_id) AS botName,
-  (SELECT name FROM groups WHERE id = runs.group_id) AS groupName,
+  (SELECT name FROM conversations WHERE id = runs.group_id) AS groupName,
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string };
@@ -105,6 +106,7 @@ export class Store implements MemoryStore {
   private readonly deliveries: ResultDeliveries;
   readonly access: AccessStore;
   readonly workspaces: WorkspaceStore;
+  readonly conversations: ConversationStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
@@ -122,14 +124,15 @@ export class Store implements MemoryStore {
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
-      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces];
+      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
     this.agentState = new AgentState(this.db);
     this.access = new AccessStore(this.db, policies.authorization);
     this.workspaces = new WorkspaceStore(this.db, this.access);
-    this.groups = new GroupStore(this.db);
+    this.conversations = new ConversationStore(this.db);
+    this.groups = new GroupStore(this.db, this.conversations);
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
     this.tools = new ToolStore(this.db);
@@ -232,22 +235,15 @@ export class Store implements MemoryStore {
   }
 
   createConversation(botId: string, ownerId: string, applicationId: string | null = null): Conversation {
-    const conversation = { id: randomUUID(), botId };
-    this.db.prepare("INSERT INTO conversations (id, bot_id, owner_id, application_id) VALUES (?, ?, ?, ?)")
-      .run(conversation.id, botId, ownerId, applicationId);
-    return conversation;
+    return this.conversations.createPrivate(botId, ownerId, applicationId);
   }
 
   getConversation(id: string, ownerId: string, applicationId: string | null = null): Conversation | undefined {
-    return this.db.get(`SELECT id, bot_id AS botId FROM conversations
-      WHERE id = ? AND owner_id = ? AND (application_id IS NULL OR application_id = ?)`, id, ownerId, applicationId);
+    return this.conversations.getPrivate(id, ownerId, applicationId);
   }
 
   listConversations(botId: string, ownerId: string, applicationId: string | null = null): Conversation[] {
-    return this.db.all(
-      `SELECT id, bot_id AS botId FROM conversations WHERE bot_id = ? AND owner_id = ?
-        AND (application_id IS NULL OR application_id = ?) ORDER BY rowid DESC`, botId, ownerId, applicationId,
-    );
+    return this.conversations.listPrivate(botId, ownerId, applicationId);
   }
 
   getRun(id: string): Run | undefined {
@@ -261,12 +257,26 @@ export class Store implements MemoryStore {
   groupChatPage(groupId: string, before?: string): GroupChatPage | undefined {
     const page = this.groups.chatPage(groupId, before);
     if (!page) return undefined;
-    const ids = page.messages.map(({ id }) => id);
+    return { ...page, runs: this.messageRuns(groupId, page.messages.map(({ id }) => id)) };
+  }
+
+  conversationChatPage(conversationId: string, before?: string): ConversationPage | undefined {
+    const page = this.conversations.page(conversationId, before);
+    if (!page) return undefined;
+    return { ...page, runs: this.messageRuns(conversationId, page.messages.map(({ id }) => id)) };
+  }
+
+  messageForRun(conversationId: string, runId: string) {
+    const source = this.db.get<{ id: string }>("SELECT origin_message_id AS id FROM runs WHERE id = ? AND conversation_id = ?", runId, conversationId);
+    return source && this.conversations.message(conversationId, source.id);
+  }
+
+  private messageRuns(conversationId: string, ids: string[]) {
     const linked = ids.length ? this.db.all<Run & { sourceMessageId: string }>(`
       SELECT ${runColumns}, origin_message_id AS sourceMessageId FROM runs
-      WHERE group_id = ? AND origin_message_id IN (${ids.map(() => "?").join(", ")}) ORDER BY rowid
-    `, groupId, ...ids) : [];
-    return { ...page, runs: linked.map(({ sourceMessageId, ...run }) => ({ sourceMessageId, run })) };
+      WHERE conversation_id = ? AND origin_message_id IN (${ids.map(() => "?").join(", ")}) ORDER BY rowid
+    `, conversationId, ...ids) : [];
+    return linked.map(({ sourceMessageId, ...run }) => ({ sourceMessageId, run }));
   }
 
   visibleRun(id: string, principal: Principal): Run | undefined {
@@ -295,21 +305,33 @@ export class Store implements MemoryStore {
     return { items, before: rows.length > limit ? items.at(-1)!.run.id : null };
   }
 
-  enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin) {
+  enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin,
+          { messageScoped = false, artifactIds = [] }: { messageScoped?: boolean; artifactIds?: string[] } = {}) {
     return this.db.transaction(() => {
       const namespace = this.ownsBot(botId, principal.userId) ? [principal.userId] : [principal.userId, principal.appId];
-      const scopedKey = String.fromCharCode(1) + JSON.stringify([...namespace, key]);
-      // V1 rows stored the owner's request key verbatim. Keep old reminders idempotent.
+      const legacyKey = String.fromCharCode(1) + JSON.stringify([...namespace, key]);
+      const messageKey = conversationId ? String.fromCharCode(2) + JSON.stringify([...namespace, conversationId, key]) : legacyKey;
+      const scopedKey = messageScoped ? messageKey : legacyKey;
+      const alternate = messageScoped ? legacyKey : messageKey;
+      // The original run API keeps its key namespace and can replay a message from the same conversation.
       const existing = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE request_key = ?
-        OR (request_key = ? AND owner_id = 'local-owner' AND application_id IS NULL AND group_id IS NULL)
+        OR (request_key = ? AND conversation_id IS ?)
+        OR (request_key = ? AND (? OR conversation_id IS ?) AND owner_id = 'local-owner' AND application_id IS NULL AND group_id IS NULL)
         ORDER BY CASE WHEN request_key = ? THEN 0 ELSE 1 END LIMIT 1
-      `, scopedKey, principal.userId === localOwnerId ? key : null, scopedKey);
+      `, scopedKey, alternate, conversationId, principal.userId === localOwnerId ? key : null,
+      Number(!messageScoped), conversationId, scopedKey);
       if (existing) {
         if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) return undefined;
+        const attachments = conversationId ? this.messageForRun(conversationId, existing.id)?.artifacts : undefined;
+        if (JSON.stringify((attachments ?? []).map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
         return { run: existing, created: false };
       }
-      return { run: this.insertRun({ botId, conversationId, input, key: scopedKey, principal }), created: true };
+      const artifacts = artifactIds.map((id) => this.tools.artifact(id)).filter((file): file is Artifact =>
+        !!file && this.canReferencePrivateArtifact(file, principal));
+      if (artifacts.length !== artifactIds.length) return "artifact_not_found" as const;
+      return { run: this.insertRun({ botId, conversationId, input, key: scopedKey, messageKey: key,
+        artifactIds, attachments: artifacts.map(artifactReference), principal }), created: true };
     });
   }
 
@@ -512,16 +534,23 @@ export class Store implements MemoryStore {
     conversationId?: string | null; groupId?: string | null; originMessageId?: string | null; originConnectionId?: string | null;
     parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
     handoffInstruction?: string; artifactIds?: string[];
-    triggerSource?: AutomationSource | null; triggerName?: string | null;
+    triggerSource?: AutomationSource | null; triggerName?: string | null; messageKey?: string; attachments?: ArtifactReference[];
   }): Run {
     const id = randomUUID();
+    let originMessageId = options.originMessageId ?? null;
+    if (!originMessageId && options.conversationId) {
+      const author = this.access.getUser(options.principal.userId)!;
+      originMessageId = this.conversations.insert({ conversationId: options.conversationId, authorKind: "user",
+        authorId: author.id, authorName: author.name, text: options.input,
+        key: options.messageKey, artifacts: options.attachments, source: options.triggerSource ?? "chat" }).id;
+    }
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
         group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id, handoff_instruction,
         trigger_source, trigger_name, bot_profile_version)
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT profile_version FROM bots WHERE id = ?))
-    `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
-      options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
+    `).run(id, options.botId, options.conversationId ?? options.groupId ?? null, options.input, options.key, options.principal.userId,
+      options.principal.appId, options.groupId ?? null, originMessageId, options.parentRunId ?? null,
       options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null, options.handoffInstruction ?? null,
       options.triggerSource ?? null, options.triggerName ?? null, options.botId);
     if (options.artifactIds?.length) {
@@ -555,7 +584,7 @@ export class Store implements MemoryStore {
       const run = resumable ?? this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${isLeased} AND NOT EXISTS (
           SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
-          AND (prior.conversation_id = runs.conversation_id OR prior.group_id = runs.group_id)
+          AND prior.conversation_id = runs.conversation_id
           AND ((prior.state = 'queued' AND prior.rowid < runs.rowid)
             OR (prior.state = 'running' AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = prior.id))
             OR EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = prior.id))
@@ -800,8 +829,20 @@ export class Store implements MemoryStore {
 
   authorizedInputArtifacts(id: string): Artifact[] {
     const run = this.runRecord(id);
-    if (!run?.groupId || !this.authorized(run)) return [];
-    return this.tools.inputArtifacts(id).filter((file) => file.groupId === run.groupId && (file.published || file.runId === run.parentRunId));
+    if (!run || !this.authorized(run)) return [];
+    const files = this.tools.inputArtifacts(id);
+    return run.groupId ? files.filter((file) => file.groupId === run.groupId && (file.published || file.runId === run.parentRunId))
+      : files.filter((file) => this.canReferencePrivateArtifact(file, { userId: run.ownerId, appId: run.appId }));
+  }
+
+  private canReferencePrivateArtifact(file: Artifact, subject: ApplicationSubject): boolean {
+    const { userId, appId } = subject;
+    if (appId && this.workspaces.canReadSharedArtifact(file.id, appId, userId)) return true;
+    if (file.groupId) return this.access.canUse(subject, "groups") && this.groups.hasMember(file.groupId, "user", userId)
+      && (file.published || this.isRunOwner(file.runId, userId));
+    const origin = this.runRecord(file.runId);
+    return !!origin && origin.ownerId === userId && (this.ownsBot(origin.botId, userId)
+      || (appId === origin.appId && this.hasBotGrant(origin.botId, subject)));
   }
 
   handoffTarget(id: string): Bot | undefined {
@@ -864,7 +905,7 @@ export class Store implements MemoryStore {
 
   executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts"> & { delegatedInput?: string } {
     const run = this.runRecord(id);
-    if (!run?.groupId || !run.originMessageId) return {};
+    if (!run?.originMessageId) return {};
     const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
     const inputs = artifacts.length ? { inputArtifacts: artifacts } : {};
     if (run.parentRunId && run.handoffText !== null) {
@@ -912,6 +953,11 @@ export class Store implements MemoryStore {
     if (state === "succeeded" && output && run.groupId) {
       const delivery = this.deliveries.prepare(run.id, run.groupId, null);
       if (this.features.enabled("group-chat")) this.deliverReply(delivery, output);
+    }
+    if (state === "succeeded" && output && run.conversationId && !run.groupId) {
+      const bot = this.runBot(run.id);
+      if (bot) this.conversations.insert({ conversationId: run.conversationId, authorKind: "bot", authorId: bot.id,
+        authorName: bot.name, text: output, runId: run.id });
     }
   }
 
@@ -992,9 +1038,10 @@ export class Store implements MemoryStore {
     }
     if (!run.conversationId) return [];
     return this.db.all<Turn & { id: string }>(`
-      SELECT id, input, output FROM runs WHERE conversation_id = ? AND bot_id = ? AND state = 'succeeded'
-      AND output IS NOT NULL AND memory_command = 0
-      AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT 32
+      SELECT r.id, request.text AS input, COALESCE(reply.text, r.output) AS output
+      FROM runs r JOIN messages request ON request.id = r.origin_message_id LEFT JOIN messages reply ON reply.run_id = r.id
+      WHERE r.conversation_id = ? AND r.bot_id = ? AND r.state = 'succeeded' AND r.output IS NOT NULL AND r.memory_command = 0
+      AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT 32
     `, run.conversationId, run.botId, run.id).reverse().map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
   }
 

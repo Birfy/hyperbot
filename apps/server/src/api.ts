@@ -4,7 +4,7 @@ import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
-import { registerGroupApi } from "./group-api.js";
+import { isConversationResourceId, registerGroupApi, submitGroupMessage } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
@@ -188,6 +188,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares"] : []),
+      ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
+        ? ["conversation-messages"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
@@ -215,6 +217,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const conversation = store.getConversation(id, principal.userId, principal.appId);
     return conversation && store.canUseBot(conversation.botId, principal) ? conversation : undefined;
   }
+  function readableConversation(id: string, principal?: Principal) {
+    if (!principal) return undefined;
+    const conversation = store.conversations.get(id);
+    if (!conversation || conversation.workspaceId !== store.access.workspaceOf(principal.userId)) return undefined;
+    if (conversation.kind === "private") return usableConversation(id, principal) ? conversation : undefined;
+    return features.enabled("group-chat") && principal.scopes.includes("groups") && store.groups.hasMember(id, "user", principal.userId)
+      ? conversation : undefined;
+  }
   app.post("/v1/conversations", async (request, reply) => {
     const { principal } = request;
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
@@ -234,6 +244,26 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     if (!usableConversation(request.params.id, request.principal)) return issue(reply, 404, "conversation_not_found");
     return store.listRuns(request.params.id);
   });
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id", async ({ params, principal }, reply) =>
+    readableConversation(params.id, principal) ?? issue(reply, 404, "conversation_not_found"));
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id/members", async ({ params, principal }, reply) =>
+    readableConversation(params.id, principal) ? store.conversations.members(params.id) : issue(reply, 404, "conversation_not_found"));
+  app.get<{ Params: { id: string }; Querystring: { before?: unknown } }>("/v1/conversations/:id/chat", async ({ params, principal, query }, reply) => {
+    if (!readableConversation(params.id, principal)) return issue(reply, 404, "conversation_not_found");
+    if (query.before !== undefined && !isConversationResourceId(query.before)) return issue(reply, 400, "invalid_message_cursor");
+    return store.conversationChatPage(params.id, query.before) ?? issue(reply, 400, "invalid_message_cursor");
+  });
+  app.get<{ Params: { id: string }; Querystring: { after?: unknown } }>("/v1/conversations/:id/messages", async ({ params, principal, query }, reply) => {
+    if (!readableConversation(params.id, principal)) return issue(reply, 404, "conversation_not_found");
+    if (query.after !== undefined && !isConversationResourceId(query.after)) return issue(reply, 400, "invalid_message_cursor");
+    return store.conversations.messages(params.id, query.after) ?? issue(reply, 400, "invalid_message_cursor");
+  });
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id/messages/events", async (request, reply) => {
+    const { id } = request.params;
+    if (!readableConversation(id, request.principal)) return issue(reply, 404, "conversation_not_found");
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `messages:${id}` },
+      () => !!readableConversation(id, authorize(request)), (cursor) => ({ events: store.conversations.eventsAfter(id, cursor) }));
+  });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/events", async (request, reply) => {
     const { id } = request.params;
     const canRead = (principal?: Principal) => usableConversation(id, principal);
@@ -242,13 +272,20 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       () => !!canRead(authorize(request)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
   });
 
-  function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal) {
+  function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal,
+                  dispatch = false, artifactIds: string[] = []) {
     if (!requestKey(key) || typeof input !== "string") {
       return issue(reply, 400, "invalid_run_or_idempotency_key");
     }
-    const accepted = store.enqueue(botId, conversationId, input, key, principal);
+    const accepted = store.enqueue(botId, conversationId, input, key, principal, { messageScoped: dispatch, artifactIds });
+    if (accepted === "artifact_not_found") return issue(reply, 404, accepted);
     if (!accepted) return issue(reply, 409, "idempotency_conflict");
     queue.wake();
+    if (dispatch && conversationId) {
+      const message = store.messageForRun(conversationId, accepted.run.id);
+      if (!message) throw new Error("Conversation run has no source message");
+      return reply.code(accepted.created ? 201 : 200).send({ message, runs: [accepted.run] });
+    }
     return reply.code(accepted.created ? 202 : 200).send(accepted.run);
   }
 
@@ -265,12 +302,25 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     }
     return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000), request.headers["idempotency-key"], principal);
   });
-  app.post<{ Params: { id: string } }>("/v1/conversations/:id/messages", async (request, reply) => {
-    if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    const conversation = usableConversation(request.params.id, request.principal);
+  app.post<{ Params: { id: string }; Querystring: { format?: unknown } }>("/v1/conversations/:id/messages", async (request, reply) => {
+    const { principal, params, query } = request;
+    if (!principal.scopes.includes("bots") && !principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
+    if (query.format !== undefined && query.format !== "dispatch") return issue(reply, 400, "invalid_message_format");
+    const conversation = readableConversation(params.id, principal);
     if (!conversation) return issue(reply, 404, "conversation_not_found");
+    if (conversation.kind === "group") return query.format === "dispatch"
+      ? submitGroupMessage(store, () => queue.wake(), conversation.id, request, reply, true)
+      : issue(reply, 404, "conversation_not_found");
+    const canonical = query.format === "dispatch";
+    const files = canonical ? value(request.body, "artifactIds") ?? [] : [];
+    if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
+    if (canonical) {
+      const mentions = value(request.body, "mentionedBotIds");
+      if (mentions !== undefined && (!Array.isArray(mentions) || mentions.length)) return issue(reply, 400, "invalid_mentions");
+      if (value(request.body, "handoffBotId") !== undefined) return issue(reply, 400, "invalid_handoff");
+    }
     return submit(reply, conversation.botId, conversation.id,
-      field(request.body, "input", 12_000), request.headers["idempotency-key"], request.principal);
+      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, [...new Set(files)].sort());
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");

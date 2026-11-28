@@ -53,6 +53,13 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
   assert.equal(store.visibleRun("legacy-run", localAdmin).output, "old answer");
   assert.deepEqual(store.eventsAfter("legacy-run", 0).map(({ state }) => state), ["succeeded"]);
   assert.equal(store.enqueue("legacy-bot", "legacy-private", "hello", "old-key").created, false);
+  const messages = store.conversations.messages("legacy-private");
+  assert.deepEqual(messages.map(({ id, text, authorKind }) => [id, text, authorKind]), [
+    ["input-legacy-run", "hello", "user"], ["reply-legacy-run", "old answer", "bot"],
+  ]);
+  const replay = store.enqueue("legacy-bot", "legacy-private", "hello", "old-key", localAdmin, { messageScoped: true });
+  assert.equal(replay.created, false);
+  assert.equal(replay.run.id, "legacy-run");
   const other = store.access.createUser("Other");
   assert.equal(store.visibleRun("legacy-run", { ...localAdmin, userId: other.id }), undefined);
   const assigned = store.computer("legacy-bot");
@@ -60,6 +67,77 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
   store.close();
   store = new Store(path);
   assert.deepEqual(store.computer("legacy-bot"), assigned);
+  assert.deepEqual(store.conversations.messages("legacy-private"), messages);
+});
+
+test("the same conversation API sends private and group messages, scopes keys and replays authorized history", async (t) => {
+  const store = new Store(":memory:");
+  const token = "unified-conversation-owner-fixture";
+  const app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: { async execute(request) { return { protocol: 1, runId: request.runId, output: `Reply from ${request.bot.name}` }; } } });
+  t.after(() => app.close());
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(base, token);
+  const groupApp = await owner.createApplication("Group reader", ["groups"]);
+  const user = await owner.createUser("Group member");
+  const member = new HyperbotClient(base, await owner.issueAppCredential(groupApp.id, user.id));
+  const first = await owner.createBot("First", "Reply");
+  const second = await owner.createBot("Second", "Reply");
+  const privateChat = await owner.createConversation(first.id);
+  const otherChat = await owner.createConversation(first.id);
+  const group = await owner.createGroup("Shared room");
+  for (const bot of [first, second]) await owner.addGroupMember(group.id, "bot", bot.id);
+  await owner.addGroupMember(group.id, "user", user.id);
+  assert.equal((await owner.conversation(privateChat.id)).kind, "private");
+  assert.equal((await member.conversation(group.id)).kind, "group");
+  assert.deepEqual((await owner.conversationMembers(privateChat.id)).map(({ kind, id, role }) => [kind, id, role]),
+    [["user", localAdmin.userId, "owner"], ["bot", first.id, "member"]]);
+  await assert.rejects(member.conversationMessages(privateChat.id), { status: 404 });
+  await assert.rejects(member.conversationMembers(privateChat.id), { status: 404 });
+  await assert.rejects(member.messageEvents(privateChat.id).next(), { status: 404 });
+
+  const key = "same-key";
+  const question = await owner.postMessage(privateChat.id, { input: "Private request" }, key);
+  assert.equal(question.message.conversationId, privateChat.id);
+  assert.equal(question.runs.length, 1);
+  assert.equal((await owner.sendMessage(privateChat.id, "Private request", key)).id, question.runs[0].id);
+  assert.equal((await owner.postMessage(privateChat.id, { input: "Private request" }, key)).message.id, question.message.id);
+  await assert.rejects(owner.postMessage(privateChat.id, { input: "Changed request" }, key), { status: 409 });
+  assert.notEqual((await owner.postMessage(otherChat.id, { input: "Other private request" }, key)).message.id, question.message.id);
+  const direct = await owner.waitForRun(question.runs[0].id, undefined, AbortSignal.timeout(4_000));
+  const page = await owner.conversationChat(privateChat.id);
+  assert.deepEqual(page.messages.map(({ authorKind, text, runId }) => [authorKind, text, runId]),
+    [["user", "Private request", null], ["bot", "Reply from First", direct.id]]);
+  assert.deepEqual(page.runs.map(({ sourceMessageId, run }) => [sourceMessageId, run.id]), [[question.message.id, direct.id]]);
+
+  const groupInput = { input: "Group request", mentionedBotIds: [first.id, second.id] };
+  const dispatch = await member.postMessage(group.id, groupInput, key);
+  assert.equal(dispatch.message.conversationId, group.id);
+  assert.equal(dispatch.runs.length, 2);
+  const old = await member.postGroupMessage(group.id, groupInput, key);
+  assert.equal(old.message.id, dispatch.message.id);
+  assert.deepEqual(old.runs.map(({ id }) => id), dispatch.runs.map(({ id }) => id));
+  await Promise.all(dispatch.runs.map(({ id }) => member.waitForRun(id, undefined, AbortSignal.timeout(4_000))));
+  const groupPage = await member.conversationChat(group.id);
+  assert.deepEqual(groupPage.messages.map(({ authorKind, text }) => [authorKind, text]).sort(), [
+    ["bot", "Reply from First"], ["bot", "Reply from Second"], ["user", "Group request"],
+  ]);
+  await assert.rejects(member.conversationChat(group.id, question.message.id), { status: 400 });
+  const stream = member.messageEvents(group.id, groupPage.eventCursor, AbortSignal.timeout(5_000));
+  try {
+    const next = stream.next();
+    const message = await owner.postMessage(group.id, { input: "Only for people" }, "human-only");
+    assert.deepEqual(message.runs, []);
+    const { value: event } = await next;
+    assert.equal(event.type, "conversation.message.created");
+    assert.deepEqual(event.message, message.message);
+    assert(event.id > groupPage.eventCursor);
+    await owner.removeGroupMember(group.id, "user", user.id);
+    assert.equal((await stream.next()).done, true);
+    await assert.rejects(member.conversationChat(group.id), { status: 404 });
+  } finally {
+    await stream.return();
+  }
 });
 
 test("handoff restart keeps a queued child and atomically resolves an interrupted child", async (t) => {

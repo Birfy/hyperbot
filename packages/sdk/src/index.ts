@@ -3,9 +3,10 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactShare, BotComputer, BotShare, BotTool,
-  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
+  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
+  ConversationDetails, ConversationMember, ConversationPage, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
-  MemberKind, ServicePrincipal } from "@hyperbot/contracts";
+  MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
   Workspace, WorkspaceInvitation, WorkspaceMember, WorkspaceProfile, WorkspaceRole } from "@hyperbot/contracts";
@@ -401,6 +402,32 @@ export class HyperbotClient {
 
   sendMessage(conversationId: string, input: string, key: string): Promise<Run> {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/messages`, { input }, key);
+  }
+
+  conversation(conversationId: string): Promise<ConversationDetails> {
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}`);
+  }
+
+  conversationMembers(conversationId: string): Promise<ConversationMember[]> {
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/members`);
+  }
+
+  conversationChat(conversationId: string, before?: string): Promise<ConversationPage> {
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/chat${query}`);
+  }
+
+  conversationMessages(conversationId: string, after?: string): Promise<Message[]> {
+    const query = after ? `?after=${encodeURIComponent(after)}` : "";
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/messages${query}`);
+  }
+
+  postMessage(conversationId: string, message: GroupMessageInput, key: string): Promise<MessageDispatch> {
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/messages?format=dispatch`, message, key);
+  }
+
+  messageEvents(conversationId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<MessageEvent> {
+    return this.stream(`/v1/conversations/${encodeURIComponent(conversationId)}/messages/events`, cursor, signal);
   }
 
   listRuns(conversationId: string): Promise<Run[]> {

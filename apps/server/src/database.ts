@@ -555,3 +555,92 @@ export function migrateWorkspaces(db: Sqlite): void {
     PRAGMA user_version = 26;
   `));
 }
+
+export function migrateConversationHistory(db: Sqlite): void {
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE conversations_next (
+          id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('private', 'group')),
+          bot_id TEXT REFERENCES bots(id), name TEXT, owner_id TEXT NOT NULL REFERENCES users(id),
+          application_id TEXT REFERENCES applications(id), workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+          CHECK ((kind = 'private' AND bot_id IS NOT NULL AND name IS NULL)
+            OR (kind = 'group' AND bot_id IS NULL AND name IS NOT NULL AND application_id IS NULL))
+        ) STRICT;
+        INSERT INTO conversations_next (rowid, id, kind, bot_id, owner_id, application_id, workspace_id)
+        SELECT c.rowid, c.id, 'private', c.bot_id, c.owner_id, c.application_id, u.workspace_id
+        FROM conversations c JOIN users u ON u.id = c.owner_id ORDER BY c.rowid;
+        INSERT INTO conversations_next (id, kind, name, owner_id, workspace_id)
+        SELECT g.id, 'group', g.name, g.owner_id, u.workspace_id
+        FROM groups g JOIN users u ON u.id = g.owner_id ORDER BY g.rowid;
+        DROP TABLE conversations;
+        ALTER TABLE conversations_next RENAME TO conversations;
+        CREATE INDEX private_conversations_by_owner ON conversations(owner_id, bot_id) WHERE kind = 'private';
+        CREATE TABLE group_keys (id TEXT PRIMARY KEY NOT NULL REFERENCES conversations(id)) STRICT;
+        INSERT INTO group_keys SELECT id FROM groups;
+        DROP TABLE groups;
+        ALTER TABLE group_keys RENAME TO groups;
+
+        CREATE TABLE conversation_members (
+          conversation_id TEXT NOT NULL REFERENCES conversations(id), kind TEXT NOT NULL CHECK (kind IN ('user', 'bot')),
+          member_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+          joined_at TEXT, left_at TEXT, PRIMARY KEY (conversation_id, kind, member_id)
+        ) STRICT;
+        INSERT INTO conversation_members (rowid, conversation_id, kind, member_id, role)
+        SELECT m.rowid, m.group_id, m.kind, m.member_id,
+          CASE WHEN m.kind = 'user' AND m.member_id = c.owner_id THEN 'owner' ELSE 'member' END
+        FROM group_members m JOIN conversations c ON c.id = m.group_id ORDER BY m.rowid;
+        INSERT INTO conversation_members (conversation_id, kind, member_id, role)
+        SELECT id, 'user', owner_id, 'owner' FROM conversations WHERE kind = 'private'
+        UNION ALL SELECT id, 'bot', bot_id, 'member' FROM conversations WHERE kind = 'private';
+        CREATE INDEX active_conversation_members ON conversation_members(kind, member_id, conversation_id) WHERE left_at IS NULL;
+        DROP TABLE group_members;
+
+        CREATE TABLE messages_next (
+          sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+          author_kind TEXT NOT NULL CHECK (author_kind IN ('user', 'bot')), author_id TEXT NOT NULL,
+          author_name TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, at TEXT NOT NULL,
+          request_key TEXT, run_id TEXT UNIQUE REFERENCES runs(id), source TEXT NOT NULL DEFAULT 'chat',
+          attachments TEXT NOT NULL DEFAULT '[]', UNIQUE (conversation_id, author_id, request_key)
+        ) STRICT;
+        INSERT INTO messages_next (sequence, id, conversation_id, author_kind, author_id, author_name, text, mentions, at,
+                                   request_key, run_id, source, attachments)
+        SELECT rowid, id, group_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments
+        FROM group_messages ORDER BY rowid;
+        DROP TABLE group_messages;
+        ALTER TABLE messages_next RENAME TO group_messages;
+        ALTER TABLE group_messages RENAME TO messages;
+        CREATE INDEX messages_by_conversation ON messages(conversation_id, sequence);
+
+        WITH private_turns AS (
+          SELECT r.rowid AS ordinal, r.id, r.conversation_id, r.owner_id, u.name AS author, r.input, r.output,
+            r.bot_id, b.name AS bot_name, COALESCE(r.trigger_source, 'chat') AS source, r.state,
+            (SELECT MIN(id) FROM events WHERE run_id = r.id) AS start_event,
+            (SELECT MAX(id) FROM events WHERE run_id = r.id AND state = 'succeeded') AS end_event
+          FROM runs r JOIN users u ON u.id = r.owner_id
+          JOIN bot_profile_revisions b ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version
+          WHERE r.conversation_id IS NOT NULL AND r.group_id IS NULL
+        ), reconstructed AS (
+          SELECT 'input-' || id AS id, conversation_id, 'user' AS author_kind, owner_id AS author_id,
+            author AS author_name, input AS text, NULL AS run_id, source, start_event AS event_id, ordinal, 0 AS reply
+          FROM private_turns
+          UNION ALL
+          SELECT 'reply-' || id, conversation_id, 'bot', bot_id, bot_name, output, id, 'chat', end_event, ordinal, 1
+          FROM private_turns WHERE state = 'succeeded' AND output IS NOT NULL AND output <> ''
+        )
+        INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, text, mentions, at, run_id, source)
+        SELECT m.id, m.conversation_id, m.author_kind, m.author_id, m.author_name, m.text, '[]',
+          COALESCE(e.at, '1970-01-01T00:00:00.000Z'), m.run_id, m.source
+        FROM reconstructed m LEFT JOIN events e ON e.id = m.event_id
+        ORDER BY m.event_id IS NULL, m.event_id, m.ordinal, m.reply;
+        UPDATE runs SET origin_message_id = 'input-' || id WHERE conversation_id IS NOT NULL AND group_id IS NULL;
+        UPDATE runs SET conversation_id = group_id WHERE group_id IS NOT NULL;
+        PRAGMA user_version = 27;
+      `);
+      if (db.get("PRAGMA foreign_key_check")) throw new Error("Conversation migration failed foreign key validation");
+    });
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}

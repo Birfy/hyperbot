@@ -18,6 +18,7 @@ export function revertApplicationCredentials(db) {
 }
 
 export function revertServicePrincipals(db) {
+  revertConversationHistory(db);
   db.exec(`
     DROP TABLE bot_shares;
     DROP TABLE artifact_shares;
@@ -37,6 +38,61 @@ export function revertServicePrincipals(db) {
     ALTER TABLE users DROP COLUMN operator_revision;
     ALTER TABLE users DROP COLUMN principal_kind;
   `);
+}
+
+function revertConversationHistory(db) {
+  const foreignKeys = db.prepare("PRAGMA foreign_keys").get().foreign_keys;
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec(`
+      CREATE TABLE group_members (
+        group_id TEXT NOT NULL REFERENCES groups(id), kind TEXT NOT NULL CHECK (kind IN ('user', 'bot')),
+        member_id TEXT NOT NULL, PRIMARY KEY (group_id, kind, member_id)
+      ) STRICT;
+      CREATE INDEX group_members_by_identity ON group_members(kind, member_id);
+      INSERT INTO group_members (rowid, group_id, kind, member_id)
+      SELECT m.rowid, m.conversation_id, m.kind, m.member_id FROM conversation_members m
+      JOIN conversations c ON c.id = m.conversation_id WHERE c.kind = 'group' AND m.left_at IS NULL;
+      DROP TABLE conversation_members;
+
+      UPDATE runs SET origin_message_id = NULL WHERE group_id IS NULL;
+      UPDATE runs SET conversation_id = NULL WHERE group_id IS NOT NULL;
+      ALTER TABLE messages RENAME TO group_messages;
+      CREATE TABLE group_messages_old (
+        id TEXT PRIMARY KEY NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id),
+        author_kind TEXT NOT NULL CHECK (author_kind IN ('user', 'bot')), author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, at TEXT NOT NULL,
+        request_key TEXT, run_id TEXT UNIQUE REFERENCES runs(id), source TEXT NOT NULL DEFAULT 'chat',
+        attachments TEXT NOT NULL DEFAULT '[]', UNIQUE (group_id, author_id, request_key)
+      ) STRICT;
+      INSERT INTO group_messages_old (rowid, id, group_id, author_kind, author_id, author_name,
+        text, mentions, at, request_key, run_id, source, attachments)
+      SELECT m.rowid, m.id, m.conversation_id, m.author_kind, m.author_id, m.author_name,
+        m.text, m.mentions, m.at, m.request_key, m.run_id, m.source, m.attachments
+        FROM group_messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.kind = 'group';
+      DROP TABLE group_messages;
+      ALTER TABLE group_messages_old RENAME TO group_messages;
+      CREATE INDEX group_messages_by_group ON group_messages(group_id);
+
+      CREATE TABLE groups_old (
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id)
+      ) STRICT;
+      INSERT INTO groups_old SELECT id, name, owner_id FROM conversations WHERE kind = 'group' ORDER BY rowid;
+      DROP TABLE groups;
+      ALTER TABLE groups_old RENAME TO groups;
+
+      CREATE TABLE conversations_old (
+        id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id),
+        owner_id TEXT NOT NULL DEFAULT 'local-owner', application_id TEXT REFERENCES applications(id)
+      ) STRICT;
+      INSERT INTO conversations_old (rowid, id, bot_id, owner_id, application_id)
+      SELECT rowid, id, bot_id, owner_id, application_id FROM conversations WHERE kind = 'private';
+      DROP TABLE conversations;
+      ALTER TABLE conversations_old RENAME TO conversations;
+    `);
+  } finally {
+    db.exec(foreignKeys ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF");
+  }
 }
 
 export function seedLegacyDatabase(path) {
