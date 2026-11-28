@@ -24,7 +24,8 @@ import { FileArtifactStore } from "../../apps/server/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
-import { activeGithubTrigger, composioSettings, forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
+import { activeGithubTrigger, composioSettings, forwardModelArts, githubAcceptanceToken, modelArtsSettings,
+  receiveGithubCommit } from "../support/live-dependencies.mjs";
 import { start } from "../support/process.mjs";
 import { distribution, writePerformanceReport } from "../support/performance.mjs";
 
@@ -35,6 +36,9 @@ const runFile = promisify(execFile);
 const fixtureUrl = "http://127.0.0.1:8765";
 const liveBriefing = process.env.HYPERBOT_LIVE_GROUP_ACCEPTANCE === "1";
 if (liveBriefing && existsSync(".env")) process.loadEnvFile();
+const githubEnvironment = { HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN,
+  GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY };
+delete process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN;
 const server = `
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -344,11 +348,12 @@ test("two real Linux desktops isolate files and login through host restart, slee
 
 test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
   : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
-  { timeout: liveBriefing ? 600_000 : 150_000 }, async (t) => {
+  { timeout: liveBriefing ? 900_000 : 150_000 }, async (t) => {
   const startedAt = performance.now();
   const cloud = liveBriefing ? modelArtsSettings() : undefined;
   const connection = liveBriefing ? composioSettings() : undefined;
   const repository = connection?.repository ?? { owner: "fixture-owner", repo: "morning-report" };
+  const pushToken = connection && githubAcceptanceToken(repository, githubEnvironment);
   const readRepo = "GITHUB_GET_A_REPOSITORY";
   const trigger = "GITHUB_COMMIT_EVENT";
   const authConfigId = connection?.authConfigId ?? "ac_desktop_fixture";
@@ -598,12 +603,17 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   });
   const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
     name: "通用晨报 Webhook", payloadFields: ["message"] });
-  const eventId = "fixture-commit-1";
-  const event = JSON.stringify({
-    id: eventId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
+  const triggerStartedAt = performance.now();
+  const triggerReceipt = connection ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
+    signal: AbortSignal.any([t.signal, AbortSignal.timeout(240_000)]),
+  }) : {
+    id: "fixture-commit-1", type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
     metadata: { log_id: "desktop-log", trigger_slug: trigger, trigger_id: remoteTriggerId,
       connected_account_id: connectedAccountId, auth_config_id: authConfigId, user_id: operatorId },
-  });
+  };
+  const triggerReceivedMs = Math.round(performance.now() - triggerStartedAt);
+  const eventId = triggerReceipt.id;
+  const event = JSON.stringify(triggerReceipt);
   function deliver(valid = true) {
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = createHmac("sha256", signingSecret).update(`${eventId}.${timestamp}.${event}`).digest("base64");
@@ -618,6 +628,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   assert.equal(accepted.status, 202);
   const parent = await owner.getRun((await accepted.json()).runId);
   assert.equal(parent.triggerSource, "composio");
+  if (connection) assert.ok(parent.input.includes(triggerReceipt.data.message), "The run did not receive the GitHub commit message");
   const stageTimeout = cloud ? 100_000 : 16_000;
   function toolResponse(body, name, predicate = () => true) {
     const callIds = new Set(body.messages.flatMap(({ tool_calls = [] }) => tool_calls).filter(({ function: call }) => call.name === name)
@@ -860,7 +871,8 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   if (cloud) {
     assert(forwardedCompletions > 0 && repositoryReads.length >= 3 && repositoryReads.every((name) => name === repository.repo));
     await writePerformanceReport("test-results/performance/live-group.json", {
-      model: cloud.model, endpointType: cloud.endpointType, webhook: "locally-signed-v3",
+      model: cloud.model, endpointType: cloud.endpointType, triggerSource: "composio-realtime-github-commit",
+      webhook: "locally-signed-v3", triggerReceivedMs,
       providerCompletions: forwardedCompletions, connectorReads: repositoryReads.length,
       rootRuns: [parent.id, occurrence.runId, genericRunId],
       childRuns: [childId, nextChild, genericChild],

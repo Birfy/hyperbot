@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { forwardModelArts, modelArtsSettings } from "./support/live-dependencies.mjs";
+import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, receiveGithubCommit } from "./support/live-dependencies.mjs";
 
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -49,4 +49,89 @@ test("the live model relay preserves the requested model, tool schema and upstre
   assert.deepEqual(observed, [["/v2/infer/tool-use/v1/chat/completions", "Bearer acceptance-fixture-key", body]]);
   assert.equal((await fetch(url, { method: "POST", body: '{"model":"another-model"}' })).status, 400);
   assert.equal(observed.length, 1);
+});
+
+const connection = { apiKey: "fixture-composio-key", remoteId: "ca_test", userId: "test-user",
+  authConfigId: "ac_test", repository: { owner: "integration", repo: "acceptance" } };
+const triggerId = "ti_test";
+const triggerSlug = "GITHUB_COMMIT_EVENT";
+const priorSha = "a".repeat(40);
+const newSha = "b".repeat(40);
+
+test("the configured GitHub writer is required and cannot target the CI repository", () => {
+  assert.throws(() => githubAcceptanceToken(connection.repository, {}), /HYPERBOT_GITHUB_ACCEPTANCE_TOKEN/);
+  assert.throws(() => githubAcceptanceToken(connection.repository, {
+    HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: "fixture", GITHUB_REPOSITORY: "INTEGRATION/Acceptance",
+  }), /separate from the CI repository/);
+});
+
+test("the live group trigger matches the subscribed GitHub commit even when the event arrives before the write response", async () => {
+  const calls = [];
+  let deliver;
+  const webhook = await receiveGithubCommit(connection, triggerId, "fixture-github-token", {
+    triggers: {
+      async subscribe(callback, filters) {
+        assert.deepEqual(filters, { triggerId, triggerSlug: [triggerSlug], connectedAccountId: connection.remoteId,
+          authConfigId: connection.authConfigId, userId: connection.userId });
+        deliver = callback;
+        calls.push("subscribe");
+      },
+      async unsubscribe() { calls.push("unsubscribe"); },
+    },
+    async request(url, { method, body, headers, redirect }) {
+      assert.equal(url.href, "https://api.github.com/repos/integration/acceptance/contents/hyperbot-acceptance-event.txt");
+      assert.equal(headers.authorization, "Bearer fixture-github-token");
+      assert.equal(redirect, "error");
+      calls.push(method);
+      if (method === "GET") return Response.json({ type: "file", sha: priorSha });
+      const { message, content, sha } = JSON.parse(body);
+      assert.match(message, /^hyperbot acceptance [0-9a-f-]{36}$/);
+      assert.equal(Buffer.from(content, "base64").toString("utf8"), message + "\n");
+      assert.equal(sha, priorSha);
+      const account = { id: connection.remoteId, authConfigId: connection.authConfigId, userId: connection.userId, status: "ACTIVE" };
+      const event = { triggerSlug, userId: connection.userId,
+        metadata: { id: triggerId, connectedAccount: account }, payload: { id: newSha, message } };
+      deliver({ ...event, payload: { message: "An unrelated commit", id: priorSha } });
+      deliver({ ...event, metadata: { ...event.metadata, connectedAccount: { ...account, id: "ca_unrelated" } },
+        payload: { message, id: priorSha } });
+      deliver(event);
+      return Response.json({ commit: { sha: newSha } });
+    },
+  });
+  assert.deepEqual(calls, ["subscribe", "GET", "PUT", "unsubscribe"]);
+  assert.equal(webhook.id, `github-commit-${newSha}`);
+  assert.equal(webhook.type, "composio.trigger.message");
+  assert.deepEqual(webhook.metadata, { log_id: webhook.id, trigger_id: triggerId, trigger_slug: triggerSlug,
+    connected_account_id: connection.remoteId, auth_config_id: connection.authConfigId, user_id: connection.userId });
+  assert.equal(webhook.data.commit_sha, newSha);
+  assert.match(webhook.data.message, /^hyperbot acceptance /);
+});
+
+test("the live group trigger fails if GitHub accepts a commit but Composio sends no matching event", async () => {
+  const controller = new AbortController();
+  let unsubscribed = false;
+  await assert.rejects(receiveGithubCommit(connection, triggerId, "fixture", {
+    signal: controller.signal,
+    triggers: { async subscribe() {}, async unsubscribe() { unsubscribed = true; } },
+    async request(_url, { method }) {
+      if (method === "GET") return new Response(null, { status: 404 });
+      setImmediate(() => controller.abort());
+      return Response.json({ commit: { sha: newSha } }, { status: 201 });
+    },
+  }), /Timed out waiting for the GitHub commit from Composio/);
+  assert.equal(unsubscribed, true);
+});
+
+test("the live group trigger rejects a matching message with the wrong commit SHA", async () => {
+  let deliver;
+  await assert.rejects(receiveGithubCommit(connection, triggerId, "fixture", {
+    triggers: { async subscribe(callback) { deliver = callback; }, async unsubscribe() {} },
+    async request(_url, { method, body }) {
+      if (method === "GET") return new Response(null, { status: 404 });
+      deliver({ triggerSlug, userId: connection.userId, metadata: { id: triggerId, connectedAccount: {
+        id: connection.remoteId, authConfigId: connection.authConfigId, userId: connection.userId, status: "ACTIVE",
+      } }, payload: { commit_sha: priorSha, message: JSON.parse(body).message } });
+      return Response.json({ commit: { sha: newSha } }, { status: 201 });
+    },
+  }), /did not identify the GitHub acceptance commit/);
 });

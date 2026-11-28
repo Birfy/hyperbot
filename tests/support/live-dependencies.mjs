@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+
+const githubTrigger = "GITHUB_COMMIT_EVENT";
+const commitSha = /^[0-9a-f]{40}$/i;
+const acceptanceFile = "hyperbot-acceptance-event.txt";
+
+function composioTriggers(apiKey) {
+  const serverRequire = createRequire(new URL("../../apps/server/package.json", import.meta.url));
+  const { Composio } = serverRequire("@composio/core");
+  return new Composio({ apiKey }).triggers;
+}
 
 export function modelArtsSettings(env = process.env) {
   const model = env.HYPERBOT_MODEL?.trim();
@@ -30,30 +41,120 @@ export function composioSettings(env = process.env) {
   const userId = env.HYPERBOT_COMPOSIO_LIVE_USER_ID?.trim();
   const authConfigId = env.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID?.trim();
   const repo = env.HYPERBOT_COMPOSIO_LIVE_REPO?.trim().match(/^([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+)$/);
-  assert.ok(apiKey && remoteId && userId && authConfigId && repo, "Configure the Composio live test account and repository");
+  assert.ok(apiKey && remoteId && userId && authConfigId && repo && ![".", ".."].includes(repo[2]),
+    "Configure the Composio live test account and repository");
   return { apiKey, remoteId, userId, authConfigId, repository: { owner: repo[1], repo: repo[2] } };
+}
+
+export function githubAcceptanceToken(repository, env = process.env) {
+  const token = env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN?.trim();
+  assert.ok(token, "Set HYPERBOT_GITHUB_ACCEPTANCE_TOKEN for the dedicated GitHub test repository");
+  assert.notEqual(`${repository.owner}/${repository.repo}`.toLowerCase(), env.GITHUB_REPOSITORY?.toLowerCase(),
+    "The GitHub acceptance repository must be separate from the CI repository");
+  return token;
 }
 
 export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repository }, id) {
   assert.ok(/^ti_[\w-]{1,128}$/.test(id ?? ""), "Set HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID to the active test trigger");
-  const serverRequire = createRequire(new URL("../../apps/server/package.json", import.meta.url));
-  const { Composio } = serverRequire("@composio/core");
-  const client = new Composio({ apiKey });
+  const triggers = composioTriggers(apiKey);
   let result;
   try {
-    result = await client.triggers.listActive({
+    result = await triggers.listActive({
       triggerIds: [id], connectedAccountIds: [remoteId], authConfigIds: [authConfigId],
-      triggerNames: ["GITHUB_COMMIT_EVENT"],
+      triggerNames: [githubTrigger],
     }, { signal: AbortSignal.timeout(15_000), maxRetries: 0 });
   } catch {
     throw new Error("Could not verify the active Composio test trigger");
   }
   const instance = result.items.find((entry) => entry.id === id && entry.connectedAccountId === remoteId
-    && entry.triggerName === "GITHUB_COMMIT_EVENT" && !entry.disabledAt);
+    && entry.triggerName === githubTrigger && !entry.disabledAt);
   assert.ok(instance && ["owner", "repo"].every((key) => typeof instance.triggerConfig[key] === "string"
     && instance.triggerConfig[key].toLowerCase() === repository[key].toLowerCase()),
   "The Composio trigger must be enabled for the configured account and test repository");
   return instance.id;
+}
+
+async function pushAcceptanceCommit(repository, token, marker, request, signal) {
+  const url = new URL(`/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/contents/${acceptanceFile}`,
+    "https://api.github.com");
+  const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}`,
+    "x-github-api-version": "2026-03-10", "content-type": "application/json" };
+  const send = async (method, body) => {
+    try {
+      return await request(url, { method, body, headers, redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+    } catch {
+      throw new Error(`GitHub acceptance fixture ${method} failed`);
+    }
+  };
+  const current = await send("GET");
+  let sha;
+  if (current.ok) {
+    const file = await current.json().catch(() => undefined);
+    assert.ok(file?.type === "file" && typeof file.sha === "string" && commitSha.test(file.sha),
+      "GitHub acceptance fixture must be a regular file");
+    sha = file.sha;
+  } else {
+    await current.body?.cancel();
+    assert.equal(current.status, 404, "Could not read the GitHub acceptance fixture");
+  }
+  const written = await send("PUT", JSON.stringify({
+    message: marker, content: Buffer.from(marker + "\n").toString("base64"), ...(sha ? { sha } : {}),
+  }));
+  if (!written.ok) await written.body?.cancel();
+  assert.ok(written.ok, `GitHub acceptance commit failed with HTTP ${written.status}`);
+  const result = await written.json().catch(() => undefined);
+  assert.ok(typeof result?.commit?.sha === "string" && commitSha.test(result.commit.sha),
+    "GitHub did not return the acceptance commit SHA");
+  return result.commit.sha.toLowerCase();
+}
+
+export async function receiveGithubCommit(connection, triggerId, token, {
+  signal = AbortSignal.timeout(240_000), triggers = composioTriggers(connection.apiKey), request = fetch,
+} = {}) {
+  const marker = `hyperbot acceptance ${randomUUID()}`;
+  const closing = new AbortController();
+  const match = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  // Subscription errors and the timeout can arrive while GitHub is serving the commit.
+  void failed.promise.catch(() => {});
+  const abort = () => failed.reject(new Error("Timed out waiting for the GitHub commit from Composio"));
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  const wait = (operation) => Promise.race([failed.promise, operation]);
+  const filters = { triggerId, triggerSlug: [githubTrigger], connectedAccountId: connection.remoteId,
+    authConfigId: connection.authConfigId, userId: connection.userId };
+  try {
+    signal.throwIfAborted();
+    await wait(triggers.subscribe((event) => {
+      const account = event?.metadata?.connectedAccount;
+      if (event?.metadata?.id !== triggerId || event.triggerSlug !== githubTrigger
+        || event.userId !== connection.userId || account?.userId !== connection.userId
+        || account?.id !== connection.remoteId || account?.authConfigId !== connection.authConfigId || account.status !== "ACTIVE") return;
+      for (const data of [event.payload, event.originalPayload]) {
+        const sha = [data?.commit_sha, data?.id, data?.sha].find((value) => typeof value === "string" && commitSha.test(value));
+        if (data?.message === marker && sha) {
+          match.resolve({ message: data.message, sha: sha.toLowerCase() });
+          return;
+        }
+      }
+    }, filters, () => failed.reject(new Error("Composio rejected the realtime trigger subscription")))
+      .catch(() => { throw new Error("Could not open the Composio realtime trigger subscription"); }));
+    const sha = await wait(pushAcceptanceCommit(connection.repository, token, marker, request, AbortSignal.any([signal, closing.signal])));
+    const observed = await wait(match.promise);
+    assert.equal(observed.sha, sha, "The Composio event did not identify the GitHub acceptance commit");
+    const eventId = `github-commit-${sha}`;
+    return {
+      id: eventId, type: "composio.trigger.message", timestamp: new Date().toISOString(),
+      data: { message: observed.message, commit_sha: observed.sha },
+      metadata: { log_id: eventId, trigger_slug: githubTrigger, trigger_id: triggerId, connected_account_id: connection.remoteId,
+        auth_config_id: connection.authConfigId, user_id: connection.userId },
+    };
+  } finally {
+    closing.abort();
+    signal.removeEventListener("abort", abort);
+    await triggers.unsubscribe().catch(() => {});
+  }
 }
 
 export async function forwardModelArts({ model, key, url }, request, response, raw, body) {

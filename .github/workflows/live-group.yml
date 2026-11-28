@@ -7,6 +7,8 @@ on:
         required: false
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
+      HYPERBOT_GITHUB_ACCEPTANCE_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -14,10 +16,13 @@ permissions:
 jobs:
   group-briefing:
     name: Huawei Cloud, Composio and two Bot desktops
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     environment: live-acceptance
-    timeout-minutes: 23
+    timeout-minutes: 28
+    concurrency:
+      group: hyperbot-live-group-acceptance
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -35,7 +40,7 @@ jobs:
       - run: python -m pip install -r workers/agent/requirements.txt
       - run: docker build -t hyperbot-desktop:test apps/computer-image
       - run: pnpm build
-      - name: Run the group briefing with the real model and repository connection
+      - name: Run the group briefing from a real test-repository commit
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_LIVE_GROUP_ACCEPTANCE: "1"
@@ -48,6 +53,7 @@ jobs:
           HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID }}
           HYPERBOT_COMPOSIO_LIVE_REPO: ${{ vars.HYPERBOT_COMPOSIO_LIVE_REPO }}
           HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID }}
+          HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: ${{ secrets.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN }}
         run: |
           node --test --test-name-pattern='^Huawei Cloud and Composio' \
             --test-reporter=spec --test-reporter-destination=stdout \
