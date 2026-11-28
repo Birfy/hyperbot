@@ -72,6 +72,22 @@ export class GroupStore {
     `, groupId, offset ? offset.cursor : 0).map((row) => this.decode(row));
   }
 
+  chatPage(groupId: string, before?: string) {
+    const offset = before ? this.db.get<{ cursor: number }>(
+      "SELECT rowid AS cursor FROM group_messages WHERE group_id = ? AND id = ?", groupId, before,
+    ) : undefined;
+    if (before && !offset) return undefined;
+    const rows = this.db.all<MessageRow>(`
+      SELECT ${messageColumns} FROM group_messages WHERE group_id = ?
+      AND (? IS NULL OR rowid < ?) ORDER BY rowid DESC LIMIT 61
+    `, groupId, offset?.cursor ?? null, offset?.cursor ?? null);
+    const messages = rows.slice(0, 60).reverse().map((row) => this.decode(row));
+    const eventCursor = this.db.get<{ cursor: number }>(
+      "SELECT COALESCE(MAX(id), 0) AS cursor FROM group_events WHERE group_id = ?", groupId,
+    )!.cursor;
+    return { messages, eventCursor, before: rows.length > 60 ? messages[0].id : null };
+  }
+
   before(groupId: string, messageId: string): GroupMessage[] {
     return this.db.all<MessageRow>(`
       SELECT ${messageColumns} FROM group_messages WHERE group_id = ?

@@ -10,7 +10,7 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
-  type GroupDispatch, type Memory, type Run, type RunEvent, type RunState,
+  type GroupChatPage, type GroupDispatch, type Memory, type Run, type RunEvent, type RunState,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
 
@@ -102,12 +102,29 @@ export class Store implements MemoryStore {
     return this.db.get("SELECT id, bot_id AS botId FROM conversations WHERE id = ? AND owner_id = ?", id, ownerId);
   }
 
+  listConversations(botId: string, ownerId: string): Conversation[] {
+    return this.db.all(
+      "SELECT id, bot_id AS botId FROM conversations WHERE bot_id = ? AND owner_id = ? ORDER BY rowid DESC", botId, ownerId,
+    );
+  }
+
   getRun(id: string): Run | undefined {
     return this.db.get(`SELECT ${runColumns} FROM runs WHERE id = ?`, id);
   }
 
   listRuns(conversationId: string): Run[] {
     return this.db.all(`SELECT ${runColumns} FROM runs WHERE conversation_id = ? ORDER BY rowid`, conversationId);
+  }
+
+  groupChatPage(groupId: string, before?: string): GroupChatPage | undefined {
+    const page = this.groups.chatPage(groupId, before);
+    if (!page) return undefined;
+    const ids = page.messages.map(({ id }) => id);
+    const linked = ids.length ? this.db.all<Run & { sourceMessageId: string }>(`
+      SELECT ${runColumns}, origin_message_id AS sourceMessageId FROM runs
+      WHERE group_id = ? AND origin_message_id IN (${ids.map(() => "?").join(", ")}) ORDER BY rowid
+    `, groupId, ...ids) : [];
+    return { ...page, runs: linked.map(({ sourceMessageId, ...run }) => ({ sourceMessageId, run })) };
   }
 
   visibleRun(id: string, principal: Principal): Run | undefined {
@@ -488,10 +505,18 @@ export class Store implements MemoryStore {
   }
 
   eventsAfter(runId: string, cursor: number): RunEvent[] {
+    return this.readRunEvents("run_id = ?", runId, cursor);
+  }
+
+  conversationEventsAfter(conversationId: string, cursor: number): RunEvent[] {
+    return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor);
+  }
+
+  private readRunEvents(scope: string, id: string, cursor: number): RunEvent[] {
     return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string }>(`
       SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId FROM events
-      WHERE run_id = ? AND id > ? ORDER BY id
-    `, runId, cursor).map(({ id, type, runId, state, at, referenceId }) => {
+      WHERE ${scope} AND id > ? ORDER BY id
+    `, id, cursor).map(({ id, type, runId, state, at, referenceId }) => {
       if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
       return { id, runId, at, type, state };

@@ -123,6 +123,12 @@ export interface GroupMessage {
   runId: string | null;
 }
 export interface GroupDispatch { message: GroupMessage; runs: Run[] }
+export interface GroupChatPage {
+  messages: GroupMessage[];
+  runs: { sourceMessageId: string; run: Run }[];
+  eventCursor: number;
+  before: string | null;
+}
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
   | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state">; sourceMessageId: string }

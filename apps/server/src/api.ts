@@ -99,6 +99,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
         ? ["connector-triggers"] : []),
     ],
   }));
+  app.get("/v1/me", async ({ principal }) => store.access.getUser(principal.userId)!);
   app.get("/v1/bots", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     return store.listBots(request.principal.userId);
@@ -116,10 +117,23 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     if (!botId || !store.ownsBot(botId, request.principal.userId)) return issue(reply, 404, "bot_not_found");
     return reply.code(201).send(store.createConversation(botId, request.principal.userId));
   });
+  app.get<{ Querystring: { botId?: unknown } }>("/v1/conversations", async (request, reply) => {
+    const { principal, query } = request;
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    if (typeof query.botId !== "string" || !store.ownsBot(query.botId, principal.userId)) return issue(reply, 404, "bot_not_found");
+    return store.listConversations(query.botId, principal.userId);
+  });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     if (!store.getConversation(request.params.id, request.principal.userId)) return issue(reply, 404, "conversation_not_found");
     return store.listRuns(request.params.id);
+  });
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id/events", async (request, reply) => {
+    const { id } = request.params;
+    const canRead = (principal?: Principal) => principal?.scopes.includes("bots") && store.getConversation(id, principal.userId);
+    if (!canRead(request.principal)) return issue(reply, 404, "conversation_not_found");
+    return serveEvents(reply, request.headers["last-event-id"], () => !!canRead(authorize(request.headers.authorization)),
+      (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
   });
 
   function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal) {

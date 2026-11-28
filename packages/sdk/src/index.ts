@@ -1,7 +1,7 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
-  GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
+  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
@@ -16,6 +16,10 @@ export class HyperbotClient {
 
   async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[] }> {
     return this.request("/v1/capabilities");
+  }
+
+  currentUser(): Promise<LocalUser> {
+    return this.request("/v1/me");
   }
 
   createUser(name: string): Promise<LocalUser> {
@@ -144,6 +148,11 @@ export class HyperbotClient {
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages${cursor}`);
   }
 
+  groupChat(groupId: string, before?: string): Promise<GroupChatPage> {
+    const cursor = before ? `?before=${encodeURIComponent(before)}` : "";
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/chat${cursor}`);
+  }
+
   postGroupMessage(groupId: string, message: { input: string; mentionedBotIds?: string[]; handoffBotId?: string },
                    key: string): Promise<GroupDispatch> {
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages`, message, key);
@@ -225,6 +234,10 @@ export class HyperbotClient {
     return this.request("/v1/conversations", { botId });
   }
 
+  listConversations(botId: string): Promise<Conversation[]> {
+    return this.request(`/v1/conversations?botId=${encodeURIComponent(botId)}`);
+  }
+
   createRun(botId: string, input: string, key: string): Promise<Run> {
     return this.request("/v1/runs", { botId, input }, key);
   }
@@ -264,6 +277,10 @@ export class HyperbotClient {
 
   groupEvents(groupId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<GroupEvent> {
     return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events`, cursor, signal);
+  }
+
+  conversationEvents(conversationId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {
+    return this.stream(`/v1/conversations/${encodeURIComponent(conversationId)}/events`, cursor, signal);
   }
 
   private async *stream<T>(path: string, cursor: number, signal?: AbortSignal): AsyncGenerator<T> {

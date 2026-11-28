@@ -16,6 +16,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 可选 Composio 连接器支持账号授权、工具授权和应用事件。外部工具使用绑定的连接，已批准的请求继续使用原授权记录。
 - 每个 Bot 有固定的电脑身份。启用桌面后，Bot 可按需唤醒自己的 Linux 桌面，查看画面并操作浏览器。用户可临时接管，归还后原任务继续。
 - 文本和 Markdown 产物由基座保存，可查询、下载，或显式发布到任务所在群。应用通过运行和群事件更新界面。
+- 可选聊天参考插件提供 Bot 联系人、私聊、群成员、点名接力、待办、电脑预览、文件与自动化设置。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
@@ -56,6 +57,19 @@ pnpm example "给我列出三项产品发布前的检查"
 ```
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
+
+## 启动聊天参考插件
+
+聊天插件是可单独启动的本地应用。基座启动后，用管理者 SDK 为用户签发一个包含 `bots`、`groups` 和 `computers` 范围的应用凭据。需要在聊天界面授权 Composio 时，一并添加 `connections`。将范围受限的凭据放入忽略提交的 `.env`，变量名为 `HYPERBOT_CHAT_CREDENTIAL`。再用 `openssl rand -hex 32` 生成独立的 `HYPERBOT_CHAT_ACCESS_KEY`。登录页用访问密钥开启浏览器会话，基座凭据留在插件服务端。
+
+```sh
+pnpm build:chat
+pnpm chat
+```
+
+浏览器打开 [本地聊天插件](http://127.0.0.1:8710) 并登录。左侧创建 Bot 或群聊。私聊可在历史会话间切换。群内从成员面板添加 Bot 和真人，在编辑区按 `@` 打开点名选择器，选择一个 Bot 后可指定接手 Bot。审批、接管请求和文件随任务显示，也可从「待我处理」返回原任务。桌面按 Bot 分开，从私聊标题或群内任务卡打开。[OpenMausBot 快速导览](https://docs.openmausbot.com/docs/getting-started/quick-tour)
+
+插件默认使用 `HYPERBOT_API_URL=http://127.0.0.1:8701`，只在 `127.0.0.1` 监听。它通过公开 SDK 调用基座，私聊历史、群消息和任务状态随基座持久化。
 
 ## 接入群聊应用
 
@@ -152,6 +166,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 | `packages/core` | 执行、历史压缩和记忆端口及默认策略 |
 | `packages/sdk` | API 客户端及 SSE 游标 |
 | `apps/server` | API、SQLite、任务队列和 Worker 适配 |
+| `apps/chat` | 可选的独立聊天参考插件 |
 | `apps/computer-image` | Linux 桌面镜像及输入控制 |
 | `workers/agent` | Python 请求校验和 Jiuwen 执行器 |
 | `examples/task-app.mjs` | 只通过 SDK 调用的任务示例 |
@@ -171,6 +186,14 @@ pnpm test:desktops
 ```
 
 桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。GitHub Actions 用独立任务执行同一测试。
+
+```sh
+pnpm --filter @hyperbot/chat exec playwright install chromium
+pnpm build:chat
+pnpm test:chat
+```
+
+聊天浏览器测试使用真实 Agent Core Worker 和确定性模型端点，覆盖创建 Bot 后聊天、断线恢复、群成员及接力、审批、文件共享和电脑接管。在 `test-results/chat` 保存桌面与窄屏截图及 Playwright trace。可用 `HYPERBOT_BROWSER_PATH` 选择本机浏览器。CI 运行同一套测试并保留证据。
 
 ### 华为云真实模型测试
 

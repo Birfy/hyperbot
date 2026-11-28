@@ -1,0 +1,102 @@
+import type { RunState } from "@hyperbot/contracts";
+
+export const $ = <E extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
+  root.querySelector<E>(selector)!;
+
+const encoded = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+export const h = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => encoded[char as keyof typeof encoded]);
+export const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+export const segment = (value: string) => encodeURIComponent(value);
+export const isDone = (state: RunState) => ["succeeded", "failed", "interrupted", "cancelled"].includes(state);
+export const labels: Record<RunState, string> = {
+  queued: "排队中", running: "运行中", waiting_user: "等待你处理", waiting_child: "接力中",
+  succeeded: "完成", failed: "执行失败", interrupted: "任务中断", cancelled: "已取消",
+};
+
+const errors: Record<string, string> = {
+  hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",
+  invalid_access_key: "聊天插件访问密钥有误。",
+  unauthorized: "基座凭据失效，请检查插件配置。",
+  sign_in_required: "登录已过期，请刷新并重新登录。",
+  network_offline: "连接中断。恢复网络后可以重试。",
+  bot_not_in_group: "该 Bot 已不在群聊，请重新选择。",
+  computer_already_leased: "这台电脑正在被接管。",
+  computer_frame_unavailable: "暂时无法读取电脑画面。",
+  computer_backend_unavailable: "桌面服务暂时不可用。",
+  computer_in_use: "这台电脑正在执行任务。",
+  computer_lease_invalid: "接管权限已过期或失效。",
+  computer_not_found: "当前账号没有这台电脑的访问权限。",
+  run_not_found: "当前账号没有这个任务的访问权限。",
+  idempotency_conflict: "该请求已经提交，请刷新后查看结果。",
+  action_unavailable: "这个待办已经过期。",
+  invalid_request: "请检查输入的内容。",
+};
+
+export class ChatError extends Error {
+  constructor(readonly status: number, readonly code: string) {
+    super(errors[code] ?? `操作失败（${code}）。`);
+  }
+}
+
+export async function request(path: string, { method = "GET", body, signal }: { method?: string; body?: object; signal?: AbortSignal } = {}) {
+  const response = await fetch(path, { method, signal, ...(body ? {
+    headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  } : {}) }).catch((error: unknown) => {
+    if (error instanceof TypeError) throw new ChatError(0, "network_offline");
+    throw error;
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string };
+    throw new ChatError(response.status, result.error ?? String(response.status));
+  }
+  return response;
+}
+
+export async function api<T = void>(path: string, body?: object, method = body === undefined ? "GET" : "POST"): Promise<T> {
+  const response = await request(path, { method, body });
+  return response.status === 204 ? undefined as T : await response.json() as T;
+}
+
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+export function notice(value: unknown) {
+  const node = $("#notice");
+  const dialog = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].at(-1);
+  (dialog ?? document.body).append(node);
+  node.textContent = value instanceof Error ? value.message : String(value);
+  node.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { node.hidden = true; }, 5_500);
+}
+
+export function avatar(name: string, kind: "bot" | "user" | "group" = "bot") {
+  const colors = ["plum", "mint", "amber", "sky", "rose"];
+  const index = Array.from(name).reduce((sum, char) => sum + char.codePointAt(0)!, 0) % colors.length;
+  const glyph = kind === "group" ? "#" : Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+  return `<span class="avatar ${colors[index]} ${kind}" aria-hidden="true">${h(glyph)}</span>`;
+}
+
+export function controls(title: string, content: string, element = $("#sheet", document) as HTMLDialogElement) {
+  if (element.contains($("#notice"))) document.body.append($("#notice"));
+  const id = element.id === "desktop" ? "desktop-title" : "sheet-title";
+  element.innerHTML = `<header class="sheet-heading"><h2 id="${id}">${h(title)}</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>${content}`;
+  element.querySelector("[data-close]")?.addEventListener("click", () => element.close());
+  if (!element.open) element.showModal();
+  return element;
+}
+
+export function formValues(form: HTMLFormElement) {
+  const data = new FormData(form);
+  return (name: string) => String(data.get(name) ?? "").trim();
+}
+
+export async function submitted(form: HTMLFormElement, action: () => Promise<unknown>) {
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit?.disabled) return;
+  if (submit) submit.disabled = true;
+  try { await action(); } catch (error) { notice(error); }
+  finally { if (submit) submit.disabled = false; }
+}
+
+export function choiceOptions(items: { id: string; name: string }[], initial = "") {
+  return initial + items.map(({ id, name }) => `<option value="${h(id)}">${h(name)}</option>`).join("");
+}

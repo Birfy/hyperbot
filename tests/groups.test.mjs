@@ -16,6 +16,28 @@ async function tempDb(t) {
   return join(directory, "base.sqlite");
 }
 
+test("group chat snapshots retain source runs, page stable history and resume at the next event", (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const group = store.groups.create("Updates", localAdmin.userId);
+  const unrelated = store.groups.create("Other room", localAdmin.userId);
+  const bot = store.createBot("Writer", "Draft the update.");
+  store.groups.addMember(group.id, "bot", bot.id);
+  for (let index = 1; index <= 63; index++) store.postGroup(group.id, `Message ${index}`, [], null, `k-${index}`, localAdmin);
+  const { dispatch } = store.postGroup(group.id, "Write", [bot.id], null, "writer", localAdmin);
+  const other = store.postGroup(unrelated.id, "Unrelated", [], null, "unrelated", localAdmin);
+  const latest = store.groupChatPage(group.id);
+  assert.equal(latest.messages.length, 60);
+  assert.equal(latest.messages[0].text, "Message 5");
+  assert.deepEqual(latest.runs, [{ sourceMessageId: dispatch.message.id, run: { ...dispatch.runs[0] } }]);
+  assert.equal(store.groupChatPage(group.id, other.dispatch.message.id), undefined);
+  const older = store.groupChatPage(group.id, latest.before);
+  assert.deepEqual(older.messages.map(({ text }) => text), ["Message 1", "Message 2", "Message 3", "Message 4"]);
+  assert.equal(older.before, null);
+  store.postGroup(group.id, "After snapshot", [], null, "after", localAdmin);
+  assert.deepEqual(store.groups.eventsAfter(group.id, latest.eventCursor).map(({ message }) => message.text), ["After snapshot"]);
+});
+
 test("schema v1 upgrades in place and migrated private submissions stay idempotent", async (t) => {
   const path = await tempDb(t);
   const legacy = new Sqlite(path);

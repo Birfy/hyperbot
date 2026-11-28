@@ -49,3 +49,35 @@ jobs:
       - run: docker build -t hyperbot-desktop:test apps/computer-image
       - run: pnpm build
       - run: pnpm test:desktops
+
+  reference-chat:
+    name: Reference chat browser flows
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: workers/agent/requirements.txt
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r workers/agent/requirements.txt
+      - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
+      - run: pnpm build
+      - run: pnpm build:chat
+      - run: pnpm test:chat
+        env:
+          HYPERBOT_TEST_PYTHON: python
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: reference-chat-browser-evidence
+          path: test-results/chat/
+          if-no-files-found: ignore

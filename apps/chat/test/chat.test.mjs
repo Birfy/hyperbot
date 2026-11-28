@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { chromium } from "playwright";
+import { createApi } from "../../../apps/server/dist/api.js";
+import { ComputerManager } from "../../../apps/server/dist/computers.js";
+import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
+import { Store } from "../../../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
+import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
+import { start } from "../../../tests/support/process.mjs";
+import { createChatApp } from "../dist/server.js";
+
+const adminToken = "hyperbot-browser-owner-fixture";
+const workerToken = "hyperbot-browser-worker-fixture";
+const accessKey = "hyperbot-browser-access-fixture";
+const output = "test-results/chat";
+
+function tool(id, name, args) {
+  return { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+}
+
+function fixtureModel(t) {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    requests.push(messages);
+    const first = messages.find(({ role }) => role === "user")?.content;
+    let prompt = first;
+    if (typeof first === "string" && first.startsWith("{")) {
+      try { prompt = JSON.parse(first).current_request ?? first; } catch { /* plain text */ }
+    }
+    const system = messages.find(({ role }) => role === "system")?.content ?? "";
+    const used = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
+    let text = "可以继续处理。";
+    let result;
+    if (prompt === "生成一份简报") {
+      if (!used.has("format")) result = tool("format", "ask_user", { question: "需要哪种文件格式？", options: ["Markdown", "纯文本"] });
+      else if (!used.has("save")) result = tool("save", "save_text_artifact", { name: "团队简报.md", text: "# 团队简报\n已完成。\n", format: "markdown" });
+      else text = "简报已交付。";
+    } else if (prompt === "发起群聊接力") {
+      text = system.includes("Quill") ? "Quill 已接手并完成发布。" : "Atlas 已完成第一阶段。";
+    } else if (prompt === "打开电脑处理") {
+      if (!used.has("takeover")) result = tool("takeover", "computer_request_takeover", { reason: "请在同一个窗口登录测试站点。" });
+      else text = "电脑已归还，任务继续完成。";
+    }
+    const message = result ?? { role: "assistant", content: text };
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: `chatcmpl-${requests.length}`, object: "chat.completion", created: 1, model: "chat-fixture",
+      choices: [{ index: 0, message, finish_reason: result ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    }));
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () =>
+    resolve({ base: `http://127.0.0.1:${server.address().port}/v1`, requests })));
+}
+
+async function addBot(page, name, instruction) {
+  await page.getByRole("button", { name: "新建 Bot", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "新建 Bot" });
+  await sheet.getByLabel("名称").fill(name);
+  await sheet.getByLabel("Bot 指令").fill(instruction);
+  await sheet.getByRole("button", { name: "创建并聊天" }).click();
+  await page.getByRole("heading", { name, exact: true, level: 1 }).waitFor();
+}
+
+async function message(page, text) {
+  await page.getByRole("textbox", { name: "消息" }).fill(text);
+  await page.getByRole("button", { name: "发送", exact: false }).click();
+}
+
+test("reference chat uses the base SDK for private chat, replay, approval, group handoff and computer takeover", {
+  timeout: 115_000,
+}, async (t) => {
+  await mkdir(output, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, acceptDownloads: true });
+  await context.tracing.start({ screenshots: true, snapshots: true });
+  t.after(async () => {
+    try { await context.tracing.stop({ path: join(output, "trace.zip") }); }
+    finally { await browser.close(); }
+  });
+  const remote = await context.newPage();
+  await remote.setViewportSize({ width: 1024, height: 768 });
+  await remote.setContent(`<html><body style="background:#22354a;color:#e9f0f8;font-family:sans-serif;padding:72px">
+    <h1>Desktop Fixture</h1><p>Hyperbot · Test workspace</p><input value="Browser control test">
+    <button>Sign in</button></body></html>`);
+  const png = await remote.screenshot();
+  await remote.close();
+  const inputs = [];
+  const running = new Set();
+  const backend = {
+    width: 1024, height: 768, running: async () => [...running],
+    start: async (id) => { running.add(id); }, stop: async (id) => { running.delete(id); },
+    snapshot: async () => png, input: async (id, event) => { inputs.push({ id, event }); }, clearClipboard: async () => {},
+  };
+  const model = await fixtureModel(t);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+    HYPERBOT_MODEL: "chat-fixture", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const store = new Store(":memory:");
+  const base = createApi({
+    store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+    compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), computers: new ComputerManager(store, backend),
+  });
+  t.after(() => base.close());
+  const baseUrl = await base.listen({ host: "127.0.0.1", port: 0 });
+  const admin = new HyperbotClient(baseUrl, adminToken);
+  const user = await admin.createUser("Alice");
+  const other = await admin.createUser("Bob");
+  const appEntry = await admin.createApplication("Reference chat", ["bots", "groups", "computers"]);
+  const credential = await admin.issueAppCredential(appEntry.id, user.id);
+  const userClient = new HyperbotClient(baseUrl, credential);
+  const peerClient = new HyperbotClient(baseUrl, await admin.issueAppCredential(appEntry.id, other.id));
+  const chat = createChatApp({ baseUrl, accessKey, credential });
+  t.after(() => chat.close());
+  const website = await chat.listen({ host: "127.0.0.1", port: 0 });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(12_000);
+
+  assert.equal((await page.request.get(`${website}/api/overview`)).status(), 401);
+  assert.equal((await page.request.post(`${website}/api/sign-in`, { data: { key: accessKey } })).status(), 403);
+  await page.goto(website);
+  await page.getByLabel("访问密钥").fill(accessKey);
+  await page.getByRole("button", { name: "继续" }).click();
+  await page.getByRole("heading", { name: "开始一段对话" }).waitFor();
+  assert(!String(await page.content()).includes(credential));
+
+  await addBot(page, "Atlas", "You are Atlas. Collect and verify input.");
+  const atlas = (await userClient.listBots()).find(({ name }) => name === "Atlas");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Atlas的设置" });
+  for (const toolName of ["向用户提问", "交付文本文件", "请求人工接管"]) {
+    await settings.getByRole("checkbox", { name: new RegExp(toolName) }).check();
+  }
+  await settings.getByRole("button", { name: "关闭" }).click();
+  await message(page, "生成一份简报");
+  await page.getByRole("region", { name: "需要你的回答" }).waitFor();
+  await page.screenshot({ path: join(output, "desktop-question.png") });
+  const conversation = (await userClient.listConversations(atlas.id))[0];
+  const [run] = await userClient.listRuns(conversation.id);
+  await page.reload();
+  await page.getByText("需要哪种文件格式？", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Markdown", exact: true }).click();
+  const approval = page.getByRole("region", { name: "请求确认" });
+  await approval.getByRole("button", { name: "允许这一次" }).waitFor();
+  await page.screenshot({ path: join(output, "desktop-approval.png") });
+
+  // Resolve from a second SDK client while the UI stream is offline.
+  await context.setOffline(true);
+  const [waiting] = await userClient.listActions(run.id);
+  assert.equal(waiting.kind, "approval");
+  await userClient.resolveAction(waiting.id, { decision: "approve" });
+  await userClient.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  await context.setOffline(false);
+  await page.getByText("简报已交付。", { exact: true }).waitFor({ timeout: 35_000 });
+  assert.equal(await page.getByText("生成一份简报", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("简报已交付。", { exact: true }).count(), 1);
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: /团队简报/ }).click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "团队简报.md");
+  assert.equal(await readFile(await file.path(), "utf8"), "# 团队简报\n已完成。\n");
+
+  await addBot(page, "Quill", "You are Quill. Deliver the handoff.");
+  await page.getByRole("button", { name: "新建群聊" }).click();
+  const groupForm = page.getByRole("dialog", { name: "新建群聊" });
+  await groupForm.getByLabel("名称").fill("简报小组");
+  await groupForm.getByRole("button", { name: "创建群聊" }).click();
+  const members = page.getByRole("dialog", { name: "群成员" });
+  for (const name of ["Atlas", "Quill"]) {
+    await members.getByLabel("添加 Bot").selectOption({ label: name });
+    await members.locator("#add-bot").getByRole("button", { name: "添加" }).click();
+    await members.getByRole("button", { name: `移除 ${name}` }).waitFor();
+  }
+  await members.getByLabel("真人用户 ID").fill(other.id);
+  await members.locator("#add-human").getByRole("button", { name: "添加" }).click();
+  await members.getByRole("button", { name: "移除 Bob" }).waitFor();
+  await members.getByRole("button", { name: "关闭" }).click();
+  const field = page.getByRole("textbox", { name: "消息" });
+  await field.focus();
+  await field.press("@");
+  await page.getByRole("checkbox", { name: "Atlas", exact: true }).check();
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByLabel("接手 Bot").selectOption({ label: "Quill" });
+  await message(page, "发起群聊接力");
+  await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
+  await page.screenshot({ path: join(output, "desktop-handoff.png") });
+  await page.reload();
+  await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
+
+  await page.locator("#mentions > summary").click();
+  await page.getByRole("checkbox", { name: "Atlas", exact: true }).check();
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await message(page, "打开电脑处理");
+  const takeover = page.getByRole("region", { name: "需要接管电脑" });
+  await takeover.getByRole("button", { name: "打开电脑并接管" }).click();
+  const desktop = page.getByRole("dialog", { name: "Atlas的电脑" });
+  await desktop.getByRole("button", { name: "接管电脑", exact: true }).click();
+  await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
+  await desktop.getByRole("textbox", { name: "输入到电脑" }).fill("浏览器验收");
+  await desktop.getByRole("button", { name: "输入", exact: true }).click();
+  const deadline = AbortSignal.timeout(10_000);
+  while (inputs.length === 0) await sleep(80, undefined, { signal: deadline });
+  assert.deepEqual(inputs[0].event, { type: "text", text: "浏览器验收" });
+  await page.screenshot({ path: join(output, "desktop-computer.png") });
+  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.getByRole("button", { name: "关闭" }).click();
+  await page.getByText("电脑已归还，任务继续完成。", { exact: true }).waitFor();
+  assert(model.requests.some((history) => JSON.stringify(history).includes("data:image/png;base64,")));
+
+  await page.locator("#mentions > summary").click();
+  await page.getByRole("checkbox", { name: "Atlas", exact: true }).check();
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await message(page, "生成一份简报");
+  await page.getByRole("button", { name: "Markdown", exact: true }).click();
+  await page.getByRole("region", { name: "请求确认" }).getByRole("button", { name: "允许这一次" }).click();
+  await page.getByRole("button", { name: "共享到群聊" }).click();
+  await page.getByText("已共享", { exact: true }).waitFor();
+  const group = (await peerClient.listGroups())[0];
+  const { runs } = await peerClient.groupChat(group.id);
+  const publishedRun = runs.find(({ run }) => run.input === "生成一份简报").run;
+  const [published] = await peerClient.listArtifacts(publishedRun.id);
+  assert.equal(published.published, true);
+  assert.equal(await (await peerClient.downloadArtifact(published.id)).text(), "# 团队简报\n已完成。\n");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "展开导航" }).waitFor();
+  await page.getByRole("button", { name: /成员/ }).click();
+  await page.getByText("真人 · 群主", { exact: true }).waitFor();
+  await page.screenshot({ path: join(output, "mobile-members.png") });
+  await page.getByRole("button", { name: "关闭" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await page.screenshot({ path: join(output, "mobile-chat.png") });
+  assert.deepEqual(errors, [], worker.diagnostics());
+});
