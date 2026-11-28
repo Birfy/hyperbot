@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ import { createApi } from "../../apps/server/dist/api.js";
 import { localAdmin } from "../../apps/server/dist/access.js";
 import { createBackup, restoreBackup } from "../../apps/server/dist/backup.js";
 import { ComputerManager } from "../../apps/server/dist/computers.js";
+import { Sqlite } from "../../apps/server/dist/database.js";
 import { DockerDesktopArchives } from "../../apps/server/dist/desktop-archives.js";
 import { RemoteComputerBackend } from "../../apps/server/dist/remote-computer.js";
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
@@ -22,6 +24,7 @@ import { FileArtifactStore } from "../../apps/server/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
+import { activeGithubTrigger, composioSettings, forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { start } from "../support/process.mjs";
 import { distribution, writePerformanceReport } from "../support/performance.mjs";
 
@@ -30,6 +33,8 @@ const image = process.env.HYPERBOT_DESKTOP_IMAGE || "hyperbot-desktop:test";
 const accessToken = "docker-desktop-test-owner-token";
 const runFile = promisify(execFile);
 const fixtureUrl = "http://127.0.0.1:8765";
+const liveBriefing = process.env.HYPERBOT_LIVE_GROUP_ACCEPTANCE === "1";
+if (liveBriefing && existsSync(".env")) process.loadEnvFile();
 const server = `
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -89,12 +94,15 @@ HTTPServer(("0.0.0.0", 8765), Fixture).serve_forever()
 `;
 
 async function docker(...args) {
-  return (await runFile(cli, args, { timeout: 12_000 })).stdout.trim();
+  return (await runFile(cli, args, { timeout: 12_000,
+    env: { ...process.env, HYPERBOT_MODEL_KEY: "", HYPERBOT_COMPOSIO_API_KEY: "" },
+  })).stdout.trim();
 }
 
 async function desktopHost(t, socket, token) {
   return start(t, process.execPath, "apps/server/dist/desktop-main.js", {
     HYPERBOT_DESKTOP_SOCKET: socket, HYPERBOT_DESKTOP_TOKEN: token, HYPERBOT_DESKTOP_IMAGE: image, HYPERBOT_DOCKER_COMMAND: cli,
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_COMPOSIO_API_KEY: "",
   }, "Hyperbot desktop host listening at ", { expectedAddress: socket });
 }
 
@@ -334,19 +342,26 @@ test("two real Linux desktops isolate files and login through host restart, slee
   });
 });
 
-test("signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
-  { timeout: 150_000 }, async (t) => {
-  const repository = { owner: "fixture-owner", repo: "morning-report" };
+test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
+  : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
+  { timeout: liveBriefing ? 600_000 : 150_000 }, async (t) => {
+  const startedAt = performance.now();
+  const cloud = liveBriefing ? modelArtsSettings() : undefined;
+  const connection = liveBriefing ? composioSettings() : undefined;
+  const repository = connection?.repository ?? { owner: "fixture-owner", repo: "morning-report" };
   const readRepo = "GITHUB_GET_A_REPOSITORY";
   const trigger = "GITHUB_COMMIT_EVENT";
-  const authConfigId = "ac_desktop_fixture";
-  const connectedAccountId = "ca_desktop_fixture";
-  const remoteTriggerId = "ti_desktop_fixture";
+  const authConfigId = connection?.authConfigId ?? "ac_desktop_fixture";
+  const connectedAccountId = connection?.remoteId ?? "ca_desktop_fixture";
+  const remoteTriggerId = connection ? await activeGithubTrigger(connection, process.env.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID?.trim())
+    : "ti_desktop_fixture";
   const signingSecret = randomBytes(32).toString("hex");
   const repositoryReads = [];
+  let forwardedCompletions = 0;
   let download = { path: "download", name: "report.bin" };
   let reviewerId;
   let staged;
+  const operatorId = connection?.userId ?? localAdmin.userId;
   const reportTitle = "晨报摘要";
   const reviewUrl = `${fixtureUrl}/review`;
   const reviewNote = "checked_after_handback";
@@ -355,17 +370,39 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   const scoutNote = "SCOUT_MEMORY_ONLY";
   const reportName = "晨报.md";
   const reportText = (title) => `# ${title}\n\n- 已核对测试仓库与附件。\n`;
+  const reviewerTask = (name, challenge) => [
+    `先调用 computer_stage_artifact，将 input_artifacts 中唯一的 ${name} 放入本机。等待批准后继续。`,
+    `调用 computer_browser_input，用 operation=open 打开 ${reviewUrl}，保存返回的 tab_id。`,
+    ...(challenge ? [
+      "调用 computer_request_takeover，请用户登录。等待用户交还电脑后调用 computer_read_window 检查已认证页面。",
+      `用 computer_browser_read 的 operation=inspect 检查该 tab_id。用 computer_browser_input 的 operation=fill，expected_url=${reviewUrl}，name=Review note，text=${reviewNote}。`,
+      `使用 computer_browser_input 点击角色 button、名称 Confirm review 的按钮，expected_url 为 ${reviewUrl}。`,
+    ] : ["继续使用已登录的页面。"]),
+    `根据 bot_notes 找出固定晨报标题。用 save_text_artifact 保存 Markdown，文件名 ${reportName}，首行为 # 加记忆中的标题。正文用一句话说明已核对测试仓库与附件。`,
+    "批准保存后回复：晨报已完成。",
+  ].join(" ");
+  const liveInstruction = (path, name, challenge) => [
+    `按以下顺序执行。调用 ${readRepo} 读取仓库，参数为 ${JSON.stringify(repository)}。如果读取失败，停止并报告。`,
+    `用 computer_input 调用 type=open_url 打开 ${fixtureUrl}/${path} 下载报告。调用 computer_export_file 导出 Downloads/${name} 并等待批准。`,
+    `用 delegate 把刚保存的产物 ID 放入 artifact_ids，选择唯一允许的接手 Bot ${reviewerId}，摘要为「已核对测试仓库并下载报告」。`,
+    `delegate 的 instruction 原样使用以下交接指令：${reviewerTask(name, challenge)}`,
+  ].join(" ");
   const requests = [];
   const model = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks));
+    const raw = Buffer.concat(chunks);
+    const body = JSON.parse(raw);
     if (body.tools?.some(({ function: tool }) => tool.name === "computer_view")
       || body.messages.some(({ content }) => Array.isArray(content) && content.some(({ type }) => type === "image_url"))) {
       response.writeHead(400).end();
       return;
     }
     requests.push(body);
+    if (cloud) {
+      if (await forwardModelArts(cloud, request, response, raw, body)) forwardedCompletions += 1;
+      return;
+    }
     const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
     const results = new Map(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id, content }) => [tool_call_id, content]));
     const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [
@@ -420,15 +457,21 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   t.after(() => new Promise((resolve) => model.close(resolve)));
   const workerToken = "desktop-file-worker-test-token";
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
-    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "desktop-file-fixture",
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: cloud?.model ?? "desktop-file-fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",
-  }, "Hyperbot worker listening at ");
+    HYPERBOT_COMPOSIO_API_KEY: "",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: !cloud });
   const directory = await mkdtemp("/tmp/hb-morning-");
   const database = join(directory, "hyperbot.sqlite");
   const seed = new Store(database);
-  const scout = seed.createBot("数据 Bot", "读取仓库并导出原始报告。");
-  const reviewer = seed.createBot("简报 Bot", "核对获准附件并交付晨报。");
+  if (operatorId !== localAdmin.userId) {
+    const users = new Sqlite(database);
+    try { users.prepare("INSERT INTO users (id, name) VALUES (?, ?)").run(operatorId, "Integration operator"); }
+    finally { users.close(); }
+  }
+  const scout = seed.createBot("数据 Bot", "读取仓库并导出原始报告。按任务指定的工具和顺序完成交接。", operatorId);
+  const reviewer = seed.createBot("简报 Bot", "核对获准附件并交付晨报。按交接指令调用工具，从共享记忆选择标题。", operatorId);
   seed.addMemory(reviewer.id, reportPreference, { visibility: "shared", pinned: true });
   seed.addMemory(reviewer.id, privateNote, { pinned: true });
   seed.addMemory(scout.id, scoutNote, { visibility: "shared", pinned: true });
@@ -439,11 +482,9 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   const desktopToken = randomBytes(32).toString("hex");
   await desktopHost(t, socket, desktopToken);
   const backend = new RemoteComputerBackend(socket, desktopToken);
-  const linkState = randomBytes(32).toString("base64url");
-  store.connections.saveLink(randomUUID(), linkState, localAdmin, "github", authConfigId, connectedAccountId, Date.now() + 300_000);
-  assert(store.connections.activateLink(store.connections.link(linkState)));
-  const verifier = new ComposioSdkTransport("desktop-integration-fixture-key");
+  const composio = new ComposioSdkTransport(connection?.apiKey ?? "desktop-integration-fixture-key");
   const connector = new ComposioProvider(store, {
+    isActive: (account) => connection ? composio.isActive(account) : Promise.resolve(account.remoteId === connectedAccountId),
     createTrigger: async (account, name, input, allowed) => {
       assert.equal(account.remoteId, connectedAccountId);
       assert.equal(name, trigger);
@@ -453,6 +494,7 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     },
     loadTool: async (name) => {
       assert.equal(name, readRepo);
+      if (connection) return composio.loadTool(name);
       return { toolkit: "github", description: "Read the fixture repository", parameters: { type: "object",
         properties: { owner: { type: "string" }, repo: { type: "string" } }, required: ["owner", "repo"], additionalProperties: false } };
     },
@@ -461,16 +503,24 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
       assert.equal(name, readRepo);
       assert.deepEqual(input, repository);
       assert(allowed() && !signal.aborted);
+      if (connection) {
+        const result = await composio.execute(account, name, input, signal, allowed);
+        const names = [...(JSON.stringify(result) ?? "").matchAll(/"full_name"\s*:\s*"([^"]+)"/g)];
+        assert.ok(names.some(([, fullName]) => fullName.toLowerCase() === `${input.owner}/${input.repo}`.toLowerCase()),
+          "Live Composio result did not identify the configured test repository");
+        repositoryReads.push(input.repo);
+        return result;
+      }
       repositoryReads.push(input.repo);
       return { full_name: `${input.owner}/${input.repo}` };
     },
-    verifyEvent: (...args) => verifier.verifyEvent(...args),
+    verifyEvent: (...args) => composio.verifyEvent(...args),
   }, readConnectorPolicy(JSON.stringify({
     github: { authConfigId, tools: { [readRepo]: "read" }, triggers: [trigger] },
   })), new URL("http://127.0.0.1"), signingSecret);
   let now = Date.parse("2027-01-04T00:00:00Z");
   const api = createApi({
-    store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+    store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken, cloud ? 175_000 : undefined),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
     persistentAgent: true,
@@ -483,7 +533,18 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     }
   });
   const address = await api.listen({ port: 0, host: "127.0.0.1" });
-  const owner = new HyperbotClient(address, accessToken);
+  const admin = new HyperbotClient(address, accessToken);
+  const scopes = ["bots", "groups", "computers", "connections"];
+  const app = connection ? await admin.createApplication("Live group acceptance", scopes) : undefined;
+  const principal = app ? { userId: operatorId, appId: app.id, scopes } : localAdmin;
+  const owner = app ? new HyperbotClient(address, await admin.issueAppCredential(app.id, operatorId)) : admin;
+  const linkState = randomBytes(32).toString("base64url");
+  store.connections.saveLink(randomUUID(), linkState, principal, "github", authConfigId, connectedAccountId, Date.now() + 300_000);
+  const callback = new URL("/v1/connections/callback", address);
+  callback.search = new URLSearchParams({ hb_state: linkState, status: "success", connected_account_id: connectedAccountId });
+  const linked = await fetch(callback, { signal: AbortSignal.timeout(20_000), redirect: "error" });
+  assert.equal(linked.status, 200, "The configured account could not be associated with the acceptance user");
+  await linked.body?.cancel();
   const { features } = await owner.capabilities();
   assert(features.includes("persistent-agent"));
   assert(features.includes("desktop-browser"));
@@ -494,13 +555,13 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   await Promise.all([first, second].map(startFixture));
   const group = await owner.createGroup("晨报群");
   for (const bot of [scout, reviewer]) await owner.addGroupMember(group.id, "bot", bot.id);
-  const viewer = await owner.createUser("Viewer");
-  const reader = await owner.createApplication("Group viewer", ["groups", "computers"]);
-  const other = new HyperbotClient(address, await owner.issueAppCredential(reader.id, viewer.id));
+  const viewer = await admin.createUser("Viewer");
+  const reader = await admin.createApplication("Group viewer", ["groups", "computers"]);
+  const other = new HyperbotClient(address, await admin.issueAppCredential(reader.id, viewer.id));
   await owner.addGroupMember(group.id, "user", viewer.id);
   const members = await other.listGroupMembers(group.id);
   assert.deepEqual(new Set(members.map(({ kind, id }) => `${kind}:${id}`)), new Set([
-    `user:${localAdmin.userId}`, `user:${viewer.id}`, `bot:${scout.id}`, `bot:${reviewer.id}`,
+    `user:${operatorId}`, `user:${viewer.id}`, `bot:${scout.id}`, `bot:${reviewer.id}`,
   ]));
   assert.deepEqual(new Set((await owner.listMemories(reviewer.id)).map(({ text }) => text)), new Set([reportPreference, privateNote]));
   await owner.setBotTool(scout.id, "computer_input", true);
@@ -515,19 +576,27 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   await owner.setBotTool(reviewer.id, "save_text_artifact", true);
   const [account] = await owner.listConnections();
   await owner.grantConnection(account.id, { botId: scout.id, groupId: group.id, tool: readRepo, fixedArguments: repository });
-  const target = { botId: scout.id, groupId: group.id, handoffBotId: reviewer.id, instruction: "检查提交并下载报告，交给审阅 Bot" };
-  await owner.createConnectorTrigger({
-    ...target, name: "Commit report", connectionId: account.id, trigger, triggerConfig: repository, payloadFields: ["message"],
-  });
+  const target = (path, fileName, challenge = false) => ({ botId: scout.id, groupId: group.id, handoffBotId: reviewer.id,
+    instruction: cloud ? liveInstruction(path, fileName, challenge) : "检查提交并下载报告，交给审阅 Bot" });
+  const triggerSpec = {
+    ...target("download", "report.bin", true), name: "Commit report",
+    connectionId: account.id, trigger, triggerConfig: repository, payloadFields: ["message"],
+  };
+  if (connection) {
+    assert.ok(store.canConfigureAutomation(principal, scout.id, triggerSpec));
+    assert.ok(store.connectorTriggers.save(triggerSpec, principal, remoteTriggerId));
+  } else await owner.createConnectorTrigger(triggerSpec);
   const schedule = await owner.createSchedule({
-    ...target, name: "Weekday report", cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
+    ...target("scheduled-download", "scheduled-report.bin"), name: "Weekday report",
+    cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
   });
-  const webhook = await owner.createWebhook({ ...target, name: "通用晨报 Webhook", payloadFields: ["message"] });
+  const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
+    name: "通用晨报 Webhook", payloadFields: ["message"] });
   const eventId = "fixture-commit-1";
   const event = JSON.stringify({
     id: eventId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
     metadata: { log_id: "desktop-log", trigger_slug: trigger, trigger_id: remoteTriggerId,
-      connected_account_id: connectedAccountId, auth_config_id: authConfigId, user_id: localAdmin.userId },
+      connected_account_id: connectedAccountId, auth_config_id: authConfigId, user_id: operatorId },
   });
   function deliver(valid = true) {
     const timestamp = String(Math.floor(Date.now() / 1000));
@@ -543,23 +612,39 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   assert.equal(accepted.status, 202);
   const parent = await owner.getRun((await accepted.json()).runId);
   assert.equal(parent.triggerSource, "composio");
+  const stageTimeout = cloud ? 100_000 : 16_000;
+  function toolResponse(body, name, predicate = () => true) {
+    const callIds = new Set(body.messages.flatMap(({ tool_calls = [] }) => tool_calls).filter(({ function: call }) => call.name === name)
+      .map(({ id }) => id));
+    return body.messages.find(({ role, tool_call_id, content }) => role === "tool"
+      && callIds.has(tool_call_id) && typeof content === "string" && predicate(content));
+  }
+  function terminalFailure(run, stage) {
+    if (["failed", "interrupted", "cancelled", "succeeded"].includes(run.state)) {
+      assert.fail(`Run ${run.id} reached ${run.state} before ${stage} (${run.error ?? "no run error"})`);
+    }
+  }
   async function approveFor(runId, toolName) {
     let action;
     await eventually(`Run ${runId} did not request ${toolName}`, async () => {
       action = (await owner.listActions(runId)).find((item) => item.toolName === toolName);
+      if (!action) terminalFailure(await owner.getRun(runId), toolName);
       return !!action;
-    });
+    }, stageTimeout);
     return action;
   }
   async function handoffOf(runId) {
     let childId;
     await eventually(`Run ${runId} did not hand off`, async () => {
-      childId = (await owner.getRun(runId)).childRunId;
+      const run = await owner.getRun(runId);
+      childId = run.childRunId;
+      if (!childId) terminalFailure(run, "handoff");
       return !!childId;
-    });
+    }, stageTimeout);
     return childId;
   }
   const approval = await approveFor(parent.id, "computer_export_file");
+  assert(repositoryReads.length > 0, "The first briefing did not read the configured repository");
   assert.deepEqual(approval.parameters, { path: "Downloads/report.bin" });
   await assert.rejects(other.resolveAction(approval.id, { decision: "approve" }), { status: 404 });
   assert.deepEqual(await owner.listArtifacts(parent.id), []);
@@ -624,20 +709,24 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
       await owner.returnComputer(reviewer.id, ownerLease.token);
       await assert.rejects(owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "key", keys: ["Enter"] }), { status: 409 });
       await eventually("Agent Core did not receive the authenticated accessibility tree after handback", () =>
-        requests.some(({ messages }) => messages.some(({ role, tool_call_id, content }) =>
-          role === "tool" && tool_call_id === "review-tree" && typeof content === "string" && content.includes("Authenticated report"))));
+        requests.some((body) => toolResponse(body, "computer_read_window", (content) => content.includes("Authenticated report"))), stageTimeout);
       await eventually("Playwright did not submit the reviewed browser form after handback", async () =>
         (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n")
-          .includes(`/review-confirmation?note=${reviewNote} fixture_review=granted`));
+          .includes(`/review-confirmation?note=${reviewNote} fixture_review=granted`), stageTimeout);
     }
 
     await eventually(`Reviewer browser did not use its authorized profile for ${reviewId}`,
       async () => await reviewerVisited() > previousVisits);
     const approval = await approveFor(reviewId, "save_text_artifact");
-    assert.deepEqual(approval.parameters, { name: reportName, text: reportText(reportTitle), format: "markdown" });
+    if (cloud) {
+      const { name, text, format } = approval.parameters;
+      assert.ok(name === reportName && format === "markdown" && typeof text === "string"
+        && text.split(/\r?\n/, 1)[0].trim() === `# ${reportTitle}`, "Live briefing did not use the expected Markdown and shared Bot memory");
+    } else assert.deepEqual(approval.parameters, { name: reportName, text: reportText(reportTitle), format: "markdown" });
     await owner.resolveAction(approval.id, { decision: "approve" });
-    const final = await owner.waitForRun(parentId, undefined, AbortSignal.timeout(25_000));
-    assert.deepEqual([final.state, final.output, final.childRunId], ["succeeded", "晨报已完成。", reviewId], worker.diagnostics());
+    const final = await owner.waitForRun(parentId, undefined, AbortSignal.timeout(cloud ? 100_000 : 25_000));
+    assert.ok(final.state === "succeeded" && final.output?.includes("晨报已完成") && final.childRunId === reviewId,
+      `Briefing ${parentId} did not publish its expected result (${final.error ?? final.state})`);
     const [briefing] = await owner.listArtifacts(reviewId);
     assert.deepEqual([briefing.runId, briefing.name, briefing.mediaType, briefing.published], [reviewId, reportName, "text/markdown", false]);
     await assert.rejects(other.downloadArtifact(briefing.id), { status: 404 });
@@ -646,12 +735,12 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     assert.deepEqual(await owner.publishArtifact(briefing.id), published);
     const readable = await other.downloadArtifact(briefing.id);
     assert.equal(readable.headers.get("content-type")?.split(";")[0], "text/markdown");
-    assert.equal(await readable.text(), reportText(reportTitle));
+    assert.ok(await readable.text() === approval.parameters.text, "Published bytes do not match the approved briefing");
     return { final, briefing };
   }
 
   const { briefing } = await acceptReport(parent.id, childId, artifact, true);
-  const reviewReceipt = requests.flatMap(({ messages }) => messages).find(({ tool_call_id }) => tool_call_id === "review");
+  const reviewReceipt = requests.map((body) => toolResponse(body, "computer_browser_input", (content) => content.includes('"tab_id"'))).find(Boolean);
   const { tab_id: reviewTab } = JSON.parse(reviewReceipt.content);
   const reviewerTabs = JSON.parse(await backend.browser(beta.id, { operation: "tabs" }));
   assert(reviewerTabs.some(({ tab_id }) => tab_id === reviewTab));
@@ -659,7 +748,8 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   assert.match(await backend.browser(beta.id, { operation: "click", tab_id: reviewTab, expected_url: reviewUrl,
     role: "button", name: "Confirm review" }), /tab navigated/);
   const path = `/tmp/hyperbot-inputs/${childId}/${artifact.id}/report.bin`;
-  assert(staged?.endsWith(path));
+  assert(cloud ? requests.some((body) => toolResponse(body, "computer_stage_artifact", (content) => content.endsWith(path)))
+    : staged?.endsWith(path));
   assert.match(await docker("exec", second, "sha256sum", path), new RegExp(`^${hash} `));
   assert.equal(await docker("exec", second, "stat", "-c", "%a", path), "400");
   await assert.rejects(docker("exec", first, "test", "-e", path));
@@ -702,10 +792,9 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   assert.deepEqual(quote.runs, []);
   assert.deepEqual(quote.message.artifacts?.map(({ id }) => id), [briefing.id]);
 
-  const handback = requests.find(({ messages }) => messages.some(({ role, content }) => role === "tool"
-    && JSON.stringify(content).includes("The user handed the computer back")));
+  const handback = requests.find((body) => toolResponse(body, "computer_request_takeover",
+    (content) => content.includes("The user handed the computer back") && content.includes("computer_read_window")));
   assert(handback, "The Worker did not resume the Agent Core execution after handback");
-  assert.match(handback.messages.find(({ tool_call_id }) => tool_call_id === "human").content, /computer_read_window/);
   assert.doesNotMatch(JSON.stringify(handback.messages), /data:image\/png;base64,/);
   download = { path: "scheduled-download", name: "scheduled-report.bin" };
   now += 60_000;
@@ -724,7 +813,8 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     assert.equal(file.name, download.name);
     const { final } = await acceptReport(runId, reviewId, file);
     assert.deepEqual([final.triggerSource, final.groupId], [triggerSource, group.id]);
-    assert(staged?.includes(reviewId));
+    assert(cloud ? requests.some((body) => toolResponse(body, "computer_stage_artifact", (content) => content.includes(reviewId)))
+      : staged?.includes(reviewId));
     return reviewId;
   }
   const nextChild = await completeRerun(occurrence.runId, "schedule");
@@ -761,5 +851,14 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   assert(reviewContexts.every(({ bot_notes }) => bot_notes.includes(reportPreference)));
   assert(reviewContexts.every(({ bot_notes }) => !bot_notes.includes(privateNote) && !bot_notes.includes(scoutNote)));
 
-  assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
+  if (cloud) {
+    assert(forwardedCompletions > 0 && repositoryReads.length >= 3 && repositoryReads.every((name) => name === repository.repo));
+    await writePerformanceReport("test-results/performance/live-group.json", {
+      model: cloud.model, endpointType: cloud.endpointType, webhook: "locally-signed-v3",
+      providerCompletions: forwardedCompletions, connectorReads: repositoryReads.length,
+      rootRuns: [parent.id, occurrence.runId, genericRunId],
+      childRuns: [childId, nextChild, genericChild],
+      completedMs: Math.round(performance.now() - startedAt),
+    });
+  } else assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
 });

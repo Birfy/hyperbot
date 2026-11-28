@@ -35,24 +35,33 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && !inputs.desktop_already_verified }}
     uses: ./.github/workflows/desktops.yml
 
+  live-group:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/live-group.yml
+    secrets:
+      HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+      HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
+
   integration-gate:
     name: Hyperbot integration gate
     runs-on: ubuntu-latest
-    needs: [model, connector, desktops]
+    needs: [model, connector, desktops, live-group]
     if: ${{ always() }}
     steps:
       - env:
           MODEL: ${{ needs.model.result }}
           CONNECTOR: ${{ needs.connector.result }}
           DESKTOPS: ${{ needs.desktops.result }}
+          LIVE_GROUP: ${{ needs.live-group.result }}
           EARLIER_DESKTOP_TEST: ${{ inputs.desktop_already_verified }}
         run: |
           desktop_status="$DESKTOPS"
           if [ "$EARLIER_DESKTOP_TEST" = true ] && [ "$DESKTOPS" = skipped ]; then
             desktop_status="covered by candidate CI"
           fi
-          printf '| Check | Result |\n| --- | --- |\n| Huawei ModelArts | %s |\n| Composio | %s |\n| Linux desktops | %s |\n' \
-            "$MODEL" "$CONNECTOR" "$desktop_status" >> "$GITHUB_STEP_SUMMARY"
+          printf '| Check | Result |\n| --- | --- |\n| Huawei ModelArts | %s |\n| Composio | %s |\n| Linux desktops | %s |\n| Live group briefing | %s |\n' \
+            "$MODEL" "$CONNECTOR" "$desktop_status" "$LIVE_GROUP" >> "$GITHUB_STEP_SUMMARY"
           test "$MODEL" = success
           test "$CONNECTOR" = success
           test "$DESKTOPS" = success || test "$desktop_status" = "covered by candidate CI"
+          test "$LIVE_GROUP" = success

@@ -454,6 +454,24 @@ pnpm test:modelarts
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
+### 真实依赖的群聊发布验收
+
+可信集成与发布门禁会执行 `live-group.yml`。在 GitHub Actions 的 `live-acceptance` 环境配置 `HYPERBOT_MODEL_KEY` 和 `HYPERBOT_COMPOSIO_API_KEY` 两个 secret，以及下列变量。
+
+| 变量 | 值 |
+| --- | --- |
+| `HYPERBOT_MODEL` 和 `HYPERBOT_MODEL_URL` | 支持工具调用的华为云模型 ID 和 OpenAI 兼容基地址。使用 `deepseek-v4-flash` 时需配置已部署服务的地址。 |
+| `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID` 和 `HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` | 专用 GitHub 测试连接的账号、用户和授权配置。 |
+| `HYPERBOT_COMPOSIO_LIVE_REPO` 和 `HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID` | `owner/repo` 格式的测试仓库与覆盖该仓库的已启用 `GITHUB_COMMIT_EVENT` 触发器 ID。 |
+
+作业只读核验指定触发器，并让本地 Hyperbot 使用真实连接读取该测试仓库。两台独立的 Bot 电脑处理下载、接力、网页登录接管和 Markdown 晨报投递。模型请求由测试进程观察后原样转发给华为云。初始事件由测试进程本地签名投递，另从工作日日程和通用 Webhook 重跑流程。GitHub 到 Composio 的上游事件投递需在已配置的部署环境中验证。[Composio 触发器管理](https://docs.composio.dev/docs/setting-up-triggers/managing-triggers) [接收触发器事件](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
+
+本地已准备好 Docker 桌面镜像与凭据时，可运行同一测试。报告保留模型调用计数、运行 ID 和耗时。
+
+```sh
+HYPERBOT_LIVE_GROUP_ACCEPTANCE=1 node --test --test-name-pattern='^Huawei Cloud and Composio' tests/live/desktops.test.mjs
+```
+
 ### 性能基线
 
 ```sh

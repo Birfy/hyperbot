@@ -1,0 +1,62 @@
+name: Hyperbot live group acceptance
+
+on:
+  workflow_call:
+    secrets:
+      HYPERBOT_MODEL_KEY:
+        required: false
+      HYPERBOT_COMPOSIO_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  group-briefing:
+    name: Huawei Cloud, Composio and two Bot desktops
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    environment: live-acceptance
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: workers/agent/requirements.txt
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r workers/agent/requirements.txt
+      - run: docker build -t hyperbot-desktop:test apps/computer-image
+      - run: pnpm build
+      - name: Run the group briefing with the real model and repository connection
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_LIVE_GROUP_ACCEPTANCE: "1"
+          HYPERBOT_MODEL: ${{ vars.HYPERBOT_MODEL }}
+          HYPERBOT_MODEL_URL: ${{ vars.HYPERBOT_MODEL_URL }}
+          HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+          HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
+          HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID }}
+          HYPERBOT_COMPOSIO_LIVE_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_USER_ID }}
+          HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID }}
+          HYPERBOT_COMPOSIO_LIVE_REPO: ${{ vars.HYPERBOT_COMPOSIO_LIVE_REPO }}
+          HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID }}
+        run: |
+          node --test --test-name-pattern='^Huawei Cloud and Composio' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=live-group-results.xml tests/live/desktops.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ always() }}
+        with:
+          name: live-group-acceptance-results
+          path: |
+            live-group-results.xml
+            test-results/performance/live-group.json
+          if-no-files-found: ignore
