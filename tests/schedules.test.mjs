@@ -52,6 +52,74 @@ test("automatic occurrences advance atomically across busy, missed and replayed 
   }
 });
 
+test("automation retry enters behind existing turns and blocks completed or uncertain writes", () => {
+  const store = new Store(":memory:");
+  try {
+    const now = ms("2026-11-28T01:00Z");
+    const bot = store.createBot("Scheduler", "Run this task");
+    const conversation = store.createConversation(bot.id, localAdmin.userId);
+    const schedule = store.schedules.create({
+      botId: bot.id, conversationId: conversation.id, name: "Daily task", instruction: "Daily request",
+      startAtLocal: "2026-11-28T09:01", timeZone: "Asia/Shanghai", cadence: "daily",
+    }, localAdmin, now + 60_000);
+    const failed = store.runScheduleNow(schedule.id, "first", now);
+    const claim = store.claim();
+    assert.equal(claim.id, failed.runId);
+    store.finish(claim.id, "interrupted", null, "worker_disconnected");
+    assert.equal(store.retryAutomation(claim.id, "too-early", localAdmin), "unavailable");
+    store.releaseRunLease(claim);
+    const queued = store.enqueue(bot.id, conversation.id, "Already queued", "queued-first").run;
+    const retry = store.retryAutomation(claim.id, "retry", localAdmin);
+    assert.equal(retry.run.attempt, 1);
+    const olderQueueEntry = store.claim();
+    assert.equal(olderQueueEntry.id, queued.id);
+    assert.equal(store.claim(), undefined);
+    store.finish(queued.id, "succeeded", "Already done", null);
+    store.releaseRunLease(olderQueueEntry);
+    const retryClaim = store.claim();
+    assert.deepEqual([retryClaim.id, retryClaim.attempt], [claim.id, 1]);
+    store.finish(retryClaim.id, "succeeded", "Retry succeeded", null);
+    store.releaseRunLease(retryClaim);
+    assert.equal(store.retryAutomation(claim.id, "retry", localAdmin).created, false);
+    assert.equal(store.retryAutomation(claim.id, "after-success", localAdmin), "unavailable");
+
+    for (const stage of ["completed-write", "unknown-write"]) {
+      const occurrence = store.runScheduleNow(schedule.id, stage, now);
+      const active = store.claim();
+      assert.equal(active.id, occurrence.runId);
+      const name = "fixture_write";
+      store.startToolPause(active.id, stage, [{
+        interruptId: stage, callId: stage, name, parameters: {},
+        definition: { name, version: "1", description: "Test write", effect: "write", parameters: {} },
+      }], Date.now() + 10_000);
+      const [action] = store.tools.calls(store.tools.pause(active.id));
+      store.tools.resolve(store.tools.action(action.id), { decision: "approve" });
+      assert.equal(store.tools.beginCall(action.id), true);
+      if (stage === "completed-write") {
+        store.finishTool(action.id, "complete", "Already written");
+        store.finish(active.id, "failed", null, "execution_failed");
+        store.releaseRunLease(active);
+      } else {
+        store.interruptStaleRuns();
+        assert.equal(store.getRun(active.id).error, "tool_outcome_unknown");
+      }
+      assert.equal(store.retryAutomation(active.id, "must-not-repeat", localAdmin), "unavailable");
+      assert.equal(store.visibleRunSummary(active.id, localAdmin).canRetryAutomation, undefined);
+    }
+    const takeover = store.runScheduleNow(schedule.id, "manual-takeover", now);
+    const desktop = store.claim();
+    assert.equal(desktop.id, takeover.runId);
+    store.recordHumanDesktopInput(desktop.id);
+    store.finish(desktop.id, "interrupted", null, "host_restarted");
+    store.releaseRunLease(desktop);
+    assert.equal(store.retryAutomation(desktop.id, "must-not-repeat-input", localAdmin), "unavailable");
+    assert.equal(store.claim(), undefined);
+    assert.equal(store.schedules.history(schedule.id).length, 4);
+  } finally {
+    store.close();
+  }
+});
+
 test("SDK schedules a group run, pauses and resumes, and makes run-now idempotent", async (t) => {
   let now = ms("2026-11-28T12:00Z");
   const store = new Store(":memory:");

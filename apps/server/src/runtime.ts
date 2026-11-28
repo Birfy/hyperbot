@@ -448,7 +448,8 @@ export class Queue {
 
   private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {
     const offer = this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
-      && definition.version === call.version && (binding ?? null) === call.binding);
+      && definition.version === call.version && (call.effect === null || definition.effect === call.effect)
+      && (binding ?? null) === call.binding);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");

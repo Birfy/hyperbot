@@ -41,12 +41,41 @@ export function revertServicePrincipals(db) {
 }
 
 export function revertBotSessions(db) {
+  revertAutomationRetries(db);
   db.exec(`
     ALTER TABLE messages DROP COLUMN reply_to_id;
     ALTER TABLE agent_requests DROP COLUMN session_id;
     DROP TABLE bot_sessions;
     PRAGMA user_version = 27;
   `);
+}
+
+function revertAutomationRetries(db) {
+  const foreignKeys = db.prepare("PRAGMA foreign_keys").get().foreign_keys;
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec(`
+      DROP TABLE automation_retries;
+      ALTER TABLE runs DROP COLUMN queue_order;
+      ALTER TABLE runs DROP COLUMN desktop_input_started;
+      CREATE TABLE tool_calls_before_retry (
+        id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), continuation TEXT NOT NULL,
+        interrupt_id TEXT NOT NULL, model_call_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+        parameters TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('ready', 'pending', 'executing', 'complete', 'denied', 'failed', 'unknown')),
+        content TEXT, binding TEXT, UNIQUE (run_id, interrupt_id), UNIQUE (run_id, model_call_id)
+      ) STRICT;
+      INSERT INTO tool_calls_before_retry (rowid, id, run_id, continuation, interrupt_id, model_call_id, name, version,
+        parameters, status, content, binding)
+      SELECT rowid, id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content, binding
+      FROM tool_calls ORDER BY rowid;
+      DROP TABLE tool_calls;
+      ALTER TABLE tool_calls_before_retry RENAME TO tool_calls;
+      CREATE INDEX tool_calls_by_pause ON tool_calls(run_id, continuation, status);
+      PRAGMA user_version = 29;
+    `);
+  } finally {
+    db.exec(foreignKeys ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF");
+  }
 }
 
 function revertConversationHistory(db) {

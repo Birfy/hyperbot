@@ -26,11 +26,16 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   const token = "local-webhooks-test-token1";
   const store = new Store(":memory:");
   const requests = [];
+  let firstRetryFixture = true;
   const app = createApi({
     token, store, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     runtime: {
       async execute(request) {
         requests.push(structuredClone(request));
+        if (request.input.includes("retry webhook fixture") && firstRetryFixture) {
+          firstRetryFixture = false;
+          throw new Error("temporary fixture failure");
+        }
         return { protocol: 1, runId: request.runId, output: `answer-${requests.length}` };
       },
     },
@@ -97,8 +102,30 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.equal((await delivery(origin, rotated, "after-disable", body)).status, 404);
   assert.deepEqual(await current.webhookHistory(registration.rule.id), history);
 
+  const retryHook = await current.createWebhook({
+    name: "Retry original event", botId: bot.id, groupId: group.id, instruction: "retry webhook fixture", payloadFields: ["summary"],
+  });
+  const failedReceipt = await (await delivery(origin, retryHook, "retry-event", body)).json();
+  const failed = await current.waitForRun(failedReceipt.runId, undefined, AbortSignal.timeout(5_000));
+  assert.equal(failed.state, "failed");
+  assert.equal((await current.webhookHistory(retryHook.rule.id))[0].canRetry, true);
+  await current.addGroupMember(group.id, "user", (await other.currentUser()).id);
+  assert.equal((await other.getRun(failed.id)).state, "failed");
+  assert.equal((await other.runSummary(failed.id)).canRetryAutomation, undefined);
+  await assert.rejects(other.retryAutomation(failed.id, "observer"), { status: 404 });
+  assert.equal((await current.retryAutomation(failed.id, "retry-accepted-event")).id, failed.id);
+  const retried = await current.waitForRun(failed.id, undefined, AbortSignal.timeout(5_000));
+  assert.equal(retried.state, "succeeded");
+  assert.equal(retried.attempt, 1);
+  const replay = await delivery(origin, retryHook, "retry-event", body);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { runId: failed.id, duplicate: true });
+  assert.deepEqual(requests.filter(({ runId }) => runId === failed.id).map(({ input }) => JSON.parse(input)),
+    Array(2).fill({ instruction: "retry webhook fixture", webhook_data: { summary: "Three deployments" } }));
+  assert.equal((await current.listGroupMessages(group.id)).filter(({ runId }) => runId === failed.id).length, 1);
+
   const appWebhook = await current.createWebhook({ name: "App owned", botId: bot.id, instruction: "Execute." });
   await admin.disableApplication(chat.id);
   assert.equal((await delivery(origin, appWebhook, "after-revocation", "{}")).status, 404);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4);
 });

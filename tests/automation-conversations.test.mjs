@@ -29,6 +29,7 @@ function deliver(origin, { rule, secret }, eventId, payload) {
 
 test("scheduled and signed events return to the selected private conversation through Agent Core", { timeout: 35_000 }, async (t) => {
   const requests = [];
+  let restoreReadWorkflow = false;
   const beforeRevocation = Promise.withResolvers();
   const release = Promise.withResolvers();
   const model = createServer(async (request, response) => {
@@ -38,6 +39,20 @@ test("scheduled and signed events return to the selected private conversation th
     const input = body.messages.findLast(({ role }) => role === "user").content;
     const context = input.startsWith("{") ? JSON.parse(input) : { current_request: input };
     requests.push({ body, context });
+    if (context.current_request === "Retry after reading") {
+      if (!body.messages.some(({ role }) => role === "tool")) {
+        modelReply(response, body, { role: "assistant", content: null, tool_calls: [{
+          id: "repeated-read-id", type: "function", function: { name: "get_utc_time", arguments: "{}" },
+        }] }, { model: "automation-fixture", id: `read-${requests.length}` });
+        return;
+      }
+      if (!restoreReadWorkflow) {
+        response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
+          error: { type: "invalid_request_error", message: "fixture failed after a successful read" },
+        }));
+        return;
+      }
+    }
     if (context.current_request === "Grant changes during execution") {
       beforeRevocation.resolve();
       await release.promise;
@@ -154,6 +169,36 @@ test("scheduled and signed events return to the selected private conversation th
   }
   assert.deepEqual(replayed, [manual.id, automatic.id, delivered.id]);
 
+  await owner.setBotTool(bot.id, "get_utc_time", true);
+  const retrySchedule = await owner.createSchedule({
+    ...scheduleSpec, name: "Recoverable schedule", instruction: "Retry after reading", startAtLocal: "2027-03-06T00:10",
+  });
+  const retryOccurrence = await owner.runScheduleNow(retrySchedule.id, "retry-schedule-occurrence");
+  const failed = await ended(owner, retryOccurrence.runId);
+  assert.equal(failed.state, "failed", worker.diagnostics());
+  assert.equal((await owner.runSummary(failed.id)).canRetryAutomation, true);
+  assert.equal((await owner.scheduleHistory(retrySchedule.id))[0].canRetry, true);
+  await assert.rejects(otherUser.retryAutomation(failed.id, "foreign"), { status: 404 });
+  const endOfFirstAttempt = (await Array.fromAsync(owner.events(failed.id))).at(-1);
+  assert.equal(endOfFirstAttempt.error, "execution_failed");
+  restoreReadWorkflow = true;
+  await Promise.all([
+    owner.retryAutomation(failed.id, "saved-retry"),
+    sameUser.retryAutomation(failed.id, "saved-retry"),
+  ]).then((result) => assert.deepEqual(result.map(({ id, attempt }) => [id, attempt]), [[failed.id, 1], [failed.id, 1]]));
+  assert.equal((await ended(owner, failed.id)).output, "已完成会话任务。", worker.diagnostics());
+  assert.deepEqual(await owner.runScheduleNow(retrySchedule.id, "retry-schedule-occurrence"), retryOccurrence);
+  const retryHistory = await owner.scheduleHistory(retrySchedule.id);
+  assert.deepEqual(retryHistory.map(({ id, runId, runState, canRetry }) => [id, runId, runState, canRetry]),
+    [[retryOccurrence.id, failed.id, "succeeded", undefined]]);
+  const retriedEvents = await Array.fromAsync(owner.events(failed.id, endOfFirstAttempt.id));
+  assert.deepEqual(retriedEvents.filter(({ type }) => type === "run.state_changed").map(({ state, attempt }) => [state, attempt]),
+    [["queued", 1], ["running", 1], ["succeeded", 1]]);
+  assert.deepEqual(await Array.fromAsync(owner.events(failed.id)).then((events) =>
+    events.find(({ id }) => id === endOfFirstAttempt.id)), endOfFirstAttempt);
+  const replays = requests.filter(({ context }) => context.current_request === "Retry after reading");
+  assert.equal(replays.filter(({ body }) => body.messages.some(({ role }) => role === "tool")).length, 2);
+
   const pending = await owner.createWebhook({ ...hookSpec, instruction: "Grant changes during execution", payloadFields: [] });
   const response = await deliver(address, pending, "revocation-race", {});
   assert.equal(response.status, 202);
@@ -165,6 +210,8 @@ test("scheduled and signed events return to the selected private conversation th
   } finally { release.resolve(); }
   const revoked = await ended(sameUser, runId);
   assert.deepEqual([revoked.state, revoked.output, revoked.error], ["failed", null, "execution_authorization_revoked"]);
+  assert.equal((await sameUser.runSummary(runId)).canRetryAutomation, undefined);
+  await assert.rejects(sameUser.retryAutomation(runId, "revoked-app-retry"), { status: 409, code: "automation_retry_unavailable" });
   assert.equal((await deliver(address, pending, "after-revocation", {})).status, 404);
   now += 86_400_000;
   await latestStatus("authorization_revoked");

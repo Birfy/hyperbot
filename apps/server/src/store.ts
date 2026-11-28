@@ -5,7 +5,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
-  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes } from "./database.js";
+  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
+  migrateAutomationRetries } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -35,6 +36,7 @@ const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
 const hasHandoffChild = "EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)";
 const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = runs.id)";
+const automationFeature = { schedule: "schedules", webhook: "webhooks", composio: "connector-triggers" } as const;
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
   WHEN state = 'running' AND ${hasHandoffChild}
@@ -76,10 +78,12 @@ function agentGroupMessage({ authorSubjectKind, authorName, replyTo: _quote, ...
 }
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
   origin_connection_id AS originConnectionId,
-  handoff_bot_id AS handoffBotId, handoff_text AS handoffText, handoff_instruction AS handoffInstruction`;
+  handoff_bot_id AS handoffBotId, handoff_text AS handoffText, handoff_instruction AS handoffInstruction,
+  desktop_input_started AS desktopInputStarted`;
 type RunRecord = Run & {
   ownerId: string; appId: string | null; originMessageId: string | null; originConnectionId: string | null;
   handoffBotId: string | null; handoffText: string | null; handoffInstruction: string | null;
+  desktopInputStarted: 0 | 1;
 };
 type MessageReferenceError = "artifact_not_found" | "quoted_message_not_found";
 type GroupSubmission =
@@ -127,7 +131,7 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes];
+      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -290,7 +294,9 @@ export class Store implements MemoryStore {
     const row = this.db.get<SummaryRow>(`
       SELECT ${summaryColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}
     `, principal.userId, principal.userId, id, ...visibility(principal));
-    return row && runSummary(row, principal.userId);
+    if (!row) return undefined;
+    const summary = runSummary(row, principal.userId);
+    return this.mayRetryAutomation(summary.run, principal) ? { ...summary, canRetryAutomation: true } : summary;
   }
 
   visibleRuns(principal: Principal, { before, state, limit = 40 }: RunQuery): RunPage | undefined {
@@ -423,11 +429,12 @@ export class Store implements MemoryStore {
     const deliveries = source === "webhook"
       ? "SELECT rowid AS ordinal, external_id AS eventId, at AS acceptedAt, run_id AS runId FROM webhook_deliveries WHERE webhook_id = ?"
       : "SELECT rowid AS ordinal, event_id AS eventId, accepted_at AS acceptedAt, run_id AS runId FROM connector_trigger_deliveries WHERE trigger_id = ?";
-    return this.db.all(`
+    return this.db.all<AutomationDelivery>(`
       SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError
       FROM (${deliveries}) d JOIN runs ON runs.id = d.runId WHERE ${visibleRunFilter}
       ORDER BY d.ordinal DESC LIMIT 100
-    `, ruleId, ...visibility(principal));
+    `, ruleId, ...visibility(principal)).map((entry) => this.mayRetryAutomation(
+      { id: entry.runId, state: entry.runState, triggerSource: source }, principal) ? { ...entry, canRetry: true } : entry);
   }
 
   scheduleHistory(id: string, principal: Principal): ScheduleOccurrence[] {
@@ -442,7 +449,9 @@ export class Store implements MemoryStore {
     return entries.map((entry) => {
       if (!entry.runId) return entry;
       const run = byId.get(entry.runId);
-      return run ? { ...entry, runState: run.state, runError: run.error } : { ...entry, runId: null };
+      if (!run) return { ...entry, runId: null };
+      const canRetry = this.mayRetryAutomation({ ...run, triggerSource: "schedule" }, principal);
+      return { ...entry, runState: run.state, runError: run.error, ...(canRetry ? { canRetry: true } : {}) };
     });
   }
 
@@ -597,10 +606,10 @@ export class Store implements MemoryStore {
         SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${isLeased} AND NOT EXISTS (
           SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
           AND prior.conversation_id = runs.conversation_id
-          AND ((prior.state = 'queued' AND prior.rowid < runs.rowid)
+          AND ((prior.state = 'queued' AND (prior.queue_order, prior.rowid) < (runs.queue_order, runs.rowid))
             OR (prior.state = 'running' AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = prior.id))
             OR EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = prior.id))
-        ) ORDER BY rowid LIMIT 1
+        ) ORDER BY queue_order, rowid LIMIT 1
       `);
       if (!run) return undefined;
       const leaseId = randomUUID();
@@ -622,7 +631,7 @@ export class Store implements MemoryStore {
     this.db.transaction(() => {
       const update = this.db.prepare(`UPDATE runs SET state = 'queued' WHERE id = ? AND state = 'running'
         AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = runs.id AND id = ?)`);
-      if (update.run(run.id, run.leaseId).changes) this.addEvent(run.id, "queued");
+      if (update.run(run.id, run.leaseId).changes) this.addEvent(run.id, "queued", true);
     });
   }
 
@@ -759,6 +768,10 @@ export class Store implements MemoryStore {
     return !!this.db.get(`SELECT 1 FROM runs WHERE id = ? AND ${subjectManages("runs.owner_id")}`, runId, userId, userId);
   }
 
+  recordHumanDesktopInput(runId: string): void {
+    this.db.prepare("UPDATE runs SET desktop_input_started = 1 WHERE id = ? AND desktop_input_started = 0").run(runId);
+  }
+
   canExecute(id: string): boolean {
     const run = this.runRecord(id);
     return !!run && !isTerminal(run.state) && !this.blockedExecution(run) && this.authorized(run);
@@ -890,7 +903,8 @@ export class Store implements MemoryStore {
       }
       const parent = child.parentRunId && this.runRecord(child.parentRunId);
       if (!parent || child.state !== "failed" || parent.state !== "failed" || !this.authorized(parent) || !this.authorized(child)
-        || this.tools.hasUnknownCalls(runId) || this.db.get("SELECT 1 FROM run_leases WHERE run_id IN (?, ?)", runId, parent.id)) {
+        || child.desktopInputStarted || this.tools.hasNonReplayableCalls(runId)
+        || this.db.get("SELECT 1 FROM run_leases WHERE run_id IN (?, ?)", runId, parent.id)) {
         return "unavailable";
       }
       this.db.prepare("INSERT INTO handoff_retries VALUES (?, ?)").run(runId, key);
@@ -899,6 +913,43 @@ export class Store implements MemoryStore {
       restart.run("running", parent.id);
       restart.run("queued", runId);
       this.addEvent(parent.id, "waiting_child");
+      this.addEvent(runId, "queued");
+      return { run: this.getRun(runId)!, created: true };
+    });
+  }
+
+  private mayRetryAutomation(run: Pick<Run, "id" | "state" | "triggerSource">, principal: Principal): boolean {
+    if (!run.triggerSource || (run.state !== "failed" && run.state !== "interrupted")
+      || !this.automationRecoveryScope(run.triggerSource, principal) || !this.canManageRun(run.id, principal.userId)) return false;
+    const record = this.runRecord(run.id);
+    return !!record && this.automationRetryAvailable(record);
+  }
+
+  private automationRecoveryScope(source: AutomationSource, principal: Principal): boolean {
+    return principal.scopes.includes("bots") && (source !== "composio" || principal.scopes.includes("connections"));
+  }
+
+  private automationRetryAvailable(run: RunRecord): boolean {
+    return !!run.triggerSource && (run.state === "failed" || run.state === "interrupted")
+      && !run.parentRunId && !run.childRunId && !run.desktopInputStarted && run.error !== "tool_outcome_unknown"
+      && this.features.enabled(automationFeature[run.triggerSource])
+      && this.authorized(run) && this.canConfigureAutomation({ userId: run.ownerId, appId: run.appId }, run.botId, run)
+      && !this.tools.hasNonReplayableCalls(run.id)
+      && !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ?", run.id);
+  }
+
+  retryAutomation(runId: string, key: string, principal: Principal): { run: Run; created: boolean } | "unavailable" | undefined {
+    return this.db.transaction(() => {
+      const run = this.runRecord(runId);
+      if (!run?.triggerSource || !this.automationRecoveryScope(run.triggerSource, principal)
+        || !this.canManageRun(runId, principal.userId) || !this.visibleRun(runId, principal)) return undefined;
+      if (this.db.get("SELECT 1 FROM automation_retries WHERE run_id = ? AND request_key = ?", runId, key)) {
+        return { run: this.getRun(runId)!, created: false };
+      }
+      if (!this.automationRetryAvailable(run)) return "unavailable";
+      this.db.prepare("INSERT INTO automation_retries VALUES (?, ?)").run(runId, key);
+      this.db.prepare(`UPDATE runs SET state = 'queued', output = NULL, error = NULL,
+        execution_attempt = execution_attempt + 1 WHERE id = ?`).run(runId);
       this.addEvent(runId, "queued");
       return { run: this.getRun(runId)!, created: true };
     });
@@ -1182,15 +1233,19 @@ export class Store implements MemoryStore {
     if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, change }, at);
   }
 
-  private addEvent(runId: string, state: RunState): void {
+  private addEvent(runId: string, state: RunState, keepQueueOrder = false): void {
     const at = new Date().toISOString();
-    const route = this.db.get<Pick<Run, "groupId" | "conversationId" | "attempt"> & { messageId: string }>(`
+    const route = this.db.get<Pick<Run, "groupId" | "conversationId" | "attempt" | "error"> & { messageId: string }>(`
       SELECT conversation_id AS conversationId, group_id AS groupId, origin_message_id AS messageId,
-             execution_attempt AS attempt FROM runs WHERE id = ?
+             execution_attempt AS attempt, error FROM runs WHERE id = ?
     `, runId);
     const attempt = route?.attempt;
-    this.db.prepare("INSERT INTO events (run_id, state, at, payload) VALUES (?, ?, ?, ?)")
-      .run(runId, state, at, attempt ? JSON.stringify({ attempt }) : null);
+    const error = state === "failed" || state === "interrupted" ? route?.error : null;
+    const entry = this.db.prepare("INSERT INTO events (run_id, state, at, payload) VALUES (?, ?, ?, ?)")
+      .run(runId, state, at, attempt || error ? JSON.stringify({ attempt: attempt || undefined, error: error ?? undefined }) : null);
+    if (state === "queued" && !keepQueueOrder) {
+      this.db.prepare("UPDATE runs SET queue_order = ? WHERE id = ?").run(entry.lastInsertRowid, runId);
+    }
     this.runEventChanged(runId, route?.conversationId);
     if (route?.groupId) {
       const { id, botId, parentRunId, childRunId } = this.getRun(runId)!;
@@ -1221,8 +1276,9 @@ export class Store implements MemoryStore {
       if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
       if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
-      const attempt = payload ? (JSON.parse(payload) as { attempt: number }).attempt : undefined;
-      return { id, runId, at, type, state, ...(attempt ? { attempt } : {}) };
+      const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string } : undefined;
+      return { id, runId, at, type, state, ...(details?.attempt ? { attempt: details.attempt } : {}),
+        ...(details?.error ? { error: details.error } : {}) };
     });
   }
 

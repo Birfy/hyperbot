@@ -49,6 +49,7 @@ const errors: Record<string, string> = {
   result_delivery_pending: "群投递未完成。文件已保存，可以重试。",
   delivery_destination_unavailable: "当前无法投递到原群，请检查群成员和应用权限。",
   handoff_retry_unavailable: "当前接手任务不可重试。请检查成员权限和已有的工具结果。",
+  automation_retry_unavailable: "当前任务无法重试，请核对执行权限和上一轮的工具操作。",
   computer_already_leased: "这台电脑正在被接管。",
   computer_frame_unavailable: "暂时无法读取电脑画面。",
   computer_backend_unavailable: "桌面服务暂时不可用。",

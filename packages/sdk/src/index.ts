@@ -465,6 +465,10 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-handoff`, {}, idempotencyKey);
   }
 
+  retryAutomation(runId: string, idempotencyKey: string): Promise<Run> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-automation`, {}, idempotencyKey);
+  }
+
   listMemories(botId: string): Promise<Memory[]> {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`);
   }

@@ -25,6 +25,7 @@ function tool(id, name, args) {
 
 async function fixtureModel(t) {
   let requests = 0;
+  let failAutomation = true;
   const releaseReply = Promise.withResolvers();
   t.after(() => releaseReply.resolve());
   const server = createServer(async (request, response) => {
@@ -51,6 +52,15 @@ async function fixtureModel(t) {
       } else message = { role: "assistant", content: "交接清单已经交付。" };
     } else if (input === "留在待办") {
       message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
+    } else if (input === "补跑自动化任务") {
+      if (failAutomation) {
+        failAutomation = false;
+        response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
+          error: { type: "invalid_request_error", message: "fixture fails this attempt" },
+        }));
+        return;
+      }
+      message = { role: "assistant", content: "自动化已补跑。" };
     }
     modelReply(response, body, message, {
       id: `chatcmpl-workbench-${++requests}`, model: "workbench-model", usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
@@ -194,6 +204,20 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
   const messages = await sdk.listGroupMessages(group.id);
   assert.deepEqual(messages.filter(({ authorKind }) => authorKind === "bot").map(({ runId }) => runId), [groupRun.id]);
+
+  const schedule = await sdk.createSchedule({
+    botId: bot.id, name: "自动化恢复", instruction: "补跑自动化任务", startAtLocal: "2099-12-29T08:00",
+    timeZone: "UTC", cadence: "once",
+  });
+  const occurrence = await sdk.runScheduleNow(schedule.id, randomUUID());
+  assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "failed");
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await queue.getByRole("button", { name: /补跑自动化任务/ }).click();
+  await page.getByRole("button", { name: "重试自动化" }).click();
+  await page.getByText("自动化已补跑。", { exact: true }).waitFor();
+  await page.locator("#timeline").getByText(/执行器返回失败/).waitFor();
+  assert.equal((await sdk.getRun(occurrence.runId)).attempt, 1);
+
   await linked.click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);

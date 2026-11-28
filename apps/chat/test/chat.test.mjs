@@ -94,9 +94,16 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
     verifyEvent(raw, headers, key) { return verifier.verifyEvent(raw, headers, key); },
   }, readConnectorPolicy(JSON.stringify({ github: { authConfigId: "ac_browser", tools: {}, triggers: [triggerSlug] } })),
   new URL("https://hyperbot.example"), signingKey);
+  let firstConnectorAttempt = true;
   const base = createApi({
     token: adminToken, store, connector, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
-    runtime: { execute: async ({ runId }) => ({ protocol: 1, runId, output: "会话仍可运行。" }) },
+    runtime: { async execute({ runId, triggerSource }) {
+      if (triggerSource === "composio" && firstConnectorAttempt) {
+        firstConnectorAttempt = false;
+        throw new Error("connector workflow fixture failed before tools");
+      }
+      return { protocol: 1, runId, output: "会话仍可运行。" };
+    } },
   });
   t.after(() => base.close());
   const address = await base.listen({ port: 0, host: "127.0.0.1" });
@@ -207,9 +214,16 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
     "webhook-signature": `v1,${signed}`, "x-composio-webhook-version": "V3",
   } });
   assert.equal(eventResponse.status, 202);
-  await sdk.waitForRun((await eventResponse.json()).runId, undefined, AbortSignal.timeout(5_000));
+  const { runId } = await eventResponse.json();
+  assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).state, "failed");
   await triggerRow.getByRole("button", { name: "运行记录" }).click();
   await triggerRow.getByText(externalId, { exact: true }).waitFor();
+  await triggerRow.getByText("执行器返回失败。", { exact: true }).waitFor();
+  await triggerRow.getByRole("button", { name: "重试任务" }).click();
+  await triggerRow.getByRole("button", { name: "重试任务" }).waitFor({ state: "hidden" });
+  assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).attempt, 1);
+  assert.deepEqual((await sdk.connectorTriggerHistory(trigger.id)).map((entry) => [entry.eventId, entry.runId, entry.runState]),
+    [[externalId, runId, "succeeded"]]);
   await triggerRow.getByRole("button", { name: "打开任务" }).click();
   const finished = page.getByRole("dialog", { name: "Field Scout", exact: true });
   await finished.getByText("会话仍可运行。", { exact: true }).waitFor();

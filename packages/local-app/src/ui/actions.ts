@@ -28,7 +28,8 @@ export function artifactLink(artifact: Artifact, canPublish: boolean) {
 
 export function failure(error: string) {
   const explanations: Record<string, string> = {
-    execution_failed: "执行器返回失败。可以在新消息中重新提交。",
+    execution_failed: "执行器返回失败。",
+    execution_authorization_revoked: "执行权限已撤销。",
     worker_unavailable: "执行器暂时不可用。",
     action_expired: "等待回复超时。", tool_outcome_unknown: "工具执行结果待核对。",
     continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",

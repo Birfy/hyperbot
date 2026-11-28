@@ -321,6 +321,8 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 聊天插件的「自动化」支持给目标群选择接手 Bot、订阅已授权的 Composio 应用事件、轮换 Webhook 密钥，并通过运行记录打开对应任务。接入其他应用时可用 `connectorTriggerHistory` 查询 Composio 规则最近 100 条有权访问的接收记录。
 
+定时、Webhook 或 Composio 任务失败后，运行记录会按权限和执行情况显示「重试任务」。SDK 使用 `retryAutomation(runId, idempotencyKey)`。重试沿用原任务、会话和已接收的输入，增加一次执行尝试并排在已入队任务之后。原事件重投仍返回同一个任务 ID。任务时间线保留先前失败原因。已经启动的接力通过接手任务恢复，已生成的结果通过投递回执恢复。已执行的写入、桌面操作和结果未知的工具调用会阻止任务重试。
+
 ## 工具与待处理动作
 
 `listBotTools` 返回当前可用工具及启用状态。Bot 所有者用 `setBotTool` 启用 `get_utc_time`、`ask_user` 或 `save_text_artifact`。服务端插件实现 `ToolProvider`，提交带版本的工具说明、JSON Schema 和操作类型。工具授权在调用及审批后执行时重新检查。

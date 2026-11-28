@@ -194,7 +194,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
-        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination"] : []),
+        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["context-history"] : []),
       ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
@@ -364,6 +364,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const result = store.retryHandoff(params.id, key, principal);
     if (!result) return issue(reply, 404, "run_not_found");
     if (result === "unavailable") return issue(reply, 409, "handoff_retry_unavailable");
+    queue.wake();
+    return reply.code(result.created ? 202 : 200).send(result.run);
+  });
+  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-automation", async ({ params, principal, headers }, reply) => {
+    const key = headers["idempotency-key"];
+    if (!requestKey(key)) return issue(reply, 400, "invalid_run_or_idempotency_key");
+    const result = store.retryAutomation(params.id, key, principal);
+    if (!result) return issue(reply, 404, "run_not_found");
+    if (result === "unavailable") return issue(reply, 409, "automation_retry_unavailable");
     queue.wake();
     return reply.code(result.created ? 202 : 200).send(result.run);
   });

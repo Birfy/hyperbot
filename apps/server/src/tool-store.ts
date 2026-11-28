@@ -10,6 +10,7 @@ export interface ToolCallRecord {
   interruptId: string;
   name: string;
   version: string;
+  effect: ToolDefinition["effect"] | null;
   binding: string | null;
   parameters: Record<string, unknown>;
   status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
@@ -56,15 +57,18 @@ export class ToolStore {
     this.db.prepare("INSERT INTO tool_pauses (run_id, continuation, expires_at, worker_id, native_execution_id) VALUES (?, ?, ?, ?, ?)")
       .run(runId, continuation, expiresAt, workerId ?? null, nativeExecutionId ?? null);
     const actions: string[] = [];
+    const attempt = this.db.get<{ attempt: number }>("SELECT execution_attempt AS attempt FROM runs WHERE id = ?", runId)!.attempt;
     for (const call of calls) {
       const id = randomUUID();
       const effect = call.definition?.effect;
       const status = !effect ? "denied" : effect === "write" || effect === "user_input" ? "pending" : "ready";
       this.db.prepare(`
-        INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content, binding)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version,
+          parameters, status, content, binding, attempt, effect)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, runId, continuation, call.interruptId, call.callId, call.name, call.definition?.version ?? "",
-        JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.", call.binding ?? null);
+        JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.",
+        call.binding ?? null, attempt, effect ?? null);
       if (status === "pending") {
         this.db.prepare(`
           INSERT INTO action_requests (id, kind, status, expires_at) VALUES (?, ?, 'pending', ?)
@@ -94,8 +98,9 @@ export class ToolStore {
   calls(pause: ToolPause): ToolCallRecord[] {
     const image = this.images.get(pause.runId);
     return this.db.all<Omit<ToolCallRecord, "parameters" | "image"> & { parameters: string }>(`
-      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, parameters, status, content, binding
-      FROM tool_calls WHERE run_id = ? AND continuation = ? ORDER BY rowid
+      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, effect, parameters, status, content, binding
+      FROM tool_calls WHERE run_id = ? AND continuation = ?
+      AND attempt = (SELECT execution_attempt FROM runs WHERE id = tool_calls.run_id) ORDER BY rowid
     `, pause.runId, pause.continuation).map((row) => ({
       ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>, image: image?.id === row.id ? image.data : null,
     }));
@@ -192,6 +197,15 @@ export class ToolStore {
 
   hasUnknownCalls(runId: string): boolean {
     return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'unknown' LIMIT 1", runId);
+  }
+
+  hasNonReplayableCalls(runId: string): boolean {
+    return !!this.db.get(`SELECT 1 FROM tool_calls WHERE run_id = ? AND (
+      status IN ('executing', 'unknown') OR (effect IS NULL AND name = 'computer_request_takeover')
+      OR (status IN ('complete', 'failed') AND (
+        effect IS NULL OR effect IN ('write', 'desktop', 'handoff') OR name = 'computer_request_takeover'
+      ))
+    ) LIMIT 1`, runId);
   }
 
   hasExecutingCalls(runId: string): boolean {

@@ -218,7 +218,7 @@ async function refreshDetail(current: Selection) {
 function drawDetail(current: Selection) {
   const summary = current.summary;
   if (!summary) return;
-  const { run, botName, canManage, delegated, createdAt } = summary;
+  const { run, botName, canManage, delegated, createdAt, canRetryAutomation } = summary;
   const canPublish = canManage && !delegated;
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
@@ -233,6 +233,7 @@ function drawDetail(current: Selection) {
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
       ${canPublish && supports("handoff-retry") && run.parentRunId && run.state === "failed"
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
+      ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}">重试自动化</button>` : ""}
       ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
       ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
     </header>`);
@@ -256,7 +257,8 @@ function drawTimeline(current: Selection) {
   markup($("#timeline"), current.events.size ? [...current.events.values()].map((event) => {
     const label = event.type === "run.state_changed" ? labels[event.state]
       : event.type === "action.required" ? "请求用户处理" : "已共享产物";
-    return `<li><span>${h(label)}</span><time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
+    const error = event.type === "run.state_changed" && event.error;
+    return `<li><span>${h(label)}${error ? ` · ${h(failure(error))}` : ""}</span><time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
   }).join("") : "<li class=\"muted\">正在读取记录。</li>");
 }
 
@@ -393,7 +395,8 @@ async function perform(button: HTMLButtonElement) {
       if (current?.id === id) await refreshDetail(current);
       break;
     case "retry-handoff":
-      await api(`${pathOf(id)}/retry-handoff`, { key: crypto.randomUUID() });
+    case "retry-automation":
+      await api(`${pathOf(id)}/${cmd}`, { key: crypto.randomUUID() });
       if (current?.id === id && selection === current) {
         current.stream?.close();
         current.stream = undefined;

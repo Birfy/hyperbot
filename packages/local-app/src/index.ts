@@ -102,6 +102,8 @@ export function mountActions(app: FastifyInstance, client: HyperbotClient) {
   app.post<Id>("/api/runs/:id/cancel", ({ params }) => client.cancelRun(params.id));
   app.post<WithBody<Key>>("/api/runs/:id/retry-handoff", ({ params, body }, reply) =>
     validKey(body?.key) ? client.retryHandoff(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
+  app.post<WithBody<Key>>("/api/runs/:id/retry-automation", ({ params, body }, reply) =>
+    validKey(body?.key) ? client.retryAutomation(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
   app.get<Id>("/api/runs/:id/input-artifacts", ({ params }) => client.listInputArtifacts(params.id));
   app.get<Id>("/api/runs/:id/artifacts", ({ params }) => client.listArtifacts(params.id));
   app.get<Id>("/api/runs/:id/deliveries", ({ params }) => client.listResultDeliveries(params.id));

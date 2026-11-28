@@ -147,7 +147,8 @@ export class ComputerManager {
 
   async humanInput(identity: Identity, principal: Principal, token: string, input: ComputerInput): Promise<void> {
     await this.use(identity, async (desktop) => {
-      this.requireLease(desktop, principal, token);
+      const lease = this.requireLease(desktop, principal, token);
+      if (lease.runId) this.store.recordHumanDesktopInput(lease.runId);
       await this.performInput(desktop, input);
     });
   }

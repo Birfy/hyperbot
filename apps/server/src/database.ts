@@ -664,3 +664,47 @@ export function migrateMessageQuotes(db: Sqlite): void {
     PRAGMA user_version = 29;
   `));
 }
+
+export function migrateAutomationRetries(db: Sqlite): void {
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE runs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE runs ADD COLUMN desktop_input_started INTEGER NOT NULL DEFAULT 0 CHECK (desktop_input_started IN (0, 1));
+        UPDATE runs SET queue_order = COALESCE((SELECT MIN(id) FROM events WHERE run_id = runs.id), rowid);
+        CREATE TABLE automation_retries (
+          run_id TEXT NOT NULL REFERENCES runs(id), request_key TEXT NOT NULL, PRIMARY KEY (run_id, request_key)
+        ) STRICT;
+
+        CREATE TABLE tool_calls_next (
+          id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), continuation TEXT NOT NULL,
+          interrupt_id TEXT NOT NULL, model_call_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+          parameters TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('ready', 'pending', 'executing', 'complete', 'denied', 'failed', 'unknown')),
+          content TEXT, binding TEXT, attempt INTEGER NOT NULL CHECK (attempt >= 0),
+          effect TEXT CHECK (effect IN ('read', 'write', 'user_input', 'desktop', 'handoff')),
+          UNIQUE (run_id, attempt, interrupt_id), UNIQUE (run_id, attempt, model_call_id)
+        ) STRICT;
+        INSERT INTO tool_calls_next (rowid, id, run_id, continuation, interrupt_id, model_call_id, name, version,
+          parameters, status, content, binding, attempt)
+        SELECT c.rowid, c.id, c.run_id, c.continuation, c.interrupt_id, c.model_call_id, c.name, c.version,
+          c.parameters, c.status, c.content, c.binding, r.execution_attempt
+        FROM tool_calls c JOIN runs r ON r.id = c.run_id ORDER BY c.rowid;
+        DROP TABLE tool_calls;
+        ALTER TABLE tool_calls_next RENAME TO tool_calls;
+        CREATE INDEX tool_calls_by_pause ON tool_calls(run_id, continuation, status);
+
+        UPDATE events SET payload = json_set(COALESCE(payload, '{}'), '$.error', (SELECT error FROM runs WHERE id = events.run_id))
+          WHERE id IN (
+            SELECT MAX(e.id) FROM runs r JOIN events e ON e.run_id = r.id AND e.state = r.state
+            WHERE r.state IN ('failed', 'interrupted') AND r.error IS NOT NULL AND r.error != 'cancelled'
+            GROUP BY r.id
+          );
+        PRAGMA user_version = 30;
+      `);
+      if (db.get("PRAGMA foreign_key_check")) throw new Error("Automation retry migration failed foreign key validation");
+    });
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}

@@ -149,6 +149,7 @@ export interface AutomationDelivery {
   runId: string;
   runState: RunState;
   runError: string | null;
+  canRetry?: true;
 }
 export type ScheduleCadence = "once" | "daily" | "weekly" | "weekdays";
 export interface ScheduleSpec extends AutomationDestination {
@@ -172,6 +173,7 @@ export interface ScheduleOccurrence {
   runId: string | null;
   runState?: RunState;
   runError?: string | null;
+  canRetry?: true;
 }
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
@@ -270,6 +272,7 @@ export interface RunSummary {
   createdAt: string | null;
   canManage: boolean;
   delegated?: true;
+  canRetryAutomation?: true;
 }
 export interface RunPage { items: RunSummary[]; before: string | null }
 export interface HyperbotHealth {
@@ -286,7 +289,7 @@ export type RunEvent = {
   id: number;
   runId: string;
   at: string;
-} & ({ type: "run.state_changed"; state: RunState; attempt?: number }
+} & ({ type: "run.state_changed"; state: RunState; attempt?: number; error?: string }
   | { type: "run.output_changed"; change: RunOutputChange }
   | { type: "action.required"; actionId: string }
   | { type: "artifact.published"; artifactId: string });
