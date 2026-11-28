@@ -392,3 +392,34 @@ export function migrateGroupResultDeliveries(db: Sqlite): void {
     PRAGMA user_version = 19;
   `));
 }
+
+export function migrateAutomationConversations(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE schedules ADD COLUMN conversation_id TEXT REFERENCES conversations(id)
+      CHECK (conversation_id IS NULL OR (group_id IS NULL AND handoff_bot_id IS NULL));
+    ALTER TABLE webhooks ADD COLUMN conversation_id TEXT REFERENCES conversations(id)
+      CHECK (conversation_id IS NULL OR (group_id IS NULL AND handoff_bot_id IS NULL));
+    ALTER TABLE connector_triggers ADD COLUMN conversation_id TEXT REFERENCES conversations(id)
+      CHECK (conversation_id IS NULL OR (group_id IS NULL AND handoff_bot_id IS NULL));
+    ALTER TABLE runs ADD COLUMN trigger_source TEXT CHECK (trigger_source IN ('schedule', 'webhook', 'composio'));
+    ALTER TABLE runs ADD COLUMN trigger_name TEXT;
+    UPDATE runs SET (trigger_source, trigger_name) = ('schedule', (
+      SELECT s.name FROM schedule_occurrences o JOIN schedules s ON s.id = o.schedule_id WHERE o.run_id = runs.id
+    )) WHERE id IN (SELECT run_id FROM schedule_occurrences WHERE run_id IS NOT NULL);
+    UPDATE runs SET (trigger_source, trigger_name) = ('webhook', (
+      SELECT w.name FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id WHERE d.run_id = runs.id
+    )) WHERE id IN (SELECT run_id FROM webhook_deliveries);
+    UPDATE runs SET (trigger_source, trigger_name) = ('composio', (
+      SELECT c.name FROM connector_trigger_deliveries d JOIN connector_triggers c ON c.id = d.trigger_id WHERE d.run_id = runs.id
+    )) WHERE id IN (SELECT run_id FROM connector_trigger_deliveries);
+    UPDATE runs SET trigger_name = (
+      SELECT substr(m.text, instr(m.text, ' · ') + 3) FROM group_messages m WHERE m.id = runs.origin_message_id
+    ) WHERE trigger_source IS NOT NULL AND EXISTS (
+      SELECT 1 FROM group_messages m WHERE m.id = runs.origin_message_id AND m.source = runs.trigger_source AND instr(m.text, ' · ') > 0
+    );
+    UPDATE runs SET (trigger_source, trigger_name) = (
+      SELECT r.trigger_source, r.trigger_name FROM runs r WHERE r.id = runs.parent_run_id
+    ) WHERE parent_run_id IN (SELECT id FROM runs WHERE trigger_source IS NOT NULL);
+    PRAGMA user_version = 20;
+  `));
+}

@@ -11,7 +11,7 @@ const proposal = {
 export class MemoryTools implements ToolProvider {
   constructor(private memory: MemoryStore) {}
   definitions() { return [proposal]; }
-  available(_name: string, scope: ToolScope): boolean { return !!scope.conversationId && !scope.groupId; }
+  available(_name: string, scope: ToolScope): boolean { return !!scope.conversationId && !scope.groupId && !scope.triggerSource; }
 
   async execute(name: string, parameters: Record<string, unknown>, context: ToolContext) {
     context.signal.throwIfAborted();
@@ -26,7 +26,7 @@ export class MemoryTools implements ToolProvider {
 }
 
 export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolScope, input: string): string | undefined {
-  if (!scope.conversationId || scope.groupId) return undefined;
+  if (!scope.conversationId || scope.groupId || scope.triggerSource) return undefined;
   const command = /^(记住|忘掉)(?:\s*[：:]\s*|\s+|(?=我|以后|下次|每次))([\s\S]+)$/u.exec(input);
   if (!command) return undefined;
   if (!memory) return "当前部署已关闭 Bot 记忆。";

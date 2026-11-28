@@ -161,6 +161,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
+      ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
+        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["context-history"] : []),
       ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))

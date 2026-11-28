@@ -1,4 +1,4 @@
-import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, Memory,
+import type { AppConnection, AutomationDestination, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Conversation, Group, Memory,
   Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
 import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
@@ -71,19 +71,23 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     webhooksEnabled ? api<WebhookRule[]>("/api/webhooks") : [],
   ]);
   const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
-  const groupOptions = choiceOptions(groups, '<option value="">仅保存任务结果</option>');
+  const destinationOptions = (conversations: Conversation[] = []) => choiceOptions([
+    ...conversations.map(({ id }, index) => ({ id: `private:${id}`, name: `私聊会话 ${conversations.length - index}` })),
+    ...groups.map(({ id, name }) => ({ id: `group:${id}`, name })),
+  ], '<option value="">仅保存任务结果</option>');
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "Bot";
-  const destination = (id: string | null) => id ? groups.find((group) => group.id === id)?.name ?? "群聊" : "任务结果";
+  const destination = ({ groupId, conversationId }: Schedule | WebhookRule) =>
+    conversationId ? "私聊会话" : groupId ? groups.find(({ id }) => id === groupId)?.name ?? "群聊" : "任务结果";
   const common = `<label>名称<input name="name" required maxlength="100"></label>
     <div class="form-row"><label>执行 Bot<select name="botId" required>${botOptions}</select></label>
-    <label>投递到<select name="groupId">${groupOptions}</select></label></div>
+    <label>投递到<select name="destination">${destinationOptions()}</select></label></div>
     <label>任务指令<textarea name="instruction" rows="3" required maxlength="4000"></textarea></label>`;
   const dialog = controls("自动化", `<div class="sheet-body">
     ${registration ? `<section class="action-card"><h3>Webhook 已创建</h3><label>接收路径<input value="/v1/hooks/${h(registration.rule.id)}" readonly></label>
       <label>签名密钥，仅显示一次<input value="${h(registration.secret)}" readonly></label></section>` : ""}
     ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
     ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
-      <small>${h(botName(schedule.botId))} · ${h(destination(schedule.groupId))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
+      <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
       <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
         ${schedule.enabled ? "暂停" : "恢复"}</button><button type="button" data-schedule="${h(schedule.id)}" data-mode="run">立即运行</button>
         <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">运行记录</button></div>
@@ -94,32 +98,63 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       <label>重复<select name="cadence"><option value="once">一次</option><option value="daily">每天</option><option value="weekdays">工作日</option>
         <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>` : ""}
     ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
-      <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook.groupId))} · ${hook.enabled ? "启用" : "停用"}</small>
+      <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.enabled ? "启用" : "停用"}</small>
       <code>/v1/hooks/${h(hook.id)}</code>${hook.enabled ? `<button type="button" data-disable-hook="${h(hook.id)}">停用</button>` : ""}</li>`).join("")}</ul>`
       : '<p class="muted">还没有 Webhook。</p>'}
       ${bots.length ? `<details><summary>新建 Webhook</summary><form id="new-hook">${common}
         <label>允许注入的字段，用逗号分隔<input name="payload" placeholder="event, title, url"></label>
         <button type="submit" class="primary">创建 Webhook</button></form></details>` : ""}</section>` : ""}</div>`);
 
+  function bindDestinations(form: HTMLFormElement | null) {
+    if (!form || !features.includes("automation-private-destination")) return;
+    const bot = $<HTMLSelectElement>('select[name="botId"]', form);
+    const target = $<HTMLSelectElement>('select[name="destination"]', form);
+    let revision = 0;
+    bot.onchange = async () => {
+      const current = ++revision;
+      const group = target.value.startsWith("group:") ? target.value : "";
+      target.innerHTML = destinationOptions();
+      target.value = group;
+      if (!bot.value) return;
+      try {
+        const conversations = await api<Conversation[]>(`/api/bots/${segment(bot.value)}/conversations`);
+        if (current !== revision || !form.isConnected) return;
+        const previous = target.value;
+        target.innerHTML = destinationOptions(conversations);
+        target.value = previous;
+      } catch (error) {
+        if (current === revision && form.isConnected) notice(error);
+      }
+    };
+  }
+
+  function deliveryTarget(value: string): AutomationDestination {
+    if (value.startsWith("private:")) return { conversationId: value.slice("private:".length) };
+    if (value.startsWith("group:")) return { groupId: value.slice("group:".length) };
+    return {};
+  }
+
   const scheduleForm = dialog.querySelector<HTMLFormElement>("#new-schedule");
+  bindDestinations(scheduleForm);
   if (scheduleForm) scheduleForm.onsubmit = (event) => {
     event.preventDefault();
     void submitted(scheduleForm, async () => {
       const value = formValues(scheduleForm);
       await api("/api/schedules", {
-        name: value("name"), botId: value("botId"), groupId: value("groupId") || undefined, instruction: value("instruction"),
+        name: value("name"), botId: value("botId"), ...deliveryTarget(value("destination")), instruction: value("instruction"),
         startAtLocal: value("startAtLocal"), timeZone: value("timeZone"), cadence: value("cadence") as ScheduleCadence,
       });
       await automations(bots, groups, features);
     });
   };
   const hookForm = dialog.querySelector<HTMLFormElement>("#new-hook");
+  bindDestinations(hookForm);
   if (hookForm) hookForm.onsubmit = (event) => {
     event.preventDefault();
     void submitted(hookForm, async () => {
       const value = formValues(hookForm);
       const result = await api<WebhookRegistration>("/api/webhooks", {
-        name: value("name"), botId: value("botId"), groupId: value("groupId") || undefined, instruction: value("instruction"),
+        name: value("name"), botId: value("botId"), ...deliveryTarget(value("destination")), instruction: value("instruction"),
         payloadFields: value("payload").split(",").map((field) => field.trim()).filter(Boolean),
       });
       await automations(bots, groups, features, result);

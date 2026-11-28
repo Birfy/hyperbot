@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { modelReply } from "../../../tests/support/openai.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -88,6 +89,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const user = await admin.createUser("Tester");
   const app = await admin.createApplication("Minimal chat", ["bots", "groups"]);
   const credential = await admin.issueAppCredential(app.id, user.id);
+  const sdk = new HyperbotClient(address, credential);
   const chat = createChatApp({ baseUrl: address, credential, accessKey });
   t.after(() => chat.close());
   const website = await chat.listen({ port: 0, host: "127.0.0.1" });
@@ -107,9 +109,30 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByRole("heading", { name: "Webhook" }).waitFor();
   assert.equal(await automations.getByRole("heading", { name: "定时任务" }).count(), 0);
+  await automations.getByText("新建 Webhook", { exact: true }).click();
+  await automations.getByLabel("名称", { exact: true }).fill("私聊通知");
+  await automations.getByLabel("执行 Bot").selectOption({ label: "Scout" });
+  await automations.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
+  await automations.getByLabel("任务指令").fill("处理自动化通知");
+  await automations.getByRole("button", { name: "创建 Webhook" }).click();
+  const secret = await automations.getByLabel("签名密钥，仅显示一次").inputValue();
+  const path = await automations.getByLabel("接收路径").inputValue();
+  const [rule] = await sdk.listWebhooks();
+  const [scout] = await sdk.listBots();
+  const [conversation] = await sdk.listConversations(scout.id);
+  assert.equal(rule.conversationId, conversation.id);
   await automations.getByRole("button", { name: "关闭" }).click();
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const eventId = "fixture-private-event";
+  const signature = createHmac("sha256", secret).update(`${timestamp}\n${eventId}\n{}`).digest("hex");
+  const response = await fetch(new URL(path, address), {
+    method: "POST", body: "{}", headers: { "content-type": "application/json", "x-hyperbot-event-id": eventId,
+      "x-hyperbot-timestamp": timestamp, "x-hyperbot-signature": `v1=${signature}` },
+  });
+  assert.equal(response.status, 202);
+  await page.getByText("Webhook · 私聊通知", { exact: true }).waitFor();
   await message(page, "继续私聊");
-  await page.getByText("会话仍可运行。", { exact: true }).waitFor();
+  await page.getByText("会话仍可运行。", { exact: true }).nth(1).waitFor();
 });
 
 test("reference chat uses the base SDK for private chat, replay, approval, group handoff and computer takeover", {

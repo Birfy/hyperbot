@@ -26,6 +26,12 @@ export function mergeRunPreview(snapshot: Run, current?: Run): Run {
   return { ...snapshot, outputPreview: current.outputPreview, outputRevision: current.outputRevision };
 }
 
+export function automationLabel(run: Pick<Run, "triggerSource" | "triggerName">): string | undefined {
+  if (!run.triggerSource) return undefined;
+  const label = { schedule: "定时任务", webhook: "Webhook", composio: "Composio" }[run.triggerSource];
+  return run.triggerName ? `${label} · ${run.triggerName}` : label;
+}
+
 const errors: Record<string, string> = {
   hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",
   invalid_access_key: "应用访问密钥有误。",

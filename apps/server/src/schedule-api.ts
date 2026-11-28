@@ -4,6 +4,7 @@ import { field, issue, requestKey, value } from "./http.js";
 import { nextScheduledAt, validWallClock, type ScheduleSource } from "./schedules.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
+import { parseAutomationDestination } from "./automation-destination.js";
 
 function isCadence(input: unknown): input is ScheduleCadence {
   return input === "once" || input === "daily" || input === "weekly" || input === "weekdays";
@@ -48,19 +49,17 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     const startAtLocal = field(body, "startAtLocal", 16);
     const timeZone = field(body, "timeZone", 64);
     const cadence = value(body, "cadence");
-    const groupId = field(body, "groupId", 64);
-    const handoffBotId = field(body, "handoffBotId", 64);
+    const target = botId && parseAutomationDestination(body, botId);
     if (!name || !botId || !instruction || !startAtLocal || !timeZone || !isCadence(cadence)
-      || !validWallClock(startAtLocal, timeZone) || (value(body, "groupId") !== undefined && !groupId)
-      || (value(body, "handoffBotId") !== undefined && (!handoffBotId || !groupId || handoffBotId === botId))) {
+      || !validWallClock(startAtLocal, timeZone) || !target) {
       return issue(reply, 400, "invalid_schedule");
     }
-    const disabled = store.features.destination(groupId, handoffBotId);
+    const disabled = store.features.destination(target.groupId, target.handoffBotId);
     if (disabled) return featureUnavailable(reply, disabled);
-    if (!store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null)) {
+    if (!store.canConfigureAutomation(principal, botId, target)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
-    const spec = { name, botId, instruction, startAtLocal, timeZone, cadence, groupId, handoffBotId };
+    const spec = { name, botId, instruction, startAtLocal, timeZone, cadence, ...target };
     const next = nextScheduledAt(spec, clock());
     if (next === null) return issue(reply, 400, "schedule_must_be_in_future");
     return reply.code(201).send(schedules.create(spec, principal, next));
@@ -73,7 +72,7 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     if (typeof enabled !== "boolean") return issue(reply, 400, "invalid_schedule_state");
     const disabled = enabled && store.features.destination(rule.groupId, rule.handoffBotId);
     if (disabled) return featureUnavailable(reply, disabled);
-    if (enabled && !store.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+    if (enabled && !store.canConfigureAutomation(rule, rule.botId, rule)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
     return store.setScheduleEnabled(id, enabled, clock());

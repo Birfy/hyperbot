@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
+import { parseAutomationDestination } from "./automation-destination.js";
 import { payloadDigest, verifyWebhook, webhookInput } from "./webhooks.js";
 
 declare module "fastify" {
@@ -22,22 +23,20 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     const botId = field(body, "botId", 64);
     const name = field(body, "name", 100);
     const instruction = field(body, "instruction", 8_000);
-    const groupId = field(body, "groupId", 64);
-    const handoffBotId = field(body, "handoffBotId", 64);
+    const target = botId && parseAutomationDestination(body, botId);
     const payloadFields = value(body, "payloadFields") ?? [];
-    if (!botId || !name || !instruction || (value(body, "groupId") !== undefined && !groupId)
-      || (value(body, "handoffBotId") !== undefined && (!handoffBotId || !groupId || handoffBotId === botId))
+    if (!botId || !name || !instruction || !target
       || !Array.isArray(payloadFields) || payloadFields.length > 24
       || !payloadFields.every((item): item is string => typeof item === "string" && payloadFieldPattern.test(item))) {
       return issue(reply, 400, "invalid_webhook_rule");
     }
-    const disabled = store.features.destination(groupId, handoffBotId);
+    const disabled = store.features.destination(target.groupId, target.handoffBotId);
     if (disabled) return featureUnavailable(reply, disabled);
-    if (!store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null)) {
+    if (!store.canConfigureAutomation(principal, botId, target)) {
       return issue(reply, 404, "automation_destination_unavailable");
     }
     return reply.code(201).send(webhooks.create({
-      name, botId, instruction, payloadFields: [...new Set(payloadFields)], groupId, handoffBotId,
+      name, botId, instruction, payloadFields: [...new Set(payloadFields)], ...target,
     }, principal));
   });
 

@@ -3,7 +3,7 @@ import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Gro
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations, botSettings, connections } from "./settings.js";
-import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
+import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
   segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
@@ -471,7 +471,9 @@ function drawLog(current: Thread, forceScroll = false) {
   if (focused?.matches("input")) return;
   const focusKey = focused instanceof HTMLButtonElement ? { ...focused.dataset } : undefined;
   const recent = current.kind === "bot" ? [...current.runs.values()].map((run) => `<article class="turn">
-    <div class="line own"><div class="message-text">${h(run.input)}</div></div>
+    <div class="line own"><div class="message-content">
+      ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
+      <div class="message-text">${h(run.input)}</div></div></div>
     <div class="line answer">${avatar(current.name)}<div class="message-content">
       ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>` :
     run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}

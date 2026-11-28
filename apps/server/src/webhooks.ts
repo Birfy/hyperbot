@@ -6,7 +6,7 @@ import type { Sqlite } from "./database.js";
 export type WebhookRecord = WebhookRule & { userId: string; appId: string | null; secret: string };
 type RuleRow = Omit<WebhookRecord, "payloadFields" | "enabled"> & { payloadFields: string; enabled: number };
 const ruleColumns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
-  group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields, secret, enabled`;
+  conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields, secret, enabled`;
 
 interface Delivery { runId: string; payloadHash: string }
 
@@ -16,13 +16,14 @@ export class WebhookStore {
   create(spec: WebhookSpec, principal: Principal): WebhookRegistration {
     const rule = {
       id: randomUUID(), name: spec.name, botId: spec.botId, instruction: spec.instruction,
-      groupId: spec.groupId ?? null, handoffBotId: spec.handoffBotId ?? null, payloadFields: spec.payloadFields ?? [], enabled: true,
+      conversationId: spec.conversationId ?? null, groupId: spec.groupId ?? null, handoffBotId: spec.handoffBotId ?? null,
+      payloadFields: spec.payloadFields ?? [], enabled: true,
     };
     const secret = randomBytes(32).toString("hex");
     this.db.prepare(`
-      INSERT INTO webhooks (id, owner_id, application_id, name, bot_id, group_id, handoff_bot_id, instruction, payload_fields, secret)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(rule.id, principal.userId, principal.appId, rule.name, rule.botId, rule.groupId,
+      INSERT INTO webhooks (id, owner_id, application_id, name, bot_id, conversation_id, group_id, handoff_bot_id, instruction, payload_fields, secret)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(rule.id, principal.userId, principal.appId, rule.name, rule.botId, rule.conversationId, rule.groupId,
       rule.handoffBotId, rule.instruction, JSON.stringify(rule.payloadFields), secret);
     return { rule, secret };
   }
@@ -37,8 +38,8 @@ export class WebhookStore {
       SELECT ${ruleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid
     `, userId, Number(allowGroups))
       .map((row) => {
-        const { id, name, botId, instruction, payloadFields, groupId, handoffBotId, enabled } = this.decode(row);
-        return { id, name, botId, instruction, payloadFields, groupId, handoffBotId, enabled };
+        const { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled } = this.decode(row);
+        return { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled };
       });
   }
 

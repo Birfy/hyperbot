@@ -191,12 +191,30 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await deliver()).status, 200);
   const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   assert.deepEqual(JSON.parse(run.input), { instruction: "Review the event", webhook_data: { message: "Ship" } });
+  assert.deepEqual([run.triggerSource, run.triggerName], ["composio", "Commit"]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
+
+  await owner.disableConnectorTrigger(rule.id);
+  const conversation = await owner.createConversation(bot.id);
+  const privateRule = await owner.createConnectorTrigger({
+    connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Private commits", botId: bot.id,
+    conversationId: conversation.id, instruction: "Review the private event", payloadFields: ["message"],
+  });
+  assert.deepEqual([privateRule.id, privateRule.conversationId, privateRule.groupId], [rule.id, conversation.id, null]);
+  const privateDelivery = await event("msg_private", {}, { message: "Private release", conversationId: group.id });
+  assert.equal(privateDelivery.status, 202);
+  const privateRun = await owner.waitForRun((await privateDelivery.json()).runId, undefined, AbortSignal.timeout(5_000));
+  assert.deepEqual([privateRun.conversationId, privateRun.groupId, privateRun.triggerSource, privateRun.triggerName],
+    [conversation.id, null, "composio", "Private commits"]);
+  assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);
+  assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
+  assert.equal((await deliver()).status, 200);
+  assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);
 
   await owner.revokeConnection(first.id);
   assert.equal((await owner.listConnections())[0].status, "revoked");
   assert.equal((await callback(0)).status, 400);
   assert.equal((await event("msg_after_revocation")).status, 204);
-  await owner.disableConnectorTrigger(rule.id);
-  assert.deepEqual(disabled, [links[0].remoteId, "ti_repo"]);
+  await owner.disableConnectorTrigger(privateRule.id);
+  assert.deepEqual(disabled, ["ti_repo", links[0].remoteId, "ti_repo"]);
 });

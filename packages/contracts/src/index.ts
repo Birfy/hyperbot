@@ -49,7 +49,18 @@ export interface ConnectionGrant {
   effect: "read" | "write";
   fixedArguments: Record<string, string>;
 }
-export interface ConnectorTriggerSpec {
+export interface AutomationDestination {
+  conversationId?: string;
+  groupId?: string;
+  handoffBotId?: string;
+}
+interface SavedAutomationDestination {
+  conversationId: string | null;
+  groupId: string | null;
+  handoffBotId: string | null;
+}
+export type AutomationSource = "schedule" | "webhook" | "composio";
+export interface ConnectorTriggerSpec extends AutomationDestination {
   connectionId: string;
   trigger: string;
   triggerConfig: Record<string, unknown>;
@@ -57,10 +68,8 @@ export interface ConnectorTriggerSpec {
   botId: string;
   instruction: string;
   payloadFields?: string[];
-  groupId?: string;
-  handoffBotId?: string;
 }
-export interface ConnectorTrigger {
+export interface ConnectorTrigger extends SavedAutomationDestination {
   id: string;
   connectionId: string;
   trigger: string;
@@ -68,45 +77,35 @@ export interface ConnectorTrigger {
   botId: string;
   instruction: string;
   payloadFields: string[];
-  groupId: string | null;
-  handoffBotId: string | null;
   enabled: boolean;
 }
-export interface WebhookSpec {
+export interface WebhookSpec extends AutomationDestination {
   name: string;
   botId: string;
   instruction: string;
   payloadFields?: string[];
-  groupId?: string;
-  handoffBotId?: string;
 }
-export interface WebhookRule {
+export interface WebhookRule extends SavedAutomationDestination {
   id: string;
   name: string;
   botId: string;
   instruction: string;
   payloadFields: string[];
-  groupId: string | null;
-  handoffBotId: string | null;
   enabled: boolean;
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
 export interface WebhookReceipt { runId: string; duplicate: boolean }
 export type ScheduleCadence = "once" | "daily" | "weekly" | "weekdays";
-export interface ScheduleSpec {
+export interface ScheduleSpec extends AutomationDestination {
   name: string;
   botId: string;
   instruction: string;
-  groupId?: string;
-  handoffBotId?: string;
   startAtLocal: string;
   timeZone: string;
   cadence: ScheduleCadence;
 }
-export interface Schedule extends Omit<ScheduleSpec, "groupId" | "handoffBotId"> {
+export interface Schedule extends Omit<ScheduleSpec, keyof AutomationDestination>, SavedAutomationDestination {
   id: string;
-  groupId: string | null;
-  handoffBotId: string | null;
   enabled: boolean;
   nextRunAt: string | null;
 }
@@ -174,6 +173,8 @@ export interface Run {
   groupId: string | null;
   parentRunId: string | null;
   childRunId: string | null;
+  triggerSource?: AutomationSource | null;
+  triggerName?: string | null;
   input: string;
   state: RunState;
   attempt?: number;
@@ -306,6 +307,7 @@ export interface ExecutionRequest extends ContextModelInput {
   runId: string;
   bot: Bot;
   input: string;
+  triggerSource?: AutomationSource;
   memories: string[];
   handoff?: { fromBotId: string; output: string };
   inputArtifacts?: ArtifactReference[];

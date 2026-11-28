@@ -8,7 +8,7 @@ export type ScheduleRecord = Omit<Schedule, "nextRunAt" | "enabled"> &
   Pick<Principal, "userId" | "appId"> & { nextDue: number | null; enabled: number };
 
 const columns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
-  group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, start_at_local AS startAtLocal,
+  conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, start_at_local AS startAtLocal,
   time_zone AS timeZone, cadence, enabled, next_due AS nextDue`;
 const occurrenceColumns = "id, scheduled_at AS scheduledAt, mode, status, run_id AS runId";
 
@@ -63,9 +63,9 @@ export class ScheduleStore implements ScheduleSource {
   create(spec: ScheduleSpec, principal: Principal, nextDue: number): Schedule {
     const id = randomUUID();
     this.db.prepare(`
-      INSERT INTO schedules (id, owner_id, application_id, name, bot_id, group_id, handoff_bot_id, instruction,
-        start_at_local, time_zone, cadence, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, principal.userId, principal.appId, spec.name, spec.botId, spec.groupId ?? null, spec.handoffBotId ?? null,
+      INSERT INTO schedules (id, owner_id, application_id, name, bot_id, conversation_id, group_id, handoff_bot_id, instruction,
+        start_at_local, time_zone, cadence, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, principal.userId, principal.appId, spec.name, spec.botId, spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null,
       spec.instruction, spec.startAtLocal, spec.timeZone, spec.cadence, nextDue);
     return this.view(this.get(id)!);
   }
@@ -119,8 +119,8 @@ export class ScheduleStore implements ScheduleSource {
     `, id);
   }
 
-  view({ id, name, botId, groupId, handoffBotId, instruction, startAtLocal, timeZone, cadence, enabled, nextDue }: ScheduleRecord): Schedule {
-    return { id, name, botId, groupId, handoffBotId, instruction, startAtLocal, timeZone, cadence,
+  view({ id, name, botId, conversationId, groupId, handoffBotId, instruction, startAtLocal, timeZone, cadence, enabled, nextDue }: ScheduleRecord): Schedule {
+    return { id, name, botId, conversationId, groupId, handoffBotId, instruction, startAtLocal, timeZone, cadence,
       enabled: !!enabled, nextRunAt: nextDue === null ? null : new Date(nextDue).toISOString() };
   }
 }

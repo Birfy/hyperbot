@@ -1,4 +1,4 @@
-import type { Artifact, ArtifactReference, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
+import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
@@ -26,6 +26,7 @@ export interface ToolScope {
   appId: string | null;
   groupId: string | null;
   conversationId?: string | null;
+  triggerSource?: AutomationSource | null;
 }
 
 export interface ToolContext extends ToolScope {

@@ -3,7 +3,7 @@ import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
-  migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries } from "./database.js";
+  migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { value } from "./http.js";
 import { AgentState } from "./agent-state.js";
@@ -17,7 +17,8 @@ import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
-import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type Bot, type ContextSource, type Conversation,
+import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
+  type Bot, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
@@ -35,6 +36,7 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
+  trigger_source AS triggerSource, trigger_name AS triggerName,
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
@@ -66,7 +68,8 @@ type RunRecord = Run & {
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" | "artifact_not_found" };
-type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "groupId" | "handoffBotId" | "name">;
+type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
+type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 
 function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactReference {
   return { id, name, size, mediaType };
@@ -93,7 +96,7 @@ export class Store implements MemoryStore {
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
-      migrateScheduleCapabilityResult, migrateGroupResultDeliveries];
+      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -247,20 +250,21 @@ export class Store implements MemoryStore {
     });
   }
 
-  canConfigureAutomation(principal: Pick<Principal, "userId" | "appId">, botId: string,
-                         groupId: string | null, handoffBotId: string | null): boolean {
+  canConfigureAutomation(principal: Pick<Principal, "userId" | "appId">, botId: string, target: AutomationRoute): boolean {
+    const { conversationId, groupId, handoffBotId } = target;
     if (this.features.destination(groupId, handoffBotId)) return false;
     if (!this.access.canUse(principal.appId, "bots") || !this.ownsBot(botId, principal.userId)) return false;
-    if (!groupId) return handoffBotId === null;
+    if (conversationId) return !groupId && !handoffBotId && this.getConversation(conversationId, principal.userId)?.botId === botId;
+    if (!groupId) return !handoffBotId;
     return this.access.canUse(principal.appId, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
       && this.groups.hasMember(groupId, "bot", botId)
-      && (!handoffBotId || this.groups.hasMember(groupId, "bot", handoffBotId));
+      && (!handoffBotId || (handoffBotId !== botId && this.groups.hasMember(groupId, "bot", handoffBotId)));
   }
 
   fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
       if (!this.features.enabled("webhooks") || !this.webhooks.get(rule.id)
-        || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+        || !this.canConfigureAutomation(rule, rule.botId, rule)) {
         return "unavailable";
       }
       const prior = this.webhooks.findDelivery(rule.id, eventId);
@@ -278,7 +282,7 @@ export class Store implements MemoryStore {
       if (!this.features.enabled("connector-triggers") || !this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
         || rule.remoteId !== event.triggerId || rule.trigger !== event.triggerSlug || account.remoteId !== event.accountId
         || account.userId !== rule.userId || account.userId !== event.userId || account.authConfigId !== event.authConfigId
-        || !this.access.canUse(rule.appId, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+        || !this.access.canUse(rule.appId, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule)) {
         return "unavailable";
       }
       const prior = this.connectorTriggers.delivery(rule.id, eventId);
@@ -300,7 +304,7 @@ export class Store implements MemoryStore {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "missed", null);
       } else if (this.features.destination(rule.groupId, rule.handoffBotId)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "capability_unavailable", null);
-      } else if (!this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+      } else if (!this.canConfigureAutomation(rule, rule.botId, rule)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "authorization_revoked", null);
       } else if (this.schedules.hasActiveRun(id)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "busy", null);
@@ -316,7 +320,7 @@ export class Store implements MemoryStore {
   runScheduleNow(id: string, key: string, now: number): ScheduleOccurrence | undefined {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
-      if (!this.features.enabled("schedules") || !rule || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) return undefined;
+      if (!this.features.enabled("schedules") || !rule || !this.canConfigureAutomation(rule, rule.botId, rule)) return undefined;
       const occurrenceKey = `manual:${key}`;
       const prior = this.schedules.findOccurrence(id, occurrenceKey);
       if (prior) return prior;
@@ -339,15 +343,15 @@ export class Store implements MemoryStore {
     });
   }
 
-  private enqueueAutomation(target: AutomationTarget, source: "webhook" | "schedule" | "composio", input: string,
+  private enqueueAutomation(target: AutomationTarget, source: AutomationSource, input: string,
                             key: string, originConnectionId?: string): Run {
-    const { groupId, botId, handoffBotId } = target;
+    const { conversationId, groupId, botId, handoffBotId } = target;
     const author = this.access.getUser(target.userId)!;
     const label = { webhook: "Webhook", schedule: "Schedule", composio: "Composio" }[source];
     const kickoff = groupId && this.groups.insert(groupId, "user", author.id, author.name,
       `${label} · ${target.name}`, [botId], null, null, source);
-    return this.insertRun({ botId, groupId, handoffBotId, input, originMessageId: kickoff ? kickoff.id : null,
-      originConnectionId, key, principal: target });
+    return this.insertRun({ botId, conversationId, groupId, handoffBotId, input, originMessageId: kickoff ? kickoff.id : null,
+      originConnectionId, triggerSource: source, triggerName: target.name, key, principal: target });
   }
 
   private insertRun(options: {
@@ -355,15 +359,18 @@ export class Store implements MemoryStore {
     conversationId?: string | null; groupId?: string | null; originMessageId?: string | null; originConnectionId?: string | null;
     parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
     handoffInstruction?: string; artifactIds?: string[];
+    triggerSource?: AutomationSource | null; triggerName?: string | null;
   }): Run {
     const id = randomUUID();
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
-        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id, handoff_instruction)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id, handoff_instruction,
+        trigger_source, trigger_name)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
       options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
-      options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null, options.handoffInstruction ?? null);
+      options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null, options.handoffInstruction ?? null,
+      options.triggerSource ?? null, options.triggerName ?? null);
     if (options.artifactIds?.length) {
       const grant = this.db.prepare("INSERT INTO run_artifact_inputs (run_id, artifact_id) VALUES (?, ?)");
       for (const artifactId of options.artifactIds) grant.run(id, artifactId);
@@ -444,7 +451,8 @@ export class Store implements MemoryStore {
   toolScope(runId: string): ToolScope | undefined {
     const run = this.runRecord(runId);
     if (!run || (run.state !== "running" && run.state !== "waiting_user") || !this.authorized(run)) return undefined;
-    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId, conversationId: run.conversationId };
+    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
+      conversationId: run.conversationId, triggerSource: run.triggerSource };
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, image?: string): ActionRequest {
@@ -645,6 +653,7 @@ export class Store implements MemoryStore {
       groupId: run.groupId, originMessageId: run.originMessageId, originConnectionId: run.originConnectionId,
       botId: delegation.botId, input: run.input, parentRunId: run.id, key: `handoff:${run.id}`,
       handoffText: delegation.summary, handoffInstruction: delegation.instruction, artifactIds: delegation.artifactIds,
+      triggerSource: run.triggerSource, triggerName: run.triggerName,
       principal: { userId: run.ownerId, appId: run.appId },
     });
     this.addEvent(run.id, "waiting_child");
@@ -743,7 +752,8 @@ export class Store implements MemoryStore {
     if (!this.access.canUse(run.appId, run.groupId ? "groups" : "bots")) return false;
     if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
       || !this.access.canUse(run.appId, "connections"))) return false;
-    if (!run.groupId) return this.ownsBot(run.botId, run.ownerId);
+    if (!run.groupId) return this.ownsBot(run.botId, run.ownerId)
+      && (!run.conversationId || this.getConversation(run.conversationId, run.ownerId)?.botId === run.botId);
     return this.groups.hasMember(run.groupId, "bot", run.botId)
       && this.groups.hasMember(run.groupId, "user", run.ownerId);
   }

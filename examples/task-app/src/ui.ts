@@ -2,7 +2,7 @@ import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDeliv
   RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
-import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
+import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
   mergeRunPreview, notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
@@ -223,7 +223,8 @@ function drawDetail(current: Selection) {
   const pending = current.deliveries.filter(({ status }) => status === "pending");
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
   markup($("#detail-heading"), `<header class="detail-heading"><div class="detail-meta">
-    ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>
+    ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}
+      ${run.triggerSource ? ` · ${h(automationLabel(run))}` : ""}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>
     <div class="heading-controls">${statusTag(run.state)}</div></div>
     <h2>${h(taskLabel(run.input))}</h2>
     <div class="actions run-controls">

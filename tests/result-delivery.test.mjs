@@ -143,7 +143,16 @@ test("local publication rolls back partial effects and replays the saved result 
     const attempts = legacy.prepare("SELECT publisher_version, status FROM group_result_attempts WHERE delivery_id = ? ORDER BY attempt").all(reply.id);
     assert.deepEqual(attempts.map(({ publisher_version, status }) => [publisher_version, status]), [["1", "failed"], ["2", "published"]]);
     // Retain only the schema and publication events that existed in database v18.
-    legacy.exec("DROP TABLE group_result_attempts; DROP TABLE group_result_deliveries; PRAGMA user_version = 18;");
+    legacy.exec(`
+      DROP TABLE group_result_attempts;
+      DROP TABLE group_result_deliveries;
+      ALTER TABLE schedules DROP COLUMN conversation_id;
+      ALTER TABLE webhooks DROP COLUMN conversation_id;
+      ALTER TABLE connector_triggers DROP COLUMN conversation_id;
+      ALTER TABLE runs DROP COLUMN trigger_source;
+      ALTER TABLE runs DROP COLUMN trigger_name;
+      PRAGMA user_version = 18;
+    `);
   } finally { legacy.close(); }
   address = await boot(undefined);
   owner = new HyperbotClient(address, ownerKey);

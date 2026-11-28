@@ -3,6 +3,7 @@ import { isObject, type ComposioProvider, type VerifiedTriggerEvent } from "./co
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
+import { parseAutomationDestination } from "./automation-destination.js";
 import { payloadDigest, webhookInput } from "./webhooks.js";
 
 export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider, wake: () => void) {
@@ -24,13 +25,10 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     const name = field(body, "name", 100);
     const trigger = field(body, "trigger", 64);
     const instruction = field(body, "instruction", 8_000);
-    const groupId = field(body, "groupId", 64);
-    const handoffBotId = field(body, "handoffBotId", 64);
+    const target = botId && parseAutomationDestination(body, botId);
     const triggerConfig = value(body, "triggerConfig");
     const payloadFields = value(body, "payloadFields") ?? [];
-    if (!connectionId || !botId || !name || !trigger || !instruction || !isObject(triggerConfig)
-      || (value(body, "groupId") !== undefined && !groupId)
-      || (value(body, "handoffBotId") !== undefined && (!handoffBotId || !groupId || handoffBotId === botId))
+    if (!connectionId || !botId || !name || !trigger || !instruction || !isObject(triggerConfig) || !target
       || !Array.isArray(payloadFields) || payloadFields.length > 24
       || !payloadFields.every((item): item is string => typeof item === "string" && /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u.test(item))) {
       return issue(reply, 400, "invalid_connector_trigger");
@@ -43,18 +41,18 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     if (!config || config.authConfigId !== account.authConfigId || !config.triggers.includes(trigger)) {
       return issue(reply, 404, "connector_trigger_not_allowed");
     }
-    const disabled = store.features.destination(groupId, handoffBotId);
+    const disabled = store.features.destination(target.groupId, target.handoffBotId);
     if (disabled) return featureUnavailable(reply, disabled);
     const destinationAvailable = () => store.connections.account(connectionId)?.status === "active"
       && store.access.canUse(principal.appId, "connections")
-      && store.canConfigureAutomation(principal, botId, groupId ?? null, handoffBotId ?? null);
+      && store.canConfigureAutomation(principal, botId, target);
     if (!destinationAvailable()) return issue(reply, 404, "automation_destination_unavailable");
     try {
       const remoteId = await connector.transport.createTrigger(account, trigger, triggerConfig, destinationAvailable);
       if (!destinationAvailable()) return issue(reply, 409, "connector_trigger_unavailable");
       const rule = connectorTriggers.save({
         connectionId, trigger, triggerConfig, name, botId, instruction,
-        payloadFields: [...new Set(payloadFields)], groupId, handoffBotId,
+        payloadFields: [...new Set(payloadFields)], ...target,
       }, principal, remoteId);
       return rule ? reply.code(201).send(rule) : issue(reply, 409, "connector_trigger_conflict");
     } catch {

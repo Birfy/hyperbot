@@ -166,7 +166,7 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 ## 接入外部 Webhook
 
-应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。指定群时，还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
+应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
 
 调用方发送 `application/json` 和以下请求头。
 
@@ -179,6 +179,8 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 首次接收返回 `202` 和 `runId`。新签名下重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可通过普通 SDK 查询获准的运行状态。
 
 ## 创建定时任务
+
+定时、Webhook 和 Composio 规则共享同一套投递选项。选择私聊时，规则所有者必须同时拥有执行 Bot 和该私聊。任务进入该会话的队列，复用获准的历史上下文，并通过会话 SSE 回传状态。聊天插件会标明触发来源和规则名称。应用可从 `/v1/capabilities` 查询 `automation-private-destination`。省略投递目标时，结果保存在任务详情中。
 
 应用用 `createSchedule` 传入 `startAtLocal`、`timeZone` 和 `cadence`。例如 `2026-11-30T09:00`、`Asia/Shanghai` 和 `weekdays` 表示从指定日期开始每个工作日九点运行。工作日指周一至周五。日程可选群及接手 Bot。`nextRunAt` 是 UTC 时间，便于应用按用户时区显示。
 
@@ -224,7 +226,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 
 用户通过 `connectToolkit("github")` 打开 Connect Link，然后在 `listConnections` 查看已绑定的连接。基座核对回调状态、原连接 ID、归属用户、授权配置和连接状态。应用用 `grantConnection` 把连接下的指定工具授予 Bot，可用 `fixedArguments` 锁定如 `owner`、`repo` 的目标参数。群授权由群主配置，可供本群成员发起读取。账号所有者发起的写操作需要本人审批。撤销授权会使等待中的旧工具请求失效。
 
-应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。固定群的自动化也可指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
+应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。规则可绑定同一 Bot 的私聊，或绑定群聊并指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
 
 可用 `pnpm test:composio` 单独验证已授权账号对测试仓库的真实读取。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发这一只读测试。
 

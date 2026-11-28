@@ -359,6 +359,7 @@ export class Queue {
     const notes = new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : []);
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
+      ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
