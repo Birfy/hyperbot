@@ -80,7 +80,7 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
   app.get<{ Params: { id: string } }>("/v1/groups/:id/events", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
-    return serveEvents(reply, request.headers["last-event-id"], () => {
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `group:${id}` }, () => {
       const principal = authorize(request.headers.authorization);
       return !!principal?.scopes.includes("groups") && groups.hasMember(id, "user", principal.userId);
     }, (cursor) => ({ events: groups.eventsAfter(id, cursor) }));

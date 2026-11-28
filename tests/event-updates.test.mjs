@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { localAdmin } from "../apps/server/dist/access.js";
+import { createApi } from "../apps/server/dist/api.js";
+import { Sqlite } from "../apps/server/dist/database.js";
+import { Store } from "../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+
+test("event wakeups publish each changed topic after commit and discard a rolled-back transaction", (t) => {
+  const db = new Sqlite(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE fixture (value TEXT)");
+  const observed = [];
+  t.mock.method(db.eventUpdates, "notify", (topic) => {
+    assert.equal(db.isTransaction, false);
+    observed.push({ topic, values: db.all("SELECT value FROM fixture").map(({ value }) => value) });
+  });
+  assert.throws(() => db.transaction(() => {
+    db.prepare("INSERT INTO fixture VALUES ('discarded')").run();
+    db.eventChanged("group:discarded");
+    throw new Error("rollback");
+  }), /rollback/);
+  assert.deepEqual(observed, []);
+  db.transaction(() => {
+    db.prepare("INSERT INTO fixture VALUES ('committed')").run();
+    db.eventChanged("run:one");
+    db.eventChanged("run:one");
+    db.eventChanged("conversation:one");
+    assert.deepEqual(observed, []);
+  });
+  assert.deepEqual(observed, [
+    { topic: "run:one", values: ["committed"] },
+    { topic: "conversation:one", values: ["committed"] },
+  ]);
+});
+
+test("run, conversation and group streams wake on local commits and replay commits from another connection", { timeout: 12_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-event-updates-"));
+  const path = join(directory, "test.sqlite");
+  const store = new Store(path);
+  const outside = new Store(path);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const signal = new AbortController();
+  const runtime = {
+    async execute({ runId }) {
+      started.resolve();
+      await release.promise;
+      return { protocol: 1, runId, output: "Finished." };
+    },
+  };
+  const token = "sse-notifications-test-token";
+  const app = createApi({ store, runtime, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories() });
+  t.after(async () => {
+    release.resolve();
+    signal.abort();
+    try { await app.close(); }
+    finally {
+      outside.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  const waiters = new Map();
+  const originalWait = store.eventUpdates.wait;
+  let localOnly = true;
+  t.mock.method(store.eventUpdates, "wait", function (topic, signal, timeoutMs) {
+    const waiting = originalWait.call(this, topic, signal, localOnly ? 25_000 : timeoutMs);
+    waiters.get(topic)?.resolve();
+    return waiting;
+  });
+  function observe(topic, stream) {
+    const listening = Promise.withResolvers();
+    waiters.set(topic, listening);
+    return { ready: listening.promise, next: stream.next() };
+  }
+
+  const client = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), token);
+  const group = await client.createGroup("Updates");
+  const bot = await client.createBot("Bot", "Wait for the test handoff.");
+  const conversation = await client.createConversation(bot.id);
+  const run = await client.sendMessage(conversation.id, "Wait for completion.", randomUUID());
+  await started.promise;
+  const running = store.eventsAfter(run.id, 0).at(-1);
+  assert.equal(running?.state, "running");
+
+  const runStream = client.events(run.id, running.id, signal.signal);
+  const conversationStream = client.conversationEvents(conversation.id, running.id, signal.signal);
+  const groupStream = client.groupEvents(group.id, 0, signal.signal);
+  const runUpdate = observe(`run:${run.id}`, runStream);
+  const conversationUpdate = observe(`conversation:${conversation.id}`, conversationStream);
+  const groupUpdate = observe(`group:${group.id}`, groupStream);
+  await Promise.all([runUpdate.ready, conversationUpdate.ready, groupUpdate.ready]);
+  const dispatch = await client.postGroupMessage(group.id, { input: "In-process commit." }, randomUUID());
+  release.resolve();
+  const [runEvent, conversationEvent, groupEvent] = await Promise.all([runUpdate.next, conversationUpdate.next, groupUpdate.next]);
+  assert.equal(runEvent.value.state, "succeeded");
+  assert.deepEqual(conversationEvent.value, runEvent.value);
+  assert.equal(groupEvent.value.message.id, dispatch.message.id);
+  assert.equal((await runStream.next()).done, true);
+  await conversationStream.return();
+  await groupStream.return();
+
+  localOnly = false;
+  const resumed = client.groupEvents(group.id, groupEvent.value.id, signal.signal);
+  const afterReconnect = observe(`group:${group.id}`, resumed);
+  await afterReconnect.ready;
+  const external = outside.postGroup(group.id, "Commit on another SQLite connection.", [], null, randomUUID(), localAdmin);
+  const { value: replay } = await afterReconnect.next;
+  assert(replay.id > groupEvent.value.id);
+  assert.equal(replay.message.id, external.dispatch.message.id);
+  await resumed.return();
+});

@@ -1,9 +1,18 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { EventUpdates, type EventTopic } from "./event-updates.js";
 
 type SqlValue = string | number | null;
 
 export class Sqlite extends DatabaseSync {
+  readonly eventUpdates = new EventUpdates();
+  private pendingEvents?: Set<EventTopic>;
+
+  eventChanged(topic: EventTopic): void {
+    if (this.pendingEvents) this.pendingEvents.add(topic);
+    else this.eventUpdates.notify(topic);
+  }
+
   get<T>(sql: string, ...values: SqlValue[]): T | undefined {
     return this.prepare(sql).get(...values) as T | undefined;
   }
@@ -14,14 +23,20 @@ export class Sqlite extends DatabaseSync {
 
   transaction<T>(action: () => T): T {
     this.exec("BEGIN IMMEDIATE");
+    const pending = new Set<EventTopic>();
+    this.pendingEvents = pending;
+    let result: T;
     try {
-      const result = action();
+      result = action();
       this.exec("COMMIT");
-      return result;
     } catch (error) {
       this.exec("ROLLBACK");
       throw error;
+    } finally {
+      this.pendingEvents = undefined;
     }
+    for (const topic of pending) this.eventUpdates.notify(topic);
+    return result;
   }
 }
 

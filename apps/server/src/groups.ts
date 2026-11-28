@@ -118,6 +118,7 @@ export class GroupStore {
 
   addEvent(groupId: string, content: EventContent, at: string): void {
     this.db.prepare("INSERT INTO group_events (group_id, at, data) VALUES (?, ?, ?)").run(groupId, at, JSON.stringify(content));
+    this.db.eventChanged(`group:${groupId}`);
   }
 
   eventsAfter(groupId: string, cursor: number): GroupEvent[] {

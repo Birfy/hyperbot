@@ -1,12 +1,14 @@
 import { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyReply } from "fastify";
 import { issue } from "./http.js";
+import type { EventTopic, EventUpdates } from "./event-updates.js";
 
 type EventPage<T> = { events: T[]; done?: boolean };
+type EventSource = { updates: EventUpdates; topic: EventTopic };
 
 export function serveEvents<T extends { id: number }>(
-  reply: FastifyReply, header: string | string[] | undefined, allowed: () => boolean, read: (cursor: number) => EventPage<T>,
+  reply: FastifyReply, header: string | string[] | undefined, source: EventSource,
+  allowed: () => boolean, read: (cursor: number) => EventPage<T>,
 ) {
   if (Array.isArray(header)) return issue(reply, 400, "invalid_event_cursor");
   const cursor = Number(header ?? 0);
@@ -14,11 +16,12 @@ export function serveEvents<T extends { id: number }>(
   const abort = new AbortController();
   reply.raw.once("close", () => abort.abort());
   reply.type("text/event-stream; charset=utf-8").header("X-Accel-Buffering", "no");
-  return reply.send(Readable.from(stream(cursor, abort.signal, allowed, read)));
+  return reply.send(Readable.from(stream(cursor, abort.signal, source, allowed, read)));
 }
 
 async function* stream<T extends { id: number }>(
-  cursor: number, signal: AbortSignal, allowed: () => boolean, read: (cursor: number) => EventPage<T>,
+  cursor: number, signal: AbortSignal, { updates, topic }: EventSource,
+  allowed: () => boolean, read: (cursor: number) => EventPage<T>,
 ) {
   const deadline = Date.now() + 25_000;
   yield ": connected\n\n";
@@ -29,13 +32,10 @@ async function* stream<T extends { id: number }>(
       cursor = event.id;
       yield `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
     }
-    if (done || Date.now() >= deadline) return;
+    const remaining = deadline - Date.now();
+    if (done || remaining <= 0) return;
     if (events.length) continue;
-    try {
-      await sleep(120, undefined, { signal });
-    } catch (error) {
-      if (signal.aborted) return;
-      throw error;
-    }
+    // Reading and registering the waiter are synchronous, so a local change cannot fall between them.
+    await updates.wait(topic, signal, Math.min(120, remaining));
   }
 }

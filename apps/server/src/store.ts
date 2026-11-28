@@ -111,6 +111,8 @@ export class Store implements MemoryStore {
     this.connectorTriggers = new ConnectorTriggerStore(this.db);
   }
 
+  get eventUpdates() { return this.db.eventUpdates; }
+
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
     return this.db.transaction(() => {
       const bot = { id: randomUUID(), name, instructions };
@@ -869,40 +871,50 @@ export class Store implements MemoryStore {
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return;
       const preview = run.outputPreview ?? "";
       const delta = text.slice(0, 64_000 - preview.length).toWellFormed();
-      if (delta) this.writeRunOutput(run.id, run.groupId, (run.outputRevision ?? 0) + 1, preview + delta, delta);
+      if (delta) this.writeRunOutput(run.id, run, (run.outputRevision ?? 0) + 1, preview + delta, delta);
     });
   }
 
   private clearRunOutput(runId: string): void {
-    const existing = this.db.get<{ groupId: string | null; revision: number }>(`
-      SELECT group_id AS groupId, output_revision AS revision FROM runs WHERE id = ? AND output_preview IS NOT NULL
+    const existing = this.db.get<Pick<Run, "groupId" | "conversationId"> & { revision: number }>(`
+      SELECT group_id AS groupId, conversation_id AS conversationId, output_revision AS revision
+      FROM runs WHERE id = ? AND output_preview IS NOT NULL
     `, runId);
-    if (existing) this.writeRunOutput(runId, existing.groupId, existing.revision + 1, null, null);
+    if (existing) this.writeRunOutput(runId, existing, existing.revision + 1, null, null);
   }
 
-  private writeRunOutput(runId: string, groupId: string | null, revision: number, preview: string | null, delta: string | null): void {
+  private writeRunOutput(runId: string, { groupId, conversationId }: Pick<Run, "groupId" | "conversationId">,
+                         revision: number, preview: string | null, delta: string | null): void {
     const change: RunOutputChange = { revision, delta };
     const at = new Date().toISOString();
     this.db.prepare("UPDATE runs SET output_preview = ?, output_revision = ? WHERE id = ?").run(preview, revision, runId);
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.output_changed', ?)")
       .run(runId, at, JSON.stringify(change));
+    this.runEventChanged(runId, conversationId);
     if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, change }, at);
   }
 
   private addEvent(runId: string, state: RunState): void {
     const at = new Date().toISOString();
-    const attempt = this.db.get<{ attempt: number }>("SELECT execution_attempt AS attempt FROM runs WHERE id = ?", runId)?.attempt;
+    const route = this.db.get<Pick<Run, "groupId" | "conversationId" | "attempt"> & { messageId: string }>(`
+      SELECT conversation_id AS conversationId, group_id AS groupId, origin_message_id AS messageId,
+             execution_attempt AS attempt FROM runs WHERE id = ?
+    `, runId);
+    const attempt = route?.attempt;
     this.db.prepare("INSERT INTO events (run_id, state, at, payload) VALUES (?, ?, ?, ?)")
       .run(runId, state, at, attempt ? JSON.stringify({ attempt }) : null);
-    const group = this.db.get<{ groupId: string; messageId: string }>(
-      "SELECT group_id AS groupId, origin_message_id AS messageId FROM runs WHERE id = ? AND group_id IS NOT NULL", runId,
-    );
-    if (group) {
+    this.runEventChanged(runId, route?.conversationId);
+    if (route?.groupId) {
       const { id, botId, parentRunId, childRunId } = this.getRun(runId)!;
-      this.groups.addEvent(group.groupId, {
-        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state }, sourceMessageId: group.messageId,
+      this.groups.addEvent(route.groupId, {
+        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state }, sourceMessageId: route.messageId,
       }, at);
     }
+  }
+
+  private runEventChanged(runId: string, conversationId: string | null | undefined): void {
+    this.db.eventChanged(`run:${runId}`);
+    if (conversationId) this.db.eventChanged(`conversation:${conversationId}`);
   }
 
   eventsAfter(runId: string, cursor: number): RunEvent[] {
@@ -929,6 +941,8 @@ export class Store implements MemoryStore {
   private addDetailEvent(runId: string, type: "action.required" | "artifact.published", referenceId: string): void {
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, reference_id) VALUES (?, '', ?, ?, ?)")
       .run(runId, new Date().toISOString(), type, referenceId);
+    const run = this.db.get<Pick<Run, "conversationId">>("SELECT conversation_id AS conversationId FROM runs WHERE id = ?", runId);
+    this.runEventChanged(runId, run?.conversationId);
   }
 
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility) {

@@ -210,8 +210,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const { id } = request.params;
     const canRead = (principal?: Principal) => principal?.scopes.includes("bots") && store.getConversation(id, principal.userId);
     if (!canRead(request.principal)) return issue(reply, 404, "conversation_not_found");
-    return serveEvents(reply, request.headers["last-event-id"], () => !!canRead(authorize(request.headers.authorization)),
-      (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `conversation:${id}` },
+      () => !!canRead(authorize(request.headers.authorization)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
   });
 
   function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal) {
@@ -290,13 +290,13 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get<{ Params: { id: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;
     if (!store.visibleRun(id, request.principal)) return issue(reply, 404, "run_not_found");
-    return serveEvents(reply, request.headers["last-event-id"], () => {
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `run:${id}` }, () => {
       const principal = authorize(request.headers.authorization);
       return !!principal && !!store.visibleRun(id, principal);
-    }, (cursor) => ({
-      events: store.eventsAfter(id, cursor),
-      done: isTerminal(store.getRun(id)!.state),
-    }));
+    }, (cursor) => {
+      const done = isTerminal(store.getRun(id)!.state);
+      return { events: store.eventsAfter(id, cursor), done };
+    });
   });
 
 
