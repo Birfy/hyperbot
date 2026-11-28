@@ -32,6 +32,7 @@ interface Options {
   token: string;
   clock?: () => number;
   schedulePollMs?: number;
+  maxActiveRuns?: number;
   tools?: ToolRegistry;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
@@ -39,12 +40,12 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  connector, computers, tools = new ToolRegistry(computers ? [new LocalTextTools(), new DesktopTools(store, computers)]
+  maxActiveRuns, connector, computers, tools = new ToolRegistry(computers ? [new LocalTextTools(), new DesktopTools(store, computers)]
     : [new LocalTextTools()], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
-  const queue = new Queue(store, runtime, compressor, memories, retriever, (error) => {
-    app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
-  }, tools, artifacts);
+  const queue = new Queue(store, runtime, compressor, memories, retriever, (error, runId) => {
+    app.log.error({ runId, kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
+  }, tools, artifacts, maxActiveRuns);
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
@@ -74,10 +75,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.addHook("preClose", async () => {
     clearInterval(taskTimer);
-    await computers?.stopMaintenance();
+    await Promise.all([queue.stop(), computers?.stopMaintenance()]);
   });
   app.addHook("onClose", async () => {
-    await queue.stop();
     store.close();
   });
 

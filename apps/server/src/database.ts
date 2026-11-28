@@ -235,3 +235,13 @@ export function migrateComputers(db: Sqlite): void {
     for (const { id } of db.all<{ id: string }>("SELECT id FROM bots")) assign.run(randomUUID(), id);
   });
 }
+
+export function migrateExecutionLeases(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE run_leases (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      id TEXT NOT NULL UNIQUE, acquired_at TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 9;
+  `));
+}

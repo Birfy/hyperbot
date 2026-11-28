@@ -79,8 +79,10 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
 
   function enqueue(input) {
     const root = store.postGroup(group.id, input, [first.id], second.id, input, localAdmin).dispatch.runs[0];
-    assert.equal(store.claim().id, root.id);
+    const claim = store.claim();
+    assert.equal(claim.id, root.id);
     store.finish(root.id, "succeeded", "stage", null);
+    store.releaseRunLease(claim);
     assert.equal(store.getRun(root.id).state, "waiting_child");
     return store.getRun(root.id);
   }
@@ -94,8 +96,10 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   const queued = enqueue("Keep the child");
   restart();
   assert.equal(store.getRun(queued.id).state, "waiting_child");
-  assert.equal(store.claim().id, queued.childRunId);
+  const child = store.claim();
+  assert.equal(child.id, queued.childRunId);
   store.finish(queued.childRunId, "succeeded", "final", null);
+  store.releaseRunLease(child);
   store.finish(queued.childRunId, "succeeded", "duplicate", null);
   assert.equal(store.getRun(queued.id).output, "final");
   assert.deepEqual(store.groups.messages(group.id).filter(({ authorKind }) => authorKind === "bot").map(({ text }) => text),

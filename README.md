@@ -21,6 +21,8 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
+每个实例默认同时执行两个任务，可用 `HYPERBOT_MAX_ACTIVE_RUNS` 配置 1 到 16。基座通过 SQLite 事务领取运行并记录执行租约。同一 Bot 在同一私聊或群聊内按入队顺序执行。等待人工处理时释放并发名额，后续同一会话的任务仍排队。发起 Bot 完成交接后，接手 Bot 按自己的队列继续执行。
+
 ## 本地运行
 
 需要 Node.js 24、pnpm 11.25.0、Python 3.12 及 OpenAI 兼容模型端点。远程模型端点使用 HTTPS。

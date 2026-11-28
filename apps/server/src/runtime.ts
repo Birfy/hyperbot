@@ -1,6 +1,6 @@
 import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
-import type { Store } from "./store.js";
+import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
@@ -74,10 +74,11 @@ function validWorkerCall(value: unknown): value is WorkerToolCall {
 }
 
 export class Queue {
-  private draining?: Promise<void>;
+  private scheduled = false;
   private stopping = false;
   private readonly offered = new Map<string, ReadonlyMap<string, ToolOffer>>();
-  private readonly active = new Map<string, AbortController>();
+  private readonly active = new Map<string, { control: AbortController; done: Promise<void> }>();
+  private readonly controls = new Set<Promise<void>>();
 
   constructor(
     private store: Store,
@@ -85,82 +86,106 @@ export class Queue {
     private compressor: ContextCompressor,
     private memories: MemoryStore,
     private retriever: MemoryRetriever,
-    private report: (error: unknown) => void,
+    private report: (error: unknown, runId?: string) => void,
     private registry: ToolRegistry,
     private artifacts: ArtifactStore,
-  ) {}
+    private concurrency = 2,
+  ) {
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
+      throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
+    }
+  }
 
   wake(): void {
-    if (this.stopping || this.draining) return;
-    this.draining = this.drain().catch(this.report).finally(() => {
-      this.draining = undefined;
+    if (this.stopping || this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      if (this.stopping) return;
+      try { this.dispatch(); } catch (error) { this.report(error); }
     });
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
-    await this.draining;
+    await Promise.all([...this.active.values()].map(({ done }) => done));
+    await Promise.all(this.controls);
   }
 
   cancel(runId: string, pause?: ToolPause): void {
-    this.active.get(runId)?.abort();
+    const active = this.active.get(runId);
+    active?.control.abort();
     this.offered.delete(runId);
-    if (this.runtime.cancel) void this.runtime.cancel(runId).catch(this.report);
-    else if (pause) void this.discard(runId, pause.continuation);
+    if (this.runtime.cancel && (active || pause)) this.trackControl(runId, this.runtime.cancel(runId));
+    else if (pause) this.trackControl(runId, this.discard(runId, pause.continuation));
     this.wake();
   }
 
-  private async drain(): Promise<void> {
-    while (!this.stopping) {
-      for (const pause of this.store.expireToolPauses(Date.now())) {
-        this.offered.delete(pause.runId);
-        await this.discard(pause.runId, pause.continuation);
-      }
+  private trackControl(runId: string, work: Promise<void>): void {
+    const pending = work.catch((error: unknown) => this.report(error, runId)).finally(() => { this.controls.delete(pending); });
+    this.controls.add(pending);
+  }
+
+  private dispatch(): void {
+    for (const pause of this.store.expireToolPauses(Date.now())) {
+      this.offered.delete(pause.runId);
+      this.trackControl(pause.runId, this.discard(pause.runId, pause.continuation));
+    }
+    while (this.active.size < this.concurrency) {
       const run = this.store.claim();
       if (!run) return;
       const control = new AbortController();
-      this.active.set(run.id, control);
-      const pause = this.store.tools.pause(run.id);
-      let continuation = pause?.continuation;
-      try {
-        if (!this.store.canExecute(run.id)) {
-          this.store.finish(run.id, "failed", null, "execution_authorization_revoked");
-          this.offered.delete(run.id);
-          await this.discard(run.id, continuation);
-          continue;
+      const done = Promise.resolve().then(() => this.process(run, control.signal)).finally(() => {
+        try { this.store.releaseRunLease(run); }
+        finally {
+          this.active.delete(run.id);
+          this.wake();
         }
-        const result = pause ? await this.resume(run, pause, control.signal) : await this.execute(run);
-        if (control.signal.aborted) {
-          if ("tools" in result) await this.discard(run.id, result.continuation);
-          continue;
-        }
-        if ("tools" in result) {
-          continuation = result.continuation;
-          const allowed = this.offered.get(run.id);
-          const current = this.currentTools(run);
-          this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
-            const offer = allowed?.get(call.name);
-            const definition = offer && current.some((tool) => tool.definition.name === call.name
-              && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
-              && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
-            return { ...call, definition, binding: definition ? offer?.binding : undefined };
-          }), Date.now() + 20 * 60_000);
-        } else {
-          this.store.finish(run.id, "succeeded", result.output, null);
-          this.offered.delete(run.id);
-        }
-      } catch (error) {
-        if (control.signal.aborted) continue;
-        const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome;
-        this.report(error);
-        this.store.finish(run.id, interrupted ? "interrupted" : "failed", null,
-          error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
-            ? "continuation_unavailable" : "execution_failed");
+      }).catch((error: unknown) => this.report(error, run.id));
+      this.active.set(run.id, { control, done });
+    }
+  }
+
+  private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
+    const pause = this.store.tools.pause(run.id);
+    let continuation = pause?.continuation;
+    try {
+      if (signal.aborted) return;
+      if (!this.store.canExecute(run.id)) {
+        this.store.finish(run.id, "failed", null, "execution_authorization_revoked");
         this.offered.delete(run.id);
         await this.discard(run.id, continuation);
-      } finally {
-        this.active.delete(run.id);
+        return;
       }
+      const result = pause ? await this.resume(run, pause, signal) : await this.execute(run);
+      if (signal.aborted) {
+        if ("tools" in result) await this.discard(run.id, result.continuation);
+        return;
+      }
+      if ("tools" in result) {
+        continuation = result.continuation;
+        const allowed = this.offered.get(run.id);
+        const current = this.currentTools(run);
+        this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
+          const offer = allowed?.get(call.name);
+          const definition = offer && current.some((tool) => tool.definition.name === call.name
+            && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
+            && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
+          return { ...call, definition, binding: definition ? offer?.binding : undefined };
+        }), Date.now() + 20 * 60_000);
+      } else {
+        this.store.finish(run.id, "succeeded", result.output, null);
+        this.offered.delete(run.id);
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome;
+      this.report(error, run.id);
+      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null,
+        error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
+          ? "continuation_unavailable" : "execution_failed");
+      this.offered.delete(run.id);
+      await this.discard(run.id, continuation);
     }
   }
 
@@ -224,7 +249,7 @@ export class Queue {
         this.store.finishTool(call.id, "unknown", "The tool outcome is unknown. Do not retry automatically.");
         throw new UnknownToolOutcome();
       }
-      this.report(error);
+      this.report(error, run.id);
       this.store.finishTool(call.id, "failed", "The tool could not complete.");
     }
   }
@@ -246,7 +271,7 @@ export class Queue {
     try {
       await this.runtime.discard(id, continuation);
     } catch (error) {
-      this.report(error);
+      this.report(error, id);
     }
   }
 }

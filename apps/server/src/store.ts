@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
-  migrateConnections, migrateConnectorTriggers, migrateComputers } from "./database.js";
+  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases } from "./database.js";
 import { ConnectionStore } from "./connections.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
@@ -17,9 +17,11 @@ import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
+const hasHandoffChild = "EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)";
+const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = runs.id)";
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
-  WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+  WHEN state = 'running' AND ${hasHandoffChild}
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
@@ -34,6 +36,7 @@ const summaryColumns = `${runColumns}, owner_id = ? AS canManage,
   (SELECT name FROM groups WHERE id = runs.group_id) AS groupName,
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage"> & { canManage: number };
+export type ClaimedRun = Run & { leaseId: string };
 
 function visibility(principal: Principal): [number, string, number, string] {
   return [Number(principal.scopes.includes("bots")), principal.userId, Number(principal.scopes.includes("groups")), principal.userId];
@@ -70,7 +73,7 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers];
+      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
@@ -332,25 +335,37 @@ export class Store implements MemoryStore {
     return this.getRun(id)!;
   }
 
-  claim(): Run | undefined {
+  claim(): ClaimedRun | undefined {
     return this.db.transaction(() => {
       const resumable = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'running'
-        AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id) AND NOT ${pendingUserAction}
+        AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id)
+        AND NOT ${pendingUserAction} AND NOT ${isLeased}
         ORDER BY rowid LIMIT 1
       `);
-      if (resumable) return resumable;
-      const run = this.db.get<Run>(`
+      const run = resumable ?? this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT EXISTS (
-          SELECT 1 FROM tool_pauses p JOIN runs parked ON parked.id = p.run_id WHERE parked.bot_id = runs.bot_id
-          AND (parked.conversation_id = runs.conversation_id OR parked.group_id = runs.group_id)
+          SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
+          AND (prior.conversation_id = runs.conversation_id OR prior.group_id = runs.group_id)
+          AND ((prior.state = 'queued' AND prior.rowid < runs.rowid)
+            OR (prior.state = 'running' AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = prior.id))
+            OR EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = prior.id))
         ) ORDER BY rowid LIMIT 1
       `);
       if (!run) return undefined;
-      this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
-      this.addEvent(run.id, "running");
-      return { ...run, state: "running" };
+      const leaseId = randomUUID();
+      this.db.prepare("INSERT INTO run_leases (run_id, id, acquired_at) VALUES (?, ?, ?)")
+        .run(run.id, leaseId, new Date().toISOString());
+      if (!resumable) {
+        this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
+        this.addEvent(run.id, "running");
+      }
+      return { ...run, state: "running", leaseId };
     });
+  }
+
+  releaseRunLease(run: ClaimedRun): void {
+    this.db.prepare("DELETE FROM run_leases WHERE run_id = ? AND id = ?").run(run.id, run.leaseId);
   }
 
   startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number): void {
@@ -490,9 +505,10 @@ export class Store implements MemoryStore {
     this.db.transaction(() => {
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
-        AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+        AND NOT ${hasHandoffChild}
       `);
       for (const run of stale) this.settle(run, "interrupted", null, "host_restarted");
+      this.db.prepare("DELETE FROM run_leases").run();
     });
   }
 

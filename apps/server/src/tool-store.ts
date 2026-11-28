@@ -72,7 +72,10 @@ export class ToolStore {
   }
 
   expired(now: number): ToolPause[] {
-    return this.db.all("SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses WHERE expires_at <= ?", now);
+    return this.db.all(`
+      SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses
+      WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)
+    `, now);
   }
 
   calls(pause: ToolPause): ToolCallRecord[] {
