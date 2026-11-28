@@ -9,6 +9,7 @@ import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
+import { ComputerBackendChanged } from "./computers.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "./features.js";
 import { isWorkerMessage } from "./worker-protocol.js";
@@ -329,8 +330,13 @@ export class Queue {
       let result: ExecutionResult | undefined;
       if (pause) {
         stage = "tool";
+        if (this.desktopTools && (this.store.desktopRevision(run.id) || this.store.hasDesktopToolHistory(run.id))) {
+          const preparing = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+          await withDeadline(this.desktopTools.verifyRun(run.id), preparing);
+        }
         result = await this.resume(run, pause, signal, target, enterExecution);
       } else {
+        if (this.desktopTools && this.store.desktopRevision(run.id)) this.desktopTools.requireCompatibleRun(run.id);
         const { request, principalId } = await this.prepareRequest(run, signal);
         enterExecution();
         result = await this.execute(run, request, principalId, target);
@@ -345,6 +351,7 @@ export class Queue {
       }
       if ("tools" in result) {
         continuation = result.continuation;
+        stage = "tool";
         const allowed = this.offered.get(run.id);
         const current = this.currentTools(run);
         this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
@@ -352,6 +359,7 @@ export class Queue {
           const definition = offer && current.some((tool) => tool.definition.name === call.name
             && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
             && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
+          if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
           return { ...call, definition, binding: definition ? offer?.binding : undefined };
         }), Date.now() + 20 * 60_000, result.durable ? undefined : run.workerId, result.durable ? run.leaseId : undefined);
       } else {
@@ -372,7 +380,8 @@ export class Queue {
         }
         return;
       }
-      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted;
+      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted
+        || error instanceof ComputerBackendChanged;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
@@ -380,7 +389,7 @@ export class Queue {
         return;
       }
       const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
-        ? "continuation_unavailable" : error instanceof WorkerInterrupted ? error.code : "execution_failed";
+        ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
       this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code, { failureStage: stage });
       this.offered.delete(run.id);
@@ -499,6 +508,7 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
+    this.resumeComputerWait(run);
     enterExecution();
     return this.runtime.resume(run.id, pause.continuation, replies, target);
   }
@@ -522,10 +532,7 @@ export class Queue {
       offer = this.matchingTool(run, call);
     }
     control.throwIfAborted();
-    if (run.resumingComputerWait) {
-      this.store.resumeFromComputerWait(run);
-      delete run.resumingComputerWait;
-    }
+    this.resumeComputerWait(run);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure) {
@@ -548,6 +555,10 @@ export class Queue {
         ? { runId: run.id, data: Buffer.from(result.image).toString("base64") } : undefined;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
     } catch (error) {
+      if (error instanceof ComputerBackendChanged) {
+        this.store.finishTool(call.id, "failed", "The desktop backend changed before this tool executed.");
+        throw error;
+      }
       if (offer.definition.effect === "write" || offer.definition.effect === "desktop") {
         this.store.finishTool(call.id, "unknown", "The tool outcome is unknown. Do not retry automatically.");
         throw new UnknownToolOutcome();
@@ -556,6 +567,12 @@ export class Queue {
       this.store.finishTool(call.id, "failed", "The tool could not complete.");
     }
     return false;
+  }
+
+  private resumeComputerWait(run: ClaimedRun): void {
+    if (!run.resumingComputerWait) return;
+    this.store.resumeFromComputerWait(run);
+    delete run.resumingComputerWait;
   }
 
   private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): Artifact {

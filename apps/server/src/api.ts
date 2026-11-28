@@ -139,20 +139,24 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     if (request.body !== undefined) return authenticateRequest(request, reply);
   });
   app.addHook("onReady", async () => {
+    await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     store.interruptStaleRuns(persistentAgent, (run, pause, specification) => {
       if (!memoryEnabled && specification.memories.length) return false;
       if (!contextEnabled && (specification.history.length || specification.groupHistory?.length || specification.historySummaries?.length)) return false;
       const scope = store.toolScope(run.id);
       if (!scope) return false;
-      const offers = tools.available(scope, store.tools.enabled(run.botId));
+      const desktopRevision = store.desktopRevision(run.id);
+      if (desktopRevision ? !computers?.compatible(run.id) : store.hasDesktopToolHistory(run.id)) return false;
+      const enabled = store.tools.enabled(run.botId);
+      const offers = tools.available(scope, enabled);
       return store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
         || offers.some(({ definition, binding }) => definition.name === call.name && definition.version === call.version
-          && (binding ?? null) === call.binding));
+          && (binding ?? null) === call.binding)
+        || (desktopRevision && computers && !computers.available && desktopTools?.available(call.name, scope)
+          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some(({ name, version }) =>
+            name === call.name && version === call.version)));
     });
-    if (computers) {
-      await computers.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
-      computers.startMaintenance();
-    }
+    computers?.startMaintenance();
     queue.wake();
     taskTimer = setInterval(() => queue.wake(), 5000).unref();
   });

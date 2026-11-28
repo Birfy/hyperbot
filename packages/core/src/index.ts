@@ -91,6 +91,8 @@ export interface ComputerBackend {
   readonly width: number;
   readonly height: number;
   readonly browserAvailable?: boolean;
+  /** Stable across compatible restarts. Return undefined while an external backend has not been identified. */
+  checkpointRevision?(): string | undefined;
   running(): Promise<string[]>;
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;

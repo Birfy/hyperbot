@@ -33,7 +33,7 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-const { components: extension, modules } = await loadServerExtensions();
+const { components: extension, modules, computerBackendRevision } = await loadServerExtensions();
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
@@ -54,7 +54,7 @@ if (features.enabled("desktop-cua")) {
     backend = new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker");
   }
   if (backend) computers = new ComputerManager(store, backend, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2),
-    Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000));
+    Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000), Date.now, desktopSocket ? undefined : computerBackendRevision);
 }
 const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
 const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;

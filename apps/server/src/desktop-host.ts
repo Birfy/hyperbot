@@ -5,14 +5,14 @@ import { validComputerFrame } from "./computer-frame.js";
 import { parseBrowserCommand } from "./computer-browser.js";
 import { parseComputerInput } from "./computer-input.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName,
+  desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName,
   safeDesktopAppName } from "./desktop-wire.js";
 
 type DesktopRoute = { Params: { id: string } };
 const catalog = "/v1/desktops";
 const binary = "application/octet-stream";
 
-export function createDesktopHost(backend: ComputerBackend, token: string, maxActive = 2) {
+export function createDesktopHost(backend: ComputerBackend, token: string, maxActive = 2, providerRevision = "embedded") {
   if (backend.width !== desktopWidth || backend.height !== desktopHeight || !backend.exportFile || !backend.stageArtifact) {
     throw new Error("Desktop host protocol v1 requires 1024x768 desktops with file transfer");
   }
@@ -62,7 +62,13 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
     }
   }
 
-  app.get(catalog, async () => ({ running: await backend.running(), browser: !!backend.browser && backend.browserAvailable !== false }));
+  app.get(catalog, async () => {
+    const running = await backend.running();
+    const implementation = backend.checkpointRevision?.();
+    if (backend.checkpointRevision && implementation === undefined) throw new Error("Desktop backend revision unavailable");
+    return { running, browser: !!backend.browser && backend.browserAvailable !== false,
+      revision: desktopRevision(providerRevision, implementation ?? "") };
+  });
   app.post<DesktopRoute>(`${catalog}/:id/wake`, async ({ params: { id } }, reply) =>
     onDesktop(reply, id, (signal) => {
       const started = activation.then(async () => {

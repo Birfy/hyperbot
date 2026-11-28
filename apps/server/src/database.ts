@@ -747,3 +747,10 @@ export function migrateWebhookAuthentication(db: Sqlite): void {
     PRAGMA user_version = 34;
   `));
 }
+
+export function migrateDesktopRevision(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE runs ADD COLUMN desktop_revision TEXT;
+    PRAGMA user_version = 35;
+  `));
+}

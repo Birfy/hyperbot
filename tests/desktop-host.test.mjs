@@ -39,8 +39,8 @@ function fixtureBackend() {
   };
 }
 
-async function listen(socket, backend) {
-  const app = createDesktopHost(backend, token);
+async function listen(socket, backend, providerRevision) {
+  const app = createDesktopHost(backend, token, 2, providerRevision);
   await app.listen({ path: socket });
   await chmod(socket, 0o600);
   return app;
@@ -138,6 +138,10 @@ test("the base reattaches to the same computer after a private host generation r
   const socket = join(directory, "host.sock");
   const engine = fixtureBackend();
   let desktop = await listen(socket, engine);
+  const probe = new RemoteComputerBackend(socket, token);
+  await probe.running();
+  const revision = probe.checkpointRevision();
+  assert.match(revision, /^[a-f0-9]{64}$/);
   let base;
   t.after(async () => {
     if (base) await stop(base.child);
@@ -157,6 +161,8 @@ test("the base reattaches to the same computer after a private host generation r
   await desktop.close();
   assert.equal((await client.getBot(bot.id)).name, "Remote");
   desktop = await listen(socket, engine);
+  await probe.running();
+  assert.equal(probe.checkpointRevision(), revision);
   await assert.rejects(client.sendComputerInput(bot.id, lease.token, move), { status: 503 });
   assert.deepEqual(engine.inputs, [move]);
   assert.equal((await client.wakeComputer(bot.id)).id, identity.id);
@@ -165,6 +171,10 @@ test("the base reattaches to the same computer after a private host generation r
   const next = await client.takeOverComputer(bot.id);
   await client.sendComputerInput(bot.id, next.token, { ...move, x: 11 });
   assert.deepEqual(engine.inputs.map(({ x }) => x), [10, 11]);
+  await desktop.close();
+  desktop = await listen(socket, fixtureBackend(), "replacement-backend@2");
+  await probe.running();
+  assert.notEqual(probe.checkpointRevision(), revision);
 });
 
 test("the desktop host preserves a non-socket path and prevents a second listener", async (t) => {

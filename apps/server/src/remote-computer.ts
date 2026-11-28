@@ -4,7 +4,7 @@ import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
+  desktopRevision, desktopRevisionPattern, desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
   maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const catalog = "/v1/desktops";
@@ -21,6 +21,7 @@ export class RemoteComputerBackend implements ComputerBackend {
   private readonly socket: string;
   private readonly authorization: string;
   private instance?: string;
+  private revision?: string;
   private supportsBrowser = false;
 
   get browserAvailable() { return this.supportsBrowser; }
@@ -30,15 +31,19 @@ export class RemoteComputerBackend implements ComputerBackend {
     this.authorization = `Bearer ${desktopToken(token)}`;
   }
 
+  checkpointRevision(): string | undefined { return this.revision; }
+
   async running(): Promise<string[]> {
     this.supportsBrowser = false;
     const { status, instance, bytes } = await this.call({ method: "GET", path: catalog, timeout: 8_000, maxBytes: 65_536 });
     if (status !== 200 || !instance || !desktopIdPattern.test(instance)) throw new DesktopTransportUnavailable("Desktop host handshake failed");
-    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown; browser?: unknown };
-    if (!Array.isArray(result.running) || !result.running.every((id) => typeof id === "string" && desktopIdPattern.test(id))) {
-      throw new DesktopTransportUnavailable("Desktop host returned invalid computer identifiers");
+    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown; browser?: unknown; revision?: unknown };
+    if (!Array.isArray(result.running) || !result.running.every((id) => typeof id === "string" && desktopIdPattern.test(id))
+      || (result.revision !== undefined && (typeof result.revision !== "string" || !desktopRevisionPattern.test(result.revision)))) {
+      throw new DesktopTransportUnavailable("Desktop host returned invalid catalog metadata");
     }
     this.instance = instance;
+    this.revision = desktopRevision(this.socket, typeof result.revision === "string" ? result.revision : `legacy-host:${instance}`);
     this.supportsBrowser = result.browser === true;
     return result.running;
   }

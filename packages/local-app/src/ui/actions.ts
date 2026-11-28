@@ -34,6 +34,7 @@ export function failure(error: string) {
     execution_authorization_revoked: "执行权限已撤销。",
     worker_unavailable: "执行器暂时不可用。",
     action_expired: "等待回复超时。", tool_outcome_unknown: "工具执行结果待核对。",
+    computer_backend_changed: "电脑后端已切换。请核对已有文件，再从新任务继续。",
     continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",
     worker_disconnected: "执行进程中断。已交付的结果仍可查看。",
     worker_timeout: "执行超时。已交付的结果仍可查看。",

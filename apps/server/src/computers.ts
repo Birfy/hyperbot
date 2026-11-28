@@ -3,7 +3,7 @@ import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type C
 import type { ComputerBackend, DesktopBrowserCommand, ToolContext, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Store } from "./store.js";
-import { DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
+import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
@@ -19,6 +19,10 @@ type Desktop = Identity & {
 
 export class ComputerError extends Error {
   constructor(readonly code: string, readonly status = 409) { super(code); }
+}
+
+export class ComputerBackendChanged extends ComputerError {
+  constructor() { super("computer_backend_changed"); }
 }
 
 class Mutex {
@@ -39,7 +43,7 @@ export class ComputerManager {
   private initialized = false;
 
   constructor(private store: Store, private backend: ComputerBackend, private maxActive = 2,
-              private idleMs = 10 * 60_000, private clock: () => number = Date.now) {
+              private idleMs = 10 * 60_000, private clock: () => number = Date.now, private providerRevision = "embedded") {
     if (!Number.isSafeInteger(maxActive) || maxActive < 1 || maxActive > 20
       || !Number.isSafeInteger(idleMs) || idleMs < 500) throw new Error("Invalid desktop capacity or idle timeout");
   }
@@ -51,9 +55,30 @@ export class ComputerManager {
   get canReadWindow() { return typeof this.backend.readWindow === "function"; }
   get hasBrowser() { return typeof this.backend.browser === "function"; }
   get canUseBrowser() { return this.hasBrowser && this.backend.browserAvailable !== false; }
+  get available() { return this.initialized; }
+
+  private get revision(): string | undefined {
+    const implementation = this.backend.checkpointRevision?.();
+    if (this.backend.checkpointRevision && implementation === undefined) return undefined;
+    return desktopRevision(this.providerRevision, implementation ?? "");
+  }
+
+  compatible(runId: string): boolean {
+    const revision = this.revision;
+    const recorded = this.store.desktopRevision(runId);
+    return revision === undefined || recorded === undefined || recorded === revision;
+  }
+
+  bindRun(runId: string): void {
+    const revision = this.revision;
+    if (revision !== undefined && !this.store.bindDesktopRevision(runId, revision)) throw new ComputerBackendChanged();
+  }
 
   async initialize(): Promise<void> {
     const running = new Set(await this.callBackend(() => this.backend.running()));
+    const revision = this.revision;
+    if (revision === undefined) throw new DesktopTransportUnavailable("Desktop backend revision unavailable");
+    this.store.interruptChangedDesktopRuns(revision);
     for (const { id, botId, reservedRunId } of this.store.allComputers()) {
       const desktop = this.desktop({ id, botId });
       const isRunning = running.has(id);
@@ -63,6 +88,10 @@ export class ComputerManager {
       this.prune(desktop);
     }
     this.initialized = true;
+  }
+
+  async ensureInitialized(): Promise<void> {
+    if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
   }
 
   startMaintenance(): void {
@@ -105,7 +134,7 @@ export class ComputerManager {
 
   async view(identity: Identity, principal: Principal, delegatedRun?: string): Promise<Uint8Array> {
     return this.use(identity, async (desktop) => {
-      if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
+      await this.ensureInitialized();
       const assertAccess = () => {
         this.prune(desktop);
         const lease = desktop.human;
@@ -127,7 +156,9 @@ export class ComputerManager {
         && (runId ? this.allowedRun(runId, principal, desktop.botId) : this.store.ownsBot(desktop.botId, principal.userId))
         && (!actionId || this.pendingTakeover(desktop.botId, runId, actionId));
       if (!valid()) throw new ComputerError("computer_not_found", 404);
+      if (runId && !this.compatible(runId)) throw new ComputerBackendChanged();
       await this.ensureReady(desktop);
+      if (runId && !this.compatible(runId)) throw new ComputerBackendChanged();
       if (!valid()) throw new ComputerError("computer_not_found", 404);
       this.prune(desktop);
       if (desktop.human && (!sameHolder(desktop.human, principal)
@@ -137,7 +168,10 @@ export class ComputerManager {
       const expiresAt = this.clock() + 5 * 60_000;
       if (!desktop.human) await this.clearHumanClipboard(desktop);
       if (!valid()) throw new ComputerError("computer_not_found", 404);
-      if (runId) this.reserve(desktop, runId);
+      if (runId) {
+        this.bindRun(runId);
+        this.reserve(desktop, runId);
+      }
       desktop.humanClipboard = true;
       desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId,
         credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId,
@@ -234,6 +268,7 @@ export class ComputerManager {
                               operation: (desktop: Desktop) => Promise<T>): Promise<T> {
     return this.use(identity, async (desktop) => {
       await this.prepareAgentDesktop(desktop, scope, signal);
+      if (!this.compatible(scope.runId)) throw new ComputerBackendChanged();
       return operation(desktop);
     });
   }
@@ -244,9 +279,11 @@ export class ComputerManager {
     this.requireAgent(desktop, scope);
     await this.ensureReady(desktop);
     signal.throwIfAborted();
+    this.bindRun(scope.runId);
     await this.clearHumanClipboard(desktop);
     signal.throwIfAborted();
     this.requireAgent(desktop, scope);
+    if (!this.compatible(scope.runId)) throw new ComputerBackendChanged();
     this.reserve(desktop, scope.runId);
   }
 
@@ -311,7 +348,7 @@ export class ComputerManager {
   }
 
   private async sweep(): Promise<void> {
-    if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
+    await this.ensureInitialized();
     const jobs = [];
     for (const desktop of this.desktops.values()) {
       if (desktop.uses > 0) continue;
@@ -341,6 +378,7 @@ export class ComputerManager {
     if (lease && (lease.expiresAt <= this.clock() || !this.allowedHuman(lease, desktop.botId)
       || this.store.operatorRevision("bots", desktop.botId, lease.userId) !== lease.botOperatorRevision
       || (lease.runId && !this.allowedRun(lease.runId, lease, desktop.botId))
+      || (lease.runId && !this.compatible(lease.runId))
       || (lease.runId && this.store.operatorRevision("runs", lease.runId, lease.userId) !== lease.runOperatorRevision)
       || (lease.actionId && !this.pendingTakeover(desktop.botId, lease.runId, lease.actionId)))) desktop.human = undefined;
     if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) {

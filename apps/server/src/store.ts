@@ -6,7 +6,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
-  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication } from "./database.js";
+  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
+  migrateDesktopRevision } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -138,7 +139,7 @@ export class Store implements MemoryStore {
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
-      migrateWebhookAuthentication];
+      migrateWebhookAuthentication, migrateDesktopRevision];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -201,6 +202,34 @@ export class Store implements MemoryStore {
 
   clearComputerReservation(id: string, runId: string): void {
     this.db.prepare("UPDATE bot_computers SET reserved_run_id = NULL WHERE id = ? AND reserved_run_id = ?").run(id, runId);
+  }
+
+  desktopRevision(id: string): string | undefined {
+    return this.db.get<{ revision: string | null }>("SELECT desktop_revision AS revision FROM runs WHERE id = ?", id)?.revision ?? undefined;
+  }
+
+  bindDesktopRevision(id: string, revision: string): boolean {
+    const current = this.desktopRevision(id);
+    if (current !== undefined) return current === revision;
+    return this.db.prepare("UPDATE runs SET desktop_revision = ? WHERE id = ? AND desktop_revision IS NULL AND state IN ('queued', 'running')")
+      .run(revision, id).changes === 1;
+  }
+
+  hasDesktopToolHistory(id: string): boolean {
+    return !!this.db.get(`SELECT 1 FROM tool_calls WHERE run_id = ? AND name GLOB 'computer_*' AND effect IS NOT NULL
+      AND attempt = (SELECT execution_attempt FROM runs WHERE id = tool_calls.run_id)`, id);
+  }
+
+  interruptChangedDesktopRuns(revision: string): void {
+    this.db.transaction(() => {
+      const runs = this.db.all<RunRecord>(`SELECT ${runColumns}, ${executionColumns} FROM runs
+        WHERE state = 'running' AND desktop_revision <> ? AND NOT ${isLeased} AND NOT ${hasHandoffChild}
+          AND EXISTS (SELECT 1 FROM tool_pauses WHERE run_id = runs.id)`, revision);
+      for (const run of runs) {
+        const code = this.tools.hasExecutingCalls(run.id) ? "tool_outcome_unknown" : "computer_backend_changed";
+        this.settle(run, "interrupted", null, code, false, "tool");
+      }
+    });
   }
 
   getBot(id: string): Bot | undefined {
@@ -989,7 +1018,7 @@ export class Store implements MemoryStore {
         return "unavailable";
       }
       this.db.prepare("INSERT INTO handoff_retries VALUES (?, ?)").run(runId, key);
-      const restart = this.db.prepare(`UPDATE runs SET state = ?, error = NULL, output = NULL,
+      const restart = this.db.prepare(`UPDATE runs SET state = ?, error = NULL, output = NULL, desktop_revision = NULL,
         execution_attempt = execution_attempt + 1 WHERE id = ?`);
       restart.run("running", parent.id);
       restart.run("queued", runId);
@@ -1029,7 +1058,7 @@ export class Store implements MemoryStore {
       }
       if (!this.automationRetryAvailable(run)) return "unavailable";
       this.db.prepare("INSERT INTO automation_retries VALUES (?, ?)").run(runId, key);
-      this.db.prepare(`UPDATE runs SET state = 'queued', output = NULL, error = NULL,
+      this.db.prepare(`UPDATE runs SET state = 'queued', output = NULL, error = NULL, desktop_revision = NULL,
         execution_attempt = execution_attempt + 1 WHERE id = ?`).run(runId);
       this.addEvent(runId, "queued");
       return { run: this.getRun(runId)!, created: true };
@@ -1207,9 +1236,11 @@ export class Store implements MemoryStore {
   agentStateOperation(claim: ClaimedRun, body: unknown): unknown {
     return this.db.transaction(() => {
       const run = this.runRecord(claim.id);
-      if (!run || run.state !== "running" || !this.authorized(run)
+      if (!run || (run.state !== "running" && run.state !== "waiting_computer") || !this.authorized(run)
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
       if (!isWorkerMessage("HostRequest", body)) throw new InvalidAgentState();
+      // The Worker validates the previous window before the first queued desktop tool can start.
+      if (run.state === "waiting_computer" && body.operation !== "get") return undefined;
       const result = body.operation === "group" ? this.agentGroupContext(run) : this.agentState.apply(claim, body);
       if (result !== undefined && !isWorkerMessage(agentHostReplySchemas[body.operation], { value: result })) {
         throw new Error("Invalid Agent host callback reply");

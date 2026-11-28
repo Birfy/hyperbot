@@ -10,6 +10,7 @@ import test from "node:test";
 import { localOwnerId } from "../apps/server/dist/access.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { ComputerManager } from "../apps/server/dist/computers.js";
+import { DesktopTransportUnavailable } from "../apps/server/dist/desktop-wire.js";
 import { WorkerRuntime } from "../apps/server/dist/runtime.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
@@ -54,10 +55,10 @@ async function host(t, runtime, options) {
   return { backend, address, store, client: new HyperbotClient(address, ownerToken) };
 }
 
-async function takeOverAction(client, id) {
+async function pendingAction(client, id, kind = "takeover") {
   const signal = AbortSignal.timeout(10_000);
   while (!signal.aborted) {
-    const action = (await client.listActions(id)).find(({ kind }) => kind === "takeover");
+    const action = (await client.listActions(id)).find((action) => action.kind === kind);
     if (action) return action;
     const { state, error } = await client.getRun(id);
     assert(!["failed", "interrupted", "cancelled", "succeeded"].includes(state), `Run reached ${state}: ${error}`);
@@ -126,19 +127,31 @@ test("desktop contention parks the original tool without holding a model slot or
   assert.equal((await client.getRun(cancelled.id)).state, "cancelled");
 });
 
-test("DeepSeek V4 Flash text desktop resumes after replacing both the host and Worker", { timeout: 45_000 }, async (t) => {
+test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates pending work after a backend switch", { timeout: 50_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-text-desktop-"));
   const database = join(directory, "hyperbot.sqlite");
   let app;
   const move = { type: "move", x: 20, y: 30 };
   const approval = { type: "text", text: "Operator verified" };
   const requests = [];
-  const backend = new class extends FixtureDesktop {
+  class TextDesktop extends FixtureDesktop {
+    exported = [];
+    offline = false;
+    async running() {
+      if (this.offline) throw new DesktopTransportUnavailable("Fixture desktop is temporarily unavailable");
+      return super.running();
+    }
     async readWindow(id) {
       assert(this.live.has(id));
       return `Active window: ${this.inputByDesktop.get(id)?.at(-1)?.text}`;
     }
-  }();
+    async exportFile(id, path) {
+      assert(this.live.has(id));
+      this.exported.push({ id, path });
+      return Buffer.from("Current backend report.");
+    }
+  }
+  const backend = new TextDesktop();
   const modelName = "deepseek-v4-flash";
   const model = createServer(async (request, response) => {
     const chunks = [];
@@ -151,7 +164,12 @@ test("DeepSeek V4 Flash text desktop resumes after replacing both the host and W
       id, type: "function", function: { name, arguments: JSON.stringify(parameters) },
     }] });
     let message;
-    if (!results.has("move")) message = call("move", "computer_input", move);
+    const exportReport = body.messages.some(({ role, content }) => role === "user" && typeof content === "string"
+      && content.includes("Export the desktop report"));
+    if (exportReport) {
+      message = results.has("export") ? { role: "assistant", content: "Report exported." }
+        : call("export", "computer_export_file", { path: "Downloads/report.txt" });
+    } else if (!results.has("move")) message = call("move", "computer_input", move);
     else if (!results.has("takeover")) message = call("takeover", "computer_request_takeover", { reason: "Verify the window." });
     else if (!results.has("read")) message = call("read", "computer_read_window", {});
     else message = { role: "assistant", content: String(results.get("read")) };
@@ -168,10 +186,11 @@ test("DeepSeek V4 Flash text desktop resumes after replacing both the host and W
     HYPERBOT_MODEL: modelName, HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: undefined,
   }, "Hyperbot worker listening at ");
-  async function newHost(worker) {
+  async function newHost(worker, computerBackend = backend, revision = "desktop-v1") {
     const store = new Store(database);
     const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
-    app = createApi({ store, computers: new ComputerManager(store, backend), runtime, token: ownerToken, memories: store,
+    app = createApi({ store, computers: new ComputerManager(store, computerBackend, 2, 600_000, Date.now, revision),
+      runtime, token: ownerToken, memories: store,
       compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: true });
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
     return { store, client: new HyperbotClient(address, ownerToken) };
@@ -184,7 +203,7 @@ test("DeepSeek V4 Flash text desktop resumes after replacing both the host and W
     await first.client.setBotTool(bot.id, name, true);
   }
   const run = await first.client.createRun(bot.id, "Verify the desktop", randomUUID());
-  const action = await takeOverAction(first.client, run.id);
+  const action = await pendingAction(first.client, run.id);
   const checkpoint = first.store.tools.pause(run.id).nativeExecutionId;
   assert(checkpoint);
   const oldLease = await first.client.takeOverComputer(bot.id, { actionId: action.id });
@@ -200,7 +219,7 @@ test("DeepSeek V4 Flash text desktop resumes after replacing both the host and W
   assert.equal(store.tools.pause(run.id).nativeExecutionId, checkpoint);
   const computer = await client.botComputer(bot.id);
   assert.deepEqual([computer.id, computer.state, computer.runId], [computerId, "agent", run.id]);
-  assert.equal((await takeOverAction(client, run.id)).id, action.id);
+  assert.equal((await pendingAction(client, run.id)).id, action.id);
   await assert.rejects(client.takeOverComputer(bot.id), { status: 409, code: "computer_reserved_for_run" });
   await assert.rejects(client.sendComputerInput(bot.id, oldLease.token, approval), { status: 409, code: "computer_lease_invalid" });
   assert.equal(requests.length, requestsBeforeRestart);
@@ -216,6 +235,49 @@ test("DeepSeek V4 Flash text desktop resumes after replacing both the host and W
   assert(requests.slice(requestsBeforeRestart).some((body) => body.messages.some(({ role, content }) => role === "tool"
     && typeof content === "string" && content.includes("The user handed the computer back") && content.includes("computer_read_window"))));
   assert.equal((await client.botComputer(bot.id)).runId, null);
+
+  await client.setBotTool(bot.id, "computer_export_file", true);
+  const offlineRun = await client.createRun(bot.id, "Export the desktop report", randomUUID());
+  const offlineApproval = await pendingAction(client, offlineRun.id, "approval");
+  await app.close();
+  app = undefined;
+  backend.offline = true;
+  const reconnected = await newHost(secondWorker);
+  assert.equal((await pendingAction(reconnected.client, offlineRun.id, "approval")).id, offlineApproval.id);
+  await reconnected.client.resolveAction(offlineApproval.id, { decision: "approve" });
+  const wait = AbortSignal.timeout(6_000);
+  while ((await reconnected.client.getRun(offlineRun.id)).state !== "waiting_computer") await sleep(25, undefined, { signal: wait });
+  assert.deepEqual(backend.exported, []);
+  backend.offline = false;
+  assert.equal((await reconnected.client.waitForRun(offlineRun.id, undefined, AbortSignal.timeout(10_000))).output, "Report exported.");
+  assert.deepEqual(backend.exported, [{ id: computerId, path: "Downloads/report.txt" }]);
+
+  const waiting = await reconnected.client.createRun(bot.id, "Export the desktop report", randomUUID());
+  const oldApproval = await pendingAction(reconnected.client, waiting.id, "approval");
+  assert(reconnected.store.desktopRevision(waiting.id));
+  const beforeSwitch = requests.length;
+  await app.close();
+  app = undefined;
+
+  const replacement = new TextDesktop();
+  const replaced = await newHost(secondWorker, replacement, "desktop-v2");
+  const interrupted = await replaced.client.getRun(waiting.id);
+  assert.deepEqual([interrupted.state, interrupted.error], ["interrupted", "computer_backend_changed"]);
+  assert.equal((await replaced.client.runSummary(waiting.id)).failureStage, "tool");
+  assert.deepEqual(await replaced.client.listActions(waiting.id), []);
+  await assert.rejects(replaced.client.resolveAction(oldApproval.id, { decision: "approve" }), { status: 409 });
+  assert.equal((await replaced.client.botComputer(bot.id)).id, computerId);
+  assert.equal(requests.length, beforeSwitch);
+  assert.deepEqual(replacement.exported, []);
+
+  const fresh = await replaced.client.createRun(bot.id, "Export the desktop report", randomUUID());
+  const freshApproval = await pendingAction(replaced.client, fresh.id, "approval");
+  await replaced.client.resolveAction(freshApproval.id, { decision: "approve" });
+  assert.equal((await replaced.client.waitForRun(fresh.id, undefined, AbortSignal.timeout(10_000))).output, "Report exported.");
+  assert.deepEqual(replacement.exported, [{ id: computerId, path: "Downloads/report.txt" }]);
+  assert.deepEqual(backend.exported, [{ id: computerId, path: "Downloads/report.txt" }]);
+  const [file] = await replaced.client.listArtifacts(fresh.id);
+  assert.equal(await (await replaced.client.downloadArtifact(file.id)).text(), "Current backend report.");
 });
 
 test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", { timeout: 20_000 }, async (t) => {
@@ -336,7 +398,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   const identity = await client.botComputer(bot.id);
 
   const run = await client.createRun(bot.id, "Inspect desktop", randomUUID());
-  const action = await takeOverAction(client, run.id).catch((error) => { throw new Error(`${error.message}\n${worker.diagnostics()}`); });
+  const action = await pendingAction(client, run.id).catch((error) => { throw new Error(`${error.message}\n${worker.diagnostics()}`); });
   assert.equal(action.parameters.reason, "Sign in to the browser.");
   assert.deepEqual(backend.screens, [identity.id]);
   assert.ok(JSON.stringify(messages.at(-1)).includes(`data:image/png;base64,${png}`), "screen should reach the model");
@@ -357,7 +419,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   assert.ok(JSON.stringify(messages.at(-1)).includes(`data:image/png;base64,${png}`), "handback screen should reach the model");
 
   const cancelled = await client.createRun(bot.id, "Cancel while parked", randomUUID());
-  const cancelledAction = await takeOverAction(client, cancelled.id);
+  const cancelledAction = await pendingAction(client, cancelled.id);
   const closedLease = await client.takeOverComputer(bot.id, { actionId: cancelledAction.id });
   assert.equal((await client.cancelRun(cancelled.id)).state, "cancelled");
   await assert.rejects(client.sendComputerInput(bot.id, closedLease.token, input), { status: 409 });
@@ -374,7 +436,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   await service.setBotTool(serviceBot.id, "computer_view", true);
   await service.setBotTool(serviceBot.id, "computer_request_takeover", true);
   const serviceRun = await service.createRun(serviceBot.id, "Inspect desktop", randomUUID());
-  const serviceAction = await takeOverAction(firstOperator, serviceRun.id);
+  const serviceAction = await pendingAction(firstOperator, serviceRun.id);
   const target = { runId: serviceRun.id, actionId: serviceAction.id };
   await assert.rejects(service.takeOverComputer(serviceBot.id, target), { status: 404 });
   await assert.rejects(firstOperator.botComputer(serviceBot.id), { status: 404 });

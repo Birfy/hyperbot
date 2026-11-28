@@ -165,7 +165,7 @@ test("Bearer Webhooks authenticate by rule, store only a digest and preserve acc
   await app.close();
   app = undefined;
   const legacyDb = new DatabaseSync(database);
-  legacyDb.exec("ALTER TABLE webhooks DROP COLUMN authentication; PRAGMA user_version = 33");
+  legacyDb.exec("ALTER TABLE runs DROP COLUMN desktop_revision; ALTER TABLE webhooks DROP COLUMN authentication; PRAGMA user_version = 33");
   legacyDb.close();
 
   const { origin, client } = await boot();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
@@ -10,6 +11,11 @@ export const desktopInstanceHeader = "x-hyperbot-desktop-instance";
 export const desktopRunHeader = "x-hyperbot-desktop-run";
 export const desktopArtifactHeader = "x-hyperbot-desktop-artifact";
 export const desktopFilenameHeader = "x-hyperbot-desktop-filename";
+export const desktopRevisionPattern = /^[a-f0-9]{64}$/;
+
+export function desktopRevision(...parts: string[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
 
 export class DesktopTransportUnavailable extends Error {}
 export class DesktopCapacityReached extends Error {}

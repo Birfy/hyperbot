@@ -1,9 +1,9 @@
 import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
-import { ComputerError, type ComputerManager } from "./computers.js";
+import { ComputerBackendChanged, ComputerError, type ComputerManager } from "./computers.js";
 import { computerInputSchema, parseComputerInput } from "./computer-input.js";
 import { browserInput, browserRead, parseBrowserCommand } from "./computer-browser.js";
-import { safeDesktopAppName } from "./desktop-wire.js";
+import { DesktopTransportUnavailable, safeDesktopAppName } from "./desktop-wire.js";
 import type { Store } from "./store.js";
 
 const definitions = [
@@ -60,6 +60,22 @@ function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
 export class DesktopTools implements ToolProvider {
   constructor(private store: Store, private computers: ComputerManager, private artifacts: ArtifactStore) {}
 
+  bindRun(runId: string): void { this.computers.bindRun(runId); }
+
+  requireCompatibleRun(runId: string): void {
+    if (!this.computers.compatible(runId)) throw new ComputerBackendChanged();
+  }
+
+  async verifyRun(runId: string): Promise<void> {
+    this.requireCompatibleRun(runId);
+    try { await this.computers.ensureInitialized(); }
+    catch (error) {
+      if (error instanceof DesktopTransportUnavailable) throw new WaitingForComputer();
+      throw error;
+    }
+    this.requireCompatibleRun(runId);
+  }
+
   definitions(): readonly ToolDefinition[] {
     return [...definitions, ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
@@ -81,7 +97,7 @@ export class DesktopTools implements ToolProvider {
       await this.computers.reserveForAgent(identity, scope, signal);
       return undefined;
     } catch (error) {
-      if (!(error instanceof ComputerError)) throw error;
+      if (!(error instanceof ComputerError) || error instanceof ComputerBackendChanged) throw error;
       if (["computer_capacity_reached", "computer_taken_over", "computer_in_use"].includes(error.code)) throw new WaitingForComputer();
       return `Desktop unavailable (${error.code}).`;
     }
@@ -123,7 +139,7 @@ export class DesktopTools implements ToolProvider {
       const frame = await this.computers.withAgent(identity, scope, scope.signal, input);
       return frame ? { content: "Current screen of the assigned Bot computer.", image: frame } : { content: "Desktop input sent." };
     } catch (error) {
-      if (error instanceof ComputerError) {
+      if (error instanceof ComputerError && !(error instanceof ComputerBackendChanged)) {
         return { content: error.code === "computer_taken_over" ? "The user has the desktop. Request takeover, then wait for handback before using it."
           : `Desktop unavailable (${error.code}).` };
       }

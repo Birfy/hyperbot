@@ -58,6 +58,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   }
   const computer = loaded.computerBackend;
   if (computer && (![computer.width, computer.height].every((size) => Number.isSafeInteger(size) && size > 0)
+    || (computer.checkpointRevision !== undefined && typeof computer.checkpointRevision !== "function")
     || (computer.exportFile !== undefined && typeof computer.exportFile !== "function")
     || (computer.stageArtifact !== undefined && typeof computer.stageArtifact !== "function"))) {
     throw new Error("Invalid server extension component: computerBackend");
@@ -107,7 +108,9 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
     toolProviders.push(...extension.toolProviders ?? []);
   }
   if (toolProviders.length) Object.assign(components, { toolProviders });
-  return { components, modules };
+  const backendOwner = owners.get("computerBackend");
+  const computerBackendRevision = backendOwner ? `${backendOwner}@${modules.get(backendOwner)}` : undefined;
+  return { components, modules, computerBackendRevision };
 }
 
 export function configureScheduleSource(extension: Pick<ServerComponents, "scheduleSource"> | undefined,

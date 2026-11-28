@@ -55,6 +55,7 @@ const errors: Record<string, string> = {
   computer_frame_unavailable: "暂时无法读取电脑画面。",
   computer_backend_unavailable: "桌面服务暂时不可用。",
   computer_in_use: "这台电脑正在执行任务。",
+  computer_backend_changed: "电脑后端已切换，原任务无法继续接管。",
   computer_reserved_for_run: "这台电脑已分配给任务。请从该任务打开电脑。",
   computer_lease_required: "接管后可查看桌面画面。",
   computer_lease_invalid: "接管权限已过期或失效。",

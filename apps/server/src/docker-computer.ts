@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
-import { desktopHeight, desktopIdPattern, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
+import { desktopHeight, desktopIdPattern, desktopRevision, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const label = "org.hyperbot.computer-id";
 const controller = "/usr/local/bin/hyperbot-desktop-control";
@@ -25,12 +25,18 @@ export function validateDesktopImage(image: string): void {
 export class DockerComputerBackend implements ComputerBackend {
   readonly width = desktopWidth;
   readonly height = desktopHeight;
+  private imageId?: string;
 
   constructor(private readonly image: string, private readonly cli = "docker") {
     validateDesktopImage(image);
   }
 
+  checkpointRevision(): string | undefined {
+    return this.imageId && desktopRevision("docker-v1", this.imageId, this.cli, process.env.DOCKER_HOST ?? "", process.env.DOCKER_CONTEXT ?? "");
+  }
+
   async running(): Promise<string[]> {
+    await this.resolveImage();
     const result = await this.command(["ps", "--filter", `label=${label}`, "--format", `{{.Label "${label}"}}`],
       { timeout: 6_000 });
     return result.toString().trim().split("\n").map((value) => value.trim()).filter((value) => desktopIdPattern.test(value));
@@ -38,6 +44,7 @@ export class DockerComputerBackend implements ComputerBackend {
 
   async start(id: string): Promise<void> {
     const name = desktopContainerName(id);
+    const image = await this.resolveImage();
     const existing = await this.command(["ps", "-a", "--filter", `label=${label}=${id}`, "--filter", `name=^/${name}$`,
       "--format", "{{.State}}"], { timeout: 6_000 });
     const state = existing.toString().trim();
@@ -54,7 +61,7 @@ export class DockerComputerBackend implements ComputerBackend {
         "--init", "--network", network, "--user", "10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=128m", "--pids-limit", "256", "--cpus", "1.5",
         "--memory", "1200m", "--shm-size", "256m",
-        "--mount", `type=volume,source=${desktopHomeVolume(id)},target=/home/desktop`, this.image], { timeout: 30_000 });
+        "--mount", `type=volume,source=${desktopHomeVolume(id)},target=/home/desktop`, image], { timeout: 30_000 });
     }
     const deadline = Date.now() + 12_000;
     while (true) {
@@ -66,6 +73,14 @@ export class DockerComputerBackend implements ComputerBackend {
         await sleep(300);
       }
     }
+  }
+
+  private async resolveImage(): Promise<string> {
+    if (this.imageId) return this.imageId;
+    const result = await this.command(["image", "inspect", "--format", "{{.Id}}", this.image], { timeout: 6_000, maxOutput: 1024 });
+    const id = result.toString().trim();
+    if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Docker returned an invalid desktop image ID");
+    return this.imageId ??= id;
   }
 
   async stop(id: string): Promise<void> {

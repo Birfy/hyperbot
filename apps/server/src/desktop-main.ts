@@ -33,12 +33,12 @@ async function removeOrphan(path: string): Promise<void> {
 
 const socket = desktopSocketPath(process.env.HYPERBOT_DESKTOP_SOCKET ?? "");
 const token = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
-const { components: extension } = await loadServerExtensions();
+const { components: extension, computerBackendRevision } = await loadServerExtensions();
 const image = process.env.HYPERBOT_DESKTOP_IMAGE;
 const backend = extension?.computerBackend
   ?? (image ? new DockerComputerBackend(image, process.env.HYPERBOT_DOCKER_COMMAND || "docker") : undefined);
 if (!backend) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computerBackend extension");
-const app = createDesktopHost(backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2));
+const app = createDesktopHost(backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), computerBackendRevision);
 await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
 desktopSocketOwner(socket);
 const unlock = lockFile(`${socket}.sqlite`, "Another Hyperbot desktop host is using this socket");
