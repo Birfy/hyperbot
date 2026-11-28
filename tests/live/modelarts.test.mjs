@@ -11,14 +11,16 @@ import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
 
-test("Huawei Cloud MaaS via the real Hyperbot API and Agent Core worker", { timeout: 165_000 }, async (t) => {
+test("Huawei Cloud inference via the real Hyperbot API and Agent Core worker", { timeout: 165_000 }, async (t) => {
   const model = process.env.HYPERBOT_MODEL?.trim();
   const key = process.env.HYPERBOT_MODEL_KEY?.trim();
-  assert.ok(model && key, "Set HYPERBOT_MODEL and HYPERBOT_MODEL_KEY for an enabled Huawei Cloud MaaS model");
+  assert.ok(model && key, "Set HYPERBOT_MODEL and HYPERBOT_MODEL_KEY for an enabled Huawei Cloud model");
   const url = new URL(process.env.HYPERBOT_MODEL_URL || "https://api.modelarts-maas.com/openai/v1");
-  assert.ok(url.protocol === "https:" && /^api(?:-[a-z0-9-]+)?\.modelarts-maas\.com$/.test(url.hostname)
-    && url.pathname.replace(/\/$/, "") === "/openai/v1" && !url.username && !url.password
-    && !url.port && !url.search && !url.hash, "Use a Huawei Cloud MaaS OpenAI-compatible HTTPS base URL");
+  const path = url.pathname.replace(/\/$/, "");
+  const maas = /^api(?:-[a-z0-9-]+)?\.modelarts-maas\.com$/.test(url.hostname) && path === "/openai/v1";
+  const onlineService = /^\/v2\/infer\/[\w-]+\/v1$/.test(path);
+  assert.ok(url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash
+    && ((maas && !url.port) || onlineService), "Use a Huawei Cloud MaaS or ModelArts online inference HTTPS base URL");
 
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-"));
   const apiToken = randomBytes(32).toString("hex");
@@ -67,7 +69,8 @@ test("Huawei Cloud MaaS via the real Hyperbot API and Agent Core worker", { time
     assert.ok(chunks.join("").includes(marker), "ModelArts did not produce the smoke test marker in streamed output");
     assert.ok(Number.isFinite(runningAt) && Number.isFinite(firstOutputAt) && firstOutputMs !== undefined);
     await writePerformanceReport("test-results/performance/modelarts.json", {
-      model, regionEndpoint: url.hostname, execution: "api-and-agent-core",
+      model, regionEndpoint: url.hostname, endpointType: maas ? "maas" : "modelarts-online",
+      execution: "api-and-agent-core",
       submitToFirstOutputMs: Math.round(firstOutputMs),
       submitToCompleteMs: Math.round(completedMs),
       runningToFirstPersistedOutputMs: firstOutputAt - runningAt,

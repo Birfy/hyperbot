@@ -29,12 +29,18 @@ test("native PersistentAgent commits its window and output before the Worker res
   const releaseCancelledModel = Promise.withResolvers();
   const modelDisconnected = Promise.withResolvers();
   const requests = [];
+  const modelPath = "/v2/infer/fixture-service/v1";
+  const modelName = "deepseek-v4-flash";
   const model = await listen(t, createServer(async (request, response) => {
+    if (request.url !== `${modelPath}/chat/completions`) {
+      response.writeHead(404).end();
+      return;
+    }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     requests.push(body);
-    const stream = startModelStream(response, { id: `persistent-${requests.length}`, model: "persistent-fixture" });
+    const stream = startModelStream(response, { id: `persistent-${requests.length}`, model: modelName });
     stream.write({ content: "First segment" });
     if (body.messages.some(({ role, content }) => role === "user" && typeof content === "string" && content.includes("Cancel the active model"))) {
       response.once("close", () => { if (!response.writableFinished) modelDisconnected.resolve(); });
@@ -47,8 +53,8 @@ test("native PersistentAgent commits its window and output before the Worker res
   const nodeToken = "persistent-base-token-local";
   const workerToken = "persistent-worker-token-local";
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
-    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "persistent-fixture",
-    HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: modelName,
+    HYPERBOT_MODEL_URL: `${model}${modelPath}`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
   const grants = [];
   const committedBeforeHostExit = Promise.withResolvers();
@@ -124,6 +130,7 @@ test("native PersistentAgent commits its window and output before the Worker res
     const history = await callback({ operation: "read", executionId: grant.executionId });
     assert.equal(history.status, 200);
     assert.deepEqual((await history.json()).value.filter((stored) => stored.event_id === event.event_id), [event]);
+    assert.equal(requests[0].model, modelName);
     assert.deepEqual(requests[0].tools.map(({ function: tool }) => tool.name), ["search_session_history"]);
   } finally { release.resolve(); }
 

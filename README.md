@@ -290,6 +290,8 @@ pnpm test:task
 
 通过环境变量或仓库根目录的 `.env` 配置 `HYPERBOT_MODEL_KEY`、已开通的 `HYPERBOT_MODEL` 和 `HYPERBOT_MODEL_URL`。贵阳和香港使用各自控制台列出的 OpenAI 兼容基地址。`.env` 在 Git 忽略列表中。[华为云 MaaS OpenAI 兼容接口](https://support.huaweicloud.com/model-call-maas/model-call-021.html)
 
+贵阳一的 MaaS 预置版 `deepseek-v4-flash` 已下线。需要调用这个确切版本时，可使用已部署的 ModelArts 在线服务，将 `HYPERBOT_MODEL` 设为 `deepseek-v4-flash`，`HYPERBOT_MODEL_URL` 设为控制台的公网调用 URL 加 `/v1`，并使用绑定到该服务的 API Key。[MaaS 下线公告](https://support.huaweicloud.com/bulletin-maas/bulletin-maas-0002.html) [ModelArts 部署与调用指南](https://support.huaweicloud.com/qs-modelarts/modelarts_ds4_001.html)
+
 ```sh
 pnpm build
 pnpm test:modelarts
