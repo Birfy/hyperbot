@@ -59,4 +59,5 @@ jobs:
           path: |
             live-group-results.xml
             test-results/performance/live-group.json
+            test-results/diagnostics/live-group.json
           if-no-files-found: ignore

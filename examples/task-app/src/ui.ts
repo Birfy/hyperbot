@@ -1,6 +1,6 @@
 import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
-import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, failure, failureStageName } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
   mergeRunPreview, notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
@@ -218,7 +218,7 @@ async function refreshDetail(current: Selection) {
 function drawDetail(current: Selection) {
   const summary = current.summary;
   if (!summary) return;
-  const { run, botName, canManage, delegated, createdAt, canRetryAutomation } = summary;
+  const { run, botName, canManage, delegated, createdAt, canRetryAutomation, failureStage } = summary;
   const canPublish = canManage && !delegated;
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
@@ -243,6 +243,7 @@ function drawDetail(current: Selection) {
     ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
+      ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
       ${current.artifacts.map((item) => artifactLink(item, canPublish && !!run.groupId)).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
@@ -258,7 +259,9 @@ function drawTimeline(current: Selection) {
     const label = event.type === "run.state_changed" ? labels[event.state]
       : event.type === "action.required" ? "请求用户处理" : "已共享产物";
     const error = event.type === "run.state_changed" && event.error;
-    return `<li><span>${h(label)}${error ? ` · ${h(failure(error))}` : ""}</span><time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
+    const stage = event.type === "run.state_changed" && event.failureStage;
+    return `<li><span>${h(label)}${stage ? ` · ${h(failureStageName[stage])}` : ""}${error ? ` · ${h(failure(error))}` : ""}</span>
+      <time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
   }).join("") : "<li class=\"muted\">正在读取记录。</li>");
 }
 

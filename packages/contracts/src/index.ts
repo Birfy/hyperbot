@@ -149,6 +149,7 @@ export interface AutomationDelivery {
   runId: string;
   runState: RunState;
   runError: string | null;
+  failureStage?: RunFailureStage;
   canRetry?: true;
 }
 export type ScheduleCadence = "once" | "daily" | "weekly" | "weekdays";
@@ -173,6 +174,7 @@ export interface ScheduleOccurrence {
   runId: string | null;
   runState?: RunState;
   runError?: string | null;
+  failureStage?: RunFailureStage;
   canRetry?: true;
 }
 export interface Group { id: string; name: string; ownerId: string }
@@ -246,6 +248,7 @@ export type GroupEvent = { id: number; groupId: string; at: string } & (
 );
 
 export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
+export type RunFailureStage = "authorization" | "configuration" | "context" | "execution" | "human_input" | "tool" | "handoff" | "worker";
 export interface RunQuery { before?: string; limit?: number; state?: RunState }
 export interface Run {
   id: string;
@@ -271,6 +274,7 @@ export interface RunSummary {
   groupName: string | null;
   createdAt: string | null;
   canManage: boolean;
+  failureStage?: RunFailureStage;
   delegated?: true;
   canRetryAutomation?: true;
 }
@@ -278,6 +282,7 @@ export interface RunPage { items: RunSummary[]; before: string | null }
 export interface HyperbotHealth {
   status: "ready" | "worker_unavailable";
   queue: { active: number; limit: number; queued: number; waitingUser: number; waitingChild: number };
+  unavailableStage?: "worker";
 }
 export interface RunOutputChange {
   revision: number;
@@ -289,7 +294,7 @@ export type RunEvent = {
   id: number;
   runId: string;
   at: string;
-} & ({ type: "run.state_changed"; state: RunState; attempt?: number; error?: string }
+} & ({ type: "run.state_changed"; state: RunState; attempt?: number; error?: string; failureStage?: RunFailureStage }
   | { type: "run.output_changed"; change: RunOutputChange }
   | { type: "action.required"; actionId: string }
   | { type: "artifact.published"; artifactId: string });

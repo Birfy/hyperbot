@@ -65,6 +65,12 @@ pnpm example "给我列出三项产品发布前的检查"
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
+### 运行诊断
+
+基座默认用 `HYPERBOT_LOG_LEVEL=info` 在标准输出记录任务状态变化和投递尝试。按 `runId` 可关联 Bot、会话、触发规则、执行租约和结果引用。`elapsedMs` 表示距上一条运行状态事件的时间，投递记录使用本次投递耗时。外部 Webhook 事件 ID 以 SHA-256 摘要记录。日志不含消息正文、请求头和上游错误正文。Worker 输出含运行 ID 的错误分类，并在导入前关闭 Agent Core 的默认详细日志。
+
+用 SDK 的 `runSummary` 查询当前失败阶段，用 `events` 查看旧尝试的阶段和错误。自动化运行记录也会返回失败阶段，群投递问题通过 `listResultDeliveries` 查询。可信云端验收会上传脱敏诊断记录。
+
 ### 备份与恢复
 
 先让该实例的 Bot 电脑休眠，再正常停止基座。基座与备份命令共享数据目录锁，防止边写边复制。命令从 SQLite 复制一份完整数据库，按数据库中的产物记录复制文件，并核对数据和桌面归档的 SHA-256。进程异常退出后系统会释放目录锁。[Node.js SQLite 备份接口](https://nodejs.org/docs/latest-v24.x/api/sqlite.html#sqlitebackup-sourceDb-path-options)

@@ -1,6 +1,6 @@
 import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
   GroupEvent, GroupMember, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
-import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, failure, failureStageName } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
@@ -697,7 +697,8 @@ async function showInbox() {
 
 async function openAction(id: string) {
   const path = `/api/runs/${segment(id)}`;
-  const { run, botName } = await api<RunSummary>(path + "/summary");
+  const summary = await api<RunSummary>(path + "/summary");
+  const { run, botName } = summary;
   if (run.groupId || (run.conversationId && overview.bots.some(({ id: botId }) => botId === run.botId))) {
     const group = run.groupId;
     ($("#sheet") as HTMLDialogElement).close();
@@ -709,10 +710,11 @@ async function openAction(id: string) {
   const dialog = controls(botName, '<div id="detached-run" class="sheet-body"></div>');
   const detail = $<HTMLElement>("#detached-run", dialog);
   let previousMarkup = "";
-  function render(current: Run, actions: ActionRequest[], files: Artifact[]) {
+  function render({ run: current, failureStage }: RunSummary, actions: ActionRequest[], files: Artifact[]) {
     const output = current.output ?? current.outputPreview;
     const markup = `<p>${h(current.input)}</p><span class="status">${h(labels[current.state])}</span>
       ${output ? `<div class="message-text">${h(output)}</div>` : ""}
+      ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${current.error && current.state !== "cancelled" ? `<p class="muted">${h(failure(current.error))}</p>` : ""}
       ${actions.map((item) => actionCard(item, botName)).join("")}
       ${files.map((item) => artifactLink(item, false)).join("")}`;
@@ -721,7 +723,7 @@ async function openAction(id: string) {
       previousMarkup = markup;
     }
   }
-  render(run, inbox.filter(({ runId }) => runId === id), artifacts);
+  render(summary, inbox.filter(({ runId }) => runId === id), artifacts);
   if (isDone(run.state)) return;
   let refresh: ReturnType<typeof setTimeout>;
   let revision = 0;
@@ -744,11 +746,11 @@ async function openAction(id: string) {
     const request = ++revision;
     try {
       const [current, actions, files] = await Promise.all([
-        api<Run>(path), api<ActionRequest[]>(`/api/actions?runId=${segment(id)}`), api<Artifact[]>(path + "/artifacts"),
+        api<RunSummary>(path + "/summary"), api<ActionRequest[]>(`/api/actions?runId=${segment(id)}`), api<Artifact[]>(path + "/artifacts"),
       ]);
       if (!detail.isConnected || !dialog.open || request !== revision) return;
       render(current, actions, files);
-      if (isDone(current.state)) close();
+      if (isDone(current.run.state)) close();
     } catch (error) {
       if (detail.isConnected && dialog.open && request === revision) notice(error);
     }

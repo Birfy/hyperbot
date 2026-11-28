@@ -79,6 +79,7 @@ const app = createApi({
   maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
   persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
+  logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
 });
 app.addHook("onClose", async () => {
   try { storage.close(); } finally { unlock?.(); }

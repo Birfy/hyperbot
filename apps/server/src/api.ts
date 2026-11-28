@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
-import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import { STATUS_CODES } from "node:http";
+import Fastify, { LogController, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
@@ -27,6 +28,7 @@ import { isTerminal, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
   ScheduleSource, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
+import { failureStage } from "./run-diagnostics.js";
 import { Store } from "./store.js";
 
 const runStates: readonly RunState[] =
@@ -53,12 +55,13 @@ interface Options {
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
   computers?: ComputerManager;
+  logger?: FastifyServerOptions["logger"];
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress,
-  localTools = new LocalTextTools(), toolProviders = [] }: Options) {
+  localTools = new LocalTextTools(), toolProviders = [], logger = { level: "warn" } }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
@@ -69,13 +72,30 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
     ...(computers ? [new DesktopTools(store, computers, artifacts)] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
-  const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
+  const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
+    forceCloseConnections: true });
+  app.setErrorHandler((error, request, reply) => {
+    const status = value(error, "statusCode");
+    if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
+      return reply.code(status).send({ statusCode: status, code: value(error, "code"), error: STATUS_CODES[status],
+        message: error instanceof Error ? error.message : STATUS_CODES[status] });
+    }
+    app.log.error({ event: "http.error", route: request.routeOptions.url, status: 500 }, "HTTP request failed");
+    return issue(reply, 500, "internal_error");
+  });
+  store.observeRuns((diagnostic) => {
+    if (diagnostic.event === "run.issue") {
+      const level = diagnostic.code === "context_compressor_fallback" ? "warn" : "error";
+      app.log[level](diagnostic, "Run issue");
+    } else if (diagnostic.error) {
+      app.log.warn(diagnostic, "Run state or delivery requires attention");
+    } else app.log.info(diagnostic, "Run activity");
+  });
   const agentState = persistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
   const queue = new Queue(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
-    memoryEnabled ? memories : undefined, retriever, (error, runId, code) => {
-    const details = { runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" };
-    if (code === "context_compressor_fallback") app.log.warn(details, "Context compressor fell back to recent turns");
-    else app.log.error(details, "Job execution failed");
+    memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
+    if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
+    else app.log.error({ event: "queue.error", code }, "Job queue failed");
   }, tools, artifacts, maxActiveRuns, agentState);
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;

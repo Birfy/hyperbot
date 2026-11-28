@@ -1,4 +1,4 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Run, RunFailureStage, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
@@ -189,7 +189,7 @@ export class Queue {
     private contexts: ContextBuilder,
     private memories: MemoryStore | undefined,
     private retriever: MemoryRetriever,
-    private report: (error: unknown, runId?: string, code?: string) => void,
+    private report: (error: unknown, runId?: string, code?: string, stage?: RunFailureStage) => void,
     private registry: ToolRegistry,
     private artifacts: ArtifactStore,
     private concurrency = 2,
@@ -222,9 +222,9 @@ export class Queue {
     await Promise.all(this.controls);
   }
 
-  async health() {
+  async health(): Promise<HyperbotHealth> {
     const available = this.runtime.workerId ? !!await this.runtime.workerId() : true;
-    return { status: available ? "ready" as const : "worker_unavailable" as const,
+    return { status: available ? "ready" : "worker_unavailable", ...(available ? {} : { unavailableStage: "worker" }),
       queue: { active: this.active.size, limit: this.concurrency, ...this.store.queueState() } };
   }
 
@@ -279,6 +279,8 @@ export class Queue {
       },
     };
     let continuation = pause?.continuation;
+    let stage: RunFailureStage = "context";
+    const enterExecution = () => { stage = "execution"; };
     try {
       if (signal.aborted) return;
       const disabled = this.store.disabledRunFeature(run.id);
@@ -296,7 +298,15 @@ export class Queue {
         this.store.finish(run.id, "succeeded", answer, null, { memoryCommand: true });
         return;
       }
-      const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target, signal);
+      let result: ExecutionResult | undefined;
+      if (pause) {
+        stage = "tool";
+        result = await this.resume(run, pause, signal, target, enterExecution);
+      } else {
+        const { request, principalId } = await this.prepareRequest(run, signal);
+        enterExecution();
+        result = await this.execute(run, request, principalId, target);
+      }
       if (!result) {
         this.offered.delete(run.id);
         return;
@@ -339,8 +349,8 @@ export class Queue {
       }
       const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted ? error.code : "execution_failed";
-      this.report(error, run.id, code);
-      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code);
+      this.report(error, run.id, code, stage);
+      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code, { failureStage: stage });
       this.offered.delete(run.id);
       if (error instanceof WorkerInterrupted && this.runtime.cancel) {
         await this.runtime.cancel(run.id, run.workerId).catch((cause: unknown) => {
@@ -350,7 +360,7 @@ export class Queue {
     }
   }
 
-  private async execute(run: ClaimedRun, target: ExecutionTarget, signal: AbortSignal): Promise<ExecutionResult> {
+  private async prepareRequest(run: ClaimedRun, signal: AbortSignal): Promise<{ request: ExecutionRequest; principalId: string }> {
     const history = this.store.features.enabled("context-history") ? this.store.historyBefore(run) : [];
     const { modelHistory, snapshot } = await this.contexts.build(history, signal,
       (error) => this.report(error, run.id, "context_compressor_fallback"));
@@ -377,11 +387,15 @@ export class Queue {
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
     };
-    if (!this.agentState || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
+    return { request, principalId: scope.userId };
+  }
+
+  private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget): Promise<ExecutionResult> {
+    if (!this.agentState || request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
       return this.runtime.execute(request, target);
     }
     const frozen = this.store.rememberNativeRequest(run, request);
-    const connection = this.agentState.open(run, scope.userId);
+    const connection = this.agentState.open(run, principalId);
     try {
       const result = await this.runtime.execute({ ...frozen, agentHost: connection.grant }, target);
       return this.durableResult(run, result);
@@ -404,7 +418,8 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
-  private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
+  private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
+                       enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (pause.nativeExecutionId) {
       const request = this.store.nativeAgentRequest(run);
       const scope = this.store.toolScope(run.id);
@@ -414,17 +429,18 @@ export class Queue {
       try {
         const nativeTarget = { ...target, nativeResume: { request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
         this.offered.set(run.id, new Map(this.currentTools(run).map((tool) => [tool.definition.name, tool])));
-        const result = await this.continueTools(run, pause, control, nativeTarget);
+        const result = await this.continueTools(run, pause, control, nativeTarget, enterExecution);
         return result && this.durableResult(run, result);
       } finally { connection.close(); }
     }
     if (!this.runtime.resume || !this.offered.has(run.id) || (pause.workerId && pause.workerId !== target.workerId)) {
       throw new ContinuationUnavailable();
     }
-    return this.continueTools(run, pause, control, target);
+    return this.continueTools(run, pause, control, target, enterExecution);
   }
 
-  private async continueTools(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
+  private async continueTools(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
+                             enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume) throw new ContinuationUnavailable();
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
@@ -443,6 +459,7 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
+    enterExecution();
     return this.runtime.resume(run.id, pause.continuation, replies, target);
   }
 
@@ -475,7 +492,7 @@ export class Queue {
         this.store.finishTool(call.id, "unknown", "The tool outcome is unknown. Do not retry automatically.");
         throw new UnknownToolOutcome();
       }
-      this.report(error, run.id);
+      this.report(error, run.id, "tool_execution_failed", "tool");
       this.store.finishTool(call.id, "failed", "The tool could not complete.");
     }
     return false;

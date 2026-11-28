@@ -14,6 +14,8 @@ if (existsSync(".env")) process.loadEnvFile();
 
 test("Huawei Cloud inference via the real Hyperbot API and Agent Core worker", { timeout: 165_000 }, async (t) => {
   const { model, key, url, endpointType } = modelArtsSettings();
+  const states = [];
+  t.after(() => writePerformanceReport("test-results/diagnostics/modelarts.json", { states }));
 
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-"));
   const apiToken = randomBytes(32).toString("hex");
@@ -49,7 +51,10 @@ test("Huawei Cloud inference via the real Hyperbot API and Agent Core worker", {
     let runningAt;
     let firstOutputAt;
     const final = await client.waitForRun(run.id, (event) => {
-      if (event.type === "run.state_changed" && event.state === "running") runningAt = Date.parse(event.at);
+      if (event.type === "run.state_changed") {
+        states.push(event);
+        if (event.state === "running") runningAt = Date.parse(event.at);
+      }
       if (event.type === "run.output_changed" && event.change.delta !== null) {
         firstOutputMs ??= performance.now() - submitted;
         firstOutputAt ??= Date.parse(event.at);

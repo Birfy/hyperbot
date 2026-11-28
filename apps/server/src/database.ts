@@ -7,10 +7,16 @@ type SqlValue = string | number | null;
 export class Sqlite extends DatabaseSync {
   readonly eventUpdates = new EventUpdates();
   private pendingEvents?: Set<EventTopic>;
+  private committedActions?: (() => void)[];
 
   eventChanged(topic: EventTopic): void {
     if (this.pendingEvents) this.pendingEvents.add(topic);
     else this.eventUpdates.notify(topic);
+  }
+
+  afterCommit(action: () => void): void {
+    if (this.committedActions) this.committedActions.push(action);
+    else action();
   }
 
   get<T>(sql: string, ...values: SqlValue[]): T | undefined {
@@ -24,7 +30,9 @@ export class Sqlite extends DatabaseSync {
   transaction<T>(action: () => T): T {
     this.exec("BEGIN IMMEDIATE");
     const pending = new Set<EventTopic>();
+    const actions: (() => void)[] = [];
     this.pendingEvents = pending;
+    this.committedActions = actions;
     let result: T;
     try {
       result = action();
@@ -34,7 +42,9 @@ export class Sqlite extends DatabaseSync {
       throw error;
     } finally {
       this.pendingEvents = undefined;
+      this.committedActions = undefined;
     }
+    for (const action of actions) action();
     for (const topic of pending) this.eventUpdates.notify(topic);
     return result;
   }

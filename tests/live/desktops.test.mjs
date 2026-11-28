@@ -478,6 +478,8 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   seed.close();
   reviewerId = reviewer.id;
   const store = new Store(database);
+  const diagnosticRecords = [];
+  if (cloud) t.after(() => writePerformanceReport("test-results/diagnostics/live-group.json", { runs: diagnosticRecords }));
   const socket = join(directory, "host.sock");
   const desktopToken = randomBytes(32).toString("hex");
   await desktopHost(t, socket, desktopToken);
@@ -524,6 +526,10 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
     persistentAgent: true,
+    logger: cloud ? { level: "info", stream: { write(line) {
+      const record = JSON.parse(line);
+      if (["run.state_changed", "run.issue", "run.delivery"].includes(record.event)) diagnosticRecords.push(record);
+    } } } : undefined,
   });
   const names = [];
   t.after(async () => {

@@ -27,10 +27,11 @@ import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, t
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
-  type RunOutputChange, type RunState, type RunSummary,
+  type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import { materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher, type ServerExtensionV1,
   type ToolContext, type ToolScope } from "@hyperbot/core";
+import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
@@ -106,6 +107,7 @@ function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactRef
 }
 
 export class Store implements MemoryStore {
+  private diagnosticObserver?: DiagnosticObserver;
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
   private readonly agentState: AgentState;
@@ -295,8 +297,7 @@ export class Store implements MemoryStore {
       SELECT ${summaryColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}
     `, principal.userId, principal.userId, id, ...visibility(principal));
     if (!row) return undefined;
-    const summary = runSummary(row, principal.userId);
-    return this.mayRetryAutomation(summary.run, principal) ? { ...summary, canRetryAutomation: true } : summary;
+    return this.summarizeRun(row, principal);
   }
 
   visibleRuns(principal: Principal, { before, state, limit = 40 }: RunQuery): RunPage | undefined {
@@ -310,8 +311,24 @@ export class Store implements MemoryStore {
       AND (? IS NULL OR rowid < ?) AND (? IS NULL OR ${projectedState} = ?)
       ORDER BY rowid DESC LIMIT ?
     `, principal.userId, principal.userId, ...allowed, cursor?.cursor ?? null, cursor?.cursor ?? null, state ?? null, state ?? null, limit + 1);
-    const items = rows.slice(0, limit).map((row) => runSummary(row, principal.userId));
+    const items = rows.slice(0, limit).map((row) => this.summarizeRun(row, principal));
     return { items, before: rows.length > limit ? items.at(-1)!.run.id : null };
+  }
+
+  private summarizeRun(row: SummaryRow, principal: Principal): RunSummary {
+    const summary = runSummary(row, principal.userId);
+    const stage = this.latestFailureStage(row.id, row.state, row.error);
+    return { ...summary, ...(stage ? { failureStage: stage } : {}),
+      ...(this.mayRetryAutomation(summary.run, principal) ? { canRetryAutomation: true } : {}) };
+  }
+
+  private latestFailureStage(id: string, state: RunState, error: string | null): RunFailureStage | undefined {
+    if (!error || (state !== "failed" && state !== "interrupted")) return undefined;
+    const last = this.db.get<{ stage: RunFailureStage | null }>(`
+      SELECT json_extract(payload, '$.failureStage') AS stage
+      FROM events WHERE run_id = ? AND state = ? ORDER BY id DESC LIMIT 1
+    `, id, state);
+    return last?.stage ?? failureStage(error);
   }
 
   enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin,
@@ -433,8 +450,11 @@ export class Store implements MemoryStore {
       SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError
       FROM (${deliveries}) d JOIN runs ON runs.id = d.runId WHERE ${visibleRunFilter}
       ORDER BY d.ordinal DESC LIMIT 100
-    `, ruleId, ...visibility(principal)).map((entry) => this.mayRetryAutomation(
-      { id: entry.runId, state: entry.runState, triggerSource: source }, principal) ? { ...entry, canRetry: true } : entry);
+    `, ruleId, ...visibility(principal)).map((entry) => {
+      const stage = this.latestFailureStage(entry.runId, entry.runState, entry.runError);
+      const canRetry = this.mayRetryAutomation({ id: entry.runId, state: entry.runState, triggerSource: source }, principal);
+      return { ...entry, ...(stage ? { failureStage: stage } : {}), ...(canRetry ? { canRetry: true } : {}) };
+    });
   }
 
   scheduleHistory(id: string, principal: Principal): ScheduleOccurrence[] {
@@ -451,7 +471,9 @@ export class Store implements MemoryStore {
       const run = byId.get(entry.runId);
       if (!run) return { ...entry, runId: null };
       const canRetry = this.mayRetryAutomation({ ...run, triggerSource: "schedule" }, principal);
-      return { ...entry, runState: run.state, runError: run.error, ...(canRetry ? { canRetry: true } : {}) };
+      const stage = this.latestFailureStage(run.id, run.state, run.error);
+      return { ...entry, runState: run.state, runError: run.error, ...(stage ? { failureStage: stage } : {}),
+        ...(canRetry ? { canRetry: true } : {}) };
     });
   }
 
@@ -741,7 +763,8 @@ export class Store implements MemoryStore {
 
   private deliverArtifact(delivery: ResultDelivery, artifact: Artifact, userId: string): ResultDelivery {
     const reference = artifactReference(artifact);
-    return this.deliveries.attempt(delivery, { kind: "artifact", artifact: reference }, () => {
+    const started = performance.now();
+    const result = this.deliveries.attempt(delivery, { kind: "artifact", artifact: reference }, () => {
       if (!this.tools.publishArtifact(artifact.id)) throw new Error("Artifact was already published");
       const author = this.access.getUser(userId)!;
       this.addDetailEvent(delivery.runId, "artifact.published", artifact.id);
@@ -750,14 +773,26 @@ export class Store implements MemoryStore {
       }, new Date().toISOString());
       return this.groups.insert(delivery.groupId, "user", author.id, author.name, "", [], null, null, "artifact", [reference]).id;
     });
+    this.traceDelivery(delivery, result, started);
+    return result;
   }
 
   private deliverReply(delivery: ResultDelivery, text: string): ResultDelivery {
-    return this.deliveries.attempt(delivery, { kind: "message", text }, () => {
+    const started = performance.now();
+    const result = this.deliveries.attempt(delivery, { kind: "message", text }, () => {
       const bot = this.runBot(delivery.runId);
       if (!bot) throw new Error("Bot profile for this delivery is unavailable");
       return this.groups.insert(delivery.groupId, "bot", bot.id, bot.name, text, [], null, delivery.runId).id;
     });
+    this.traceDelivery(delivery, result, started);
+    return result;
+  }
+
+  private traceDelivery(previous: ResultDelivery, current: ResultDelivery, started: number): void {
+    if (current.attempts === previous.attempts) return;
+    const { runId, id, artifactId, attempts, messageId, status } = current;
+    this.recordRunDiagnostic(runId, { event: "run.delivery", deliveryId: id, deliveryAttempt: attempts, artifactId, messageId, status,
+      elapsedMs: Math.round(performance.now() - started), ...(status === "pending" ? { error: "result_delivery_pending" } : {}) });
   }
 
   isRunOwner(runId: string, userId: string): boolean {
@@ -982,7 +1017,7 @@ export class Store implements MemoryStore {
   }
 
   finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
-         options?: { memoryCommand?: boolean }): void {
+         options?: { memoryCommand?: boolean; failureStage?: RunFailureStage }): void {
     this.db.transaction(() => {
       const run = this.runRecord(id);
       if (run?.state !== "running" && run?.state !== "waiting_user") return;
@@ -991,11 +1026,12 @@ export class Store implements MemoryStore {
         return;
       }
       if (options?.memoryCommand) this.db.prepare("UPDATE runs SET memory_command = 1 WHERE id = ?").run(id);
-      this.conclude(run, state, output, error);
+      this.conclude(run, state, output, error, options?.failureStage);
     });
   }
 
-  private conclude(run: RunRecord, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
+  private conclude(run: RunRecord, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
+                   stage?: RunFailureStage): void {
     if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
       if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
         this.settle(run, "failed", null, "handoff_bot_unavailable");
@@ -1014,7 +1050,7 @@ export class Store implements MemoryStore {
       if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
       return;
     }
-    this.settle(run, state, output, error);
+    this.settle(run, state, output, error, false, stage);
     if (state === "succeeded" && output && run.groupId) {
       const delivery = this.deliveries.prepare(run.id, run.groupId, null);
       if (this.features.enabled("group-chat")) this.deliverReply(delivery, output);
@@ -1082,15 +1118,15 @@ export class Store implements MemoryStore {
   }
 
   private settle(run: Run, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
-                 allowQueued = false): void {
+                 allowQueued = false, stage?: RunFailureStage): void {
     const update = this.db.prepare(`UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ?
       AND (state = 'running' OR (? AND state = 'queued'))`);
     if (update.run(state, output, error, run.id, Number(allowQueued)).changes) {
       if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
       this.clearRunOutput(run.id);
-      this.addEvent(run.id, state);
+      this.addEvent(run.id, state, false, stage);
     }
-    if (run.parentRunId && update.run(state, output, error, run.parentRunId, 0).changes) this.addEvent(run.parentRunId, state);
+    if (run.parentRunId && update.run(state, output, error, run.parentRunId, 0).changes) this.addEvent(run.parentRunId, state, false, stage);
   }
 
   historyBefore(run: Run): ContextSource[] {
@@ -1233,7 +1269,7 @@ export class Store implements MemoryStore {
     if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, change }, at);
   }
 
-  private addEvent(runId: string, state: RunState, keepQueueOrder = false): void {
+  private addEvent(runId: string, state: RunState, keepQueueOrder = false, stage?: RunFailureStage): void {
     const at = new Date().toISOString();
     const route = this.db.get<Pick<Run, "groupId" | "conversationId" | "attempt" | "error"> & { messageId: string }>(`
       SELECT conversation_id AS conversationId, group_id AS groupId, origin_message_id AS messageId,
@@ -1241,8 +1277,10 @@ export class Store implements MemoryStore {
     `, runId);
     const attempt = route?.attempt;
     const error = state === "failed" || state === "interrupted" ? route?.error : null;
+    const detail = error ? { error, failureStage: failureStage(error, stage) } : {};
     const entry = this.db.prepare("INSERT INTO events (run_id, state, at, payload) VALUES (?, ?, ?, ?)")
-      .run(runId, state, at, attempt || error ? JSON.stringify({ attempt: attempt || undefined, error: error ?? undefined }) : null);
+      .run(runId, state, at, attempt || error ? JSON.stringify({ attempt: attempt || undefined, ...detail }) : null);
+    this.recordRunDiagnostic(runId, { event: "run.state_changed", state, at, eventId: Number(entry.lastInsertRowid), ...detail }, attempt);
     if (state === "queued" && !keepQueueOrder) {
       this.db.prepare("UPDATE runs SET queue_order = ? WHERE id = ?").run(entry.lastInsertRowid, runId);
     }
@@ -1253,6 +1291,28 @@ export class Store implements MemoryStore {
         type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state }, sourceMessageId: route.messageId,
       }, at);
     }
+  }
+
+  observeRuns(observer: DiagnosticObserver): void {
+    this.diagnosticObserver = observer;
+  }
+
+  recordRunDiagnostic(runId: string, activity: DiagnosticActivity, attempt?: number): void {
+    if (!this.diagnosticObserver) return;
+    this.db.afterCommit(() => {
+      try {
+        const trace = runTrace(this.db, runId, attempt);
+        if (!trace) return;
+        if (activity.event === "run.state_changed") {
+          const prior = this.db.get<{ at: string }>(`SELECT at FROM events WHERE run_id = ? AND kind = 'run.state_changed'
+            AND id < ? ORDER BY id DESC LIMIT 1`, runId, activity.eventId);
+          if (prior) activity.elapsedMs = Math.max(0, Date.parse(activity.at) - Date.parse(prior.at));
+        }
+        this.diagnosticObserver?.({ ...trace, ...activity });
+      } catch {
+        // Diagnostics cannot change the outcome of an already committed operation.
+      }
+    });
   }
 
   private runEventChanged(runId: string, conversationId: string | null | undefined): void {
@@ -1276,9 +1336,9 @@ export class Store implements MemoryStore {
       if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
       if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
-      const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string } : undefined;
+      const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string; failureStage?: RunFailureStage } : undefined;
       return { id, runId, at, type, state, ...(details?.attempt ? { attempt: details.attempt } : {}),
-        ...(details?.error ? { error: details.error } : {}) };
+        ...(details?.error ? { error: details.error, failureStage: details.failureStage ?? failureStage(details.error) } : {}) };
     });
   }
 

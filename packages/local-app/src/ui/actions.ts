@@ -1,4 +1,4 @@
-import type { ActionRequest, Artifact } from "@hyperbot/contracts";
+import type { ActionRequest, Artifact, RunFailureStage } from "@hyperbot/contracts";
 import { desktopButton } from "./desktop.js";
 import { h, segment } from "./view.js";
 
@@ -41,3 +41,14 @@ export function failure(error: string) {
   };
   return explanations[error] ?? error;
 }
+
+export const failureStageName: Record<RunFailureStage, string> = {
+  authorization: "校验授权",
+  configuration: "检查运行配置",
+  context: "准备上下文",
+  execution: "执行 Agent",
+  human_input: "等待用户",
+  tool: "调用工具",
+  handoff: "交接任务",
+  worker: "连接或恢复 Worker",
+};

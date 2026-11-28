@@ -17,6 +17,11 @@ from time import monotonic
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from openjiuwen.core.common.logging.log_config import configure_log_config
+
+# Configure this before importing Agent Core modules that initialize their loggers.
+configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_output": [], "performance_output": []})
+
 from openjiuwen.core.common.constants.constant import INTERACTION
 from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.session import InteractiveInput
@@ -444,7 +449,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 result = self.await_worker(asyncio.wait_for(handler(request), timeout=timeout), timeout + 1)
                 response = RunRequest.model_validate({"protocol": 1, "runId": request.runId, **result})
         except Exception as error:
-            status, code = self.execution_error(error)
+            status, code = self.execution_error(error, request.runId)
             self.send_error_reply(status, code)
             return
         self.send_json(200, response.model_dump())
@@ -458,7 +463,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             raise
 
     @staticmethod
-    def execution_error(error):
+    def execution_error(error, run_id):
         if isinstance(error, RequestCancelled):
             return 409, "execution_cancelled"
         if isinstance(error, ContinuationUnavailable):
@@ -469,7 +474,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return 503, "worker_busy"
         if isinstance(error, TimeoutError):
             return 504, "worker_timeout"
-        LOGGER.warning("Agent execution failed (%s)", type(error).__name__)
+        LOGGER.warning("%s", json.dumps({"event": "worker.execution_failed", "runId": run_id,
+                                        "code": "execution_failed", "kind": type(error).__name__}))
         return 502, "execution_failed"
 
     @staticmethod
@@ -502,7 +508,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception as error:
-                status, code = self.execution_error(error)
+                status, code = self.execution_error(error, run_id)
                 send(ErrorFrame.model_validate({"type": "error", "status": status, "error": code}))
                 return
             send(result)

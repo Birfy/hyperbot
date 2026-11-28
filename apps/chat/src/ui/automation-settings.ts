@@ -1,6 +1,6 @@
 import type { AppConnection, AutomationDelivery, AutomationDestination, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
-  Group, GroupMember, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
-import { failure } from "@hyperbot/local-app/actions";
+  Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
+import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
 
 type IssuedWebhook = { id: string; secret: string; rotated?: true };
@@ -197,7 +197,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         if (button.dataset.mode === "run") await api(`${path}/run`, { key: crypto.randomUUID() });
         await showAutomationHistory(button, async () => (await api<ScheduleOccurrence[]>(`${path}/history`)).map((item) => ({
           at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
-          runId: item.runId, error: item.runError, canRetry: item.canRetry,
+          runId: item.runId, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
         })));
       }
     } catch (error) { notice(error); }
@@ -217,7 +217,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         } else {
           await showAutomationHistory(button, async () => (await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`)).map((item) => ({
             at: item.acceptedAt, eventId: item.eventId, label: labels[item.runState], runId: item.runId, error: item.runError,
-            canRetry: item.canRetry,
+            canRetry: item.canRetry, failureStage: item.failureStage,
           })));
         }
       } catch (error) { notice(error); }
@@ -235,6 +235,7 @@ function jsonObject(source: string, message: string): Record<string, unknown> {
 
 type HistoryRow = {
   at: string; eventId?: string; label: string; runId: string | null; error?: string | null; canRetry?: true;
+  failureStage?: RunFailureStage;
 };
 
 async function showAutomationHistory(button: HTMLButtonElement, load: () => Promise<HistoryRow[]>) {
@@ -246,6 +247,7 @@ async function showAutomationHistory(button: HTMLButtonElement, load: () => Prom
     ${row.eventId ? `<code>${h(row.eventId)}</code>` : ""}
     ${row.runId ? `<button type="button" data-cmd="open-action" data-id="${h(row.runId)}">打开任务</button>` : ""}
     ${row.canRetry && row.runId ? `<button type="button" data-retry-run="${h(row.runId)}">重试任务</button>` : ""}
+    ${row.failureStage ? `<small>${h(failureStageName[row.failureStage])}</small>` : ""}
     ${row.error && row.error !== "cancelled" ? `<small>${h(failure(row.error))}</small>` : ""}</p>`).join("")
     : "<p>还没有运行记录。</p>";
   for (const retry of slot.querySelectorAll<HTMLButtonElement>("button[data-retry-run]")) {
