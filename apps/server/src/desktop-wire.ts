@@ -4,6 +4,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 export const desktopWidth = 1024;
 export const desktopHeight = 768;
 export const maxDesktopWindowBytes = 24_128;
+export const maxDesktopBrowserBytes = 24_128;
 export const desktopIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const desktopInstanceHeader = "x-hyperbot-desktop-instance";
 export const desktopRunHeader = "x-hyperbot-desktop-run";

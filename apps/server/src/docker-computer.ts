@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
-import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
+import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
-import { desktopHeight, desktopIdPattern, desktopWidth, maxDesktopWindowBytes } from "./desktop-wire.js";
+import { desktopHeight, desktopIdPattern, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const label = "org.hyperbot.computer-id";
 const controller = "/usr/local/bin/hyperbot-desktop-control";
@@ -95,8 +95,17 @@ export class DockerComputerBackend implements ComputerBackend {
     signal?.throwIfAborted();
     // Wait for the bounded in-container command before releasing the input gate.
     // Cancelling the CLI alone would leave its exec process running.
-    await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "4",
-      controller, "input"], { timeout: 9_000, input: JSON.stringify(action) });
+    const navigation = action.type === "open_url";
+    await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", navigation ? "12" : "4",
+      controller, "input"], { timeout: navigation ? 15_000 : 9_000, input: JSON.stringify(action) });
+  }
+
+  async browser(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    const result = await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "12",
+      controller, "browser"], { timeout: 15_000, maxOutput: maxDesktopBrowserBytes, input: JSON.stringify(action) });
+    signal?.throwIfAborted();
+    return result.toString("utf8").trimEnd();
   }
 
   async clearClipboard(id: string): Promise<void> {

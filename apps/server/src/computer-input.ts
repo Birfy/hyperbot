@@ -22,17 +22,21 @@ export function parseComputerInput(value: unknown, width: number, height: number
   }
   if (input.type === "text" && typeof input.text === "string" && input.text.length >= 1 && input.text.length <= 4000
     && !input.text.includes("\0")) return { type: input.type, text: input.text };
-  if (input.type === "open_url" && typeof input.url === "string" && input.url.length <= 2048) {
-    try {
-      const url = new URL(input.url);
-      if ((url.protocol === "https:" || url.protocol === "http:") && url.hostname && !url.username && !url.password) {
-        return { type: input.type, url: url.href };
-      }
-    } catch {
-      return undefined;
-    }
+  if (input.type === "open_url") {
+    const url = parseComputerUrl(input.url);
+    if (url) return { type: input.type, url };
   }
   return undefined;
+}
+
+export function parseComputerUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === "https:" || url.protocol === "http:") && url.hostname && !url.username && !url.password) return url.href;
+  } catch {
+    return undefined;
+  }
 }
 
 function coordinate(value: unknown, limit: number): value is number {

@@ -2,6 +2,7 @@ import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { ComputerError, type ComputerManager } from "./computers.js";
 import { computerInputSchema, parseComputerInput } from "./computer-input.js";
+import { browserInput, browserRead, parseBrowserCommand } from "./computer-browser.js";
 import { safeDesktopAppName } from "./desktop-wire.js";
 import type { Store } from "./store.js";
 
@@ -59,7 +60,11 @@ export class DesktopTools implements ToolProvider {
 
   definitions(): readonly ToolDefinition[] {
     return [...definitions, ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
-      ...(this.computers.canStageArtifacts ? [stageArtifact] : [])];
+      ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
+  }
+
+  supports(name: string): boolean {
+    return (name !== browserRead.name && name !== browserInput.name) || this.computers.canUseBrowser;
   }
 
   available(name: string, scope: ToolScope): boolean {
@@ -73,6 +78,12 @@ export class DesktopTools implements ToolProvider {
     const input = name === "computer_input" ? parseComputerInput(parameters, this.computers.width, this.computers.height) : undefined;
     if (name === "computer_input" && !input) return { content: "Invalid desktop input coordinates or parameters." };
     try {
+      if (name === browserRead.name || name === browserInput.name) {
+        const action = parseBrowserCommand(parameters);
+        const readOnly = action?.operation === "tabs" || action?.operation === "inspect";
+        if (!action || readOnly !== (name === browserRead.name)) return { content: "Invalid browser command." };
+        return { content: await this.computers.browser(identity, scope, action) };
+      }
       if (name === readWindow.name) {
         const application = parameters.application ?? null;
         if (application !== null && !safeDesktopAppName(application)) return { content: "Invalid desktop application name." };

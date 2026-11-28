@@ -1,11 +1,11 @@
 import { lstatSync } from "node:fs";
 import { request } from "node:http";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
-import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
+import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
   desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
-  maxDesktopWindowBytes } from "./desktop-wire.js";
+  maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
 
 const catalog = "/v1/desktops";
 const binary = "application/octet-stream";
@@ -21,6 +21,9 @@ export class RemoteComputerBackend implements ComputerBackend {
   private readonly socket: string;
   private readonly authorization: string;
   private instance?: string;
+  private supportsBrowser = false;
+
+  get browserAvailable() { return this.supportsBrowser; }
 
   constructor(socket: string, token: string) {
     this.socket = desktopSocketPath(socket);
@@ -28,13 +31,15 @@ export class RemoteComputerBackend implements ComputerBackend {
   }
 
   async running(): Promise<string[]> {
+    this.supportsBrowser = false;
     const { status, instance, bytes } = await this.call({ method: "GET", path: catalog, timeout: 8_000, maxBytes: 65_536 });
     if (status !== 200 || !instance || !desktopIdPattern.test(instance)) throw new DesktopTransportUnavailable("Desktop host handshake failed");
-    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown };
+    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown; browser?: unknown };
     if (!Array.isArray(result.running) || !result.running.every((id) => typeof id === "string" && desktopIdPattern.test(id))) {
       throw new DesktopTransportUnavailable("Desktop host returned invalid computer identifiers");
     }
     this.instance = instance;
+    this.supportsBrowser = result.browser === true;
     return result.running;
   }
 
@@ -65,7 +70,16 @@ export class RemoteComputerBackend implements ComputerBackend {
   async input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     // Once issued, keep waiting for the bounded input operation to finish before releasing the caller's gate.
-    await this.command(id, "input", { method: "POST", timeout: 12_000, body: JSON.stringify(action) });
+    await this.command(id, "input", { method: "POST", timeout: action.type === "open_url" ? 18_000 : 12_000,
+      body: JSON.stringify(action) });
+  }
+
+  async browser(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    const bytes = await this.command(id, "browser", { method: "POST", timeout: 18_000, maxBytes: maxDesktopBrowserBytes,
+      body: JSON.stringify(action) });
+    signal?.throwIfAborted();
+    return bytes.toString("utf8");
   }
 
   async clearClipboard(id: string): Promise<void> {

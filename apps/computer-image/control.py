@@ -14,7 +14,8 @@ import time
 from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from hyperbot_browser import BROWSER_SOCKET, PROFILE, browser_request
 
 KEYS = {
     "Enter": "Return", "Escape": "Escape", "BackSpace": "BackSpace",
@@ -23,15 +24,9 @@ KEYS = {
     "ArrowLeft": "Left", "ArrowRight": "Right", "ArrowUp": "Up", "ArrowDown": "Down",
     "Control": "ctrl", "Alt": "alt", "Shift": "shift", "Super": "super",
 }
-PROFILE = Path.home() / ".hyperbot" / "chromium"
 FILE_LIMIT = 8 * 1024 * 1024
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-CHROMIUM = [
-    "/usr/bin/chromium", f"--user-data-dir={PROFILE}", "--no-first-run",
-    "--no-default-browser-check", "--no-sandbox", "--disable-background-networking",
-    "--disable-background-mode", "--force-renderer-accessibility=complete",
-]
 
 
 def command(*args, data=None):
@@ -77,15 +72,9 @@ def apply(action):
         command("xclip", "-in", "-selection", "clipboard", data=text.encode())
         keyboard(["Control", "v"])
     elif kind == "open_url":
-        url = action["url"]
-        parsed = urlsplit(url)
-        if (len(url) > 2048 or parsed.scheme not in {"http", "https"}
-                or not parsed.hostname or parsed.username or parsed.password):
-            raise ValueError("invalid URL")
-        subprocess.Popen(
-            [*CHROMIUM, url],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
+        response = browser_request({"operation": "system_open_url", "url": action["url"]})
+        if response["status"] != "ok":
+            raise ValueError("invalid browser navigation")
     else:
         raise ValueError("unsupported action")
 
@@ -257,10 +246,14 @@ def stop_browser():
 def main():
     if sys.argv[1:] == ["ready"]:
         command("xdpyinfo")
+        if not BROWSER_SOCKET.is_socket():
+            raise ValueError("browser socket unavailable")
     elif sys.argv[1:] == ["snapshot"]:
         snapshot()
     elif sys.argv[1:] == ["read-window"]:
         read_window()
+    elif sys.argv[1:] == ["browser"]:
+        print(browser_request(json.loads(sys.stdin.buffer.read(24_000)))["content"])
     elif sys.argv[1:] == ["input"]:
         apply(json.loads(sys.stdin.buffer.read(25_000)))
     elif sys.argv[1:] == ["clear-clipboard"]:
@@ -271,6 +264,10 @@ def main():
     elif len(sys.argv) == 5 and sys.argv[1] == "stage-artifact":
         stage_artifact(*sys.argv[2:])
     elif sys.argv[1:] == ["shutdown"]:
+        try:
+            browser_request({"operation": "shutdown"}, timeout=3.5)
+        except (OSError, RuntimeError, ValueError):
+            pass
         stop_browser()
     else:
         raise ValueError("unsupported request")

@@ -350,6 +350,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 为 Bot 启用 `computer_read_window` 后，可把前台应用的辅助功能树作为文本读入 Agent Core。浏览器优先返回网页内容。用 `application` 可指定一个正在运行的应用。窗口控件和网页文本的可读范围取决于应用提供的辅助功能数据。给纯文本模型配置 `HYPERBOT_MODEL_ACCEPTS_IMAGES=0`，Worker 会省略截图工具和接管回执里的图像。真人仍可从电脑面板查看画面。
 
+桌面镜像在各 Bot 容器内用 Playwright 启动可见的 Chromium，并沿用该 Bot 的浏览器档案。启用 `computer_browser_read` 可列出标签页和读取页面结构。启用 `computer_browser_input` 可打开网页、按控件名称点击、按表单标签填写。点击或填写前须提供标签页 ID 和观察到的 URL，页面跳转后可重新读取。浏览器控制走容器内 Unix socket 和 Chromium 调试管道。人工接管和 Bot 恢复沿用同一浏览器。其他桌面后端可通过可选的 `ComputerBackend.browser` 提供对应实现。 [Playwright 定位器](https://playwright.dev/python/docs/locators)
+
 在支持文件传输的桌面上，可为 Bot 启用 `computer_export_file` 和 `computer_stage_artifact`。前者在审批后将 `Downloads` 或 `Exports` 中的完成文件复制为私有产物，后者在审批后将本任务获准引用的文件复制为 Bot 电脑内的只读临时副本。每份文件上限为 8 MiB。群发布和下载沿用产物授权，二进制文件可原样下载。桌面休眠后，已保存的产物仍可访问，临时副本可以从任务附件重新复制。
 
 收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板并继续原任务。支持图像的模型会收到当前截图，纯文本模型可以重新读取窗口。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中。 [OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)

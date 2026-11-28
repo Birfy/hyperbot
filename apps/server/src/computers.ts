@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease } from "@hyperbot/contracts";
-import type { ComputerBackend, ToolScope } from "@hyperbot/core";
+import type { ComputerBackend, DesktopBrowserCommand, ToolContext, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Store } from "./store.js";
 import { DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
@@ -49,6 +49,8 @@ export class ComputerManager {
   get canExportFiles() { return typeof this.backend.exportFile === "function"; }
   get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
   get canReadWindow() { return typeof this.backend.readWindow === "function"; }
+  get hasBrowser() { return typeof this.backend.browser === "function"; }
+  get canUseBrowser() { return this.hasBrowser && this.backend.browserAvailable !== false; }
 
   async initialize(): Promise<void> {
     const running = new Set(await this.callBackend(() => this.backend.running()));
@@ -184,6 +186,17 @@ export class ComputerManager {
         if (error instanceof ComputerError) throw error;
         throw new ComputerError("computer_window_unavailable", 404);
       }
+    });
+  }
+
+  browser(identity: Identity, scope: ToolContext, action: DesktopBrowserCommand): Promise<string> {
+    return this.withAgentDesktop(identity, scope, scope.signal, async (desktop) => {
+      const execute = this.backend.browser?.bind(this.backend);
+      if (!execute || !this.canUseBrowser) throw new ComputerError("computer_browser_unavailable", 503);
+      const text = await this.callBackend(() => execute(desktop.id, action, scope.signal));
+      scope.signal.throwIfAborted();
+      this.requireAgent(desktop, scope);
+      return text;
     });
   }
 

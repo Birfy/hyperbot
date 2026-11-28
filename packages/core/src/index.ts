@@ -48,6 +48,7 @@ export interface ToolResult {
 
 export interface ToolProvider {
   definitions(): readonly ToolDefinition[];
+  supports?(name: string): boolean;
   available?(name: string, scope: ToolScope): boolean;
   execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
@@ -75,14 +76,25 @@ export interface ResultPublisher {
   publish(publication: Readonly<ResultPublication>, commit: () => string): string;
 }
 
+export const desktopBrowserRoles = ["button", "link", "checkbox", "radio", "tab", "menuitem", "option"] as const;
+export type DesktopBrowserRole = typeof desktopBrowserRoles[number];
+export type DesktopBrowserCommand =
+  | { operation: "tabs" }
+  | { operation: "inspect"; tab_id: string }
+  | { operation: "open"; url: string }
+  | { operation: "click"; tab_id: string; expected_url: string; name: string; role: DesktopBrowserRole }
+  | { operation: "fill"; tab_id: string; expected_url: string; name: string; text: string };
+
 export interface ComputerBackend {
   readonly width: number;
   readonly height: number;
+  readonly browserAvailable?: boolean;
   running(): Promise<string[]>;
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array>;
   readWindow?(id: string, application: string | null, signal?: AbortSignal): Promise<string>;
+  browser?(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string>;
   input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void>;
   clearClipboard(id: string): Promise<void>;
   exportFile?(id: string, path: string, signal?: AbortSignal): Promise<Uint8Array>;

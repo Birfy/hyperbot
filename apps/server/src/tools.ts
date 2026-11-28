@@ -27,15 +27,19 @@ export class ToolRegistry {
   }
 
   definitions(): ToolDefinition[] {
-    return Array.from(this.tools.values(), ({ definition }) => definition);
+    return Array.from(this.tools.values())
+      .filter(({ definition, provider }) => provider.supports?.(definition.name) !== false)
+      .map(({ definition }) => definition);
   }
 
   has(name: string): boolean {
-    return this.tools.has(name);
+    const tool = this.tools.get(name);
+    return !!tool && tool.provider.supports?.(name) !== false;
   }
 
   available(scope: ToolScope, enabled: Set<string>): ToolOffer[] {
     const offers: ToolOffer[] = Array.from(this.tools.values()).filter(({ definition, provider }) => enabled.has(definition.name)
+      && provider.supports?.(definition.name) !== false
       && (!provider.available || provider.available(definition.name, scope)));
     const names = new Set(offers.map(({ definition }) => definition.name));
     for (const provider of this.scoped) {

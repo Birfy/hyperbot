@@ -70,7 +70,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             if "fixture_review=granted" in cookie:
-                self.wfile.write(b"<!doctype html><title>Reviewed report</title><h1>Authenticated report</h1>")
+                self.wfile.write(b"""<!doctype html><title>Reviewed report</title><h1>Authenticated report</h1>
+                    <form action="/review-confirmation"><label>Review note <input name="note"></label><button>Confirm review</button></form>""")
             else:
                 self.wfile.write(b"""<!doctype html><title>Report sign-in</title><h1>Enter the fixture code</h1>
                     <form action="/review-sign-in"><label>Code <input name="code" autofocus></label><button>Sign in</button></form>""")
@@ -140,11 +141,12 @@ test("two real Linux desktops isolate files and login through host restart, slee
   const names = [];
   const runtime = {
     async execute({ runId, input }) {
-      const takeover = input === "Wait for the owner";
+      const command = input === "Wait for the owner"
+        ? { name: "computer_request_takeover", parameters: { reason: "Sign in to the test site" } }
+        : input === "List browser tabs" ? { name: "computer_browser_read", parameters: { operation: "tabs" } }
+        : { name: "computer_input", parameters: { type: "move", x: 151, y: 241 } };
       return { protocol: 1, runId, continuation: "desktop-fixture", tools: [{
-        interruptId: "desktop_tool", callId: "desktop_tool",
-        name: takeover ? "computer_request_takeover" : "computer_input",
-        parameters: takeover ? { reason: "Sign in to the test site" } : { type: "move", x: 151, y: 241 },
+        interruptId: "desktop_tool", callId: "desktop_tool", ...command,
       }] };
     },
     async resume(runId, _continuation, [result]) { return { protocol: 1, runId, output: result.content }; },
@@ -245,6 +247,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
 
   await client.setBotTool(alpha.id, "computer_request_takeover", true);
   await client.setBotTool(beta.id, "computer_input", true);
+  for (const bot of [alpha, beta]) await client.setBotTool(bot.id, "computer_browser_read", true);
   const runA = await client.createRun(alpha.id, "Wait for the owner", randomUUID());
   let takeover;
   await eventually("The first Bot did not request takeover", async () => {
@@ -252,6 +255,14 @@ test("two real Linux desktops isolate files and login through host restart, slee
     return !!takeover;
   });
   const activeLease = await client.takeOverComputer(alpha.id, { actionId: takeover.id });
+  async function browserTabs(bot) {
+    const run = await client.createRun(bot.id, "List browser tabs", randomUUID());
+    return (await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000))).output;
+  }
+  assert.match(await browserTabs(alpha), /user has the desktop/);
+  const visibleTabs = JSON.parse(await browserTabs(beta));
+  assert(visibleTabs.some(({ url }) => url === `${fixtureUrl}/read`));
+  assert(!visibleTabs.some(({ url }) => url === `${fixtureUrl}/set`));
   const runB = await client.createRun(beta.id, "Move the pointer", randomUUID());
   assert.equal((await client.waitForRun(runB.id, undefined, AbortSignal.timeout(10_000))).output, "Desktop input sent.");
   assert.match(await pointer(second), /^X=151\nY=241/m);
@@ -337,6 +348,8 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   let reviewerId;
   let staged;
   const reportTitle = "晨报摘要";
+  const reviewUrl = `${fixtureUrl}/review`;
+  const reviewNote = "checked_after_handback";
   const reportPreference = `晨报标题使用：${reportTitle}`;
   const privateNote = "PRIVATE_REVIEWER_NOTE";
   const scoutNote = "SCOUT_MEMORY_ONLY";
@@ -373,13 +386,26 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
         reply = call("stage", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
       } else if (!results.has("review")) {
         staged = results.get("stage");
-        reply = call("review", "computer_input", { type: "open_url", url: `${fixtureUrl}/review` });
+        reply = call("review", "computer_browser_input", { operation: "open", url: reviewUrl });
       } else if (download.name === "report.bin" && !results.has("human")) {
         reply = call("human", "computer_request_takeover", { reason: "登录测试资料页后交还电脑。" });
       } else if (download.name === "report.bin" && !results.has("review-tree")) {
         reply = call("review-tree", "computer_read_window", {});
       } else if (download.name === "report.bin" && !String(results.get("review-tree")).includes("Authenticated report")) {
         reply = { role: "assistant", content: `Unable to verify the authenticated page: ${results.get("review-tree")}` };
+      } else if (download.name === "report.bin" && !results.has("inspect-page")) {
+        const { tab_id } = JSON.parse(results.get("review"));
+        reply = call("inspect-page", "computer_browser_read", { operation: "inspect", tab_id });
+      } else if (download.name === "report.bin" && !String(results.get("inspect-page")).includes("Confirm review")) {
+        reply = { role: "assistant", content: "The authenticated browser form was unavailable." };
+      } else if (download.name === "report.bin" && !results.has("fill-note")) {
+        const { tab_id } = JSON.parse(results.get("review"));
+        reply = call("fill-note", "computer_browser_input", { operation: "fill", tab_id, expected_url: reviewUrl,
+          name: "Review note", text: reviewNote });
+      } else if (download.name === "report.bin" && !results.has("confirm-review")) {
+        const { tab_id } = JSON.parse(results.get("review"));
+        reply = call("confirm-review", "computer_browser_input", { operation: "click", tab_id, expected_url: reviewUrl,
+          role: "button", name: "Confirm review" });
       } else if (!results.has("briefing")) {
         const notes = context.bot_notes ?? [];
         const title = notes.find((note) => note.startsWith("晨报标题使用："))?.split("：")[1] ?? "缺少标题偏好";
@@ -458,7 +484,9 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   });
   const address = await api.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(address, accessToken);
-  assert((await owner.capabilities()).features.includes("persistent-agent"));
+  const { features } = await owner.capabilities();
+  assert(features.includes("persistent-agent"));
+  assert(features.includes("desktop-browser"));
   const [alpha, beta] = await Promise.all([scout, reviewer].map(({ id }) => owner.botComputer(id)));
   names.push(...[alpha, beta].map(({ id }) => `hyperbot-computer-${id}`));
   const [first, second] = names;
@@ -481,6 +509,8 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   await owner.setBotTool(reviewer.id, "computer_input", true);
   await owner.setBotTool(reviewer.id, "computer_view", true);
   await owner.setBotTool(reviewer.id, "computer_read_window", true);
+  await owner.setBotTool(reviewer.id, "computer_browser_read", true);
+  await owner.setBotTool(reviewer.id, "computer_browser_input", true);
   await owner.setBotTool(reviewer.id, "computer_request_takeover", true);
   await owner.setBotTool(reviewer.id, "save_text_artifact", true);
   const [account] = await owner.listConnections();
@@ -596,6 +626,9 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
       await eventually("Agent Core did not receive the authenticated accessibility tree after handback", () =>
         requests.some(({ messages }) => messages.some(({ role, tool_call_id, content }) =>
           role === "tool" && tool_call_id === "review-tree" && typeof content === "string" && content.includes("Authenticated report"))));
+      await eventually("Playwright did not submit the reviewed browser form after handback", async () =>
+        (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n")
+          .includes(`/review-confirmation?note=${reviewNote} fixture_review=granted`));
     }
 
     await eventually(`Reviewer browser did not use its authorized profile for ${reviewId}`,
@@ -618,6 +651,13 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   }
 
   const { briefing } = await acceptReport(parent.id, childId, artifact, true);
+  const reviewReceipt = requests.flatMap(({ messages }) => messages).find(({ tool_call_id }) => tool_call_id === "review");
+  const { tab_id: reviewTab } = JSON.parse(reviewReceipt.content);
+  const reviewerTabs = JSON.parse(await backend.browser(beta.id, { operation: "tabs" }));
+  assert(reviewerTabs.some(({ tab_id }) => tab_id === reviewTab));
+  assert.match(await backend.browser(alpha.id, { operation: "inspect", tab_id: reviewTab }), /Tab unavailable/);
+  assert.match(await backend.browser(beta.id, { operation: "click", tab_id: reviewTab, expected_url: reviewUrl,
+    role: "button", name: "Confirm review" }), /tab navigated/);
   const path = `/tmp/hyperbot-inputs/${childId}/${artifact.id}/report.bin`;
   assert(staged?.endsWith(path));
   assert.match(await docker("exec", second, "sha256sum", path), new RegExp(`^${hash} `));

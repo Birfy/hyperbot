@@ -15,10 +15,12 @@ done
 xdpyinfo >/dev/null
 openbox --sm-disable &
 window_manager=$!
+/opt/computer-use/bin/python /usr/local/bin/hyperbot_browser.py &
+browser_host=$!
 xterm -geometry 92x25+50+55 -fa DejaVuSansMono -fs 12 -T "Hyperbot Desktop" &
 shutdown() {
   /usr/local/bin/hyperbot-desktop-control shutdown || true
-  kill "$window_manager" "$display_pid" 2>/dev/null || true
+  kill "$browser_host" "$window_manager" "$display_pid" 2>/dev/null || true
   exit 0
 }
 trap shutdown INT TERM

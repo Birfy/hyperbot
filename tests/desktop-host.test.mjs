@@ -27,6 +27,7 @@ function fixtureBackend() {
     async stop(id) { running.delete(id); },
     async snapshot(id) { assert(running.has(id)); return png; },
     async readWindow(id, application) { assert(running.has(id)); return application === "Oversized" ? "字".repeat(10_000) : `Window: ${application ?? "active"}`; },
+    async browser(id, command) { assert(running.has(id)); return JSON.stringify(command); },
     async input(id, action) { assert(running.has(id)); inputs.push(action); },
     async clearClipboard(id) { assert(running.has(id)); },
     async exportFile(id, path) { assert(running.has(id)); assert.equal(path, "Downloads/report.bin"); return Buffer.from([0, 127, 128, 255]); },
@@ -69,22 +70,34 @@ test("the private desktop protocol authenticates and bounds transfers and serial
     await rm(dir, { recursive: true, force: true });
   });
   const remote = new RemoteComputerBackend(socket, token);
+  assert.equal(remote.browserAvailable, false);
   const id = randomUUID();
   const move = { type: "move", x: 10, y: 20 };
   const endpoint = `/v1/desktops/${id}/input`;
   const windowEndpoint = `/v1/desktops/${id}/window`;
+  const browserEndpoint = `/v1/desktops/${id}/browser`;
   assert.equal(await post(socket, endpoint, { authorization: `Bearer ${apiToken}` }, JSON.stringify(move)), 401);
   assert.equal(await post(socket, endpoint, { authorization: `Bearer ${token}` }, JSON.stringify(move)), 409);
   assert.equal(await post(socket, windowEndpoint, { authorization: `Bearer ${apiToken}` }, '{"application":null}'), 401);
   assert.equal(await post(socket, windowEndpoint, { authorization: `Bearer ${token}` }, '{"application":null}'), 409);
+  assert.equal(await post(socket, browserEndpoint, { authorization: `Bearer ${apiToken}` }, '{"operation":"tabs"}'), 401);
+  assert.equal(await post(socket, browserEndpoint, { authorization: `Bearer ${token}` }, '{"operation":"tabs"}'), 409);
   assert.deepEqual(backend.inputs, []);
   assert.deepEqual(await remote.running(), []);
+  assert.equal(remote.browserAvailable, true);
   await remote.start(id);
   assert.deepEqual(await remote.snapshot(id), png);
   assert.equal(await remote.readWindow(id, null), "Window: active");
   assert.equal(await remote.readWindow(id, "审阅"), "Window: 审阅");
   await assert.rejects(remote.readWindow(id, "bad\ntitle"), /operation failed/);
   await assert.rejects(remote.readWindow(id, "Oversized"), /operation failed/);
+  assert.deepEqual(JSON.parse(await remote.browser(id, { operation: "tabs" })), { operation: "tabs" });
+  await assert.rejects(remote.browser(id, { operation: "open", url: "file:///tmp/fixture" }), /operation failed/);
+  await assert.rejects(remote.browser(id, { operation: "shutdown" }), /operation failed/);
+  backend.browserAvailable = false;
+  await remote.running();
+  assert.equal(remote.browserAvailable, false);
+  await assert.rejects(remote.browser(id, { operation: "tabs" }), /operation failed/);
   assert.deepEqual(await remote.exportFile(id, "Downloads/report.bin"), Buffer.from([0, 127, 128, 255]));
   await assert.rejects(remote.exportFile(id, "Downloads/../private-file"), /operation failed/);
   const runId = randomUUID();

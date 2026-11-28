@@ -200,6 +200,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("groups") && features.enabled("group-chat")
         ? ["group-chat", "group-artifacts", "result-delivery", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
+      ...(principal.scopes.includes("computers") && computers?.canUseBrowser ? ["desktop-browser"] : []),
       ...(principal.scopes.includes("computers") && computers?.canExportFiles ? ["desktop-artifact-export"] : []),
       ...(principal.scopes.includes("computers") && computers?.canStageArtifacts ? ["desktop-artifact-input"] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),

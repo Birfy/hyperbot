@@ -2,9 +2,11 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply } from "fastify";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { validComputerFrame } from "./computer-frame.js";
+import { parseBrowserCommand } from "./computer-browser.js";
 import { parseComputerInput } from "./computer-input.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopToken, desktopWidth, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName, safeDesktopAppName } from "./desktop-wire.js";
+  desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName,
+  safeDesktopAppName } from "./desktop-wire.js";
 
 type DesktopRoute = { Params: { id: string } };
 const catalog = "/v1/desktops";
@@ -60,7 +62,7 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
     }
   }
 
-  app.get(catalog, async () => ({ running: await backend.running() }));
+  app.get(catalog, async () => ({ running: await backend.running(), browser: !!backend.browser && backend.browserAvailable !== false }));
   app.post<DesktopRoute>(`${catalog}/:id/wake`, async ({ params: { id } }, reply) =>
     onDesktop(reply, id, (signal) => {
       const started = activation.then(async () => {
@@ -90,6 +92,19 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
       return onDesktop(reply, id, async (signal) => {
         const text = await readWindow(id, application, signal);
         if (!text.trim() || Buffer.byteLength(text) > maxDesktopWindowBytes) throw new Error("Invalid desktop window observation");
+        return reply.type("text/plain; charset=utf-8").send(text);
+      });
+    });
+  }
+  if (backend.browser) {
+    const browser = backend.browser.bind(backend);
+    app.post<DesktopRoute>(`${catalog}/:id/browser`, async ({ params: { id }, body }, reply) => {
+      if (backend.browserAvailable === false) return reply.code(404).send({ error: "browser_unavailable" });
+      const action = parseBrowserCommand(body);
+      if (!action) return reply.code(400).send({ error: "invalid_browser_command" });
+      return onDesktop(reply, id, async (signal) => {
+        const text = await browser(id, action, signal);
+        if (!text.trim() || Buffer.byteLength(text) > maxDesktopBrowserBytes) throw new Error("Invalid desktop browser response");
         return reply.type("text/plain; charset=utf-8").send(text);
       });
     });
