@@ -51,6 +51,11 @@ export class GroupStore {
     return !!this.db.get("SELECT 1 FROM group_members WHERE group_id = ? AND kind = ? AND member_id = ?", groupId, kind, id);
   }
 
+  botIds(groupId: string): string[] {
+    return this.db.all<{ id: string }>("SELECT member_id AS id FROM group_members WHERE group_id = ? AND kind = 'bot' ORDER BY rowid",
+      groupId).map(({ id }) => id);
+  }
+
   members(groupId: string): GroupMember[] {
     return this.db.all<Omit<GroupMember, "hasAvatar"> & { hasAvatar: number; isService: number | null }>(`
       SELECT m.kind, m.member_id AS id, COALESCE(u.name, b.name) AS name, b.avatar IS NOT NULL AS hasAvatar,

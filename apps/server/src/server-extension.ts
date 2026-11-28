@@ -1,0 +1,62 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { ScheduleSource, ServerExtensionV1 } from "@hyperbot/core";
+
+const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+const methods = {
+  identity: ["resolve"],
+  authorization: ["allows"],
+  messageRouter: ["route"],
+  handoffPolicy: ["allows"],
+  contextCompressor: ["compact"],
+  memoryRetriever: ["retrieve"],
+  localTools: ["definitions", "execute"],
+  webhookIngress: ["verify"],
+  resultPublisher: ["publish"],
+} satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
+
+function hasMethods(value: unknown, required: readonly string[]): boolean {
+  return value !== null && typeof value === "object" && required.every((key) => typeof Reflect.get(value, key) === "function");
+}
+
+function hasIdentity(value: object): boolean {
+  const { id, version } = value as { id?: unknown; version?: unknown };
+  return typeof id === "string" && typeof version === "string" && componentId.test(id) && componentId.test(version);
+}
+
+export async function loadServerExtension(path?: string): Promise<ServerExtensionV1 | undefined> {
+  if (!path) return undefined;
+  if (!path.trim()) throw new Error("HYPERBOT_SERVER_EXTENSION requires a local module path");
+  const loaded = (await import(pathToFileURL(resolve(path)).href)).default as ServerExtensionV1 | undefined;
+  if (!loaded || typeof loaded !== "object" || loaded.apiVersion !== 1 || !hasIdentity(loaded)) {
+    throw new Error("Server extension requires apiVersion 1, an ID and a version");
+  }
+  for (const key of Object.keys(loaded)) {
+    if (![...Object.keys(methods), "apiVersion", "id", "version", "toolProviders", "scheduleSource"].includes(key)) {
+      throw new Error(`Unknown server extension component: ${key}`);
+    }
+  }
+  for (const [key, required] of Object.entries(methods)) {
+    const component: unknown = Reflect.get(loaded, key);
+    if (component !== undefined && (!hasMethods(component, required)
+      || ((key === "contextCompressor" || key === "resultPublisher") && !hasIdentity(component as object)))) {
+      throw new Error(`Invalid server extension component: ${key}`);
+    }
+  }
+  if (loaded.toolProviders !== undefined && (!Array.isArray(loaded.toolProviders)
+    || loaded.toolProviders.some((provider) => !hasMethods(provider, methods.localTools)))) {
+    throw new Error("Invalid server extension component: toolProviders");
+  }
+  if (loaded.scheduleSource !== undefined && typeof loaded.scheduleSource !== "function") {
+    throw new Error("Invalid server extension component: scheduleSource");
+  }
+  return loaded;
+}
+
+export function configureScheduleSource(extension: ServerExtensionV1 | undefined, native: ScheduleSource): ScheduleSource | undefined {
+  if (!extension?.scheduleSource) return undefined;
+  const source = extension.scheduleSource({ due: (now) => native.due(now).map(({ id }) => ({ id })) });
+  if (!hasMethods(source, ["due"])) throw new Error("Server extension scheduleSource must return a schedule source");
+  return source;
+}

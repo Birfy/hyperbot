@@ -55,7 +55,7 @@ export class DesktopTools implements ToolProvider {
   }
 
   available(name: string, scope: ToolScope): boolean {
-    return this.store.ownsBot(scope.botId, scope.userId) && this.store.access.canUse(scope.appId, "computers")
+    return this.store.ownsBot(scope.botId, scope.userId) && this.store.access.canUse(scope, "computers")
       && (name !== stageArtifact.name || this.store.authorizedInputArtifacts(scope.runId).length > 0);
   }
 

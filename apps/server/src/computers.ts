@@ -206,7 +206,7 @@ export class ComputerManager {
   private requireAgent(desktop: Desktop, scope: ToolScope): void {
     const current = this.store.toolScope(scope.runId);
     if (!current || current.botId !== desktop.botId || current.userId !== scope.userId || current.appId !== scope.appId
-      || !this.store.access.canUse(scope.appId, "computers")
+      || !this.store.access.canUse(scope, "computers")
       || !this.store.ownsBot(desktop.botId, scope.userId)) throw new ComputerError("computer_not_found", 404);
     if (desktop.human) throw new ComputerError("computer_taken_over");
     if (desktop.agentRunId && desktop.agentRunId !== scope.runId) throw new ComputerError("computer_in_use");

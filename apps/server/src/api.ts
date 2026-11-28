@@ -1,12 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { localAdmin, type Principal } from "./access.js";
+import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
-import type { ScheduleSource } from "./schedules.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
 import { ContextBuilder } from "./context.js";
@@ -24,7 +23,8 @@ import { serveEvents } from "./events.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, value } from "./http.js";
 import { isTerminal, type RunState } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
+  ScheduleSource, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { Store } from "./store.js";
 
@@ -41,10 +41,14 @@ interface Options {
   clock?: () => number;
   schedulePollMs?: number;
   scheduleSource?: ScheduleSource;
+  identity?: IdentityProvider;
+  webhookIngress?: WebhookIngress;
   maxActiveRuns?: number;
   contextTokenBudget?: number;
   persistentAgent?: boolean;
   tools?: ToolRegistry;
+  localTools?: ToolProvider;
+  toolProviders?: readonly ToolProvider[];
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
   computers?: ComputerManager;
@@ -52,14 +56,15 @@ interface Options {
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
-  artifacts = new MemoryArtifactStore(), tools: installedTools }: Options) {
+  artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress,
+  localTools = new LocalTextTools(), toolProviders = [] }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
   const memoryEnabled = features.enabled("bot-memory");
   const contextEnabled = features.enabled("context-history");
   const tools = installedTools ?? new ToolRegistry([
-    ...(features.enabled("local-tools") ? [new LocalTextTools()] : []),
+    ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
     ...(memoryEnabled ? [new MemoryTools(memories)] : []),
     ...(computers ? [new DesktopTools(store, computers, artifacts)] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
@@ -77,8 +82,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   function authenticate({ headers }: FastifyRequest) {
     const header = headers.authorization;
     const provided = Buffer.from(header ?? "");
-    if (provided.length === expected.length && timingSafeEqual(provided, expected)) return localAdmin;
-    return header?.startsWith("Bearer ") ? store.access.resolve(header.slice(7), headers.origin) : undefined;
+    if (provided.length === expected.length && timingSafeEqual(provided, expected)) return store.access.admin();
+    if (!header) return undefined;
+    let credential: string | undefined;
+    try {
+      credential = identity.resolve({ authorization: header, origin: headers.origin });
+    } catch {
+      return undefined;
+    }
+    return typeof credential === "string" ? store.access.resolve(credential, headers.origin) : undefined;
   }
   function authorize(request: FastifyRequest): Principal | undefined {
     const principal = authenticate(request);
@@ -132,7 +144,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize);
   else registerUnavailable(app, "group-chat", "/v1/groups");
-  if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake());
+  if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake(), webhookIngress);
   else {
     registerUnavailable(app, "webhooks", "/v1/webhooks");
     app.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));

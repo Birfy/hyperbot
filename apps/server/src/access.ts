@@ -1,18 +1,20 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { ApplicationCredential, ApplicationRegistration, AppScope, IssuedApplicationCredential, LocalUser, ServicePrincipal } from "@hyperbot/contracts";
+import type { ApplicationSubject, AuthorizationPolicy, IdentityProvider } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
 export const localOwnerId = "local-owner";
 
-export interface Principal {
-  userId: string;
-  appId: string | null;
+export interface Principal extends ApplicationSubject {
   scopes: readonly AppScope[];
   credentialId?: string | null;
   requestOrigin?: string | null;
 }
 
 export const localAdmin: Principal = { userId: localOwnerId, appId: null, scopes: ["bots", "groups", "connections", "computers"] };
+export const nativeIdentity: IdentityProvider = {
+  resolve: ({ authorization }) => authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined,
+};
 type CredentialAccess = { id: string; userId: string; appId: string; scopes: string; allowedOrigins: string };
 type ApplicationRow = Omit<ApplicationRegistration, "enabled" | "scopes" | "allowedOrigins">
   & { enabled: number; scopes: string; allowedOrigins: string };
@@ -27,7 +29,11 @@ export function subjectManages(ownerColumn: "runs.owner_id" | "bots.owner_id" | 
 }
 
 export class AccessStore {
-  constructor(private db: Sqlite) {}
+  constructor(private db: Sqlite, private policy?: AuthorizationPolicy) {}
+
+  admin(): Principal {
+    return this.effectiveScopes(localAdmin, localAdmin.scopes);
+  }
 
   createUser(name: string): LocalUser {
     const user = { id: randomUUID(), name };
@@ -105,19 +111,33 @@ export class AccessStore {
     const entry = this.credentialAccess("token_hash", this.digest(token));
     if (!entry) return undefined;
     if (!permitsOrigin(entry.allowedOrigins, origin)) return "origin_not_allowed";
-    return { userId: entry.userId, appId: entry.appId, scopes: JSON.parse(entry.scopes) as AppScope[],
-      credentialId: entry.id, requestOrigin: origin };
+    return this.effectiveScopes({ userId: entry.userId, appId: entry.appId, credentialId: entry.id, requestOrigin: origin },
+      JSON.parse(entry.scopes) as AppScope[]);
   }
 
-  canUse(appId: string | null, scope: AppScope): boolean {
-    return appId === null || !!this.activeScopes(appId)?.includes(scope);
+  canUse(subject: ApplicationSubject, scope: AppScope): boolean {
+    const { appId } = subject;
+    return (appId === null || !!this.activeScopes(appId)?.includes(scope)) && this.policyAllows(subject, scope);
   }
 
   canUsePrincipal(principal: Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">, scope: AppScope): boolean {
-    if (!principal.credentialId) return this.canUse(principal.appId, scope);
+    if (!principal.credentialId) return this.canUse(principal, scope);
     const entry = this.credentialAccess("id", principal.credentialId);
     return !!entry && entry.appId === principal.appId && entry.userId === principal.userId
-      && (JSON.parse(entry.scopes) as AppScope[]).includes(scope) && permitsOrigin(entry.allowedOrigins, principal.requestOrigin);
+      && (JSON.parse(entry.scopes) as AppScope[]).includes(scope) && permitsOrigin(entry.allowedOrigins, principal.requestOrigin)
+      && this.policyAllows(principal, scope);
+  }
+
+  private effectiveScopes(principal: Omit<Principal, "scopes">, scopes: readonly AppScope[]): Principal {
+    return { ...principal, scopes: scopes.filter((scope) => this.policyAllows(principal, scope)) };
+  }
+
+  private policyAllows({ userId, appId }: ApplicationSubject, scope: AppScope): boolean {
+    try {
+      return !this.policy || this.policy.allows({ userId, appId }, scope) === true;
+    } catch {
+      return false;
+    }
   }
 
   private credentialAccess(column: "id" | "token_hash", key: string): CredentialAccess | undefined {

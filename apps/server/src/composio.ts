@@ -199,7 +199,7 @@ export class ComposioProvider implements ScopedToolProvider {
   }
 
   private visibleGrants(scope: ToolScope): GrantRecord[] {
-    if (!this.store.access.canUse(scope.appId, "connections")) return [];
+    if (!this.store.access.canUse(scope, "connections")) return [];
     return this.store.connections.scopedGrants(scope).filter((grant) => {
       const account = this.store.connections.account(grant.connectionId)!;
       const policy = this.policy.get(account.toolkit);

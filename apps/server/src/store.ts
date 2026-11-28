@@ -25,7 +25,8 @@ import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, t
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
-import { materializeContext, type MemoryStore, type ResultPublisher, type ToolContext, type ToolScope } from "@hyperbot/core";
+import { materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher, type ServerExtensionV1,
+  type ToolContext, type ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
@@ -73,7 +74,8 @@ type RunRecord = Run & {
 };
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
-  | { error: "idempotency_conflict" | "bot_not_in_group" | "artifact_not_found" };
+  | { error: "idempotency_conflict" | "bot_not_in_group" | "artifact_not_found" | "group_routing_unavailable" | "handoff_policy_denied" };
+type StorePolicies = Pick<ServerExtensionV1, "authorization" | "messageRouter" | "handoffPolicy">;
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 
@@ -102,7 +104,8 @@ export class Store implements MemoryStore {
   readonly connections: ConnectionStore;
   readonly connectorTriggers: ConnectorTriggerStore;
 
-  constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher()) {
+  constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher(),
+              private policies: StorePolicies = {}) {
     this.db = new Sqlite(path);
     this.deliveries = new ResultDeliveries(this.db, publisher);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
@@ -116,7 +119,7 @@ export class Store implements MemoryStore {
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
     this.agentState = new AgentState(this.db);
-    this.access = new AccessStore(this.db);
+    this.access = new AccessStore(this.db, policies.authorization);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
@@ -292,13 +295,18 @@ export class Store implements MemoryStore {
 
       const targets = handoffBotId ? [...mentionedBotIds, handoffBotId] : mentionedBotIds;
       if (targets.some((id) => !this.groups.hasMember(groupId, "bot", id))) return { error: "bot_not_in_group" };
+      if (handoffBotId && !this.handoffAllowed(principal, groupId, mentionedBotIds[0], handoffBotId)) {
+        return { error: "handoff_policy_denied" };
+      }
+      const routed = handoffBotId ? mentionedBotIds : this.routeGroupMessage(principal, groupId, input, mentionedBotIds);
+      if (!routed) return { error: "group_routing_unavailable" };
       const artifacts = artifactIds.map((id) => this.tools.artifact(id))
         .filter((artifact): artifact is Artifact => artifact?.groupId === groupId && artifact.published);
       if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
       const author = this.access.getUser(principal.userId)!;
       const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null,
         "chat", artifacts.map(artifactReference));
-      const runs = mentionedBotIds.map((botId) => this.insertRun({
+      const runs = routed.map((botId) => this.insertRun({
         botId, input, key: `group:${message.id}:${botId}`, principal,
         groupId, originMessageId: message.id, handoffBotId, artifactIds,
       }));
@@ -306,15 +314,41 @@ export class Store implements MemoryStore {
     });
   }
 
+  private routeGroupMessage({ userId, appId }: ApplicationSubject, groupId: string, text: string,
+                            mentionedBotIds: string[]): readonly string[] | undefined {
+    if (!this.policies.messageRouter) return mentionedBotIds;
+    const memberBotIds = this.groups.botIds(groupId);
+    const members = new Set(memberBotIds);
+    try {
+      const routed = this.policies.messageRouter.route({ userId, appId, groupId, text,
+        mentionedBotIds: [...mentionedBotIds], memberBotIds });
+      if (!Array.isArray(routed) || routed.length > 8) return undefined;
+      const selected = [...routed];
+      if (new Set(selected).size === selected.length && selected.every((id) => members.has(id))) return selected;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private handoffAllowed({ userId, appId }: ApplicationSubject, groupId: string, fromBotId: string, toBotId: string): boolean {
+    if (!this.policies.handoffPolicy) return true;
+    try {
+      return this.policies.handoffPolicy.allows({ userId, appId, groupId, fromBotId, toBotId }) === true;
+    } catch {
+      return false;
+    }
+  }
+
   canConfigureAutomation(principal: Pick<Principal, "userId" | "appId">, botId: string, target: AutomationRoute): boolean {
     const { conversationId, groupId, handoffBotId } = target;
     if (this.features.destination(groupId, handoffBotId)) return false;
-    if (!this.access.canUse(principal.appId, "bots") || !this.ownsBot(botId, principal.userId)) return false;
+    if (!this.access.canUse(principal, "bots") || !this.ownsBot(botId, principal.userId)) return false;
     if (conversationId) return !groupId && !handoffBotId && this.getConversation(conversationId, principal.userId)?.botId === botId;
     if (!groupId) return !handoffBotId;
-    return this.access.canUse(principal.appId, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
+    return this.access.canUse(principal, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
       && this.groups.hasMember(groupId, "bot", botId)
-      && (!handoffBotId || (handoffBotId !== botId && this.groups.hasMember(groupId, "bot", handoffBotId)));
+      && (!handoffBotId || (handoffBotId !== botId && this.groups.hasMember(groupId, "bot", handoffBotId)
+        && this.handoffAllowed(principal, groupId, botId, handoffBotId)));
   }
 
   automationDeliveries(source: "webhook" | "composio", ruleId: string, principal: Principal): AutomationDelivery[] {
@@ -365,7 +399,7 @@ export class Store implements MemoryStore {
       if (!this.features.enabled("connector-triggers") || !this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
         || rule.remoteId !== event.triggerId || rule.trigger !== event.triggerSlug || account.remoteId !== event.accountId
         || account.userId !== rule.userId || account.userId !== event.userId || account.authConfigId !== event.authConfigId
-        || !this.access.canUse(rule.appId, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule)) {
+        || !this.access.canUse(rule, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule)) {
         return "unavailable";
       }
       const prior = this.connectorTriggers.delivery(rule.id, eventId);
@@ -616,7 +650,7 @@ export class Store implements MemoryStore {
   private deliveryOwner(runId: string, principal: Principal): boolean {
     const run = this.visibleRun(runId, principal);
     return !!run && this.isRunOwner(runId, principal.userId)
-      && this.access.canUse(principal.appId, run.groupId ? "groups" : "bots");
+      && this.access.canUse(principal, run.groupId ? "groups" : "bots");
   }
 
   private deliverArtifact(delivery: ResultDelivery, artifact: Artifact, userId: string): ResultDelivery {
@@ -710,7 +744,8 @@ export class Store implements MemoryStore {
   handoffTarget(id: string): Bot | undefined {
     const run = this.runRecord(id);
     if (!run?.groupId || run.state !== "running" || !run.handoffBotId || !this.features.enabled("bot-handoff") || !this.authorized(run)
-      || !this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) return undefined;
+      || !this.groups.hasMember(run.groupId, "bot", run.handoffBotId)
+      || !this.handoffAllowed({ userId: run.ownerId, appId: run.appId }, run.groupId, run.botId, run.handoffBotId)) return undefined;
     return this.getBot(run.handoffBotId);
   }
 
@@ -797,6 +832,10 @@ export class Store implements MemoryStore {
         this.settle(run, "failed", null, "handoff_bot_unavailable");
         return;
       }
+      if (!this.handoffAllowed({ userId: run.ownerId, appId: run.appId }, run.groupId, run.botId, run.handoffBotId)) {
+        this.settle(run, "failed", null, "handoff_policy_denied");
+        return;
+      }
       if (this.tools.attemptedDelegation(run.id)) {
         this.settle(run, "failed", null, "handoff_invalid");
         return;
@@ -854,11 +893,16 @@ export class Store implements MemoryStore {
   }
 
   private authorized(run: RunRecord): boolean {
-    if (!this.access.canUse(run.appId, run.groupId ? "groups" : "bots")) return false;
+    const subject = { userId: run.ownerId, appId: run.appId };
+    if (!this.access.canUse(subject, run.groupId ? "groups" : "bots")) return false;
     if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
-      || !this.access.canUse(run.appId, "connections"))) return false;
+      || !this.access.canUse(subject, "connections"))) return false;
     if (!run.groupId) return this.ownsBot(run.botId, run.ownerId)
       && (!run.conversationId || this.getConversation(run.conversationId, run.ownerId)?.botId === run.botId);
+    if (run.parentRunId && this.policies.handoffPolicy) {
+      const parent = this.db.get<{ botId: string }>("SELECT bot_id AS botId FROM runs WHERE id = ?", run.parentRunId);
+      if (!parent || !this.handoffAllowed(subject, run.groupId, parent.botId, run.botId)) return false;
+    }
     return this.groups.hasMember(run.groupId, "bot", run.botId)
       && this.groups.hasMember(run.groupId, "user", run.ownerId);
   }

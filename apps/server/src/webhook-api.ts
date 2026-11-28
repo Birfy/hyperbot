@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
+import type { WebhookIngress } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { payloadDigest, verifyWebhook, webhookInput } from "./webhooks.js";
+import { isWebhookEventId, nativeWebhookIngress, payloadDigest, webhookInput } from "./webhooks.js";
 
 declare module "fastify" {
   interface FastifyContextConfig { signedWebhook?: boolean }
@@ -11,7 +12,7 @@ declare module "fastify" {
 
 const payloadFieldPattern = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
 
-export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void) {
+export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void, verifier: WebhookIngress = nativeWebhookIngress) {
   const { webhooks } = store;
   app.get("/v1/webhooks", async ({ principal }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
@@ -70,8 +71,17 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       if (!rule) return issue(reply, 404, "webhook_not_found");
       if (!Buffer.isBuffer(request.body)) return issue(reply, 415, "json_required");
       const eventId = request.headers["x-hyperbot-event-id"];
-      if (!verifyWebhook(rule.secret, request.body, eventId, request.headers["x-hyperbot-timestamp"],
-        request.headers["x-hyperbot-signature"])) return issue(reply, 401, "invalid_signature");
+      const timestamp = request.headers["x-hyperbot-timestamp"];
+      const signature = request.headers["x-hyperbot-signature"];
+      if (!isWebhookEventId(eventId)) return issue(reply, 401, "invalid_signature");
+      try {
+        if (verifier.verify({
+          secret: rule.secret, body: Uint8Array.from(request.body), eventId,
+          timestamp: typeof timestamp === "string" ? timestamp : undefined, signature: typeof signature === "string" ? signature : undefined,
+        }) !== true) return issue(reply, 401, "invalid_signature");
+      } catch {
+        return issue(reply, 503, "webhook_verifier_unavailable");
+      }
       const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
       if (disabled) return featureUnavailable(reply, disabled);
       let payload: unknown;

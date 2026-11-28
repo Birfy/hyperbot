@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Ajv, type ValidateFunction } from "ajv";
 import type { ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, BoundTool, ScopedToolProvider, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
+import { isWorkerMessage } from "./worker-protocol.js";
 
 interface RegisteredTool { definition: ToolDefinition; provider: ToolProvider; validate: ValidateFunction }
 export type ToolOffer = (Omit<RegisteredTool, "validate"> & { binding?: undefined }) | (BoundTool & { provider: ScopedToolProvider });
@@ -16,8 +17,8 @@ export class ToolRegistry {
     const schemas = new Ajv({ strict: false });
     for (const provider of providers) {
       for (const definition of provider.definitions()) {
-        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(definition.name) || this.tools.has(definition.name)) {
-          throw new Error(`Invalid or duplicate tool name: ${definition.name}`);
+        if (!isWorkerMessage("ToolDefinition", definition) || this.tools.has(definition.name)) {
+          throw new Error("Invalid or duplicate local tool definition");
         }
         const copy = structuredClone(definition);
         this.tools.set(copy.name, { definition: copy, provider, validate: schemas.compile(copy.parameters) });

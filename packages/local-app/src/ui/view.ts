@@ -41,6 +41,8 @@ const errors: Record<string, string> = {
   sign_in_required: "登录已过期，请刷新并重新登录。",
   network_offline: "连接中断。恢复网络后可以重试。",
   bot_not_in_group: "该 Bot 已不在群聊，请重新选择。",
+  group_routing_unavailable: "群聊暂时无法分派任务，请稍后重试。",
+  handoff_policy_denied: "当前接力规则不允许这两个 Bot 交接。",
   artifact_not_found: "这份文件当前不可访问，请重新选择群文件。",
   result_delivery_pending: "群投递未完成。文件已保存，可以重试。",
   delivery_destination_unavailable: "当前无法投递到原群，请检查群成员和应用权限。",

@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { WebhookIngress } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
@@ -82,9 +83,17 @@ export class WebhookStore {
 const eventIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const windowSeconds = 300;
 
-export function verifyWebhook(secret: string, raw: Buffer, eventId: unknown, timestamp: unknown, signature: unknown,
+export function isWebhookEventId(eventId: unknown): eventId is string {
+  return typeof eventId === "string" && eventIdPattern.test(eventId);
+}
+
+export const nativeWebhookIngress: WebhookIngress = {
+  verify: ({ secret, body, eventId, timestamp, signature }) => verifyWebhook(secret, body, eventId, timestamp, signature),
+};
+
+export function verifyWebhook(secret: string, raw: Uint8Array, eventId: unknown, timestamp: unknown, signature: unknown,
                               nowSeconds = Math.floor(Date.now() / 1_000)): eventId is string {
-  if (typeof eventId !== "string" || !eventIdPattern.test(eventId)
+  if (!isWebhookEventId(eventId)
     || typeof timestamp !== "string" || !/^\d{1,12}$/.test(timestamp)
     || typeof signature !== "string" || !/^v1=[0-9a-f]{64}$/.test(signature)) return false;
   if (Math.abs(nowSeconds - Number(timestamp)) > windowSeconds) return false;

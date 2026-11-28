@@ -110,6 +110,8 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     const files = value(request.body, "artifactIds") ?? [];
     if (!Array.isArray(files) || files.length > 8 || !files.every(isId)) return issue(reply, 400, "invalid_artifact_references");
     const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());
+    if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
+    if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);
     if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);
     wake();
     return reply.code(result.created ? 201 : 200).send(result.dispatch);

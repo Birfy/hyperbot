@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { loadServerExtension } from "../apps/server/dist/server-extension.js";
+import { Store } from "../apps/server/dist/store.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
+
+async function until(check) {
+  const signal = AbortSignal.timeout(10_000);
+  for (;;) {
+    const found = await check();
+    if (found) return found;
+    await sleep(30, undefined, { signal });
+  }
+}
+
+test("an incompatible extension prevents the normal server entry point from accepting requests", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-extension-invalid-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "bad.mjs");
+  await writeFile(path, 'export default { apiVersion: 2, id: "test-module", version: "1" };');
+  await assert.rejects(start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: "fixture-extension-admin-token", HYPERBOT_WORKER_TOKEN: "fixture-extension-worker-token",
+    HYPERBOT_SERVER_EXTENSION: path, HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0",
+  }, "Hyperbot API listening at "), /requires apiVersion 1/);
+  await writeFile(path + ".mjs", 'export default { apiVersion: 1, id: "test-module", version: "1", authorization: {} };');
+  await assert.rejects(loadServerExtension(path + ".mjs"), /Invalid server extension component: authorization/);
+});
+
+test("start the same Hyperbot database with replacement components and preserve native grants and idempotency", { timeout: 48_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-extension-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbPath = join(directory, "hyperbot.sqlite");
+  const scheduleFlag = join(directory, "enable-schedules");
+  const requests = [];
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const input = body.messages.findLast(({ role }) => role === "user").content;
+    const context = input.startsWith("{") ? JSON.parse(input) : { current_request: input };
+    requests.push({ body, context });
+    const reply = body.messages.findLast(({ role }) => role === "tool");
+    let answer = { role: "assistant", content: "Task finished." };
+    if (context.current_request === "Use custom tool") {
+      if (reply) answer.content = reply.content;
+      else answer = { role: "assistant", content: null, tool_calls: [{ id: "fixture-read", type: "function",
+        function: { name: "read_fixture", arguments: "{}" } }] };
+    }
+    modelReply(response, body, answer, { id: `extension-${requests.length}`, model: "extension-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const apiToken = "fixture-extension-admin-token";
+  const workerToken = "fixture-extension-worker-token";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL: "extension-fixture",
+    HYPERBOT_MODEL_KEY: "loopback", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ");
+  const launch = (options = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "0",
+    HYPERBOT_SERVER_EXTENSION: "", ...options,
+  }, "Hyperbot API listening at ");
+  const finish = (client, runId) => client.waitForRun(runId, undefined, AbortSignal.timeout(8_000));
+  let host = await launch();
+  let admin = new HyperbotClient(host.address, apiToken);
+  const user = await admin.createUser("Original local user");
+  const origin = "https://workbench.example.test";
+  const allowed = await admin.createApplication("Workbench", ["bots", "groups"], { allowedOrigins: [origin] });
+  const restricted = await admin.createApplication("Import only", ["bots", "groups"]);
+  const native = await admin.createAppCredential(allowed.id, user.id);
+  const limited = await admin.createAppCredential(restricted.id, user.id);
+  const options = { origin };
+  const legacy = new HyperbotClient(host.address, native.token, options);
+  const bot = await legacy.createBot("Briefing", "Finish this task.");
+  const receiver = await legacy.createBot("Receiver", "Continue the task.");
+  const room = await legacy.createGroup("Existing group");
+  await legacy.addGroupMember(room.id, "bot", bot.id);
+  await legacy.addGroupMember(room.id, "bot", receiver.id);
+  const conversation = await legacy.createConversation(bot.id);
+  await legacy.addMemory(bot.id, "Quarterly briefing format.", { tags: ["extension-fixture"] });
+  const old = await legacy.sendMessage(conversation.id, "An earlier turn", randomUUID());
+  assert.equal((await finish(legacy, old.id)).state, "succeeded");
+  const hook = await legacy.createWebhook({ name: "Existing hook", botId: bot.id, groupId: room.id, instruction: "Review updates" });
+  const schedule = await legacy.createSchedule({ name: "Existing schedule", botId: bot.id, groupId: room.id, instruction: "Review agenda",
+    cadence: "daily", timeZone: "UTC", startAtLocal: new Date(Date.now() + 86_400_000).toISOString().slice(0, 16) });
+  await stop(host.child);
+
+  const store = new Store(dbPath);
+  let blocked;
+  let blockedHandoff;
+  try {
+    const actor = store.access.resolve(limited.token);
+    blocked = store.postGroup(room.id, "Existing queued task to deny", [bot.id], null, randomUUID(), actor).dispatch.runs[0];
+    const original = store.access.resolve(native.token, origin);
+    blockedHandoff = store.postGroup(room.id, "Existing queued handoff to deny", [bot.id], receiver.id, randomUUID(), original).dispatch.runs[0];
+  } finally { store.close(); }
+  host = await launch({
+    HYPERBOT_SERVER_EXTENSION: fileURLToPath(new URL("./support/extension-fixture.mjs", import.meta.url)),
+    HYPERBOT_TEST_OWNER_CREDENTIAL: native.token, HYPERBOT_TEST_RESTRICTED_CREDENTIAL: limited.token,
+    HYPERBOT_TEST_RESTRICTED_APP: restricted.id, HYPERBOT_TEST_USER: user.id, HYPERBOT_TEST_SCHEDULE_ENABLED: scheduleFlag,
+    HYPERBOT_TEST_DENIED_HANDOFF: receiver.id,
+  });
+  admin = new HyperbotClient(host.address, apiToken);
+  const client = new HyperbotClient(host.address, "extended-owner", options);
+  const denied = new HyperbotClient(host.address, "extended-restricted");
+  assert.deepEqual(await client.currentUser(), user);
+  await assert.rejects(new HyperbotClient(host.address, native.token, options).currentUser(), { status: 401 });
+  await assert.rejects(new HyperbotClient(host.address, "extended-owner").currentUser(), { status: 403, code: "origin_not_allowed" });
+  await assert.rejects(new HyperbotClient(host.address, "invalid-admin-alias").listApplications(), { status: 401 });
+  await assert.rejects(denied.listGroups(), { status: 403 });
+  await assert.rejects(denied.getRun(blocked.id), { status: 404 });
+  assert.equal((await finish(client, blocked.id)).error, "execution_authorization_revoked");
+  assert(!requests.some(({ context }) => context.current_request === "Existing queued task to deny"));
+  const handoffStopped = await finish(client, blockedHandoff.id);
+  assert.equal(handoffStopped.error, "handoff_policy_denied");
+  assert.equal(handoffStopped.childRunId, null);
+  await assert.rejects(client.postGroupMessage(room.id, { input: "Reject immediately", mentionedBotIds: [bot.id], handoffBotId: receiver.id },
+    randomUUID()), { status: 403, code: "handoff_policy_denied" });
+  await assert.rejects(client.createWebhook({ name: "Denied handoff", botId: bot.id, groupId: room.id,
+    handoffBotId: receiver.id, instruction: "Review updates" }), { status: 404, code: "automation_destination_unavailable" });
+  await assert.rejects(client.postGroupMessage(room.id, { input: "Try to route outside the group" }, randomUUID()),
+    { status: 503, code: "group_routing_unavailable" });
+  assert(!(await client.listGroupMessages(room.id)).some(({ text }) => text === "Try to route outside the group"));
+  const routed = await client.postGroupMessage(room.id, { input: "Route via extension" }, "custom-routed-message");
+  assert.deepEqual(routed.message.mentionedBotIds, []);
+  assert.deepEqual(routed.runs.map(({ botId }) => botId), [bot.id]);
+  assert.equal((await finish(client, routed.runs[0].id)).state, "succeeded");
+  assert.equal((await client.getRun(old.id)).state, "succeeded");
+  assert.equal((await denied.getBot(bot.id)).id, bot.id);
+
+  assert.deepEqual((await client.listBotTools(bot.id)).map(({ name }) => name), ["read_fixture", "propose_bot_memory"]);
+  await client.setBotTool(bot.id, "read_fixture", true);
+  const custom = await client.sendMessage(conversation.id, "Use custom tool", randomUUID());
+  assert.match((await finish(client, custom.id)).output, /output from extension tool/);
+  assert.deepEqual((await client.runContext(custom.id)).strategy, { id: "custom-summary", version: "2" });
+  const customRequest = requests.find(({ context }) => context.current_request === "Use custom tool");
+  assert.deepEqual(customRequest.context.history_summaries, ["History selected by the extension."]);
+  assert.deepEqual(customRequest.context.bot_notes, ["Quarterly briefing format."]);
+
+  const time = String(Math.floor(Date.now() / 1000));
+  const eventId = "retained-rule-event";
+  const payload = "{}";
+  const post = (version, prefix) => fetch(new URL(`/v1/hooks/${hook.rule.id}`, host.address), { method: "POST", body: payload, headers: {
+    "content-type": "application/json", "x-hyperbot-event-id": eventId, "x-hyperbot-timestamp": time,
+    "x-hyperbot-signature": `${version}=${createHmac("sha256", hook.secret).update(`${prefix}${time}\n${eventId}\n${payload}`).digest("hex")}`,
+  } });
+  assert.equal((await post("v1", "")).status, 401);
+  const accepted = await post("v2", "fixture\n");
+  assert.equal(accepted.status, 202);
+  const { runId } = await accepted.json();
+  assert.deepEqual(await (await post("v2", "fixture\n")).json(), { runId, duplicate: true });
+  assert.equal((await finish(client, runId)).state, "succeeded");
+  assert.deepEqual((await client.listResultDeliveries(runId))[0].publisher, { id: "custom-publisher", version: "2" });
+
+  const db = new DatabaseSync(dbPath);
+  try { db.prepare("UPDATE schedules SET next_due = ? WHERE id = ?").run(Date.now() + 500, schedule.id); }
+  finally { db.close(); }
+  await sleep(1_600);
+  assert.deepEqual(await client.scheduleHistory(schedule.id), []);
+  await writeFile(scheduleFlag, "");
+  const scheduled = await until(async () => (await client.scheduleHistory(schedule.id)).find(({ mode }) => mode === "automatic"));
+  assert.equal((await finish(client, scheduled.runId)).triggerSource, "schedule");
+  assert.equal((await client.scheduleHistory(schedule.id)).length, 1);
+  await admin.revokeAppCredential(allowed.id, native.credential.id);
+  await assert.rejects(client.currentUser(), { status: 401 });
+
+  await stop(host.child);
+  host = await launch();
+  const restored = new HyperbotClient(host.address, limited.token);
+  const replayed = await restored.postGroupMessage(room.id, { input: "Route via extension" }, "custom-routed-message");
+  assert.equal(replayed.message.id, routed.message.id);
+  assert.equal(replayed.runs[0].id, routed.runs[0].id);
+  assert.equal((await restored.getRun(runId)).state, "succeeded");
+  assert.equal((await restored.listResultDeliveries(runId))[0].publisher.version, "2");
+  assert.equal((await restored.runContext(custom.id)).strategy.id, "custom-summary");
+  assert(!(await restored.listBotTools(bot.id)).some(({ name }) => name === "read_fixture"));
+});

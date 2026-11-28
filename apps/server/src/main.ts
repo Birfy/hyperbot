@@ -9,6 +9,7 @@ import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
+import { configureScheduleSource, loadServerExtension } from "./server-extension.js";
 
 process.umask(0o077);
 
@@ -29,9 +30,10 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
+const extension = await loadServerExtension(process.env.HYPERBOT_SERVER_EXTENSION);
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
-const store = new Store(path, features);
+const store = new Store(path, features, extension?.resultPublisher, extension);
 const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
 const computers = desktopImage && features.enabled("desktop-cua") ? new ComputerManager(store,
@@ -53,7 +55,10 @@ if (features.enabled("app-connections") && (composioKey || policy)) {
 }
 const app = createApi({
   store, memories: store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
-  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts, connector, computers,
+  compressor: extension?.contextCompressor ?? new RecentTurns(), retriever: extension?.memoryRetriever ?? new KeywordMemories(),
+  artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
+  localTools: extension?.localTools, toolProviders: extension?.toolProviders,
+  scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
   maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
   persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
@@ -65,6 +70,7 @@ process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 try {
   const address = await app.listen({ host: "127.0.0.1", port: Number(process.env.HYPERBOT_PORT ?? 8701) });
+  if (extension) console.log(`Hyperbot server extension ${extension.id} ${extension.version}`);
   console.log(`Hyperbot API listening at ${address}`);
 } catch (error) {
   await app.close();

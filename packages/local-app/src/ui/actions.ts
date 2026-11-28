@@ -36,6 +36,7 @@ export function failure(error: string) {
     worker_timeout: "执行超时。已交付的结果仍可查看。",
     handoff_invalid: "接力材料或目标无法使用。可在文件列表查看已保存的阶段文件。",
     handoff_bot_unavailable: "接手 Bot 已不在群聊。",
+    handoff_policy_denied: "当前接力规则不允许这两个 Bot 交接。",
   };
   return explanations[error] ?? error;
 }

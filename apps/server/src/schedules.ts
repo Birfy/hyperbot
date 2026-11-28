@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Temporal } from "@js-temporal/polyfill";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
+import type { ScheduleSource } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
@@ -54,8 +55,6 @@ export function nextScheduledAt(spec: WallClock, after: number): number | null {
     date = date.add({ days: spec.cadence === "weekly" ? 7 : 1 });
   }
 }
-
-export interface ScheduleSource { due(now: number): ScheduleRecord[] }
 
 export class ScheduleStore implements ScheduleSource {
   constructor(private db: Sqlite) {}

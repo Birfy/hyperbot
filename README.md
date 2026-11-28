@@ -85,6 +85,34 @@ HYPERBOT_DB=/srv/hyperbot-restored/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperb
 
 `HYPERBOT_DISABLED_FEATURES` 接受逗号分隔的能力 ID，启动时校验。空值沿用默认装配，例如设置 `HYPERBOT_DISABLED_FEATURES=webhooks,bot-memory` 可保留私聊、群聊和定时任务，同时关闭 Webhook 与 Bot 记忆。
 
+### 服务端扩展
+
+将可信的本地 ESM 模块路径填入 `HYPERBOT_SERVER_EXTENSION`。模块默认导出一个实现 `@hyperbot/core` 的 `ServerExtensionV1` 的对象。声明 `apiVersion: 1`、稳定的 `id` 和 `version` 后，可以按需提供实现。空值使用内置装配。基座启动时检查声明、接口和本地工具定义。
+
+```js
+export default {
+  apiVersion: 1,
+  id: "briefing",
+  version: "1",
+  memoryRetriever: {
+    retrieve(_input, candidates) {
+      return candidates.filter(({ pinned }) => pinned).slice(0, 3).map(({ text }) => text);
+    },
+  },
+};
+```
+
+| 扩展端口 | 装配行为 |
+| --- | --- |
+| `identity`、`authorization` | 身份适配器将外部凭据映射到已登记的应用凭据。权限策略可收紧每个应用和主体的能力。基座继续校验来源、凭据撤销、资源所有权及群成员。 |
+| `messageRouter`、`handoffPolicy` | 路由器决定普通群消息由哪些群内 Bot 执行。显式接力使用提交的 Bot，接力策略在派发和执行时检查同群交接。重复请求沿用已保存的路由。 |
+| `contextCompressor`、`memoryRetriever` | 在获准的历史和记忆范围内处理上下文。压缩策略的 ID、版本与引用留在该次运行的记录中。 |
+| `localTools`、`toolProviders` | 替换内置本地工具或添加新的工具。Bot 按工具名启用。工具契约或执行行为变化时递增工具版本，等待中的旧调用按原版本核对。 |
+| `scheduleSource`、`webhookIngress` | 定时来源可基于内置队列筛选候选规则。Webhook 适配器验证原始请求。基座统一管理规则、目标权限、时间检查和去重。 |
+| `resultPublisher` | 使用事务中的群消息提交函数投递结果。回执保留投递实现的 ID 和版本，投递失败可用原结果重试。 |
+
+部署扩展后重启基座。应用、Bot、已入队请求和回执延续原数据库中的身份及记录。应用权限在执行前和续跑时重新核对。扩展模块运行于基座进程，由部署者安装。
+
 | 能力 ID | 关闭后的行为 |
 | --- | --- |
 | `group-chat` | 关闭群聊和依赖群聊的接力、群投递。私聊和直接任务继续运行。 |

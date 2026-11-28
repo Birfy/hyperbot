@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
+import type { ScheduleSource } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
-import { nextScheduledAt, validWallClock, type ScheduleSource } from "./schedules.js";
+import { nextScheduledAt, validWallClock } from "./schedules.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";

@@ -1,4 +1,4 @@
-import type { ExecutionRequest, GroupMessage, NativeToolResume, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { ExecutionRequest, GroupMessage, NativeToolResume, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import schema from "@hyperbot/contracts/worker-protocol-v1.json" with { type: "json" };
 import { Ajv2020 } from "ajv/dist/2020.js";
 
@@ -57,6 +57,7 @@ export const agentHostReplySchemas = {
 export interface WorkerMessages {
   RunRequest: RunEnvelope;
   ExecutionRequest: ExecutionRequest;
+  ToolDefinition: ToolDefinition;
   Continuation: Continuation;
   ResumeRequest: Continuation & { replies: WorkerToolReply[] };
   HealthReply: { protocol: 1; workerId: string };
