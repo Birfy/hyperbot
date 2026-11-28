@@ -43,6 +43,8 @@ const errors: Record<string, string> = {
   idempotency_conflict: "该请求已经提交，请刷新后查看结果。",
   action_unavailable: "这个待办已经过期。",
   invalid_request: "请检查输入的内容。",
+  invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
+  memory_version_conflict: "这条记忆已在别处更新。请重新打开 Bot 设置后再编辑。",
 };
 
 export class ChatError extends Error {

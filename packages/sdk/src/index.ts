@@ -1,4 +1,5 @@
-import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type Run, type RunEvent, type RunPage,
+import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
+  type MemorySettings, type Run, type RunEvent, type RunPage,
   type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
@@ -281,8 +282,19 @@ export class HyperbotClient {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`);
   }
 
-  addMemory(botId: string, text: string): Promise<Memory> {
-    return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`, { text });
+  addMemory(botId: string, text: string, settings?: MemorySettings & { sourceRunId?: string }): Promise<Memory> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`, { ...settings, text });
+  }
+
+  async updateMemory(botId: string, memoryId: string, edit: MemoryEdit & { sourceRunId?: string }): Promise<Memory> {
+    const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(edit),
+    });
+    return await response.json() as Memory;
+  }
+
+  memoryHistory(botId: string, memoryId: string): Promise<MemoryRevision[]> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}/history`);
   }
 
   async deleteMemory(botId: string, memoryId: string): Promise<void> {

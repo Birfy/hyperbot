@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
-  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput } from "./database.js";
+  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
+  migrateMemorySettings } from "./database.js";
 import { ConnectionStore } from "./connections.js";
+import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
 import { GroupStore } from "./groups.js";
@@ -10,7 +12,8 @@ import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type Memory, type Run, type RunEvent, type RunPage, type RunQuery,
+  type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
+  type Run, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
@@ -56,10 +59,9 @@ type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" };
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "groupId" | "handoffBotId" | "name">;
-const memoryColumns = "id, bot_id AS botId, text";
-
 export class Store implements MemoryStore {
   private readonly db: Sqlite;
+  private readonly memories: SqliteMemories;
   readonly access: AccessStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
@@ -73,9 +75,10 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput];
+      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
+    this.memories = new SqliteMemories(this.db);
     this.access = new AccessStore(this.db);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
@@ -405,7 +408,7 @@ export class Store implements MemoryStore {
   toolScope(runId: string): ToolScope | undefined {
     const run = this.runRecord(runId);
     if (!run || (run.state !== "running" && run.state !== "waiting_user") || !this.authorized(run)) return undefined;
-    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId };
+    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId, conversationId: run.conversationId };
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, image?: string): ActionRequest {
@@ -504,7 +507,8 @@ export class Store implements MemoryStore {
     return groupHistory.length ? { groupHistory } : {};
   }
 
-  finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
+  finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
+         options?: { memoryCommand?: boolean }): void {
     this.db.transaction(() => {
       const run = this.runRecord(id);
       if (run?.state !== "running" && run?.state !== "waiting_user") return;
@@ -512,6 +516,7 @@ export class Store implements MemoryStore {
         this.settle(run, "failed", null, "execution_authorization_revoked");
         return;
       }
+      if (options?.memoryCommand) this.db.prepare("UPDATE runs SET memory_command = 1 WHERE id = ?").run(id);
       if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
         if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
           this.settle(run, "failed", null, "handoff_bot_unavailable");
@@ -571,7 +576,7 @@ export class Store implements MemoryStore {
   turnsBefore(run: Run): Turn[] {
     if (!run.conversationId) return [];
     return this.db.all<Turn>(`
-      SELECT input, output FROM runs WHERE conversation_id = ? AND state = 'succeeded'
+      SELECT input, output FROM runs WHERE conversation_id = ? AND state = 'succeeded' AND memory_command = 0
       AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT 32
     `, run.conversationId, run.id).reverse();
   }
@@ -642,18 +647,28 @@ export class Store implements MemoryStore {
       .run(runId, new Date().toISOString(), type, referenceId);
   }
 
-  listMemories(botId: string, limit = 500): Memory[] {
-    return this.db.all(`SELECT ${memoryColumns} FROM memories WHERE bot_id = ? ORDER BY rowid DESC LIMIT ?`, botId, limit);
+  listMemories(botId: string, limit?: number, visibility?: MemoryVisibility) {
+    return this.memories.listMemories(botId, limit, visibility);
   }
 
-  addMemory(botId: string, text: string): Memory {
-    const memory = { id: randomUUID(), botId, text };
-    this.db.prepare("INSERT INTO memories VALUES (?, ?, ?)").run(memory.id, botId, text);
-    return memory;
+  addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource) {
+    return this.memories.addMemory(botId, text, settings, source);
   }
 
-  deleteMemory(botId: string, memoryId: string): boolean {
-    return !!this.db.prepare("DELETE FROM memories WHERE bot_id = ? AND id = ?").run(botId, memoryId).changes;
+  updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource) {
+    return this.memories.updateMemory(botId, memoryId, edit, source);
+  }
+
+  deleteMemory(botId: string, memoryId: string, source?: MemorySource) {
+    return this.memories.deleteMemory(botId, memoryId, source);
+  }
+
+  findMemories(botId: string, exactTextOrId: string) {
+    return this.memories.findMemories(botId, exactTextOrId);
+  }
+
+  memoryHistory(botId: string, memoryId: string) {
+    return this.memories.memoryHistory(botId, memoryId);
   }
 
   close(): void {

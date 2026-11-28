@@ -1,4 +1,4 @@
-import type { ConnectionGrantSpec, MemberKind, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
+import type { ConnectionGrantSpec, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
 import { mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
   type Cursor, type Id, type Key, type LocalApp, type LocalAppOptions, type WithBody } from "@hyperbot/local-app";
 
@@ -28,7 +28,10 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return reply.code(204).send();
   });
   app.get<Id>("/api/bots/:id/memories", ({ params }) => client.listMemories(params.id));
-  app.post<WithBody<{ text: string }>>("/api/bots/:id/memories", ({ params, body }) => client.addMemory(params.id, body.text));
+  app.post<WithBody<MemorySettings & { text: string }>>("/api/bots/:id/memories", ({ params, body }) =>
+    client.addMemory(params.id, body.text, body));
+  app.patch<{ Params: { id: string; memoryId: string }; Body: MemoryEdit }>("/api/bots/:id/memories/:memoryId",
+    ({ params, body }) => client.updateMemory(params.id, params.memoryId, body));
   app.delete<{ Params: { id: string; memoryId: string } }>("/api/bots/:id/memories/:memoryId", async ({ params }, reply) => {
     await client.deleteMemory(params.id, params.memoryId);
     return reply.code(204).send();

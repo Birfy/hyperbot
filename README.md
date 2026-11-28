@@ -6,7 +6,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 
 - 可独立启动的本地 API 和真实 Agent Core Worker。任务执行使用 Agent Core 0.1.21 的 `ReActAgent`，支持原生工具中断和人工确认。
 - Bot 创建、私聊、独立任务、SQLite 异步队列和结果。任务提交需要幂等键。服务重启后重新领取待运行任务，已开始的任务标记为中断。
-- 每个 Bot 独立的手动记忆与关键词检索。私聊按当前会话注入近期完成轮次。Agent 执行、历史压缩、记忆存储和召回是可替换的 TypeScript 接口。
+- 每个 Bot 独立的跨会话记忆，支持私有或群内共享、常用偏好和关键词召回。私聊按当前会话注入近期完成轮次。Agent 执行、历史压缩、记忆存储和召回是可替换的 TypeScript 接口。
 - 每次运行提供可续接的状态 SSE，SDK 示例用相同接口提交任务和读取结果。
 - 群成员包含真人和 Bot。群消息可以显式点名多个 Bot。指定一个接手 Bot 时，首个 Bot 先执行，接手 Bot 继承阶段结果并向原群交付一次最终回复。群级 SSE 可回放来自不同客户端的消息和任务状态。
 - 应用登记与可撤销的服务端凭据。每条凭据绑定一个应用和一个本地用户，按应用范围、资源归属与群成员身份授权。
@@ -119,6 +119,14 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 `events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 
 群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。
+
+## Bot 记忆
+
+在 Bot 私聊发送 `记住：周报用项目符号` 保存私有记忆，发送 `忘掉：周报用项目符号` 可按完整内容删除。也可以用记忆 ID 指定要删除的条目。Bot 设置支持编辑内容、标签、可见范围和常用偏好。群执行只接收该 Bot 被所有者标记为 `shared` 的条目。每次执行最多召回五条，其中至多两条常用偏好无需关键词匹配。
+
+`addMemory`、`updateMemory`、`deleteMemory` 和 `memoryHistory` 供 Bot 所有者管理条目。编辑请求可携带 `expectedVersion` 防止覆盖其他客户端的修改。`sourceRunId` 可关联该 Bot 的一条授权私聊记录。历史保留修改人、来源和时间。删除会清除记忆正文和标签，并立即停止召回。旧库迁移后的记忆默认为私有。
+
+Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使用它提出一条私有记忆，待所有者对原内容作出确认后才保存。
 
 ## 接入外部 Webhook
 

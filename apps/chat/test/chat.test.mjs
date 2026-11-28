@@ -142,6 +142,18 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   for (const toolName of ["向用户提问", "交付文本文件", "请求人工接管"]) {
     await settings.getByRole("checkbox", { name: new RegExp(toolName) }).check();
   }
+  await settings.getByLabel("新记忆").fill("先列出摘要");
+  await settings.getByRole("button", { name: "保存记忆" }).click();
+  await settings.getByText("先列出摘要", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "编辑", exact: true }).click();
+  await settings.getByLabel("编辑记忆").fill("先列出关键结论");
+  await settings.getByLabel("可见范围").selectOption("shared");
+  await settings.getByLabel("标签（逗号分隔）").fill("摘要，写作");
+  await settings.getByRole("button", { name: "保存修改" }).click();
+  await settings.getByText("先列出关键结论", { exact: true }).waitFor();
+  await settings.getByText("Bot 所在群可用 · 摘要 · 写作", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "删除", exact: true }).click();
+  await settings.getByText("还没有保存的记忆。", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "关闭" }).click();
   await message(page, "生成一份简报");
   await page.getByRole("region", { name: "需要你的回答" }).waitFor();

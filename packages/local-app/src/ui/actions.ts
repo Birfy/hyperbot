@@ -5,9 +5,9 @@ import { h, segment } from "./view.js";
 export function actionCard(action: ActionRequest, botName: string) {
   const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
   const title = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
-  const details = action.toolName === "save_text_artifact"
-    ? `<p class="tool-name">写入文件 · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`
-    : `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
+  let details = `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
+  if (action.toolName === "save_text_artifact") details = `<p class="tool-name">写入文件 · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`;
+  if (action.toolName === "propose_bot_memory") details = `<p class="tool-name">保存为 ${h(botName)} 的私有记忆</p><pre>${h(action.parameters.text)}</pre>`;
   const body = action.kind === "approval" ? `${details}
     <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">允许这一次</button>
     <button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="deny">拒绝</button></div>`

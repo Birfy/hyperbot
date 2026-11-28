@@ -1,6 +1,33 @@
 export interface Bot { id: string; name: string; instructions: string }
 export interface Conversation { id: string; botId: string }
-export interface Memory { id: string; botId: string; text: string }
+export type MemoryVisibility = "private" | "shared";
+export interface MemorySettings { tags?: string[]; visibility?: MemoryVisibility; pinned?: boolean }
+export interface MemoryEdit extends MemorySettings { text?: string; expectedVersion?: number }
+export interface MemorySource {
+  kind: "legacy" | "manual" | "conversation" | "agent";
+  userId: string | null;
+  runId: string | null;
+  actionId: string | null;
+}
+export interface MemoryRevision {
+  version: number;
+  operation: "created" | "updated" | "deleted";
+  at: string | null;
+  source: MemorySource;
+}
+export interface Memory {
+  id: string;
+  botId: string;
+  text: string;
+  tags: string[];
+  visibility: MemoryVisibility;
+  pinned: boolean;
+  version: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+  createdFrom: MemorySource;
+  updatedFrom: MemorySource;
+}
 export interface LocalUser { id: string; name: string }
 export type AppScope = "bots" | "groups" | "connections" | "computers";
 export interface Application { id: string; name: string; scopes: AppScope[] }

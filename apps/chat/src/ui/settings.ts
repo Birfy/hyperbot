@@ -2,36 +2,61 @@ import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, Conn
   Schedule, ScheduleCadence, ScheduleOccurrence, WebhookRegistration, WebhookRule } from "@hyperbot/contracts";
 import { $, api, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
-export async function botSettings(botId: string, name: string) {
+export async function botSettings(botId: string, name: string, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
   const [tools, memories] = await Promise.all([api<BotTool[]>(`${path}/tools`), api<Memory[]>(`${path}/memories`)]);
+  const editing = memories.find(({ id }) => id === editingId);
+  const visibility = (item: Memory) => item.visibility === "shared" ? "Bot 所在群可用" : "仅自己可用";
   const dialog = controls(`${name}的设置`, `<div class="sheet-body">
     <section class="settings-section"><h3>工具</h3>
     <ul class="settings-list">${tools.map((tool) => `<li><label><input type="checkbox" data-tool="${h(tool.name)}" ${tool.enabled ? "checked" : ""}>
       <span><strong>${h(toolTitle(tool.name))}</strong><small>${h(tool.description)}</small></span></label></li>`).join("")}</ul></section>
     <section class="settings-section"><h3>Bot 记忆</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
-      `<li><span>${h(item.text)}</span><button type="button" data-memory="${h(item.id)}">删除</button></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
-    <form id="add-memory" class="inline-form"><input name="text" aria-label="新记忆" placeholder="保存这位 Bot 应该记住的内容" required maxlength="1000">
-      <button type="submit">保存</button></form></section></div>`);
+      `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["常用偏好"] : []), ...item.tags].join(" · "))}</small>
+        <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">编辑</button>
+        <button type="button" data-delete-memory="${h(item.id)}">删除</button></div></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
+    <form id="memory-form">
+      <label>${editing ? "编辑记忆" : "新记忆"}<textarea name="text" rows="2" required maxlength="1000">${h(editing?.text)}</textarea></label>
+      <div class="form-row"><label>可见范围<select name="visibility"><option value="private">仅自己可用</option>
+        <option value="shared" ${editing?.visibility === "shared" ? "selected" : ""}>Bot 所在群可用</option></select></label>
+      <label>标签（逗号分隔）<input name="tags" value="${h(editing?.tags.join(", "))}" maxlength="334"></label></div>
+      <label class="inline-form"><input name="pinned" type="checkbox" ${editing?.pinned ? "checked" : ""}>设为常用偏好</label>
+      <div class="actions"><button type="submit">${editing ? "保存修改" : "保存记忆"}</button>
+      ${editing ? '<button type="button" data-close-memory-edit>取消编辑</button>' : ""}</div>
+    </form></section></div>`);
   for (const box of dialog.querySelectorAll<HTMLInputElement>("input[data-tool]")) box.onchange = async () => {
     box.disabled = true;
     try { await api(`${path}/tools`, { name: box.dataset.tool, enabled: box.checked }, "PUT"); }
     catch (error) { box.checked = !box.checked; notice(error); }
     finally { box.disabled = false; }
   };
-  const form = $<HTMLFormElement>("#add-memory");
+  const form = $<HTMLFormElement>("#memory-form", dialog);
   form.onsubmit = (event) => {
     event.preventDefault();
-    void submitted(form, async () => { await api(`${path}/memories`, { text: formValues(form)("text") }); await botSettings(botId, name); });
+    void submitted(form, async () => {
+      const field = formValues(form);
+      const data = {
+        text: field("text"), visibility: field("visibility"), pinned: new FormData(form).has("pinned"),
+        tags: field("tags").split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+      };
+      if (editing) await api(`${path}/memories/${segment(editing.id)}`, { ...data, expectedVersion: editing.version }, "PATCH");
+      else await api(`${path}/memories`, data);
+      await botSettings(botId, name);
+    });
   };
-  for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-memory]")) button.onclick = () =>
-    void api(`${path}/memories/${segment(button.dataset.memory!)}`, undefined, "DELETE").then(() => botSettings(botId, name)).catch(notice);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
+    void botSettings(botId, name, button.dataset.editMemory).catch(notice);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = () =>
+    void api(`${path}/memories/${segment(button.dataset.deleteMemory!)}`, undefined, "DELETE").then(() => botSettings(botId, name)).catch(notice);
+  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void botSettings(botId, name).catch(notice));
+  if (editing) form.querySelector("textarea")?.focus();
 }
 
 function toolTitle(tool: string) {
   const names: Record<string, string> = {
     computer_view: "查看电脑画面", computer_input: "操作电脑", computer_request_takeover: "请求人工接管",
     ask_user: "向用户提问", save_text_artifact: "交付文本文件", get_utc_time: "查询 UTC 时间",
+    propose_bot_memory: "请求保存记忆",
   };
   return names[tool] ?? tool;
 }

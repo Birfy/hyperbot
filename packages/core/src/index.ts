@@ -1,4 +1,5 @@
-import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
+  MemorySource, MemoryVisibility, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
 export interface ExecutionTarget {
   executionId: string;
@@ -21,6 +22,7 @@ export interface ToolScope {
   userId: string;
   appId: string | null;
   groupId: string | null;
+  conversationId?: string | null;
 }
 
 export interface ToolContext extends ToolScope {
@@ -68,9 +70,12 @@ export interface ContextCompressor {
 }
 
 export interface MemoryStore {
-  listMemories(botId: string, limit?: number): Memory[];
-  addMemory(botId: string, text: string): Memory;
-  deleteMemory(botId: string, memoryId: string): boolean;
+  listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
+  addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource): Memory;
+  updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource): Memory | "conflict" | undefined;
+  deleteMemory(botId: string, memoryId: string, source?: MemorySource): boolean;
+  findMemories(botId: string, exactTextOrId: string): Memory[];
+  memoryHistory(botId: string, memoryId: string): MemoryRevision[];
 }
 
 export interface MemoryRetriever {
@@ -94,15 +99,20 @@ export class RecentTurns implements ContextCompressor {
 export class KeywordMemories implements MemoryRetriever {
   retrieve(input: string, candidates: readonly Memory[]): string[] {
     const normalizedInput = input.toLocaleLowerCase();
-    const terms = Array.from(new Set(normalizedInput.match(/[\p{L}\p{N}]{2,}/gu) ?? []));
-    return candidates
-      .filter(({ text }) => {
-        const normalizedMemory = text.toLocaleLowerCase();
-        // Match words when delimited, and substrings for unsegmented text.
-        return terms.some((term) => normalizedMemory.includes(term))
-          || (normalizedMemory.length >= 2 && normalizedInput.includes(normalizedMemory));
-      })
-      .slice(0, 5)
-      .map(({ text }) => text);
+    const words = normalizedInput.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]{2,}/gu) ?? [];
+    const terms = new Set(words.slice(0, 128));
+    for (const [, pair] of normalizedInput.matchAll(/(?=(\p{Script=Han}{2}))/gu)) {
+      if (terms.size >= 128) break;
+      if (pair) terms.add(pair);
+    }
+    const keywords = [...terms];
+    const pinned = candidates.filter(({ pinned }) => pinned).slice(0, 2);
+    const relevant = candidates.filter((item) => {
+      if (pinned.includes(item)) return false;
+      const note = item.text.toLocaleLowerCase();
+      const haystack = [note, ...item.tags.map((tag) => tag.toLocaleLowerCase())].join(" ");
+      return keywords.some((term) => haystack.includes(term)) || (note.length >= 2 && normalizedInput.includes(note));
+    });
+    return [...pinned, ...relevant].slice(0, 5).map(({ text }) => text);
   }
 }

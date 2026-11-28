@@ -54,7 +54,11 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
   t.after(() => store.close());
   assert.equal(store.listBots(localAdmin.userId)[0].id, "legacy-bot");
   assert.equal(store.getConversation("legacy-private", localAdmin.userId).botId, "legacy-bot");
-  assert.equal(store.listMemories("legacy-bot")[0].text, "old note");
+  const [oldMemory] = store.listMemories("legacy-bot");
+  assert.equal(oldMemory.text, "old note");
+  assert.equal(oldMemory.visibility, "private");
+  assert.equal(oldMemory.id, "legacy-memory");
+  assert.equal(oldMemory.createdFrom.kind, "legacy");
   assert.equal(store.visibleRun("legacy-run", localAdmin).output, "old answer");
   assert.deepEqual(store.eventsAfter("legacy-run", 0).map(({ state }) => state), ["succeeded"]);
   assert.equal(store.enqueue("legacy-bot", "legacy-private", "hello", "old-key").created, false);

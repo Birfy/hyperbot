@@ -4,6 +4,7 @@ import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
+import { runMemoryCommand } from "./memory-tools.js";
 
 const WORKER_STREAM = "application/x-ndjson";
 
@@ -270,6 +271,12 @@ export class Queue {
         await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
         return;
       }
+      const scope = this.store.toolScope(run.id);
+      const answer = !pause && scope ? runMemoryCommand(this.memories, scope, run.input) : undefined;
+      if (answer !== undefined) {
+        this.store.finish(run.id, "succeeded", answer, null, { memoryCommand: true });
+        return;
+      }
       const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target);
       if (signal.aborted) {
         if ("tools" in result) await this.discard(run.id, result.continuation, run.workerId);
@@ -320,10 +327,14 @@ export class Queue {
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
+    const candidates = this.memories.listMemories(bot.id, 100, run.groupId ? "shared" : undefined)
+      .filter((memory) => memory.botId === bot.id && (!run.groupId || memory.visibility === "shared"));
+    const eligibleNotes = new Set(candidates.map(({ text }) => text));
+    const notes = new Set(this.retriever.retrieve(run.input, candidates).filter((text) => eligibleNotes.has(text)));
     return this.runtime.execute({
       protocol: 1, runId: run.id, bot, input: run.input,
       history: this.compressor.compact(this.store.turnsBefore(run)),
-      memories: run.groupId ? [] : this.retriever.retrieve(run.input, this.memories.listMemories(bot.id, 100)),
+      memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...this.store.executionContext(run.id), ...(tools.length ? { tools } : {}),
     }, target);
   }

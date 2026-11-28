@@ -9,6 +9,8 @@ import { registerTaskApi } from "./task-api.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
+import { registerMemoryApi } from "./memory-api.js";
+import { MemoryTools } from "./memory-tools.js";
 import { DesktopTools } from "./computer-tools.js";
 import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
@@ -40,8 +42,8 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  maxActiveRuns, connector, computers, tools = new ToolRegistry(computers ? [new LocalTextTools(), new DesktopTools(store, computers)]
-    : [new LocalTextTools()], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
+  maxActiveRuns, connector, computers, tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories),
+    ...(computers ? [new DesktopTools(store, computers)] : [])], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error, runId, code) => {
     app.log.error({ runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" }, "Job execution failed");
@@ -87,6 +89,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs);
   registerTaskApi(app, store, tools, artifacts, () => queue.wake());
   registerComputerApi(app, store, computers, () => queue.wake());
+  registerMemoryApi(app, store, memories);
   if (connector) {
     registerConnectionApi(app, store, connector);
     registerConnectorTriggerApi(app, store, connector, () => queue.wake());
@@ -206,26 +209,6 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     }));
   });
 
-  app.get<{ Params: { id: string } }>("/v1/bots/:id/memories", async (request, reply) => {
-    const { id } = request.params;
-    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) return issue(reply, 404, "bot_not_found");
-    return memories.listMemories(id);
-  });
-  app.post<{ Params: { id: string } }>("/v1/bots/:id/memories", async (request, reply) => {
-    const { id } = request.params;
-    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) return issue(reply, 404, "bot_not_found");
-    const text = field(request.body, "text", 1_000);
-    if (!text) return issue(reply, 400, "invalid_memory");
-    return reply.code(201).send(memories.addMemory(id, text));
-  });
-  app.delete<{ Params: { id: string; memoryId: string } }>("/v1/bots/:id/memories/:memoryId", async (request, reply) => {
-    const { id, memoryId } = request.params;
-    if (!request.principal.scopes.includes("bots") || !store.ownsBot(id, request.principal.userId)) {
-      return issue(reply, 404, "bot_not_found");
-    }
-    if (!memories.deleteMemory(id, memoryId)) return issue(reply, 404, "memory_not_found");
-    return reply.code(204).send();
-  });
 
   return app;
 }

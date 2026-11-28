@@ -262,3 +262,23 @@ export function migrateRunOutput(db: Sqlite): void {
     PRAGMA user_version = 11;
   `));
 }
+
+export function migrateMemorySettings(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE memories ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE memories ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared'));
+    ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));
+    ALTER TABLE memories ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE memories ADD COLUMN deleted_at TEXT;
+    ALTER TABLE runs ADD COLUMN memory_command INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE memory_revisions (
+      memory_id TEXT NOT NULL REFERENCES memories(id), version INTEGER NOT NULL,
+      operation TEXT NOT NULL CHECK (operation IN ('created', 'updated', 'deleted')), at TEXT, source TEXT NOT NULL,
+      PRIMARY KEY (memory_id, version)
+    ) STRICT;
+    INSERT INTO memory_revisions (memory_id, version, operation, at, source)
+      SELECT id, 1, 'created', NULL, '{"kind":"legacy","userId":null,"runId":null,"actionId":null}' FROM memories;
+    CREATE INDEX active_memory_recall ON memories(bot_id, visibility, pinned) WHERE deleted_at IS NULL;
+    PRAGMA user_version = 12;
+  `));
+}
