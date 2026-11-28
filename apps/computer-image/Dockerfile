@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 desktop \
     && useradd --uid 10001 --gid desktop --create-home --shell /bin/bash desktop \
-    && install -o desktop -g desktop -d -m 0700 /home/desktop/.hyperbot /home/desktop/Downloads
+    && install -o desktop -g desktop -d -m 0700 /home/desktop/.hyperbot /home/desktop/Downloads /home/desktop/Exports
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends fonts-wqy-zenhei wmctrl && rm -rf /var/lib/apt/lists/*
 

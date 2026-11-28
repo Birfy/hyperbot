@@ -423,3 +423,27 @@ export function migrateAutomationConversations(db: Sqlite): void {
     PRAGMA user_version = 20;
   `));
 }
+
+export function migrateBinaryArtifacts(db: Sqlite): void {
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE artifacts_next (
+          id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), name TEXT NOT NULL,
+          media_type TEXT NOT NULL CHECK (media_type IN ('text/plain', 'text/markdown', 'application/octet-stream')),
+          size INTEGER NOT NULL, created_at TEXT NOT NULL, published INTEGER NOT NULL CHECK (published IN (0, 1)) DEFAULT 0
+        ) STRICT;
+        INSERT INTO artifacts_next (rowid, id, run_id, name, media_type, size, created_at, published)
+        SELECT rowid, id, run_id, name, media_type, size, created_at, published FROM artifacts ORDER BY rowid;
+        DROP TABLE artifacts;
+        ALTER TABLE artifacts_next RENAME TO artifacts;
+        CREATE INDEX artifacts_by_run ON artifacts(run_id);
+        PRAGMA user_version = 21;
+      `);
+      if (db.get("PRAGMA foreign_key_check")) throw new Error("Artifact migration failed foreign key validation");
+    });
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}

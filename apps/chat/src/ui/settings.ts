@@ -57,6 +57,7 @@ export async function botSettings(botId: string, name: string, memoryEnabled: bo
 function toolTitle(tool: string) {
   const names: Record<string, string> = {
     computer_view: "查看电脑画面", computer_input: "操作电脑", computer_request_takeover: "请求人工接管",
+    computer_export_file: "将电脑文件保存为产物", computer_stage_artifact: "将任务附件复制到电脑",
     ask_user: "向用户提问", save_text_artifact: "交付文本文件", get_utc_time: "查询 UTC 时间",
     propose_bot_memory: "请求保存记忆",
   };

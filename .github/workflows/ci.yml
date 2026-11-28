@@ -44,11 +44,19 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: workers/agent/requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r workers/agent/requirements.txt
       - run: docker build -t hyperbot-desktop:test apps/computer-image
       - run: pnpm build
       - run: pnpm test:desktops
+        env:
+          HYPERBOT_TEST_PYTHON: python
 
   reference-chat:
     name: Reference application browser flows

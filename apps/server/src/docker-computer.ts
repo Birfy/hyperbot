@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ComputerInput } from "@hyperbot/contracts";
-import type { ComputerBackend } from "@hyperbot/core";
+import type { Artifact, ComputerInput } from "@hyperbot/contracts";
+import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
 
 const label = "org.hyperbot.computer-id";
@@ -81,12 +81,30 @@ export class DockerComputerBackend implements ComputerBackend {
       controller, "clear-clipboard"], { timeout: 8_000 });
   }
 
+  exportFile(id: string, path: string, signal?: AbortSignal): Promise<Uint8Array> {
+    return this.command(["exec", "-i", this.container(id), "timeout", "--kill-after=1", "5", controller, "export-file"],
+      { timeout: 9_000, maxOutput: maxDesktopArtifactBytes, input: JSON.stringify(path), signal });
+  }
+
+  async stageArtifact(id: string, runId: string, artifact: Pick<Artifact, "id" | "name">,
+                      bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+    if (bytes.byteLength > maxDesktopArtifactBytes) throw new Error("Desktop attachment is too large");
+    signal?.throwIfAborted();
+    // Allow the bounded in-container write to finish before relinquishing the desktop gate.
+    const result = await this.command(["exec", "-i", this.container(id), "timeout", "--kill-after=1", "7",
+      controller, "stage-artifact", runId, artifact.id, artifact.name], { timeout: 11_000, maxOutput: 1024, input: bytes });
+    signal?.throwIfAborted();
+    const expected = `/tmp/hyperbot-inputs/${runId}/${artifact.id}/${artifact.name}`;
+    if (result.toString("utf8").trimEnd() !== expected) throw new Error("Desktop returned an invalid attachment path");
+    return expected;
+  }
+
   private container(id: string): string {
     if (!uuid.test(id)) throw new Error("Invalid computer identifier");
     return `hyperbot-computer-${id}`;
   }
 
-  private command(args: string[], options: { timeout: number; input?: string; maxOutput?: number; signal?: AbortSignal }): Promise<Buffer> {
+  private command(args: string[], options: { timeout: number; input?: string | Uint8Array; maxOutput?: number; signal?: AbortSignal }): Promise<Buffer> {
     const signal = options.signal
       ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeout)])
       : AbortSignal.timeout(options.timeout);

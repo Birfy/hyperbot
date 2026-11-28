@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createApi } from "../../apps/server/dist/api.js";
 import { ComputerManager } from "../../apps/server/dist/computers.js";
 import { DockerComputerBackend } from "../../apps/server/dist/docker-computer.js";
+import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
 import { Store } from "../../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
+import { modelReply } from "../support/openai.mjs";
+import { start } from "../support/process.mjs";
 
 const cli = process.env.HYPERBOT_DOCKER_COMMAND || "docker";
 const image = process.env.HYPERBOT_DESKTOP_IMAGE || "hyperbot-desktop:test";
@@ -23,6 +27,15 @@ from urllib.parse import urlsplit
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/download":
+            data = bytes(range(256)) * 513
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="report.bin"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/favicon.ico":
             self.send_response(404)
             self.end_headers()
@@ -52,6 +65,18 @@ async function eventually(label, condition, timeout = 16_000) {
     await sleep(200);
   }
   assert.fail(label);
+}
+
+async function startFixture(name) {
+  await docker("exec", "-d", name, "python3", "-c", server);
+  await eventually(`HTTP fixture was unavailable in ${name}`, () => docker("exec", name, "python3", "-c",
+    "import socket; socket.create_connection(('127.0.0.1', 8765), timeout=1).close()").then(() => true, () => false), 6000);
+}
+
+async function cleanDesktop(name) {
+  await docker("rm", "--force", name).catch(() => {});
+  await docker("volume", "rm", `${name}-home`).catch(() => {});
+  await docker("network", "rm", `${name}-network`).catch(() => {});
 }
 
 function screenshot(response) {
@@ -86,12 +111,7 @@ test("two real Linux desktops isolate network, input, home and browser login thr
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
   t.after(async () => {
-    await app.close();
-    await Promise.all(names.map(async (name) => {
-      await docker("rm", "--force", name).catch(() => {});
-      await docker("volume", "rm", `${name}-home`).catch(() => {});
-      await docker("network", "rm", `${name}-network`).catch(() => {});
-    }));
+    try { await app.close(); } finally { await Promise.all(names.map(cleanDesktop)); }
   });
   const client = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), accessToken);
   const alpha = await client.createBot("Alpha", "Operate the first desktop.");
@@ -109,11 +129,6 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   const bothFrames = await Promise.all([alpha, beta].map(async ({ id }) => screenshot(await client.computerFrame(id))));
   assert(bothFrames.every((frame) => frame.length > 2_000));
 
-  async function startFixture(name) {
-    await docker("exec", "-d", name, "python3", "-c", server);
-    await eventually(`HTTP fixture was unavailable in ${name}`, () => docker("exec", name, "python3", "-c",
-      "import socket; socket.create_connection(('127.0.0.1', 8765), timeout=1).close()").then(() => true, () => false), 6000);
-  }
   await Promise.all(names.map(startFixture));
   const readLog = (name) => docker("exec", name, "cat", "/home/desktop/browser-observed").catch(() => "");
   async function saw(name, line) {
@@ -180,4 +195,135 @@ test("two real Linux desktops isolate network, input, home and browser login thr
   await client.sendComputerInput(alpha.id, revivedLease.token, { type: "open_url", url: `${fixtureUrl}/read` });
   await saw(first, "/read fixture=alpha");
   await client.returnComputer(alpha.id, revivedLease.token);
+});
+
+test("Agent Core exports a real Chromium download and hands it to a separate Bot desktop", { timeout: 120_000 }, async (t) => {
+  let reviewerId;
+  let staged;
+  const requests = [];
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    requests.push(body);
+    const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
+    const results = new Map(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id, content }) => [tool_call_id, content]));
+    const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [
+      { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+    ] });
+    let reply;
+    if (tools.has("delegate")) {
+      if (!results.has("download")) reply = call("download", "computer_input", { type: "open_url", url: `${fixtureUrl}/download` });
+      else if (!results.has("export")) reply = call("export", "computer_export_file", { path: "Downloads/report.bin" });
+      else reply = call("delegate", "delegate", { bot_id: reviewerId, instruction: "在接手电脑上准备附件", summary: "已下载二进制报告",
+        artifact_ids: [results.get("export").match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
+    } else if (!results.has("stage")) {
+      const input = body.messages.findLast(({ role, content }) => role === "user" && content.includes("input_artifacts")).content;
+      const { input_artifacts: [file] } = JSON.parse(input);
+      reply = call("stage", "computer_stage_artifact", { artifact_id: file.id });
+    } else {
+      staged = results.get("stage");
+      reply = { role: "assistant", content: "接手 Bot 的电脑已准备好附件。" };
+    }
+    modelReply(response, body, reply, { id: `desktop-file-${requests.length}`, model: "desktop-file-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const workerToken = "desktop-file-worker-test-token";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "desktop-file-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",
+  }, "Hyperbot worker listening at ");
+  const store = new Store(":memory:");
+  const backend = new DockerComputerBackend(image, cli);
+  const api = createApi({
+    store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+    computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+  });
+  const names = [];
+  t.after(async () => {
+    try { await api.close(); } finally { await Promise.all(names.map(cleanDesktop)); }
+  });
+  const address = await api.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(address, accessToken);
+  const scout = await owner.createBot("Scout", "Download and export the report.");
+  const reviewer = await owner.createBot("Reviewer", "Stage the selected input artifact.");
+  reviewerId = reviewer.id;
+  const [alpha, beta] = await Promise.all([scout, reviewer].map(({ id }) => owner.botComputer(id)));
+  names.push(...[alpha, beta].map(({ id }) => `hyperbot-computer-${id}`));
+  const [first, second] = names;
+  await owner.wakeComputer(scout.id);
+  await startFixture(first);
+  const group = await owner.createGroup("Artifact handoff");
+  for (const bot of [scout, reviewer]) await owner.addGroupMember(group.id, "bot", bot.id);
+  const viewer = await owner.createUser("Viewer");
+  const reader = await owner.createApplication("Group viewer", ["groups"]);
+  const other = new HyperbotClient(address, await owner.issueAppCredential(reader.id, viewer.id));
+  await owner.addGroupMember(group.id, "user", viewer.id);
+  await owner.setBotTool(scout.id, "computer_input", true);
+  await owner.setBotTool(scout.id, "computer_export_file", true);
+  await owner.setBotTool(reviewer.id, "computer_stage_artifact", true);
+  const { runs: [parent] } = await owner.postGroupMessage(group.id, {
+    input: "下载并交给审阅 Bot", mentionedBotIds: [scout.id], handoffBotId: reviewer.id,
+  }, randomUUID());
+  let approval;
+  await eventually("The first Bot did not request desktop export approval", async () => {
+    [approval] = await owner.listActions(parent.id);
+    return approval?.toolName === "computer_export_file";
+  });
+  assert.deepEqual(approval.parameters, { path: "Downloads/report.bin" });
+  await assert.rejects(other.resolveAction(approval.id, { decision: "approve" }), { status: 404 });
+  assert.deepEqual(await owner.listArtifacts(parent.id), []);
+  const bytes = Buffer.alloc(256 * 513);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = index % 256;
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  await eventually("Chromium did not save the attachment", async () => {
+    const result = await docker("exec", first, "sha256sum", "/home/desktop/Downloads/report.bin").catch(() => "");
+    return result.startsWith(hash);
+  });
+  await owner.resolveAction(approval.id, { decision: "approve" });
+  let childId;
+  await eventually("The reviewer did not receive the handoff", async () => {
+    childId = (await owner.getRun(parent.id)).childRunId;
+    return !!childId;
+  });
+  const [artifact] = await owner.listArtifacts(parent.id);
+  assert.deepEqual([artifact.name, artifact.mediaType, artifact.size, artifact.published],
+    ["report.bin", "application/octet-stream", bytes.length, false]);
+  await assert.rejects(other.downloadArtifact(artifact.id), { status: 404 });
+  assert.deepEqual(await other.listInputArtifacts(childId), []);
+  let importApproval;
+  await eventually("The reviewer did not request attachment approval", async () => {
+    [importApproval] = await owner.listActions(childId);
+    return importApproval?.toolName === "computer_stage_artifact";
+  });
+  assert.deepEqual(importApproval.parameters, { artifact_id: artifact.id });
+  assert.deepEqual(importApproval.inputArtifact, { id: artifact.id, name: artifact.name });
+  await owner.resolveAction(importApproval.id, { decision: "approve" });
+  const final = await owner.waitForRun(parent.id, undefined, AbortSignal.timeout(25_000));
+  assert.equal(final.state, "succeeded", worker.diagnostics());
+  const path = `/tmp/hyperbot-inputs/${childId}/${artifact.id}/report.bin`;
+  assert(staged?.endsWith(path));
+  assert.match(await docker("exec", second, "sha256sum", path), new RegExp(`^${hash} `));
+  assert.equal(await docker("exec", second, "stat", "-c", "%a", path), "400");
+  await assert.rejects(docker("exec", first, "test", "-e", path));
+  await assert.rejects(backend.exportFile(beta.id, "Downloads/report.bin"));
+
+  const fixtureFile = "/home/desktop/.hyperbot/fixture-private";
+  await docker("exec", first, "python3", "-c", `from pathlib import Path
+Path(${JSON.stringify(fixtureFile)}).write_text("fixture")
+Path("/home/desktop/Downloads/outside-link").symlink_to(${JSON.stringify(fixtureFile)})
+Path("/home/desktop/Downloads/outside-dir").symlink_to("/home/desktop/.hyperbot")
+with Path("/home/desktop/Downloads/large.bin").open("wb") as f: f.truncate(8388609)
+Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
+  for (const invalid of ["Downloads/../.hyperbot/fixture-private", "Downloads/outside-link", "Downloads/outside-dir/fixture-private",
+    "Downloads/large.bin", "Downloads/report.crdownload"]) {
+    await assert.rejects(backend.exportFile(alpha.id, invalid));
+  }
+  await owner.publishArtifact(artifact.id);
+  const response = await other.downloadArtifact(artifact.id);
+  assert.equal(response.headers.get("content-type"), "application/octet-stream");
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  assert.deepEqual((await other.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
+    .map(({ authorId, runId }) => [authorId, runId]), [[reviewer.id, childId]]);
 });

@@ -1,5 +1,5 @@
-import type { ToolDefinition } from "@hyperbot/contracts";
-import type { ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
+import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
+import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { ComputerError, type ComputerManager } from "./computers.js";
 import { computerInputSchema, parseComputerInput } from "./computer-input.js";
 import type { Store } from "./store.js";
@@ -22,13 +22,41 @@ const definitions = [
   },
 ] satisfies ToolDefinition[];
 
+const exportFile = {
+  name: "computer_export_file", version: "1", effect: "write",
+  description: "Copy a completed file from Downloads or Exports on this Bot's desktop to a private task artifact. Provide its relative path, for example Downloads/report.pdf. The user confirms the copy.",
+  parameters: { type: "object", additionalProperties: false, required: ["path"],
+    properties: { path: { type: "string", minLength: 1, maxLength: 512, pattern: "^(Downloads|Exports)/" } } },
+} satisfies ToolDefinition;
+
+const stageArtifact = {
+  name: "computer_stage_artifact", version: "1", effect: "write",
+  description: "Copy one attached task artifact to this Bot's desktop for opening in a local app. Use the provided artifact ID. The user confirms the copy.",
+  parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
+    properties: { artifact_id: { type: "string", pattern: "^[a-f0-9-]{36}$" } } },
+} satisfies ToolDefinition;
+
+function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
+  if (bytes.byteLength <= 100_000 && /\.(txt|md|csv|json|log)$/i.test(name)) {
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return /\.md$/i.test(name) ? "text/markdown" : "text/plain";
+    } catch { /* Serve non-UTF-8 files as byte downloads. */ }
+  }
+  return "application/octet-stream";
+}
+
 export class DesktopTools implements ToolProvider {
-  constructor(private store: Store, private computers: ComputerManager) {}
+  constructor(private store: Store, private computers: ComputerManager, private artifacts: ArtifactStore) {}
 
-  definitions(): readonly ToolDefinition[] { return definitions; }
+  definitions(): readonly ToolDefinition[] {
+    return [...definitions, ...(this.computers.canExportFiles ? [exportFile] : []),
+      ...(this.computers.canStageArtifacts ? [stageArtifact] : [])];
+  }
 
-  available(_name: string, scope: ToolScope): boolean {
-    return this.store.ownsBot(scope.botId, scope.userId) && this.store.access.canUse(scope.appId, "computers");
+  available(name: string, scope: ToolScope): boolean {
+    return this.store.ownsBot(scope.botId, scope.userId) && this.store.access.canUse(scope.appId, "computers")
+      && (name !== stageArtifact.name || this.store.authorizedInputArtifacts(scope.runId).length > 0);
   }
 
   async execute(name: string, parameters: Record<string, unknown>, scope: ToolContext): Promise<ToolResult> {
@@ -37,6 +65,22 @@ export class DesktopTools implements ToolProvider {
     const input = name === "computer_input" ? parseComputerInput(parameters, this.computers.width, this.computers.height) : undefined;
     if (name === "computer_input" && !input) return { content: "Invalid desktop input coordinates or parameters." };
     try {
+      if (name === exportFile.name && typeof parameters.path === "string") {
+        const path = parameters.path;
+        const name = path.split("/").at(-1)?.trim();
+        if (!name || name.length > 120 || /[\\\x00-\x1f\x7f]/.test(name)) return { content: "Invalid export filename." };
+        const bytes = await this.computers.exportFile(identity, scope, path, scope.signal);
+        return { content: "The desktop file is ready as a private task artifact.", artifact: { name, mediaType: mediaType(name, bytes), bytes } };
+      }
+      if (name === stageArtifact.name) {
+        const file = this.store.authorizedInputArtifacts(scope.runId).find(({ id }) => id === parameters.artifact_id);
+        if (!file) return { content: "The artifact is unavailable to this task." };
+        let bytes: Uint8Array;
+        try { bytes = this.artifacts.read(file.id); }
+        catch { return { content: "The artifact file could not be read." }; }
+        const path = await this.computers.stageArtifact(identity, scope, file, bytes, scope.signal);
+        return { content: `Read-only task copy on this Bot's desktop: ${path}` };
+      }
       const frame = await this.computers.withAgent(identity, scope, scope.signal, input);
       return frame ? { content: "Current screen of the assigned Bot computer.", image: frame } : { content: "Desktop input sent." };
     } catch (error) {

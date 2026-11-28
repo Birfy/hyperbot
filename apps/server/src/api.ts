@@ -60,7 +60,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   const tools = installedTools ?? new ToolRegistry([
     ...(features.enabled("local-tools") ? [new LocalTextTools()] : []),
     ...(memoryEnabled ? [new MemoryTools(memories)] : []),
-    ...(computers ? [new DesktopTools(store, computers)] : []),
+    ...(computers ? [new DesktopTools(store, computers, artifacts)] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const agentState = persistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
@@ -170,6 +170,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("groups") && features.enabled("group-chat")
         ? ["group-chat", "group-artifacts", "result-delivery", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
+      ...(principal.scopes.includes("computers") && computers?.canExportFiles ? ["desktop-artifact-export"] : []),
+      ...(principal.scopes.includes("computers") && computers?.canStageArtifacts ? ["desktop-artifact-input"] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
       ...(connectorTriggersEnabled && principal.scopes.includes("connections") && principal.scopes.includes("bots")
         ? ["connector-triggers"] : []),

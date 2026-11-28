@@ -213,6 +213,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm start
 
 所有者可用 `botComputer`、`wakeComputer`、`computerFrame` 和 `sleepComputer` 实现电脑面板。画面接口返回当前 PNG。应用通过自己的服务端调用 SDK，并将按需刷新的画面提供给当前用户。启用 `computer_view`、`computer_input` 和 `computer_request_takeover` 后，Agent Core 可读取截图、使用鼠标键盘和提出接管请求。自动读图需要配置接收图像和工具调用的模型。
 
+在支持文件传输的桌面上，可为 Bot 启用 `computer_export_file` 和 `computer_stage_artifact`。前者在审批后将 `Downloads` 或 `Exports` 中的完成文件复制为私有产物，后者在审批后将本任务获准引用的文件复制为 Bot 电脑内的只读临时副本。每份文件上限为 8 MiB。群发布和下载沿用产物授权，二进制文件可原样下载。桌面休眠后，已保存的产物仍可访问，临时副本可以从任务附件重新复制。
+
 收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板，把当前截图交给同一个 Agent Core 任务并继续执行。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中，归还截图也通过已配置的模型端点处理。[OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
 
 ## 接入 Composio

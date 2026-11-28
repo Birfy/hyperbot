@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { isTerminal, type BotComputer, type ComputerInput, type ComputerLease } from "@hyperbot/contracts";
+import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease } from "@hyperbot/contracts";
 import type { ComputerBackend, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Store } from "./store.js";
@@ -41,6 +41,8 @@ export class ComputerManager {
 
   get width() { return this.backend.width; }
   get height() { return this.backend.height; }
+  get canExportFiles() { return typeof this.backend.exportFile === "function"; }
+  get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
 
   async initialize(): Promise<void> {
     const running = new Set(await this.backend.running());
@@ -135,19 +137,56 @@ export class ComputerManager {
   }
 
   async withAgent(identity: Identity, scope: ToolScope, signal: AbortSignal, input?: ComputerInput): Promise<Uint8Array | undefined> {
-    return this.use(identity, async (desktop) => {
-      await this.ensureReady(desktop);
-      signal.throwIfAborted();
-      this.prune(desktop);
-      if (!this.store.toolScope(scope.runId) || !this.allowedHuman(scope, desktop.botId)) throw new ComputerError("computer_not_found", 404);
-      if (desktop.human) throw new ComputerError("computer_taken_over");
-      if (desktop.agentRunId && desktop.agentRunId !== scope.runId) throw new ComputerError("computer_in_use");
-      await this.clearHumanClipboard(desktop);
-      desktop.agentRunId = scope.runId;
+    return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
       if (!input) return this.readFrame(desktop, signal);
       await this.performInput(desktop, input, signal);
       return undefined;
     });
+  }
+
+  exportFile(identity: Identity, scope: ToolScope, path: string, signal: AbortSignal): Promise<Uint8Array> {
+    return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
+      if (!this.backend.exportFile) throw new ComputerError("computer_file_export_unavailable", 503);
+      try {
+        return await this.backend.exportFile(desktop.id, path, signal);
+      } catch {
+        signal.throwIfAborted();
+        throw new ComputerError("computer_file_unavailable", 404);
+      }
+    });
+  }
+
+  stageArtifact(identity: Identity, scope: ToolScope, file: Pick<Artifact, "id" | "name">,
+                bytes: Uint8Array, signal: AbortSignal): Promise<string> {
+    return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
+      if (!this.backend.stageArtifact) throw new ComputerError("computer_file_import_unavailable", 503);
+      // The backend can have completed the copy even if its receipt is lost.
+      return this.backend.stageArtifact(desktop.id, scope.runId, file, bytes, signal);
+    });
+  }
+
+  private withAgentDesktop<T>(identity: Identity, scope: ToolScope, signal: AbortSignal,
+                              operation: (desktop: Desktop) => Promise<T>): Promise<T> {
+    return this.use(identity, async (desktop) => {
+      signal.throwIfAborted();
+      this.prune(desktop);
+      this.requireAgent(desktop, scope);
+      await this.ensureReady(desktop);
+      signal.throwIfAborted();
+      await this.clearHumanClipboard(desktop);
+      signal.throwIfAborted();
+      this.requireAgent(desktop, scope);
+      desktop.agentRunId = scope.runId;
+      return operation(desktop);
+    });
+  }
+
+  private requireAgent(desktop: Desktop, scope: ToolScope): void {
+    const current = this.store.toolScope(scope.runId);
+    if (!current || current.botId !== desktop.botId || current.userId !== scope.userId || current.appId !== scope.appId
+      || !this.allowedHuman(scope, desktop.botId)) throw new ComputerError("computer_not_found", 404);
+    if (desktop.human) throw new ComputerError("computer_taken_over");
+    if (desktop.agentRunId && desktop.agentRunId !== scope.runId) throw new ComputerError("computer_in_use");
   }
 
   private async ensureReady(desktop: Desktop): Promise<void> {

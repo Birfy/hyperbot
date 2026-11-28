@@ -225,6 +225,7 @@ export interface ActionRequest {
   botId: string;
   toolName: string;
   connectionId?: string;
+  inputArtifact?: Pick<ArtifactReference, "id" | "name">;
   kind: "approval" | "clarification" | "takeover";
   status: "pending" | "approved" | "denied" | "answered" | "expired";
   parameters: Record<string, unknown>;
@@ -233,11 +234,12 @@ export interface ActionRequest {
 }
 export type ActionResolution = { decision: "approve" | "deny" } | { decision: "answer"; text: string };
 
+export type ArtifactMediaType = "text/plain" | "text/markdown" | "application/octet-stream";
 export interface Artifact {
   id: string;
   runId: string;
   name: string;
-  mediaType: "text/plain" | "text/markdown";
+  mediaType: ArtifactMediaType;
   size: number;
   createdAt: string;
   groupId: string | null;

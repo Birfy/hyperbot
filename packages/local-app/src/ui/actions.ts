@@ -7,6 +7,9 @@ export function actionCard(action: ActionRequest, botName: string) {
   const title = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
   let details = `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
   if (action.toolName === "save_text_artifact") details = `<p class="tool-name">写入文件 · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`;
+  if (action.toolName === "computer_export_file") details = `<p class="tool-name">从 ${h(botName)} 的电脑保存私有产物</p><pre>${h(action.parameters.path)}</pre>`;
+  if (action.toolName === "computer_stage_artifact") details = `<p class="tool-name">复制附件到 ${h(botName)} 的电脑</p>
+    <p>${h(action.inputArtifact?.name ?? "任务附件")}</p>`;
   if (action.toolName === "propose_bot_memory") details = `<p class="tool-name">保存为 ${h(botName)} 的私有记忆</p><pre>${h(action.parameters.text)}</pre>`;
   const body = action.kind === "approval" ? `${details}
     <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">允许这一次</button>

@@ -4,10 +4,13 @@
 import json
 import os
 import re
+import secrets
 import signal
+import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -20,6 +23,9 @@ KEYS = {
     "Control": "ctrl", "Alt": "alt", "Shift": "shift", "Super": "super",
 }
 PROFILE = Path.home() / ".hyperbot" / "chromium"
+FILE_LIMIT = 8 * 1024 * 1024
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CHROMIUM = [
     "/usr/bin/chromium", f"--user-data-dir={PROFILE}", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--disable-background-networking",
@@ -93,6 +99,70 @@ def snapshot():
         sys.stdout.buffer.write(data)
 
 
+def safe_name(name):
+    return (name not in {"", ".", ".."} and "/" not in name and "\\" not in name
+            and not any(ord(character) < 32 or ord(character) == 127 for character in name))
+
+
+def open_directory(stack, path, parent=None):
+    fd = os.open(path, DIRECTORY, dir_fd=parent)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def export_file(path):
+    if not isinstance(path, str) or len(path) > 512:
+        raise ValueError("invalid export path")
+    parts = path.split("/")
+    if (len(parts) < 2 or parts[0] not in {"Downloads", "Exports"} or not all(map(safe_name, parts))
+            or len(parts[-1]) > 120 or parts[-1].endswith(".crdownload")):
+        raise ValueError("invalid export path")
+    with ExitStack() as stack:
+        directory = open_directory(stack, Path.home())
+        for part in parts[:-1]:
+            directory = open_directory(stack, part, directory)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as source:
+            before = os.fstat(source.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > FILE_LIMIT:
+                raise ValueError("file cannot be exported")
+            data = source.read(FILE_LIMIT + 1)
+            after = os.fstat(source.fileno())
+            if len(data) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError("file changed during export")
+    sys.stdout.buffer.write(data)
+
+
+def stage_artifact(run_id, artifact_id, name):
+    if not UUID.fullmatch(run_id) or not UUID.fullmatch(artifact_id) or len(name) > 120 or not safe_name(name):
+        raise ValueError("invalid task attachment")
+    data = sys.stdin.buffer.read(FILE_LIMIT + 1)
+    if len(data) > FILE_LIMIT:
+        raise ValueError("attachment is too large")
+    relative = ("hyperbot-inputs", run_id, artifact_id)
+    with ExitStack() as stack:
+        directory = open_directory(stack, "/tmp")
+        for component in relative:
+            try:
+                os.mkdir(component, 0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+            directory = open_directory(stack, component, directory)
+            mode = os.fstat(directory)
+            if mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+                raise ValueError("attachment directory is unavailable")
+        partial = ".partial-" + secrets.token_hex(16)
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                target.write(data)
+            os.replace(partial, name, src_dir_fd=directory, dst_dir_fd=directory)
+        except Exception:
+            os.unlink(partial, dir_fd=directory)
+            raise
+    print("/tmp/" + "/".join((*relative, name)))
+
+
 def stop_browser():
     browser = None
     profile = f"--user-data-dir={PROFILE}".encode()
@@ -141,6 +211,10 @@ def main():
     elif sys.argv[1:] == ["clear-clipboard"]:
         for selection in ("clipboard", "primary"):
             command("xclip", "-in", "-selection", selection, data=b"")
+    elif sys.argv[1:] == ["export-file"]:
+        export_file(json.loads(sys.stdin.buffer.read(4096)))
+    elif len(sys.argv) == 5 and sys.argv[1] == "stage-artifact":
+        stage_artifact(*sys.argv[2:])
     elif sys.argv[1:] == ["shutdown"]:
         stop_browser()
     else:

@@ -1,5 +1,6 @@
 import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+import { maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import type { ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
@@ -471,11 +472,12 @@ export class Queue {
 
   private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): Artifact {
     const name = value.name.trim();
-    if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name) || (value.mediaType !== "text/plain" && value.mediaType !== "text/markdown")) {
+    if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name)
+      || !["text/plain", "text/markdown", "application/octet-stream"].includes(value.mediaType)) {
       throw new Error("Invalid artifact metadata");
     }
-    const bytes = Buffer.from(value.text, "utf8");
-    if (bytes.byteLength > 100_000) throw new Error("Artifact is too large");
+    const bytes = value.bytes ?? Buffer.from(value.text, "utf8");
+    if (bytes.byteLength > (value.bytes ? maxDesktopArtifactBytes : 100_000)) throw new Error("Artifact is too large");
     this.artifacts.put(id, bytes);
     return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength,
       createdAt: new Date().toISOString(), published: false };

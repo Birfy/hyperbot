@@ -42,7 +42,11 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const { principal, query } = request;
     return tools.pendingActions(principal.userId, query.runId)
       .filter((action) => usable(request, action.runId) && store.canExecute(action.runId)
-        && Date.parse(action.expiresAt) > Date.now());
+        && Date.parse(action.expiresAt) > Date.now()).map((action) => {
+        if (action.toolName !== "computer_stage_artifact") return action;
+        const artifact = store.authorizedInputArtifacts(action.runId).find(({ id }) => id === action.parameters.artifact_id);
+        return artifact ? { ...action, inputArtifact: { id: artifact.id, name: artifact.name } } : action;
+      });
   });
 
   app.post<{ Params: { id: string } }>("/v1/actions/:id/resolve", async (request, reply) => {

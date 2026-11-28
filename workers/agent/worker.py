@@ -62,8 +62,8 @@ class Handoff(ProtocolModel):
 class ArtifactReference(ProtocolModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}$")
     name: str = Field(min_length=1, max_length=120)
-    mediaType: Literal["text/plain", "text/markdown"]
-    size: int = Field(ge=0, le=100_000)
+    mediaType: Literal["text/plain", "text/markdown", "application/octet-stream"]
+    size: int = Field(ge=0, le=8 * 1024 * 1024)
 
 
 class ToolDefinition(ProtocolModel):

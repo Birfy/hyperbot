@@ -34,9 +34,11 @@ export interface ToolContext extends ToolScope {
   signal: AbortSignal;
 }
 
+export const maxDesktopArtifactBytes = 8 * 1024 * 1024;
+
 export interface ToolResult {
   content: string;
-  artifact?: Pick<Artifact, "name" | "mediaType"> & { text: string };
+  artifact?: Pick<Artifact, "name" | "mediaType"> & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;
   image?: Uint8Array;
 }
@@ -79,6 +81,9 @@ export interface ComputerBackend {
   snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array>;
   input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void>;
   clearClipboard(id: string): Promise<void>;
+  exportFile?(id: string, path: string, signal?: AbortSignal): Promise<Uint8Array>;
+  stageArtifact?(id: string, runId: string, artifact: Pick<Artifact, "id" | "name">,
+                 bytes: Uint8Array, signal?: AbortSignal): Promise<string>;
 }
 
 export interface MemoryStore {
