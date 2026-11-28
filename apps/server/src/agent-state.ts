@@ -47,13 +47,13 @@ export class AgentState {
     }
   }
 
-  completedReply(runId: string, executionId: string): string | undefined {
+  completedReply(run: Pick<ClaimedRun, "id" | "groupId">, executionId: string): string | undefined {
     const ending = this.db.get<{ proposal: string }>(`
       SELECT proposal FROM agent_events WHERE run_id = ? AND execution_id = ? AND type = 'execution.final'
-      ORDER BY local_seq DESC LIMIT 1`, runId, executionId);
+      ORDER BY local_seq DESC LIMIT 1`, run.id, executionId);
     if (!ending) return undefined;
     const payload = value(JSON.parse(ending.proposal), "payload");
-    return value(payload, "status") === "completed" ? this.replyForOutputs(runId, executionId, value(payload, "output_refs")) : undefined;
+    return value(payload, "status") === "completed" ? this.replyForOutputs(run, executionId, value(payload, "output_refs")) : undefined;
   }
 
   hasPause(run: Pick<ClaimedRun, "id" | "botId" | "attempt">, executionId: string): boolean {
@@ -77,14 +77,15 @@ export class AgentState {
       .map(({ proposal }) => JSON.parse(proposal) as Record<string, unknown>);
   }
 
-  private replyForOutputs(runId: string, executionId: string, refs: unknown): string | undefined {
+  private replyForOutputs(run: Pick<ClaimedRun, "id" | "groupId">, executionId: string, refs: unknown): string | undefined {
     if (!Array.isArray(refs) || !refs.length || refs.length > 64 || new Set(refs).size !== refs.length) return undefined;
-    const candidates = new Map(this.events(runId, executionId, "output.proposed").map(({ payload }) => [value(payload, "output_id"), payload]));
+    const candidates = new Map(this.events(run.id, executionId, "output.proposed").map(({ payload }) => [value(payload, "output_id"), payload]));
     let output = "";
     for (const ref of refs) {
       const candidate = candidates.get(ref);
       const text = value(candidate, "text");
-      if (value(candidate, "target_ref") !== runId || value(candidate, "share_mode") !== "message" || typeof text !== "string") return undefined;
+      if (value(candidate, "target_ref") !== (run.groupId ?? run.id)
+        || value(candidate, "share_mode") !== "message" || typeof text !== "string") return undefined;
       output += text;
     }
     return output.trim() && output.length <= 64_000 ? output : undefined;
@@ -111,7 +112,7 @@ export class AgentState {
       if (value(payload, "status") === "completed") {
         const state = this.db.get(`SELECT 1 FROM agent_windows WHERE run_id = ? AND attempt = ? AND key = ?
           AND (expires_at IS NULL OR expires_at > ?)`, run.id, run.attempt ?? 0, `pa:${run.botId}:${run.id}:state`, Date.now());
-        if (!state || !this.replyForOutputs(run.id, run.leaseId, value(payload, "output_refs"))) throw new AgentStateConflict();
+        if (!state || !this.replyForOutputs(run, run.leaseId, value(payload, "output_refs"))) throw new AgentStateConflict();
       }
     }
     this.db.prepare("INSERT INTO agent_events VALUES (?, ?, ?, ?, ?, ?)").run(id, run.id, run.leaseId, local_seq, event_type, json);
@@ -184,7 +185,8 @@ export class AgentStateBridge {
     const token = randomBytes(32).toString("hex");
     this.grants.set(token, run);
     const url = `http://127.0.0.1:${address.port}${agentStateEndpoint}`;
-    const grant = { url, token, executionId: run.leaseId, principalId, principalName: principal.name, receivedAt };
+    const grant = { url, token, executionId: run.leaseId, principalId, principalName: principal.name, receivedAt,
+      ...(run.groupId ? { groupId: run.groupId } : {}) };
     return { grant, close: () => { this.grants.delete(token); } };
   }
 

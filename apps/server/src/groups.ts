@@ -63,6 +63,11 @@ export class GroupStore {
     return row && this.decode(row);
   }
 
+  message(groupId: string, id: string): GroupMessage | undefined {
+    const row = this.db.get<MessageRow>(`SELECT ${messageColumns} FROM group_messages WHERE group_id = ? AND id = ?`, groupId, id);
+    return row && this.decode(row);
+  }
+
   messages(groupId: string, after?: string): GroupMessage[] | undefined {
     const offset = after && this.db.get<{ cursor: number }>(
       "SELECT rowid AS cursor FROM group_messages WHERE group_id = ? AND id = ?", groupId, after,

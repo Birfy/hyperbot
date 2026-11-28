@@ -155,6 +155,178 @@ test("native PersistentAgent commits its window and output before the Worker res
   } finally { db.close(); }
 });
 
+test("native group handoff keeps scoped context and resumes after both processes restart", { timeout: 50_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-group-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbPath = join(directory, "group.sqlite");
+  const requests = [];
+  const before = "超出摘要前仍保留的历史 history-seed";
+  const late = "本轮触发后才写入的消息 late-marker";
+  const foreign = "另一个群的历史 outside-secret";
+  const handoff = "整理交接简报";
+  const summary = "使用已选材料完成简报";
+  const selectedText = "# 授权给接手 Bot 的资料\n";
+  let foreignGroupId;
+  let writerId;
+  const fixture = "persistent-group-fixture";
+  const model = await listen(t, createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
+    const results = new Map(body.messages.filter(({ role }) => role === "tool")
+      .map(({ tool_call_id, content }) => [tool_call_id, content]));
+    const judging = body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"));
+    const stage = judging ? "participation" : tools.has("delegate") ? "scout" : "writer";
+    requests.push({ stage, body, results });
+    const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
+      function: { name, arguments: JSON.stringify(args) } }] });
+    let message = { role: "assistant", content: "接力任务已完成。" };
+    if (judging) {
+      message.content = JSON.stringify({ decision: "ignore", effort: "quick", reason: "fixture" });
+    } else if (stage === "scout") {
+      if (!results.has("current-group")) message = call("current-group", "search_group_messages", { query: "history-seed" });
+      else if (!results.has("foreign-group")) message = call("foreign-group", "search_group_messages", { group_ids: [foreignGroupId] });
+      else if (!results.has("selected-file")) message = call("selected-file", "save_text_artifact", { name: "资料.md", text: selectedText, format: "markdown" });
+      else message = call("delegate", "delegate", { bot_id: writerId, instruction: handoff, summary,
+        artifact_ids: [results.get("selected-file")?.match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
+    } else if (!results.has("format")) {
+      message = call("format", "ask_user", { question: "需要哪种格式？", options: ["简洁", "详细"] });
+    } else if (!results.has("read")) {
+      const matching = body.messages.filter(({ role }) => role === "user");
+      const requestContent = matching.findLast(({ content }) => typeof content === "string" && content.includes("input_artifacts"));
+      const selectedId = requestContent?.content.match(/"id"\s*:\s*"([a-f0-9-]{36})"/)?.[1];
+      message = call("read", "read_artifact", { artifact_id: selectedId });
+    }
+    modelReply(response, body, message, { id: `group-fixture-${requests.length}`, model: fixture });
+  }));
+  const apiToken = "native-group-host-token-local";
+  const workerToken = "native-group-worker-token-local";
+  const openWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: fixture,
+    HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  let worker = await openWorker();
+  const committedChild = Promise.withResolvers();
+  const releaseFinal = Promise.withResolvers();
+  let dropFinalFor;
+  const proxy = await listen(t, createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const headers = new Headers();
+    for (const name of ["authorization", "content-type", "accept", "x-hyperbot-execution-id", "x-hyperbot-worker-id"]) {
+      if (typeof request.headers[name] === "string") headers.set(name, request.headers[name]);
+    }
+    try {
+      const body = parts.length ? Buffer.concat(parts) : undefined;
+      const upstream = await fetch(new URL(request.url, worker.address), { method: request.method, headers, body });
+      const data = await upstream.text();
+      if (request.url === "/internal/v1/resume" && dropFinalFor && upstream.ok
+        && data.trim().split("\n").some((line) => {
+          const frame = JSON.parse(line);
+          return frame.runId === dropFinalFor && typeof frame.output === "string";
+        })) {
+        committedChild.resolve();
+        await releaseFinal.promise;
+        response.destroy();
+        return;
+      }
+      response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" }).end(data);
+    } catch { response.destroy(); }
+  }), releaseFinal.resolve);
+  const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
+    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ");
+  let host = await openHost();
+  let client = new HyperbotClient(host.address, apiToken);
+  const scout = await client.createBot("Scout", "Research before delegation.");
+  const writer = await client.createBot("Writer", "Finish the delegated task.");
+  writerId = writer.id;
+  const group = await client.createGroup("Report room");
+  ({ id: foreignGroupId } = await client.createGroup("Unrelated room"));
+  await client.addGroupMember(group.id, "bot", scout.id);
+  await client.addGroupMember(group.id, "bot", writerId);
+  await client.setBotTool(scout.id, "save_text_artifact", true);
+  await client.setBotTool(writerId, "ask_user", true);
+  await client.postGroupMessage(foreignGroupId, { input: foreign, mentionedBotIds: [] }, randomUUID());
+  await client.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
+  const original = "先研究再交接这条群消息";
+  const { runs: [parent] } = await client.postGroupMessage(group.id, {
+    input: original, mentionedBotIds: [scout.id], handoffBotId: writerId,
+  }, randomUUID());
+  await client.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
+
+  const diagnostics = () => `${worker.diagnostics()}\n${host.diagnostics()}`;
+  async function waitFor(inspect) {
+    const signal = AbortSignal.timeout(12_000);
+    while (!signal.aborted) {
+      const found = await inspect();
+      if (found) return found;
+      const run = await client.getRun(parent.id);
+      if (["failed", "interrupted", "cancelled", "succeeded"].includes(run.state)) {
+        assert.fail(`Parent became ${run.state} (${run.error})\n${diagnostics()}`);
+      }
+      await sleep(40);
+    }
+    assert.fail(`The group run did not reach its expected state\n${diagnostics()}`);
+  }
+  const approval = await waitFor(async () => (await client.listActions(parent.id)).find(({ kind }) => kind === "approval"));
+  await client.resolveAction(approval.id, { decision: "approve" });
+  const childId = await waitFor(async () => (await client.getRun(parent.id)).childRunId);
+  const question = await waitFor(async () => (await client.listActions(childId)).find(({ kind }) => kind === "clarification"));
+  const [artifact] = await client.listArtifacts(parent.id);
+  assert.deepEqual((await client.listInputArtifacts(childId)).map(({ id }) => id), [artifact.id]);
+  await stop(host.child);
+  await stop(worker.child);
+  worker = await openWorker();
+  host = await openHost();
+  client = new HyperbotClient(host.address, apiToken);
+  assert.equal((await client.getRun(childId)).state, "waiting_user");
+  assert.deepEqual(await client.listActions(childId), [question]);
+  dropFinalFor = childId;
+  try {
+    await client.resolveAction(question.id, { decision: "answer", text: "简洁" });
+    await Promise.race([committedChild.promise, sleep(10_000, undefined, { ref: false })
+      .then(() => assert.fail(`Worker never committed its group reply\n${diagnostics()}`))]);
+    assert.equal((await client.getRun(childId)).state, "running");
+    const exited = once(host.child, "exit");
+    host.child.kill("SIGKILL");
+    await exited;
+  } finally { releaseFinal.resolve(); }
+  host = await openHost();
+  client = new HyperbotClient(host.address, apiToken);
+  const final = await client.waitForRun(parent.id, undefined, AbortSignal.timeout(12_000));
+  assert.equal(final.state, "succeeded", diagnostics());
+  assert.equal((await client.getRun(childId)).output, "接力任务已完成。");
+  assert.deepEqual((await client.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
+    .map(({ authorId, runId, text }) => [authorId, runId, text]), [[writerId, childId, "接力任务已完成。"]]);
+  assert.deepEqual(await client.listGroupArtifacts(group.id), []);
+
+  const judging = requests.filter(({ stage }) => stage === "participation");
+  const scoutCalls = requests.filter(({ stage }) => stage === "scout");
+  const writerCalls = requests.filter(({ stage }) => stage === "writer");
+  assert.equal(judging.length, 2);
+  const contents = ({ body }) => body.messages.map(({ content }) => content).join("\n");
+  assert(contents(scoutCalls[0]).includes(before));
+  assert(scoutCalls.at(-1).results.get("current-group")?.includes(before));
+  assert.match(scoutCalls.at(-1).results.get("foreign-group"), /forbidden|outside/i);
+  assert(contents(writerCalls[0]).includes(handoff));
+  assert(contents(writerCalls[0]).includes(summary));
+  assert(!contents(judging[1]).includes(original));
+  for (const call of [...writerCalls, judging[1]]) assert(!contents(call).includes(before));
+  for (const call of requests) {
+    assert(!contents(call).includes(foreign));
+    assert(!contents(call).includes(late));
+  }
+  assert.equal(JSON.parse(writerCalls.at(-1).results.get("read")).text, selectedText);
+  assert(writerCalls.at(-1).results.get("format").includes("简洁"));
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS count FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(childId).count, 1);
+  } finally { db.close(); }
+});
+
 test("native tool approval survives a cold Worker and host replacement", { timeout: 55_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

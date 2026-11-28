@@ -339,3 +339,10 @@ export function migrateAgentPauses(db: Sqlite): void {
     PRAGMA user_version = 16;
   `));
 }
+
+export function migrateAgentGroupContext(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE agent_requests ADD COLUMN context_execution_id TEXT REFERENCES context_snapshots(execution_id);
+    PRAGMA user_version = 17;
+  `));
+}

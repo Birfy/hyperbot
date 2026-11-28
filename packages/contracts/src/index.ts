@@ -286,6 +286,7 @@ export interface AgentHostGrant {
   principalId: string;
   principalName: string;
   receivedAt: string;
+  groupId?: string;
 }
 
 export interface ExecutionRequest extends ContextModelInput {

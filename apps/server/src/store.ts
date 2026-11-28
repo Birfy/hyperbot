@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
-  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses } from "./database.js";
+  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
+  migrateAgentGroupContext } from "./database.js";
+import { value } from "./http.js";
 import { AgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
@@ -86,7 +88,7 @@ export class Store implements MemoryStore {
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses];
+      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -611,25 +613,30 @@ export class Store implements MemoryStore {
         return;
       }
       if (options?.memoryCommand) this.db.prepare("UPDATE runs SET memory_command = 1 WHERE id = ?").run(id);
-      if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
-        if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
-          this.settle(run, "failed", null, "handoff_bot_unavailable");
-          return;
-        }
-        if (this.tools.attemptedDelegation(id)) {
-          this.settle(run, "failed", null, "handoff_invalid");
-          return;
-        }
-        this.startHandoff(run, { botId: run.handoffBotId, artifactIds: [],
-          summary: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output });
+      this.conclude(run, state, output, error);
+    });
+  }
+
+  private conclude(run: RunRecord, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
+    if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
+      if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
+        this.settle(run, "failed", null, "handoff_bot_unavailable");
         return;
       }
-      this.settle(run, state, output, error);
-      if (state === "succeeded" && output && run.groupId) {
-        const bot = this.getBot(run.botId)!;
-        this.groups.insert(run.groupId, "bot", bot.id, bot.name, output, [], null, id);
+      if (this.tools.attemptedDelegation(run.id)) {
+        this.settle(run, "failed", null, "handoff_invalid");
+        return;
       }
-    });
+      this.startHandoff(run, { botId: run.handoffBotId, artifactIds: [],
+        summary: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output });
+      if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
+      return;
+    }
+    this.settle(run, state, output, error);
+    if (state === "succeeded" && output && run.groupId) {
+      const bot = this.getBot(run.botId)!;
+      this.groups.insert(run.groupId, "bot", bot.id, bot.name, output, [], null, run.id);
+    }
   }
 
   interruptStaleRuns(persistentAgent = false): void {
@@ -640,8 +647,8 @@ export class Store implements MemoryStore {
       `);
       for (const run of stale) {
         const lease = this.db.get<{ id: string }>("SELECT id FROM run_leases WHERE run_id = ?", run.id);
-        const output = lease && !run.groupId && this.authorized(run) ? this.agentState.completedReply(run.id, lease.id) : undefined;
-        if (output) { this.settle(run, "succeeded", output, null); continue; }
+        const output = lease && this.authorized(run) ? this.agentState.completedReply(run, lease.id) : undefined;
+        if (output) { this.conclude(run, "succeeded", output, null); continue; }
         if (this.tools.hasExecutingCalls(run.id)) { this.settle(run, "interrupted", null, "tool_outcome_unknown"); continue; }
         const pause = this.tools.pause(run.id);
         if (persistentAgent && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
@@ -705,14 +712,31 @@ export class Store implements MemoryStore {
   agentStateOperation(claim: ClaimedRun, body: unknown): unknown {
     return this.db.transaction(() => {
       const run = this.runRecord(claim.id);
-      if (!run || run.state !== "running" || run.groupId || !this.authorized(run)
+      if (!run || run.state !== "running" || !this.authorized(run)
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
+      if (value(body, "operation") === "group") return this.agentGroupContext(run);
       return this.agentState.apply(claim, body);
     });
   }
 
+  private agentGroupContext(run: RunRecord) {
+    if (!run.groupId || !run.originMessageId) return undefined;
+    const group = this.groups.get(run.groupId);
+    const message = this.groups.message(run.groupId, run.originMessageId);
+    const frozen = this.db.get<{ snapshot: string }>(`
+      SELECT c.snapshot FROM agent_requests a JOIN context_snapshots c ON c.execution_id = a.context_execution_id
+      WHERE a.run_id = ? AND a.attempt = ? AND c.run_id = a.run_id AND c.attempt = a.attempt`, run.id, run.attempt ?? 0);
+    if (!group || !message || !frozen) return undefined;
+    const snapshot = JSON.parse(frozen.snapshot) as ContextSnapshot;
+    const allowed = new Set(snapshot.fragments.flatMap((fragment) => fragment.kind === "source" ? [fragment.sourceId] : []));
+    const messages = run.parentRunId ? [] : this.groups.before(group.id, message.id).reverse().filter(({ id }) => allowed.has(id));
+    const mentionedBotIds = [...new Set([...message.mentionedBotIds, run.botId])];
+    const source = run.parentRunId ? { ...message, text: "", artifacts: [], mentionedBotIds } : { ...message, mentionedBotIds };
+    return { groupId: group.id, name: group.name, source, messages };
+  }
+
   completedAgentReply(claim: ClaimedRun): string | undefined {
-    return this.agentState.completedReply(claim.id, claim.leaseId);
+    return this.agentState.completedReply(claim, claim.leaseId);
   }
 
   hasNativePause(run: Run, executionId: string): boolean {
@@ -724,8 +748,9 @@ export class Store implements MemoryStore {
     return stored ? JSON.parse(stored.body) as ExecutionRequest : undefined;
   }
 
-  rememberNativeRequest(run: Run, request: ExecutionRequest): ExecutionRequest {
-    this.db.prepare("INSERT OR IGNORE INTO agent_requests VALUES (?, ?, ?)").run(run.id, run.attempt ?? 0, JSON.stringify(request));
+  rememberNativeRequest(run: ClaimedRun, request: ExecutionRequest): ExecutionRequest {
+    this.db.prepare(`INSERT INTO agent_requests (run_id, attempt, body, context_execution_id) VALUES (?, ?, ?, ?)
+      ON CONFLICT (run_id, attempt) DO NOTHING`).run(run.id, run.attempt ?? 0, JSON.stringify(request), run.leaseId);
     return this.nativeAgentRequest(run)!;
   }
 

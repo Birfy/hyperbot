@@ -318,7 +318,7 @@ export class Queue {
         return;
       }
       const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted;
-      const durableOutput = this.agentState && (!pause || pause.nativeExecutionId) && !run.groupId
+      const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
         this.store.finish(run.id, "succeeded", durableOutput, null);
@@ -359,7 +359,7 @@ export class Queue {
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
     };
-    if (!this.agentState || run.groupId || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
+    if (!this.agentState || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
       return this.runtime.execute(request, target);
     }
     const scope = this.store.toolScope(run.id);

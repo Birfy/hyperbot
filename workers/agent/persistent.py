@@ -22,6 +22,7 @@ from openjiuwen.harness.persistent_agent.schema.session_record import SessionSta
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
+from persistent_group import HostGroupChat, native_message
 
 
 HOST_GATE = "hyperbot_host_tools"
@@ -211,6 +212,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
     async with host_client(grant) as http:
         host = HostPorts(http, grant.url)
         window = HostWindowStore(host)
+        group = HostGroupChat(host, grant.groupId) if grant.groupId else None
         results = {}
         confirmation = None
         if previous_execution_id is not None:
@@ -225,11 +227,17 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
                 for call_id, result in results.items()))
         context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
                                          card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=window), extras={HOST_GATE: results})
+                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: results})
         if confirmation is None:
-            source = DirectMessageSource(message_id=request.runId, sender_id=grant.principalId, sender_name=grant.principalName,
-                                         received_at=datetime.fromisoformat(grant.receivedAt))
-            task = RequestInput(kind="direct_message", text=query, source=source, reply_target=request.runId)
+            if group is not None:
+                source = native_message((await group.snapshot())["source"])
+                kind = "group_message"
+            else:
+                source = DirectMessageSource(message_id=request.runId, sender_id=grant.principalId, sender_name=grant.principalName,
+                                             received_at=datetime.fromisoformat(grant.receivedAt))
+                kind = "direct_message"
+            task = RequestInput(kind=kind, text=query, source=source, reply_target=grant.groupId or request.runId,
+                                attachment_refs=tuple(item.id for item in request.inputArtifacts))
             events = execute_persistent_request(spec, context, task)
         else:
             events = resume_persistent_request(spec, context, confirmation)
