@@ -1,8 +1,8 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, Run, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import type { Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
-import type { ToolRegistry } from "./tools.js";
+import type { ToolOffer, ToolRegistry } from "./tools.js";
 
 class ContinuationUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
@@ -75,7 +75,7 @@ function validWorkerCall(value: unknown): value is WorkerToolCall {
 export class Queue {
   private draining?: Promise<void>;
   private stopping = false;
-  private readonly offered = new Map<string, ReadonlyMap<string, ToolDefinition>>();
+  private readonly offered = new Map<string, ReadonlyMap<string, ToolOffer>>();
   private readonly active = new Map<string, AbortController>();
 
   constructor(
@@ -135,13 +135,14 @@ export class Queue {
         }
         if ("tools" in result) {
           continuation = result.continuation;
-          const granted = this.store.tools.enabled(run.botId);
           const allowed = this.offered.get(run.id);
+          const current = this.currentTools(run);
           this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
-            const definition = allowed?.get(call.name);
-            const valid = definition?.version === this.registry.validated(call.name, call.parameters)?.version
-              && granted.has(call.name);
-            return { ...call, definition: valid ? definition : undefined };
+            const offer = allowed?.get(call.name);
+            const definition = offer && current.some((tool) => tool.definition.name === call.name
+              && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
+              && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
+            return { ...call, definition, binding: definition ? offer?.binding : undefined };
           }), Date.now() + 20 * 60_000);
         } else {
           this.store.finish(run.id, "succeeded", result.output, null);
@@ -165,15 +166,20 @@ export class Queue {
   private execute(run: Run): Promise<ExecutionResult> {
     const bot = this.store.getBot(run.botId);
     if (!bot) throw new Error("Bot unavailable");
-    const enabled = this.store.tools.enabled(bot.id);
-    const tools = this.runtime.resume ? this.registry.definitions().filter(({ name }) => enabled.has(name)) : [];
-    if (tools.length) this.offered.set(run.id, new Map(tools.map((tool) => [tool.name, tool])));
+    const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
+    const tools = offers.map(({ definition }) => definition);
+    if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
     return this.runtime.execute({
       protocol: 1, runId: run.id, bot, input: run.input,
       history: this.compressor.compact(this.store.turnsBefore(run)),
       memories: run.groupId ? [] : this.retriever.retrieve(run.input, this.memories.listMemories(bot.id, 100)),
       ...this.store.executionContext(run.id), ...(tools.length ? { tools } : {}),
     });
+  }
+
+  private currentTools(run: Run): ToolOffer[] {
+    const scope = this.store.toolScope(run.id);
+    return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
   private async resume(run: Run, pause: ToolPause, control: AbortSignal): Promise<ExecutionResult> {
@@ -192,25 +198,25 @@ export class Queue {
   }
 
   private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<void> {
-    const definition = this.registry.validated(call.name, call.parameters);
+    const offer = this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
+      && definition.version === call.version && (binding ?? null) === call.binding);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");
-    const stillAllowed = context && this.store.tools.enabled(run.botId).has(call.name)
-      && definition?.version === call.version && definition.effect !== "user_input";
+    const stillAllowed = context && offer && offer.definition.effect !== "user_input" && this.registry.valid(offer, call.parameters);
     if (!stillAllowed) {
       this.store.finishTool(call.id, "failed", "Tool permission was removed.");
       return;
     }
     try {
-      const result = await withDeadline(this.registry.execute(call.name, call.parameters, context), signal);
+      const result = await withDeadline(this.registry.execute(offer, call.parameters, context), signal);
       signal.throwIfAborted();
       if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       const content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact);
     } catch (error) {
-      if (definition.effect === "write") {
+      if (offer.definition.effect === "write") {
         this.store.finishTool(call.id, "unknown", "The tool outcome is unknown. Do not retry automatically.");
         throw new UnknownToolOutcome();
       }

@@ -1,5 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
-import type { ActionRequest, ActionResolution, Application, AppScope, Artifact, BotTool, Group,
+import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotTool,
+  ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
@@ -32,6 +33,46 @@ export class HyperbotClient {
 
   async disableApplication(appId: string): Promise<void> {
     await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}`, { method: "DELETE" });
+  }
+
+  connectorToolkits(): Promise<ConnectorToolkit[]> {
+    return this.request("/v1/connectors");
+  }
+
+  listConnections(): Promise<AppConnection[]> {
+    return this.request("/v1/connections");
+  }
+
+  connectToolkit(toolkit: string): Promise<ConnectionLink> {
+    return this.request("/v1/connections/link", { toolkit });
+  }
+
+  async revokeConnection(id: string): Promise<void> {
+    await this.fetch(`/v1/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  listConnectionGrants(id: string): Promise<ConnectionGrant[]> {
+    return this.request(`/v1/connections/${encodeURIComponent(id)}/grants`);
+  }
+
+  grantConnection(id: string, spec: ConnectionGrantSpec): Promise<ConnectionGrant> {
+    return this.request(`/v1/connections/${encodeURIComponent(id)}/grants`, spec);
+  }
+
+  async removeConnectionGrant(id: string, grantId: string): Promise<void> {
+    await this.fetch(`/v1/connections/${encodeURIComponent(id)}/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
+  }
+
+  listConnectorTriggers(): Promise<ConnectorTrigger[]> {
+    return this.request("/v1/connector-triggers");
+  }
+
+  createConnectorTrigger(spec: ConnectorTriggerSpec): Promise<ConnectorTrigger> {
+    return this.request("/v1/connector-triggers", spec);
+  }
+
+  async disableConnectorTrigger(id: string): Promise<void> {
+    await this.fetch(`/v1/connector-triggers/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   createWebhook(spec: WebhookSpec): Promise<WebhookRegistration> {

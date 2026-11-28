@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
-import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools } from "./database.js";
+import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
+  migrateConnections, migrateConnectorTriggers } from "./database.js";
+import { ConnectionStore } from "./connections.js";
+import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
+import type { VerifiedTriggerEvent } from "./composio.js";
 import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
@@ -8,7 +12,7 @@ import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
   type GroupDispatch, type Memory, type Run, type RunEvent, type RunState,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
-import type { MemoryStore, ToolContext } from "@hyperbot/core";
+import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
@@ -19,9 +23,10 @@ const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, grou
     WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
     THEN 'waiting_child' ELSE state END AS state, output, error`;
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
+  origin_connection_id AS originConnectionId,
   handoff_bot_id AS handoffBotId, handoff_text AS handoffText`;
 type RunRecord = Run & {
-  ownerId: string; appId: string | null; originMessageId: string | null;
+  ownerId: string; appId: string | null; originMessageId: string | null; originConnectionId: string | null;
   handoffBotId: string | null; handoffText: string | null;
 };
 type GroupSubmission =
@@ -37,12 +42,15 @@ export class Store implements MemoryStore {
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
   readonly tools: ToolStore;
+  readonly connections: ConnectionStore;
+  readonly connectorTriggers: ConnectorTriggerStore;
 
   constructor(path: string) {
     this.db = new Sqlite(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools];
+    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
+      migrateConnectorTriggers];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
@@ -50,6 +58,8 @@ export class Store implements MemoryStore {
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
     this.tools = new ToolStore(this.db);
+    this.connections = new ConnectionStore(this.db);
+    this.connectorTriggers = new ConnectorTriggerStore(this.db);
   }
 
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
@@ -164,6 +174,24 @@ export class Store implements MemoryStore {
     });
   }
 
+  fireConnectorEvent(rule: ConnectorTriggerRecord, event: VerifiedTriggerEvent, eventId: string, hash: string,
+                     input: string): WebhookReceipt | "conflict" | "unavailable" {
+    return this.db.transaction(() => {
+      const account = this.connections.account(rule.connectionId);
+      if (!this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
+        || rule.remoteId !== event.triggerId || rule.trigger !== event.triggerSlug || account.remoteId !== event.accountId
+        || account.userId !== rule.userId || account.userId !== event.userId || account.authConfigId !== event.authConfigId
+        || !this.access.canUse(rule.appId, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule.groupId, rule.handoffBotId)) {
+        return "unavailable";
+      }
+      const prior = this.connectorTriggers.delivery(rule.id, eventId);
+      if (prior) return prior.hash === hash ? { runId: prior.runId, duplicate: true } : "conflict";
+      const run = this.enqueueAutomation(rule, "composio", input, `composio:${rule.id}:${eventId}`, account.id);
+      this.connectorTriggers.record(rule.id, eventId, hash, run.id);
+      return { runId: run.id, duplicate: false };
+    });
+  }
+
   processScheduledRun(id: string, now: number, activeSince: number): ScheduleOccurrence | undefined {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
@@ -212,28 +240,30 @@ export class Store implements MemoryStore {
     });
   }
 
-  private enqueueAutomation(target: AutomationTarget, source: "webhook" | "schedule", input: string, key: string): Run {
+  private enqueueAutomation(target: AutomationTarget, source: "webhook" | "schedule" | "composio", input: string,
+                            key: string, originConnectionId?: string): Run {
     const { groupId, botId, handoffBotId } = target;
     const author = this.access.getUser(target.userId)!;
-    const label = source === "webhook" ? "Webhook" : "Schedule";
+    const label = { webhook: "Webhook", schedule: "Schedule", composio: "Composio" }[source];
     const kickoff = groupId && this.groups.insert(groupId, "user", author.id, author.name,
       `${label} · ${target.name}`, [botId], null, null, source);
-    return this.insertRun({ botId, groupId, handoffBotId, input, originMessageId: kickoff ? kickoff.id : null, key, principal: target });
+    return this.insertRun({ botId, groupId, handoffBotId, input, originMessageId: kickoff ? kickoff.id : null,
+      originConnectionId, key, principal: target });
   }
 
   private insertRun(options: {
     botId: string; input: string; key: string; principal: Pick<Principal, "userId" | "appId">;
-    conversationId?: string | null; groupId?: string | null; originMessageId?: string | null;
+    conversationId?: string | null; groupId?: string | null; originMessageId?: string | null; originConnectionId?: string | null;
     parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
   }): Run {
     const id = randomUUID();
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
-        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+        group_id, origin_message_id, parent_run_id, handoff_bot_id, handoff_text, origin_connection_id)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, options.botId, options.conversationId ?? null, options.input, options.key, options.principal.userId,
       options.principal.appId, options.groupId ?? null, options.originMessageId ?? null, options.parentRunId ?? null,
-      options.handoffBotId ?? null, options.handoffText ?? null);
+      options.handoffBotId ?? null, options.handoffText ?? null, options.originConnectionId ?? null);
     this.addEvent(id, "queued");
     return this.getRun(id)!;
   }
@@ -268,9 +298,14 @@ export class Store implements MemoryStore {
   }
 
   toolContext(runId: string, callId: string, signal: AbortSignal): ToolContext | undefined {
+    const scope = this.toolScope(runId);
+    return scope && { ...scope, callId, signal };
+  }
+
+  toolScope(runId: string): ToolScope | undefined {
     const run = this.runRecord(runId);
-    if (run?.state !== "running" || !this.authorized(run)) return undefined;
-    return { runId, callId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId, signal };
+    if (!run || (run.state !== "running" && run.state !== "waiting_user") || !this.authorized(run)) return undefined;
+    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId };
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution): ActionRequest {
@@ -365,7 +400,8 @@ export class Store implements MemoryStore {
           return;
         }
         this.insertRun({
-          groupId: run.groupId, originMessageId: run.originMessageId, botId: run.handoffBotId, input: run.input,
+          groupId: run.groupId, originMessageId: run.originMessageId, originConnectionId: run.originConnectionId,
+          botId: run.handoffBotId, input: run.input,
           parentRunId: id, key: `handoff:${id}`, principal: { userId: run.ownerId, appId: run.appId },
           handoffText: output.length > 12_000 ? output.slice(0, 11_970).toWellFormed() + "\n[Handoff output shortened]" : output,
         });
@@ -396,6 +432,8 @@ export class Store implements MemoryStore {
 
   private authorized(run: RunRecord): boolean {
     if (!this.access.canUse(run.appId, run.groupId ? "groups" : "bots")) return false;
+    if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
+      || !this.access.canUse(run.appId, "connections"))) return false;
     if (!run.groupId) return this.ownsBot(run.botId, run.ownerId);
     return this.groups.hasMember(run.groupId, "bot", run.botId)
       && this.groups.hasMember(run.groupId, "user", run.ownerId);

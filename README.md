@@ -13,6 +13,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 通用 Webhook 通过原始请求体验签，按规则与外部事件 ID 去重。入队、群触发记录和接收回执在同一事务提交。
 - 定时任务支持单次、每天、工作日、每周、暂停和立即运行。日程按 IANA 时区计算，与 Webhook 共用队列和群结果投递。
 - 每个 Bot 可配置工具。基座按工具定义校验输入，读取类工具直接执行，写操作需要审批。澄清和审批期间，同一个 Agent Core 任务暂停，其他 Bot 可以继续工作。
+- 可选 Composio 连接器支持账号授权、工具授权和应用事件。外部工具使用绑定的连接，已批准的请求继续使用原授权记录。
 - 文本和 Markdown 产物由基座保存，可查询、下载，或显式发布到任务所在群。应用通过运行和群事件更新界面。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
@@ -57,7 +58,7 @@ API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默�
 
 ## 接入群聊应用
 
-用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。应用能力范围可包含 `bots` 和 `groups`。前者允许使用该用户自己的 Bot、私聊和记忆，后者允许进入该用户所在的群。凭据返回一次，由应用服务端保管。
+用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件。凭据返回一次，由应用服务端保管。
 
 ```ts
 const user = await admin.createUser("Alice");
@@ -112,6 +113,21 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 应用用 `listArtifacts` 和 `downloadArtifact` 获取任务文件。群任务的产物默认向任务发起人开放，`publishArtifact` 将指定版本共享给当前群成员。产物字节保存在 SQLite 同级的 `artifacts` 目录，备份时一并保留该目录。
 
+## 接入 Composio
+
+实例管理员在启动配置中填入 Composio 项目密钥、Hyperbot 公开地址和受信任的工具策略。GitHub 示例只开放仓库读取、创建 Issue 和提交事件，授权配置 ID 取自 Composio 项目。公开地址将 `/v1/connections/callback` 转到基座。
+
+```sh
+HYPERBOT_PUBLIC_URL=https://hyperbot.example.com
+HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GITHUB_GET_A_REPOSITORY":"read","GITHUB_CREATE_AN_ISSUE":"write"},"triggers":["GITHUB_COMMIT_EVENT"]}}'
+```
+
+用户通过 `connectToolkit("github")` 打开 Connect Link，然后在 `listConnections` 查看已绑定的连接。基座核对回调状态、原连接 ID、归属用户、授权配置和连接状态。应用用 `grantConnection` 把连接下的指定工具授予 Bot，可用 `fixedArguments` 锁定如 `owner`、`repo` 的目标参数。群授权由群主配置，可供本群成员发起读取。账号所有者发起的写操作需要本人审批。撤销授权会使等待中的旧工具请求失效。
+
+应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。固定群的自动化也可指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
+
+可用 `pnpm test:composio` 单独验证已授权账号对测试仓库的真实读取。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发这一只读测试。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -143,4 +159,4 @@ pnpm test:modelarts
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
-后续接入 Composio、独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。
+后续接入独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。

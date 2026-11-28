@@ -7,12 +7,15 @@ export interface AgentRuntime {
   cancel?(runId: string): Promise<void>;
 }
 
-export interface ToolContext {
+export interface ToolScope {
   runId: string;
   botId: string;
   userId: string;
   appId: string | null;
   groupId: string | null;
+}
+
+export interface ToolContext extends ToolScope {
   callId: string;
   signal: AbortSignal;
 }
@@ -25,6 +28,13 @@ export interface ToolResult {
 export interface ToolProvider {
   definitions(): readonly ToolDefinition[];
   execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+export interface BoundTool { definition: ToolDefinition; binding: string }
+
+export interface ScopedToolProvider {
+  definitions(scope: ToolScope): readonly BoundTool[];
+  execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
 
 export interface ArtifactStore {

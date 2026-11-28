@@ -3,14 +3,16 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { Ajv, type ValidateFunction } from "ajv";
 import type { ToolDefinition } from "@hyperbot/contracts";
-import type { ArtifactStore, ToolContext, ToolProvider, ToolResult } from "@hyperbot/core";
+import type { ArtifactStore, BoundTool, ScopedToolProvider, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 
 interface RegisteredTool { definition: ToolDefinition; provider: ToolProvider; validate: ValidateFunction }
+export type ToolOffer = (Omit<RegisteredTool, "validate"> & { binding?: undefined }) | (BoundTool & { provider: ScopedToolProvider });
 
 export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
+  private readonly scopedValidators = new Map<string, ValidateFunction>();
 
-  constructor(providers: readonly ToolProvider[]) {
+  constructor(providers: readonly ToolProvider[], private scoped: readonly ScopedToolProvider[] = []) {
     const schemas = new Ajv({ strict: false });
     for (const provider of providers) {
       for (const definition of provider.definitions()) {
@@ -31,15 +33,37 @@ export class ToolRegistry {
     return this.tools.has(name);
   }
 
-  validated(name: string, parameters: Record<string, unknown>): ToolDefinition | undefined {
-    const tool = this.tools.get(name);
-    return tool?.validate(parameters) ? tool.definition : undefined;
+  available(scope: ToolScope, enabled: Set<string>): ToolOffer[] {
+    const offers: ToolOffer[] = Array.from(this.tools.values()).filter(({ definition }) => enabled.has(definition.name));
+    const names = new Set(offers.map(({ definition }) => definition.name));
+    for (const provider of this.scoped) {
+      for (const offer of provider.definitions(scope)) {
+        const name = offer.definition.name;
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || names.has(name)) throw new Error("Duplicate scoped tool");
+        names.add(name);
+        offers.push({ ...offer, provider });
+      }
+    }
+    return offers;
   }
 
-  async execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+  valid(offer: ToolOffer, parameters: Record<string, unknown>): boolean {
+    if (!offer.binding) return !!this.tools.get(offer.definition.name)?.validate(parameters);
+    const key = JSON.stringify([offer.binding, offer.definition.version]);
+    let validate = this.scopedValidators.get(key);
+    if (!validate) {
+      validate = new Ajv({ strict: false }).compile(offer.definition.parameters);
+      this.scopedValidators.set(key, validate);
+      if (this.scopedValidators.size > 256) this.scopedValidators.delete(this.scopedValidators.keys().next().value!);
+    }
+    return validate(parameters);
+  }
+
+  async execute(offer: ToolOffer, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     context.signal.throwIfAborted();
-    if (!this.validated(name, parameters)) throw new Error("Invalid tool request");
-    return this.tools.get(name)!.provider.execute(name, parameters, context);
+    if (!this.valid(offer, parameters)) throw new Error("Invalid tool request");
+    if (offer.binding !== undefined) return offer.provider.execute(offer, parameters, context);
+    return offer.provider.execute(offer.definition.name, parameters, context);
   }
 }
 

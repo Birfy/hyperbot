@@ -10,7 +10,7 @@ export interface Principal {
   scopes: readonly AppScope[];
 }
 
-export const localAdmin: Principal = { userId: localOwnerId, appId: null, scopes: ["bots", "groups"] };
+export const localAdmin: Principal = { userId: localOwnerId, appId: null, scopes: ["bots", "groups", "connections"] };
 
 export class AccessStore {
   constructor(private db: Sqlite) {}

@@ -9,6 +9,7 @@ export interface ToolCallRecord {
   interruptId: string;
   name: string;
   version: string;
+  binding: string | null;
   parameters: Record<string, unknown>;
   status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
   content: string | null;
@@ -16,14 +17,15 @@ export interface ToolCallRecord {
 
 export interface PreparedCall extends WorkerToolCall {
   definition?: ToolDefinition;
+  binding?: string;
 }
 
-type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt"> & {
-  parameters: string; resolution: string | null; expiresAt: number;
+type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt" | "connectionId"> & {
+  parameters: string; resolution: string | null; expiresAt: number; connectionId: string | null;
 };
 const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName, a.kind, a.status,
-  c.parameters, a.expires_at AS expiresAt, a.resolution FROM action_requests a
-  JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id`;
+  c.parameters, a.expires_at AS expiresAt, a.resolution, g.connection_id AS connectionId FROM action_requests a
+  JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
 
@@ -47,10 +49,10 @@ export class ToolStore {
       const effect = call.definition?.effect;
       const status = !effect ? "denied" : effect === "read" ? "ready" : "pending";
       this.db.prepare(`
-        INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content, binding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, runId, continuation, call.interruptId, call.callId, call.name, call.definition?.version ?? "",
-        JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.");
+        JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.", call.binding ?? null);
       if (status === "pending") {
         this.db.prepare(`
           INSERT INTO action_requests (id, kind, status, expires_at) VALUES (?, ?, 'pending', ?)
@@ -71,7 +73,7 @@ export class ToolStore {
 
   calls(pause: ToolPause): ToolCallRecord[] {
     return this.db.all<Omit<ToolCallRecord, "parameters"> & { parameters: string }>(`
-      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, parameters, status, content
+      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, parameters, status, content, binding
       FROM tool_calls WHERE run_id = ? AND continuation = ? ORDER BY rowid
     `, pause.runId, pause.continuation).map((row) => ({ ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown> }));
   }
@@ -146,8 +148,9 @@ export class ToolStore {
   }
 
   private decodeAction(row: ActionRow): ActionRequest {
-    return { ...row, expiresAt: new Date(row.expiresAt).toISOString(),
-      parameters: JSON.parse(row.parameters) as Record<string, unknown>,
-      resolution: row.resolution ? JSON.parse(row.resolution) as ActionResolution : null };
+    const { connectionId, expiresAt, parameters, resolution, ...action } = row;
+    return { ...action, ...(connectionId ? { connectionId } : {}), expiresAt: new Date(expiresAt).toISOString(),
+      parameters: JSON.parse(parameters) as Record<string, unknown>,
+      resolution: resolution ? JSON.parse(resolution) as ActionResolution : null };
   }
 }

@@ -2,8 +2,49 @@ export interface Bot { id: string; name: string; instructions: string }
 export interface Conversation { id: string; botId: string }
 export interface Memory { id: string; botId: string; text: string }
 export interface LocalUser { id: string; name: string }
-export type AppScope = "bots" | "groups";
+export type AppScope = "bots" | "groups" | "connections";
 export interface Application { id: string; name: string; scopes: AppScope[] }
+export interface ConnectorToolkit { slug: string; tools: string[]; triggers: string[] }
+export interface AppConnection { id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string }
+export interface ConnectionLink { id: string; url: string; expiresAt: string }
+export interface ConnectionGrantSpec {
+  botId: string;
+  groupId?: string;
+  tool: string;
+  fixedArguments?: Record<string, string>;
+}
+export interface ConnectionGrant {
+  id: string;
+  connectionId: string;
+  botId: string;
+  groupId: string | null;
+  tool: string;
+  effect: "read" | "write";
+  fixedArguments: Record<string, string>;
+}
+export interface ConnectorTriggerSpec {
+  connectionId: string;
+  trigger: string;
+  triggerConfig: Record<string, unknown>;
+  name: string;
+  botId: string;
+  instruction: string;
+  payloadFields?: string[];
+  groupId?: string;
+  handoffBotId?: string;
+}
+export interface ConnectorTrigger {
+  id: string;
+  connectionId: string;
+  trigger: string;
+  name: string;
+  botId: string;
+  instruction: string;
+  payloadFields: string[];
+  groupId: string | null;
+  handoffBotId: string | null;
+  enabled: boolean;
+}
 export interface WebhookSpec {
   name: string;
   botId: string;
@@ -58,7 +99,7 @@ export interface GroupMessage {
   authorKind: MemberKind;
   authorId: string;
   authorName: string;
-  source?: "chat" | "webhook" | "schedule";
+  source?: "chat" | "webhook" | "schedule" | "composio";
   text: string;
   mentionedBotIds: string[];
   at: string;
@@ -107,6 +148,7 @@ export interface ActionRequest {
   runId: string;
   botId: string;
   toolName: string;
+  connectionId?: string;
   kind: "approval" | "clarification";
   status: "pending" | "approved" | "denied" | "answered" | "expired";
   parameters: Record<string, unknown>;

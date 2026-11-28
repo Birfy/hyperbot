@@ -176,3 +176,48 @@ export function migrateTools(db: Sqlite): void {
     PRAGMA user_version = 5;
   `));
 }
+
+export function migrateConnections(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE connector_links (
+      id TEXT PRIMARY KEY NOT NULL, state_hash TEXT NOT NULL UNIQUE, owner_id TEXT NOT NULL REFERENCES users(id),
+      application_id TEXT REFERENCES applications(id), toolkit TEXT NOT NULL, auth_config_id TEXT NOT NULL,
+      remote_account_id TEXT NOT NULL, expires_at INTEGER NOT NULL, completed_at TEXT
+    ) STRICT;
+    CREATE TABLE connector_accounts (
+      id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), toolkit TEXT NOT NULL,
+      auth_config_id TEXT NOT NULL, remote_account_id TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL CHECK (status IN ('active', 'revoked')), connected_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX connector_accounts_by_owner ON connector_accounts(owner_id);
+    CREATE TABLE connector_grants (
+      id TEXT PRIMARY KEY NOT NULL, connection_id TEXT NOT NULL REFERENCES connector_accounts(id),
+      bot_id TEXT NOT NULL REFERENCES bots(id), group_id TEXT REFERENCES groups(id), tool_slug TEXT NOT NULL,
+      definition TEXT NOT NULL, fixed_arguments TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE UNIQUE INDEX connector_grant_scope ON connector_grants(bot_id, COALESCE(group_id, ''), tool_slug) WHERE enabled = 1;
+    ALTER TABLE tool_calls ADD COLUMN binding TEXT;
+    PRAGMA user_version = 6;
+  `));
+}
+
+export function migrateConnectorTriggers(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE connector_triggers (
+      id TEXT PRIMARY KEY NOT NULL, remote_id TEXT NOT NULL UNIQUE, connection_id TEXT NOT NULL REFERENCES connector_accounts(id),
+      owner_id TEXT NOT NULL REFERENCES users(id), application_id TEXT REFERENCES applications(id), trigger_slug TEXT NOT NULL,
+      name TEXT NOT NULL, bot_id TEXT NOT NULL REFERENCES bots(id), group_id TEXT REFERENCES groups(id),
+      handoff_bot_id TEXT REFERENCES bots(id), instruction TEXT NOT NULL, payload_fields TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE INDEX connector_triggers_by_owner ON connector_triggers(owner_id);
+    CREATE TABLE connector_trigger_deliveries (
+      trigger_id TEXT NOT NULL REFERENCES connector_triggers(id), event_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
+      run_id TEXT NOT NULL UNIQUE REFERENCES runs(id), accepted_at TEXT NOT NULL,
+      PRIMARY KEY (trigger_id, event_id)
+    ) STRICT;
+    ALTER TABLE runs ADD COLUMN origin_connection_id TEXT REFERENCES connector_accounts(id);
+    PRAGMA user_version = 7;
+  `));
+}

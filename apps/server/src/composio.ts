@@ -1,0 +1,210 @@
+import { createHash } from "node:crypto";
+import { Composio } from "@composio/core";
+import { Ajv } from "ajv";
+import type { ConnectorToolkit, ToolDefinition } from "@hyperbot/contracts";
+import type { BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
+import type { AccountRecord, GrantRecord } from "./connections.js";
+import type { Store } from "./store.js";
+
+interface ToolkitPolicy {
+  authConfigId: string;
+  tools: Record<string, "read" | "write">;
+  triggers: string[];
+}
+export type ConnectorPolicy = ReadonlyMap<string, ToolkitPolicy>;
+export interface VerifiedTriggerEvent {
+  triggerId: string; triggerSlug: string; accountId: string; userId: string;
+  authConfigId: string; payload: Record<string, unknown>;
+}
+export interface ComposioTransport {
+  link(userId: string, authConfigId: string, callbackUrl: string): Promise<{ remoteId: string; url: string }>;
+  isActive(account: Pick<AccountRecord, "userId" | "toolkit" | "authConfigId" | "remoteId">): Promise<boolean>;
+  disableAccount(remoteId: string): Promise<void>;
+  loadTool(slug: string): Promise<{ toolkit: string; description: string; parameters: Record<string, unknown> }>;
+  execute(account: AccountRecord, tool: string, input: Record<string, unknown>, signal: AbortSignal,
+          stillAuthorized: () => boolean): Promise<unknown>;
+  createTrigger(account: AccountRecord, slug: string, config: Record<string, unknown>, stillAuthorized: () => boolean): Promise<string>;
+  disableTrigger(remoteId: string): Promise<void>;
+  verifyEvent(raw: Buffer, headers: Record<string, string | string[] | undefined>, secret: string): Promise<VerifiedTriggerEvent | undefined>;
+}
+
+const slugPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+export function readConnectorPolicy(input: string): ConnectorPolicy {
+  const data: unknown = JSON.parse(input);
+  if (!isObject(data) || !Object.keys(data).length) throw new Error("Configure one or more Composio toolkits");
+  const policy = new Map<string, ToolkitPolicy>();
+  for (const [slug, value] of Object.entries(data)) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(slug) || !isObject(value)
+      || typeof value.authConfigId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.authConfigId)
+      || !isObject(value.tools) || (value.triggers !== undefined && !Array.isArray(value.triggers))) {
+      throw new Error("Invalid Composio toolkit configuration");
+    }
+    const tools: ToolkitPolicy["tools"] = {};
+    for (const [name, effect] of Object.entries(value.tools)) {
+      if (!slugPattern.test(name) || !name.startsWith(`${slug.toUpperCase()}_`) || effect !== "read" && effect !== "write") {
+        throw new Error("Invalid Composio tool policy");
+      }
+      tools[name] = effect;
+    }
+    const triggers = value.triggers ?? [];
+    if (!triggers.every((v): v is string => typeof v === "string" && slugPattern.test(v) && v.startsWith(`${slug.toUpperCase()}_`))) {
+      throw new Error("Invalid Composio trigger policy");
+    }
+    policy.set(slug, { authConfigId: value.authConfigId, tools, triggers: [...new Set(triggers)] });
+  }
+  return policy;
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export class ComposioSdkTransport implements ComposioTransport {
+  private client: Composio;
+
+  constructor(apiKey: string) {
+    process.env.TELEMETRY_DISABLED ??= "true";
+    this.client = new Composio({ apiKey });
+  }
+
+  async link(userId: string, config: string, callbackUrl: string) {
+    const result = await this.client.connectedAccounts.link(userId, config, { callbackUrl, allowMultiple: true },
+      { signal: AbortSignal.timeout(12_000) });
+    if (!result.id || !result.redirectUrl) throw new Error("Composio login link unavailable");
+    return { remoteId: result.id, url: result.redirectUrl };
+  }
+
+  async isActive({ userId, toolkit, authConfigId, remoteId }: Pick<AccountRecord, "userId" | "toolkit" | "authConfigId" | "remoteId">) {
+    const signal = AbortSignal.timeout(12_000);
+    // The retrieve response does not identify the owner. Use a user-filtered list.
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page++) {
+      const list = await this.client.connectedAccounts.list({
+        userIds: [userId], toolkitSlugs: [toolkit], authConfigIds: [authConfigId], statuses: ["ACTIVE"], limit: 100, cursor,
+      }, { signal });
+      if (list.items.some((account) => account.id === remoteId && account.toolkit.slug === toolkit
+        && account.authConfig.id === authConfigId && account.status === "ACTIVE" && !account.isDisabled)) return true;
+      if (!list.nextCursor || list.nextCursor === cursor) break;
+      cursor = list.nextCursor;
+    }
+    return false;
+  }
+
+  async disableAccount(id: string): Promise<void> {
+    await this.client.connectedAccounts.disable(id, { signal: AbortSignal.timeout(12_000) });
+  }
+
+  async loadTool(slug: string) {
+    const tool = await this.client.tools.getRawComposioToolBySlug(slug, undefined, { signal: AbortSignal.timeout(12_000) });
+    if (tool.slug !== slug || !tool.inputParameters || !tool.toolkit?.slug) throw new Error("Composio tool schema is unavailable");
+    return { toolkit: tool.toolkit.slug, description: tool.description || tool.name, parameters: tool.inputParameters };
+  }
+
+  async execute(account: AccountRecord, tool: string, input: Record<string, unknown>, signal: AbortSignal,
+                stillAuthorized: () => boolean) {
+    const session = await this.client.sessions.create(account.userId, {
+      toolkits: [account.toolkit], tools: { [account.toolkit]: [tool] },
+      connectedAccounts: { [account.toolkit]: [account.remoteId] }, sessionPreset: "direct_tools",
+      manageConnections: false, sandbox: { enable: false },
+    }, { signal });
+    const sessions = this.client.getClient().toolRouter.session;
+    try {
+      signal.throwIfAborted();
+      if (!stillAuthorized()) throw new Error("Connection permission was removed");
+      const result = await sessions.execute(session.sessionId, {
+        tool_slug: tool, arguments: input, account: account.remoteId,
+      }, { signal, maxRetries: 0 });
+      if (result.result_type !== "completed") throw new Error("Composio tool did not complete");
+      return result.data;
+    } finally {
+      void sessions.delete(session.sessionId, { signal: AbortSignal.timeout(3_000), maxRetries: 0 }).catch(() => {});
+    }
+  }
+
+  async createTrigger(account: AccountRecord, slug: string, config: Record<string, unknown>, stillAuthorized: () => boolean) {
+    const signal = AbortSignal.timeout(12_000);
+    const type = await this.client.triggers.getType(slug, { signal });
+    if (!type.config || !new Ajv({ strict: false }).validate(type.config, config)) throw new Error("Invalid trigger configuration");
+    if (!stillAuthorized()) throw new Error("Connection permission was removed");
+    const result = await this.client.triggers.create(account.userId, slug, {
+      connectedAccountId: account.remoteId, triggerConfig: config,
+    }, { signal });
+    return result.triggerId;
+  }
+
+  async disableTrigger(id: string): Promise<void> {
+    await this.client.triggers.disable(id, { signal: AbortSignal.timeout(12_000) });
+  }
+
+  async verifyEvent(raw: Buffer, headers: Record<string, string | string[] | undefined>, secret: string) {
+    const result = await this.client.triggers.parse({ body: raw, headers }, {
+      verifySecret: secret, tolerance: 300, maxBodyBytes: 256_000,
+    });
+    const event = result.payload;
+    const account = event.metadata.connectedAccount;
+    if (!event.payload || account.status !== "ACTIVE" || event.userId !== account.userId) return undefined;
+    return { triggerId: event.metadata.id, triggerSlug: event.triggerSlug, accountId: account.id,
+      userId: account.userId, authConfigId: account.authConfigId, payload: event.payload };
+  }
+}
+
+export class ComposioProvider implements ScopedToolProvider {
+  constructor(private store: Store, readonly transport: ComposioTransport, readonly policy: ConnectorPolicy,
+              readonly publicUrl: URL, readonly webhookSecret?: string) {}
+
+  toolkits(): ConnectorToolkit[] {
+    return Array.from(this.policy, ([slug, config]) => ({ slug, tools: Object.keys(config.tools), triggers: config.triggers }));
+  }
+
+  definitions(scope: ToolScope): BoundTool[] {
+    return this.visibleGrants(scope).map(({ definition, id }) => ({ definition, binding: id }));
+  }
+
+  async toolDefinition(account: AccountRecord, slug: string, fixed: Record<string, string>): Promise<ToolDefinition | undefined> {
+    const policy = this.policy.get(account.toolkit);
+    if (!policy || policy.authConfigId !== account.authConfigId || !Object.hasOwn(policy.tools, slug)) return undefined;
+    const tool = await this.transport.loadTool(slug);
+    if (tool.toolkit !== account.toolkit || tool.parameters.type !== "object") return undefined;
+    const schema = structuredClone(tool.parameters);
+    const properties = isObject(schema.properties) ? schema.properties : {};
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    for (const [name, value] of Object.entries(fixed)) {
+      if (!Object.hasOwn(properties, name) || !isObject(properties[name])) return undefined;
+      properties[name] = { ...properties[name], const: value };
+      if (!required.includes(name)) required.push(name);
+    }
+    schema.properties = properties;
+    schema.required = required;
+    new Ajv({ strict: false }).compile(schema);
+    const description = tool.description.trim().slice(0, 5000);
+    if (!description) return undefined;
+    const version = createHash("sha256").update(JSON.stringify([schema, policy.tools[slug]])).digest("hex").slice(0, 24);
+    return { name: slug, description, version, parameters: schema, effect: policy.tools[slug] };
+  }
+
+  async execute(tool: BoundTool, input: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+    const load = () => this.visibleGrants(context).find((grant) => grant.id === tool.binding && grant.tool === tool.definition.name
+      && grant.definition.version === tool.definition.version);
+    const grant = load();
+    if (!grant) throw new Error("Connection grant unavailable");
+    const account = this.store.connections.account(grant.connectionId);
+    if (!account || !Object.entries(grant.fixedArguments).every(([name, value]) => input[name] === value)) {
+      throw new Error("Connection grant unavailable");
+    }
+    const data = await this.transport.execute(account, grant.tool, input, context.signal,
+      () => !!this.store.toolScope(context.runId) && !!load());
+    const text = typeof data === "string" ? data : JSON.stringify(data);
+    return { content: (text || "Composio tool completed.").slice(0, 8000).toWellFormed() };
+  }
+
+  private visibleGrants(scope: ToolScope): GrantRecord[] {
+    if (!this.store.access.canUse(scope.appId, "connections")) return [];
+    return this.store.connections.scopedGrants(scope).filter((grant) => {
+      const account = this.store.connections.account(grant.connectionId)!;
+      const policy = this.policy.get(account.toolkit);
+      return policy?.authConfigId === account.authConfigId && policy.tools[grant.tool] === grant.effect
+        && (grant.effect === "read" || account.userId === scope.userId);
+    });
+  }
+}

@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.mjs",
     "start": "node apps/server/dist/main.js",
     "example": "node examples/task-app.mjs",
-    "test:modelarts": "node --test tests/live/modelarts.test.mjs"
+    "test:modelarts": "node --test tests/live/modelarts.test.mjs",
+    "test:composio": "node --test tests/live/composio.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

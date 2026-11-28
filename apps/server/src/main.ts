@@ -5,6 +5,7 @@ import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
 import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
+import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "./composio.js";
 
 process.umask(0o077);
 
@@ -26,9 +27,23 @@ const path = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
 const store = new Store(path);
 const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
+const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
+const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
+let connector: ComposioProvider | undefined;
+if (composioKey || policy) {
+  const address = process.env.HYPERBOT_PUBLIC_URL;
+  if (!composioKey || !policy || !address) throw new Error("Configure the Composio API key, toolkit policy and Hyperbot public URL together");
+  const url = new URL(address);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password) {
+    throw new Error("Hyperbot public URL for Composio must use HTTPS outside loopback");
+  }
+  connector = new ComposioProvider(store, new ComposioSdkTransport(composioKey), readConnectorPolicy(policy), url,
+    process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
+}
 const app = createApi({
   store, memories: store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
-  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts,
+  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts, connector,
 });
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };

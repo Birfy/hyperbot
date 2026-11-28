@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@composio/core": "0.32.0",
     "@hyperbot/contracts": "workspace:*",
     "@hyperbot/core": "workspace:*",
     "@js-temporal/polyfill": "0.5.1",

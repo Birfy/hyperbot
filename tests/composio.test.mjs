@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { createApi } from "../apps/server/dist/api.js";
+import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../apps/server/dist/composio.js";
+import { Store } from "../apps/server/dist/store.js";
+
+const read = "GITHUB_GET_A_REPOSITORY";
+const write = "GITHUB_CREATE_AN_ISSUE";
+const commit = "GITHUB_COMMIT_EVENT";
+const secret = "test-signing-key-for-project-events";
+const ownerToken = "connector-owner-token-only-for-tests";
+
+test("Composio links, fixed-account tools, approval binding, signed triggers, and revocation", async (t) => {
+  const store = new Store(":memory:");
+  const links = [];
+  const operations = [];
+  const disabled = [];
+  const definitionsByRun = new Map();
+  const sdkVerifier = new ComposioSdkTransport("test-project-key");
+  let activeOnComposio = true;
+  const transport = {
+    async link(userId, authConfigId, callbackUrl) {
+      const remoteId = `ca_example_${links.length + 1}`;
+      links.push({ userId, authConfigId, callbackUrl, remoteId });
+      return { remoteId, url: `https://connect.example/${remoteId}` };
+    },
+    async isActive(account) {
+      return activeOnComposio && links.some((item) => item.userId === account.userId && item.authConfigId === account.authConfigId
+        && item.remoteId === account.remoteId && account.toolkit === "github");
+    },
+    async disableAccount(remoteId) { disabled.push(remoteId); },
+    async loadTool(slug) {
+      return { toolkit: "github", description: slug, parameters: {
+        type: "object", properties: { owner: { type: "string" }, repo: { type: "string" } },
+        required: ["owner", "repo"], additionalProperties: false,
+      } };
+    },
+    async execute(account, tool, input, signal, stillAuthorized) {
+      assert.equal(signal.aborted, false);
+      assert.equal(stillAuthorized(), true);
+      operations.push({ tool, remoteId: account.remoteId, userId: account.userId, input });
+      return { handled: tool };
+    },
+    async createTrigger(account, slug, params, allowed) {
+      assert.equal(allowed(), true);
+      assert.equal(account.remoteId, "ca_example_1");
+      assert.equal(slug, commit);
+      assert.deepEqual(params, { owner: "acme", repo: "docs" });
+      return "ti_repo";
+    },
+    async disableTrigger(remoteId) { disabled.push(remoteId); },
+    verifyEvent(raw, headers, key) { return sdkVerifier.verifyEvent(raw, headers, key); },
+  };
+
+  const connector = new ComposioProvider(store, transport, readConnectorPolicy(JSON.stringify({
+    github: { authConfigId: "ac_github", tools: { [read]: "read", [write]: "write" }, triggers: [commit] },
+  })), new URL("https://hyperbot.example"), secret);
+  const runtime = {
+    async execute(request) {
+      definitionsByRun.set(request.runId, (request.tools ?? []).map(({ name }) => name));
+      const slug = request.input.startsWith("read") ? read : request.input.startsWith("write") ? write : undefined;
+      if (!slug || !request.tools?.some(({ name }) => name === slug)) {
+        return { protocol: 1, runId: request.runId, output: "tool not exposed" };
+      }
+      return { protocol: 1, runId: request.runId, continuation: "fixture", tools: [{
+        interruptId: "tool-interruption", callId: "call_once", name: slug,
+        parameters: { owner: "acme", repo: request.input === "read wrong target" ? "private" : "docs" },
+      }] };
+    },
+    async resume(id, _continuation, replies) {
+      return { protocol: 1, runId: id, output: replies[0].ok ? "tool completed" : replies[0].content };
+    },
+  };
+  const app = createApi({ store, token: ownerToken, memories: store, runtime, connector,
+    compressor: new RecentTurns(), retriever: new KeywordMemories() });
+  t.after(() => app.close());
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(base, ownerToken);
+  const bob = await owner.createUser("Bob");
+  const scoped = await owner.createApplication("Group connector viewer", ["groups", "connections"]);
+  const observer = new HyperbotClient(base, await owner.issueAppCredential(scoped.id, bob.id));
+  const unscoped = await owner.createApplication("Chat only", ["groups"]);
+  const chat = new HyperbotClient(base, await owner.issueAppCredential(unscoped.id, bob.id));
+  await assert.rejects(chat.connectorToolkits(), { status: 403 });
+  assert.deepEqual(await owner.connectorToolkits(), [{ slug: "github", tools: [read, write], triggers: [commit] }]);
+
+  function callback(index, remoteId = links[index].remoteId, state = undefined) {
+    const url = new URL(links[index].callbackUrl);
+    assert.equal(url.origin, "https://hyperbot.example");
+    url.searchParams.set("connected_account_id", remoteId);
+    url.searchParams.set("status", "success");
+    if (state !== undefined) url.searchParams.set("hb_state", state);
+    return fetch(new URL(url.pathname + url.search, base));
+  }
+
+  const link = await owner.connectToolkit("github");
+  assert.equal(link.url, "https://connect.example/ca_example_1");
+  assert.equal((await callback(0, "ca_wrong")).status, 400);
+  assert.equal((await callback(0, links[0].remoteId, "invalid-state")).status, 400);
+  activeOnComposio = false;
+  assert.equal((await callback(0)).status, 409);
+  activeOnComposio = true;
+  assert.equal((await callback(0)).status, 200);
+  assert.equal((await callback(0)).status, 200);
+  const [first] = await owner.listConnections();
+  assert.equal(first.status, "active");
+  assert.equal(first.remoteId, undefined);
+  assert.deepEqual(await observer.listConnections(), []);
+  await assert.rejects(observer.revokeConnection(first.id), { status: 404 });
+  await owner.connectToolkit("github");
+  assert.equal((await callback(1)).status, 200);
+  const [, second] = await owner.listConnections();
+  assert.notEqual(second.id, first.id);
+
+  const bot = await owner.createBot("Repo Bot", "Review repository updates");
+  const group = await owner.createGroup("Repository");
+  await owner.addGroupMember(group.id, "bot", bot.id);
+  await owner.addGroupMember(group.id, "user", bob.id);
+  const fixedArguments = { owner: "acme", repo: "docs" };
+  for (const tool of [read, write]) await owner.grantConnection(first.id, { tool, botId: bot.id, groupId: group.id, fixedArguments });
+  const blocked = await owner.createRun(bot.id, "read private", randomUUID());
+  assert.equal((await owner.waitForRun(blocked.id)).output, "tool not exposed");
+  const shared = await observer.postGroupMessage(group.id, { input: "read", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal((await observer.waitForRun(shared.runs[0].id)).output, "tool completed");
+  assert.deepEqual(definitionsByRun.get(shared.runs[0].id), [read]);
+  assert.deepEqual(operations, [{ tool: read, remoteId: links[0].remoteId, userId: "local-owner", input: fixedArguments }]);
+
+  const wrong = await owner.postGroupMessage(group.id, { input: "read wrong target", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.match((await owner.waitForRun(wrong.runs[0].id)).output, /unavailable|invalid/);
+  assert.equal(operations.length, 1);
+  const issue = await owner.postGroupMessage(group.id, { input: "write", mentionedBotIds: [bot.id] }, randomUUID());
+  const runId = issue.runs[0].id;
+  const wait = AbortSignal.timeout(6_000);
+  let pending;
+  while (!pending) {
+    [pending] = await owner.listActions(runId);
+    if (!pending) await sleep(40, undefined, { signal: wait });
+  }
+  assert.deepEqual(pending.parameters, fixedArguments);
+  assert.equal(pending.connectionId, first.id);
+  assert.equal(operations.length, 1);
+  const obsolete = (await owner.listConnectionGrants(first.id)).find(({ tool }) => tool === write);
+  await owner.removeConnectionGrant(first.id, obsolete.id);
+  await owner.grantConnection(second.id, { tool: write, botId: bot.id, groupId: group.id, fixedArguments });
+  await owner.resolveAction(pending.id, { decision: "approve" });
+  assert.match((await owner.waitForRun(runId, undefined, wait)).output, /permission was removed/);
+  assert.equal(operations.length, 1);
+
+  const rule = await owner.createConnectorTrigger({
+    connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Commit", botId: bot.id, groupId: group.id,
+    instruction: "Review the event", payloadFields: ["message"],
+  });
+  assert.equal(rule.enabled, true);
+  assert.equal(rule.remoteId, undefined);
+  function event(eventId, metadata = {}, data = { message: "Release", secret: "outside field policy" }, invalid = false) {
+    const body = JSON.stringify({
+      id: eventId, type: "composio.trigger.message",
+      metadata: { log_id: "log_test", trigger_slug: commit, trigger_id: "ti_repo", connected_account_id: links[0].remoteId,
+        auth_config_id: "ac_github", user_id: "local-owner", ...metadata },
+      data, timestamp: new Date().toISOString(),
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", secret).update(`${eventId}.${timestamp}.${body}`).digest("base64");
+    return fetch(new URL("/v1/hooks/composio", base), { method: "POST", headers: {
+      "content-type": "application/json", "webhook-id": eventId, "webhook-timestamp": timestamp,
+      "webhook-signature": `v1,${signature}${invalid ? "x" : ""}`, "x-composio-webhook-version": "V3",
+    }, body });
+  }
+  assert.equal((await event("msg_invalid", {}, undefined, true)).status, 401);
+  assert.equal((await event("msg_wrong_account", { connected_account_id: links[1].remoteId })).status, 204);
+  const signedEvent = JSON.stringify({
+    id: "msg_execution", type: "composio.trigger.message",
+    metadata: { log_id: "log_test", trigger_slug: commit, trigger_id: "ti_repo", connected_account_id: links[0].remoteId,
+      auth_config_id: "ac_github", user_id: "local-owner" }, data: { message: "Ship", secret: "not sent" }, timestamp: "2026-11-28T00:00:00Z",
+  });
+  async function deliver() {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", secret).update(`msg_execution.${timestamp}.${signedEvent}`).digest("base64");
+    return fetch(new URL("/v1/hooks/composio", base), { method: "POST", headers: {
+      "content-type": "application/json", "webhook-id": "msg_execution", "webhook-timestamp": timestamp,
+      "webhook-signature": `v1,${signature}`, "x-composio-webhook-version": "V3",
+    }, body: signedEvent });
+  }
+  const accepted = await deliver();
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json();
+  assert.equal((await deliver()).status, 200);
+  const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
+  assert.deepEqual(JSON.parse(run.input), { instruction: "Review the event", webhook_data: { message: "Ship" } });
+  assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
+
+  await owner.revokeConnection(first.id);
+  assert.equal((await owner.listConnections())[0].status, "revoked");
+  assert.equal((await callback(0)).status, 400);
+  assert.equal((await event("msg_after_revocation")).status, 204);
+  await owner.disableConnectorTrigger(rule.id);
+  assert.deepEqual(disabled, [links[0].remoteId, "ti_repo"]);
+});

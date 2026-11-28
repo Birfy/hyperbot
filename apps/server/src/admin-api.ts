@@ -14,8 +14,8 @@ export function registerAdminApi(app: FastifyInstance, access: AccessStore) {
     if (request.principal.appId !== null) return issue(reply, 403, "owner_required");
     const name = field(request.body, "name", 100);
     const scopes = value(request.body, "scopes");
-    if (!name || !Array.isArray(scopes) || scopes.length < 1 || scopes.length > 2
-      || !scopes.every((scope): scope is AppScope => scope === "groups" || scope === "bots")) {
+    if (!name || !Array.isArray(scopes) || scopes.length < 1 || scopes.length > 3
+      || !scopes.every((scope): scope is AppScope => scope === "groups" || scope === "bots" || scope === "connections")) {
       return issue(reply, 400, "invalid_application");
     }
     return reply.code(201).send(access.createApplication(name, [...new Set(scopes)]));
