@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
-  migrateConnections, migrateConnectorTriggers } from "./database.js";
+  migrateConnections, migrateConnectorTriggers, migrateComputers } from "./database.js";
 import { ConnectionStore } from "./connections.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
@@ -50,7 +50,7 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers];
+      migrateConnectorTriggers, migrateComputers];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
@@ -63,10 +63,21 @@ export class Store implements MemoryStore {
   }
 
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
-    const bot = { id: randomUUID(), name, instructions };
-    this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id) VALUES (?, ?, ?, ?)")
-      .run(bot.id, bot.name, bot.instructions, ownerId);
-    return bot;
+    return this.db.transaction(() => {
+      const bot = { id: randomUUID(), name, instructions };
+      this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id) VALUES (?, ?, ?, ?)")
+        .run(bot.id, bot.name, bot.instructions, ownerId);
+      this.db.prepare("INSERT INTO bot_computers VALUES (?, ?)").run(randomUUID(), bot.id);
+      return bot;
+    });
+  }
+
+  computer(botId: string): { id: string; botId: string } | undefined {
+    return this.db.get("SELECT id, bot_id AS botId FROM bot_computers WHERE bot_id = ?", botId);
+  }
+
+  allComputers(): { id: string; botId: string }[] {
+    return this.db.all("SELECT id, bot_id AS botId FROM bot_computers");
   }
 
   getBot(id: string): Bot | undefined {
@@ -308,12 +319,14 @@ export class Store implements MemoryStore {
     return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId };
   }
 
-  resolveAction(action: ActionRequest, resolution: ActionResolution): ActionRequest {
-    return this.db.transaction(() => {
+  resolveAction(action: ActionRequest, resolution: ActionResolution, image?: string): ActionRequest {
+    const resolved = this.db.transaction(() => {
       const resolved = this.tools.resolve(action, resolution);
       if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
       return resolved;
     });
+    if (image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, image);
+    return resolved;
   }
 
   expireToolPauses(now: number): ToolPause[] {
@@ -327,10 +340,14 @@ export class Store implements MemoryStore {
     });
   }
 
-  finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: Artifact): void {
-    this.db.transaction(() => {
-      if (this.tools.finishCall(id, status, content) && artifact) this.tools.registerArtifact(artifact);
+  finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: Artifact,
+             image?: { runId: string; data: string }): void {
+    const changed = this.db.transaction(() => {
+      const finished = this.tools.finishCall(id, status, content);
+      if (finished && artifact) this.tools.registerArtifact(artifact);
+      return finished;
     });
+    if (changed && image) this.tools.rememberImage(image.runId, id, image.data);
   }
 
   publishArtifact(artifact: Artifact): Artifact {

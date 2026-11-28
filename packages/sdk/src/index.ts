@@ -1,6 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
-import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotTool,
-  ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
+import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
+  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
@@ -165,6 +165,39 @@ export class HyperbotClient {
     await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(name)}`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
     });
+  }
+
+  botComputer(botId: string): Promise<BotComputer> {
+    return this.request(this.computerPath(botId));
+  }
+
+  wakeComputer(botId: string): Promise<BotComputer> {
+    return this.request(`${this.computerPath(botId)}/wake`, {});
+  }
+
+  sleepComputer(botId: string): Promise<BotComputer> {
+    return this.request(`${this.computerPath(botId)}/sleep`, {});
+  }
+
+  computerFrame(botId: string, signal?: AbortSignal): Promise<Response> {
+    return this.fetch(`${this.computerPath(botId)}/frame`, { signal });
+  }
+
+  takeOverComputer(botId: string, target: { runId?: string; actionId?: string } = {}): Promise<ComputerLease> {
+    return this.request(`${this.computerPath(botId)}/lease`, target);
+  }
+
+  async sendComputerInput(botId: string, leaseToken: string, input: ComputerInput): Promise<void> {
+    await this.fetch(`${this.computerPath(botId)}/input`, { method: "POST",
+      headers: { "content-type": "application/json", "x-hyperbot-computer-lease": leaseToken }, body: JSON.stringify(input) });
+  }
+
+  async returnComputer(botId: string, leaseToken: string): Promise<void> {
+    await this.fetch(`${this.computerPath(botId)}/lease`, { method: "DELETE", headers: { "x-hyperbot-computer-lease": leaseToken } });
+  }
+
+  private computerPath(botId: string): string {
+    return `/v1/bots/${encodeURIComponent(botId)}/computer`;
   }
 
   listActions(runId?: string): Promise<ActionRequest[]> {

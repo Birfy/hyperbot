@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 
 type SqlValue = string | number | null;
 
@@ -220,4 +221,17 @@ export function migrateConnectorTriggers(db: Sqlite): void {
     ALTER TABLE runs ADD COLUMN origin_connection_id TEXT REFERENCES connector_accounts(id);
     PRAGMA user_version = 7;
   `));
+}
+
+export function migrateComputers(db: Sqlite): void {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE bot_computers (
+        id TEXT PRIMARY KEY NOT NULL, bot_id TEXT NOT NULL UNIQUE REFERENCES bots(id)
+      ) STRICT;
+      PRAGMA user_version = 8;
+    `);
+    const assign = db.prepare("INSERT INTO bot_computers VALUES (?, ?)");
+    for (const { id } of db.all<{ id: string }>("SELECT id FROM bots")) assign.run(randomUUID(), id);
+  });
 }

@@ -4,7 +4,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 
 ## 当前实现
 
-- 可独立启动的本地 API 和真实 Agent Core Worker。任务执行使用 Agent Core 0.1.21 的 `ReActAgent`。持久执行与人工确认适配是后续工作。
+- 可独立启动的本地 API 和真实 Agent Core Worker。任务执行使用 Agent Core 0.1.21 的 `ReActAgent`，支持原生工具中断和人工确认。
 - Bot 创建、私聊、独立任务、SQLite 异步队列和结果。任务提交需要幂等键。服务重启后重新领取待运行任务，已开始的任务标记为中断。
 - 每个 Bot 独立的手动记忆与关键词检索。私聊按当前会话注入近期完成轮次。Agent 执行、历史压缩、记忆存储和召回是可替换的 TypeScript 接口。
 - 每次运行提供可续接的状态 SSE，SDK 示例用相同接口提交任务和读取结果。
@@ -14,6 +14,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 定时任务支持单次、每天、工作日、每周、暂停和立即运行。日程按 IANA 时区计算，与 Webhook 共用队列和群结果投递。
 - 每个 Bot 可配置工具。基座按工具定义校验输入，读取类工具直接执行，写操作需要审批。澄清和审批期间，同一个 Agent Core 任务暂停，其他 Bot 可以继续工作。
 - 可选 Composio 连接器支持账号授权、工具授权和应用事件。外部工具使用绑定的连接，已批准的请求继续使用原授权记录。
+- 每个 Bot 有固定的电脑身份。启用桌面后，Bot 可按需唤醒自己的 Linux 桌面，查看画面并操作浏览器。用户可临时接管，归还后原任务继续。
 - 文本和 Markdown 产物由基座保存，可查询、下载，或显式发布到任务所在群。应用通过运行和群事件更新界面。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
@@ -58,7 +59,7 @@ API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默�
 
 ## 接入群聊应用
 
-用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件。凭据返回一次，由应用服务端保管。
+用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件，`computers` 用于用户拥有的 Bot 电脑。凭据返回一次，由应用服务端保管。
 
 ```ts
 const user = await admin.createUser("Alice");
@@ -113,6 +114,21 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 应用用 `listArtifacts` 和 `downloadArtifact` 获取任务文件。群任务的产物默认向任务发起人开放，`publishArtifact` 将指定版本共享给当前群成员。产物字节保存在 SQLite 同级的 `artifacts` 目录，备份时一并保留该目录。
 
+## Bot 电脑与人工接管
+
+在 Linux 主机上配置 Rootless Docker 和 cgroup v2 的资源控制，构建桌面镜像后给 API 进程设置 `HYPERBOT_DESKTOP_IMAGE`。可通过 `HYPERBOT_DOCKER_COMMAND` 指定 Docker 客户端路径。仅使用文本或 Composio 的部署可以省略桌面镜像配置。[Docker Rootless 配置](https://docs.docker.com/engine/security/rootless/)
+
+```sh
+docker build -t hyperbot-desktop:local apps/computer-image
+HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm start
+```
+
+每个 Bot 的 Linux 桌面拥有独立的用户目录卷和容器网络，Chromium 配置、登录状态和下载文件保存在该卷。Bot 首次使用桌面时启动容器，也可由用户手动唤醒。休眠释放运行资源。默认空闲十分钟休眠，最多同时运行两台电脑，用 `HYPERBOT_DESKTOP_IDLE_MS` 和 `HYPERBOT_DESKTOP_LIMIT` 配置。备份桌面时保留对应的命名卷与 SQLite 内的电脑 ID。换用其他桌面实现时可通过 `ComputerBackend` 接入。
+
+所有者可用 `botComputer`、`wakeComputer`、`computerFrame` 和 `sleepComputer` 实现电脑面板。画面接口返回当前 PNG。应用通过自己的服务端调用 SDK，并将按需刷新的画面提供给当前用户。启用 `computer_view`、`computer_input` 和 `computer_request_takeover` 后，Agent Core 可读取截图、使用鼠标键盘和提出接管请求。自动读图需要配置接收图像和工具调用的模型。
+
+收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板，把当前截图交给同一个 Agent Core 任务并继续执行。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中，归还截图也通过已配置的模型端点处理。[OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
+
 ## 接入 Composio
 
 实例管理员在启动配置中填入 Composio 项目密钥、Hyperbot 公开地址和受信任的工具策略。GitHub 示例只开放仓库读取、创建 Issue 和提交事件，授权配置 ID 取自 Composio 项目。公开地址将 `/v1/connections/callback` 转到基座。
@@ -136,6 +152,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 | `packages/core` | 执行、历史压缩和记忆端口及默认策略 |
 | `packages/sdk` | API 客户端及 SSE 游标 |
 | `apps/server` | API、SQLite、任务队列和 Worker 适配 |
+| `apps/computer-image` | Linux 桌面镜像及输入控制 |
 | `workers/agent` | Python 请求校验和 Jiuwen 执行器 |
 | `examples/task-app.mjs` | 只通过 SDK 调用的任务示例 |
 
@@ -148,6 +165,13 @@ pnpm test
 
 测试启动真实服务和 Python Worker，用本地模型端点验证执行、重投、群成员身份、双 Bot 接力、私有上下文隔离和 SSE 回放。迁移与恢复测试覆盖旧数据、启动中的接力及应用权限撤销。可用 `HYPERBOT_TEST_PYTHON` 选择测试解释器。GitHub Actions 配置在每个 PR 和提交到 `main` 时运行同样的检查。
 
+```sh
+docker build -t hyperbot-desktop:test apps/computer-image
+pnpm test:desktops
+```
+
+桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。GitHub Actions 用独立任务执行同一测试。
+
 ### 华为云真实模型测试
 
 通过环境变量或仓库根目录的 `.env` 配置 `HYPERBOT_MODEL_KEY`、已开通的 `HYPERBOT_MODEL` 和 `HYPERBOT_MODEL_URL`。贵阳和香港使用各自控制台列出的 OpenAI 兼容基地址。`.env` 在 Git 忽略列表中。[华为云 MaaS OpenAI 兼容接口](https://support.huaweicloud.com/model-call-maas/model-call-021.html)
@@ -158,5 +182,3 @@ pnpm test:modelarts
 ```
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
-
-后续接入独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。

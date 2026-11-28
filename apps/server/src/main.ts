@@ -6,6 +6,8 @@ import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
 import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
 import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "./composio.js";
+import { ComputerManager } from "./computers.js";
+import { DockerComputerBackend } from "./docker-computer.js";
 
 process.umask(0o077);
 
@@ -27,6 +29,10 @@ const path = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
 const store = new Store(path);
 const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
+const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
+const computers = desktopImage ? new ComputerManager(store,
+  new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker"),
+  Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000)) : undefined;
 const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
 const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
 let connector: ComposioProvider | undefined;
@@ -43,7 +49,7 @@ if (composioKey || policy) {
 }
 const app = createApi({
   store, memories: store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
-  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts, connector,
+  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts, connector, computers,
 });
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };

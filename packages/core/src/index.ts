@@ -1,4 +1,4 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
 export interface AgentRuntime {
   execute(request: ExecutionRequest): Promise<ExecutionResult>;
@@ -23,10 +23,12 @@ export interface ToolContext extends ToolScope {
 export interface ToolResult {
   content: string;
   artifact?: Pick<Artifact, "name" | "mediaType"> & { text: string };
+  image?: Uint8Array;
 }
 
 export interface ToolProvider {
   definitions(): readonly ToolDefinition[];
+  available?(name: string, scope: ToolScope): boolean;
   execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
 
@@ -40,6 +42,17 @@ export interface ScopedToolProvider {
 export interface ArtifactStore {
   put(id: string, bytes: Uint8Array): void;
   read(id: string): Uint8Array;
+}
+
+export interface ComputerBackend {
+  readonly width: number;
+  readonly height: number;
+  running(): Promise<string[]>;
+  start(id: string): Promise<void>;
+  stop(id: string): Promise<void>;
+  snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array>;
+  input(id: string, action: ComputerInput, signal?: AbortSignal): Promise<void>;
+  clearClipboard(id: string): Promise<void>;
 }
 
 export interface ContextCompressor {

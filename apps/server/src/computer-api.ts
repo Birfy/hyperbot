@@ -1,0 +1,105 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { ComputerError, type ComputerManager } from "./computers.js";
+import { parseComputerInput } from "./computer-input.js";
+import { validComputerFrame } from "./computer-frame.js";
+import { field, issue, value } from "./http.js";
+import type { Store } from "./store.js";
+
+type BotRoute = { Params: { id: string } };
+
+export function registerComputerApi(app: FastifyInstance, store: Store, computers: ComputerManager | undefined, wake: () => void) {
+  function owned(request: FastifyRequest<BotRoute>) {
+    const { principal, params } = request;
+    if (!principal.scopes.includes("computers") || !store.ownsBot(params.id, principal.userId)) return undefined;
+    return store.computer(params.id);
+  }
+
+  function token(request: FastifyRequest) {
+    const item = request.headers["x-hyperbot-computer-lease"];
+    return typeof item === "string" && /^[A-Za-z0-9_-]{43}$/.test(item) ? item : undefined;
+  }
+
+  async function perform<T>(reply: FastifyReply, action: () => Promise<T>) {
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof ComputerError) return issue(reply, error.status, error.code);
+      return issue(reply, 503, "computer_backend_unavailable");
+    }
+  }
+
+  app.get<BotRoute>("/v1/bots/:id/computer", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    return computers?.describe(id) ?? { ...id, state: "disabled", width: 0, height: 0, leaseExpiresAt: null, runId: null };
+  });
+  if (!computers) return;
+
+  app.post<BotRoute>("/v1/bots/:id/computer/wake", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    return perform(reply, () => computers.wake(id));
+  });
+  app.post<BotRoute>("/v1/bots/:id/computer/sleep", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    return perform(reply, () => computers.sleep(id));
+  });
+  app.get<BotRoute>("/v1/bots/:id/computer/frame", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    return perform(reply, async () => {
+      const frame = await computers.view(id);
+      if (!owned(request) || !store.access.canUse(request.principal.appId, "computers")) return issue(reply, 404, "computer_not_found");
+      if (!validComputerFrame(frame)) return issue(reply, 503, "computer_frame_unavailable");
+      return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(frame));
+    });
+  });
+  app.post<BotRoute>("/v1/bots/:id/computer/lease", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    const body = request.body;
+    const explicitRun = field(body, "runId", 64);
+    const actionId = field(body, "actionId", 64);
+    if ((value(body, "runId") !== undefined && !explicitRun) || (value(body, "actionId") !== undefined && !actionId)) {
+      return issue(reply, 400, "invalid_takeover_target");
+    }
+    const action = actionId ? store.tools.action(actionId) : undefined;
+    if (actionId && (!action || action.kind !== "takeover" || action.botId !== id.botId
+      || (explicitRun && action.runId !== explicitRun))) return issue(reply, 404, "action_not_found");
+    const runId = explicitRun ?? action?.runId ?? null;
+    if (runId && (!store.visibleRun(runId, request.principal) || !store.isRunOwner(runId, request.principal.userId))) {
+      return issue(reply, 404, "run_not_found");
+    }
+    return perform(reply, async () => reply.code(201).send(await computers.acquire(id, request.principal, runId, actionId ?? null)));
+  });
+  app.post<BotRoute>("/v1/bots/:id/computer/input", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    const lease = token(request);
+    if (!lease) return issue(reply, 409, "computer_lease_invalid");
+    const input = parseComputerInput(request.body, computers.width, computers.height);
+    if (!input) return issue(reply, 400, "invalid_computer_input");
+    return perform(reply, async () => {
+      await computers.humanInput(id, request.principal, lease, input);
+      return reply.code(204).send();
+    });
+  });
+  app.delete<BotRoute>("/v1/bots/:id/computer/lease", async (request, reply) => {
+    const id = owned(request);
+    if (!id) return issue(reply, 404, "computer_not_found");
+    const lease = token(request);
+    if (!lease) return issue(reply, 409, "computer_lease_invalid");
+    return perform(reply, async () => {
+      const { actionId, frame } = await computers.release(id, request.principal, lease);
+      const action = actionId ? store.tools.action(actionId) : undefined;
+      if (action?.status === "pending" && store.canExecute(action.runId) && store.isRunOwner(action.runId, request.principal.userId)
+        && store.access.canUse(request.principal.appId, "computers")) {
+        const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;
+        store.resolveAction(action, { decision: "answer", text: "The user handed the computer back. Continue from the current screen." }, image);
+        wake();
+      }
+      return reply.code(204).send();
+    });
+  });
+}

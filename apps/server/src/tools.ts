@@ -34,7 +34,8 @@ export class ToolRegistry {
   }
 
   available(scope: ToolScope, enabled: Set<string>): ToolOffer[] {
-    const offers: ToolOffer[] = Array.from(this.tools.values()).filter(({ definition }) => enabled.has(definition.name));
+    const offers: ToolOffer[] = Array.from(this.tools.values()).filter(({ definition, provider }) => enabled.has(definition.name)
+      && (!provider.available || provider.available(definition.name, scope)));
     const names = new Set(offers.map(({ definition }) => definition.name));
     for (const provider of this.scoped) {
       for (const offer of provider.definitions(scope)) {

@@ -47,6 +47,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
   app.post<{ Params: { id: string } }>("/v1/actions/:id/resolve", async (request, reply) => {
     const action = tools.action(request.params.id);
     if (!action || !usable(request, action.runId)) return issue(reply, 404, "action_not_found");
+    if (action.kind === "takeover") return issue(reply, 409, "computer_handback_required");
     const resolution = getResolution(action, request.body);
     if (!resolution) return issue(reply, 400, "invalid_action_response");
     if (action.status !== "pending") {

@@ -32,3 +32,20 @@ jobs:
       - run: pnpm test
         env:
           HYPERBOT_TEST_PYTHON: python
+
+  desktops:
+    name: Linux desktop isolation and persistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: docker build -t hyperbot-desktop:test apps/computer-image
+      - run: pnpm build
+      - run: pnpm test:desktops

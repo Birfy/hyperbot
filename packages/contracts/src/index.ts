@@ -2,7 +2,7 @@ export interface Bot { id: string; name: string; instructions: string }
 export interface Conversation { id: string; botId: string }
 export interface Memory { id: string; botId: string; text: string }
 export interface LocalUser { id: string; name: string }
-export type AppScope = "bots" | "groups" | "connections";
+export type AppScope = "bots" | "groups" | "connections" | "computers";
 export interface Application { id: string; name: string; scopes: AppScope[] }
 export interface ConnectorToolkit { slug: string; tools: string[]; triggers: string[] }
 export interface AppConnection { id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string }
@@ -93,6 +93,23 @@ export interface ScheduleOccurrence {
 export interface Group { id: string; name: string; ownerId: string }
 export type MemberKind = "user" | "bot";
 export interface GroupMember { kind: MemberKind; id: string; name: string }
+
+export type ComputerState = "disabled" | "sleeping" | "starting" | "ready" | "agent" | "takeover" | "fault";
+export interface BotComputer {
+  id: string; botId: string; state: ComputerState; width: number; height: number;
+  leaseExpiresAt: string | null;
+  runId: string | null;
+}
+export interface ComputerLease {
+  token: string; computerId: string; expiresAt: string;
+}
+export type ComputerInput =
+  | { type: "move"; x: number; y: number }
+  | { type: "click"; x: number; y: number; button?: "left" | "middle" | "right"; count?: 1 | 2 }
+  | { type: "scroll"; direction: "up" | "down"; amount: number }
+  | { type: "key"; keys: string[] }
+  | { type: "text"; text: string }
+  | { type: "open_url"; url: string };
 export interface GroupMessage {
   id: string;
   groupId: string;
@@ -139,7 +156,7 @@ export interface ToolDefinition {
   version: string;
   description: string;
   parameters: Record<string, unknown>;
-  effect: "read" | "write" | "user_input";
+  effect: "read" | "write" | "user_input" | "desktop";
 }
 export interface BotTool extends ToolDefinition { enabled: boolean }
 
@@ -149,7 +166,7 @@ export interface ActionRequest {
   botId: string;
   toolName: string;
   connectionId?: string;
-  kind: "approval" | "clarification";
+  kind: "approval" | "clarification" | "takeover";
   status: "pending" | "approved" | "denied" | "answered" | "expired";
   parameters: Record<string, unknown>;
   expiresAt: string;
@@ -196,6 +213,7 @@ export interface WorkerToolReply {
   interruptId: string;
   ok: boolean;
   content: string;
+  image?: string;
 }
 
 export type ExecutionResult = {

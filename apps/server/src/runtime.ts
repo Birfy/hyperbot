@@ -3,6 +3,7 @@ import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, M
 import type { Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
+import { validComputerFrame } from "./computer-frame.js";
 
 class ContinuationUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
@@ -188,8 +189,9 @@ export class Queue {
       control.throwIfAborted();
       if (call.status === "ready") await this.executeTool(run, call, control);
     }
-    const replies = this.store.tools.calls(pause).map(({ status, interruptId, content }) => ({
+    const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, image }) => ({
       interruptId, ok: status === "complete", content: content ?? "The tool did not complete.",
+      ...(image ? { image } : {}),
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
@@ -214,9 +216,11 @@ export class Queue {
       if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       const content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
-      this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact);
+      const image = result.image && validComputerFrame(result.image)
+        ? { runId: run.id, data: Buffer.from(result.image).toString("base64") } : undefined;
+      this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
     } catch (error) {
-      if (offer.definition.effect === "write") {
+      if (offer.definition.effect === "write" || offer.definition.effect === "desktop") {
         this.store.finishTool(call.id, "unknown", "The tool outcome is unknown. Do not retry automatically.");
         throw new UnknownToolOutcome();
       }

@@ -1,0 +1,296 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isTerminal, type BotComputer, type ComputerInput, type ComputerLease } from "@hyperbot/contracts";
+import type { ComputerBackend, ToolScope } from "@hyperbot/core";
+import type { Principal } from "./access.js";
+import type { Store } from "./store.js";
+
+type Identity = { id: string; botId: string };
+type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
+type HumanLease = { digest: Buffer; userId: string; appId: string | null; runId: string | null; actionId: string | null; expiresAt: number };
+type Desktop = Identity & {
+  state: ViewState; touched: number; uses: number; gate: Mutex; human?: HumanLease; agentRunId?: string;
+  humanClipboard?: boolean;
+};
+
+export class ComputerError extends Error {
+  constructor(readonly code: string, readonly status = 409) { super(code); }
+}
+
+class Mutex {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  with<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = this.tail.then(operation);
+    this.tail = pending.catch(() => {});
+    return pending;
+  }
+}
+
+export class ComputerManager {
+  private desktops = new Map<string, Desktop>();
+  private activation = new Mutex();
+  private maintenance?: ReturnType<typeof setInterval>;
+  private sweeping?: Promise<void>;
+  private initialized = false;
+
+  constructor(private store: Store, private backend: ComputerBackend, private maxActive = 2,
+              private idleMs = 10 * 60_000, private clock: () => number = Date.now) {
+    if (!Number.isSafeInteger(maxActive) || maxActive < 1 || maxActive > 20
+      || !Number.isSafeInteger(idleMs) || idleMs < 500) throw new Error("Invalid desktop capacity or idle timeout");
+  }
+
+  get width() { return this.backend.width; }
+  get height() { return this.backend.height; }
+
+  async initialize(): Promise<void> {
+    const running = new Set(await this.backend.running());
+    for (const identity of this.store.allComputers()) {
+      const desktop = this.desktop(identity);
+      const isRunning = running.has(identity.id);
+      desktop.state = isRunning ? "ready" : "sleeping";
+      desktop.humanClipboard = isRunning;
+    }
+    this.initialized = true;
+  }
+
+  startMaintenance(): void {
+    this.maintenance = setInterval(() => {
+      if (this.sweeping) return;
+      this.sweeping = this.sweep().catch(() => {}).finally(() => { this.sweeping = undefined; });
+    }, Math.min(5_000, this.idleMs)).unref();
+  }
+
+  async stopMaintenance(): Promise<void> {
+    clearInterval(this.maintenance);
+    await this.sweeping;
+  }
+
+  describe(identity: Identity): BotComputer {
+    const desktop = this.desktop(identity);
+    this.prune(desktop);
+    const state = desktop.state === "stopping" ? "sleeping" : desktop.state === "ready" && desktop.human ? "takeover"
+      : desktop.state === "ready" && desktop.agentRunId ? "agent" : desktop.state;
+    return { ...identity, state, width: this.width, height: this.height,
+      leaseExpiresAt: desktop.human ? new Date(desktop.human.expiresAt).toISOString() : null,
+      runId: desktop.human?.runId ?? desktop.agentRunId ?? null };
+  }
+
+  async wake(identity: Identity): Promise<BotComputer> {
+    return this.use(identity, async (desktop) => {
+      await this.ensureReady(desktop);
+      return this.describe(identity);
+    });
+  }
+
+  async sleep(identity: Identity): Promise<BotComputer> {
+    return this.use(identity, async (desktop) => {
+      this.prune(desktop);
+      if (desktop.human || desktop.agentRunId) throw new ComputerError("computer_in_use");
+      await this.activation.with(() => this.stop(desktop));
+      return this.describe(identity);
+    });
+  }
+
+  async view(identity: Identity): Promise<Uint8Array> {
+    return this.use(identity, (desktop) => this.readFrame(desktop));
+  }
+
+  async acquire(identity: Identity, principal: Principal, runId: string | null, actionId: string | null): Promise<ComputerLease> {
+    return this.use(identity, async (desktop) => {
+      await this.ensureReady(desktop);
+      const valid = () => this.allowedHuman(principal, desktop.botId)
+        && (!runId || this.allowedRun(runId, principal.userId, desktop.botId))
+        && (!actionId || this.pendingTakeover(desktop.botId, runId, actionId));
+      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      this.prune(desktop);
+      if (desktop.human && (desktop.human.userId !== principal.userId || desktop.human.appId !== principal.appId
+        || desktop.human.actionId !== actionId || desktop.human.runId !== runId)) throw new ComputerError("computer_already_leased");
+      if (desktop.agentRunId && desktop.agentRunId !== runId) throw new ComputerError("computer_reserved_for_run");
+      const token = randomBytes(32).toString("base64url");
+      const expiresAt = this.clock() + 5 * 60_000;
+      if (!desktop.human) await this.clearHumanClipboard(desktop);
+      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      if (runId) desktop.agentRunId = runId;
+      desktop.humanClipboard = true;
+      desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId, expiresAt, runId, actionId };
+      return { token, computerId: desktop.id, expiresAt: new Date(expiresAt).toISOString() };
+    });
+  }
+
+  async humanInput(identity: Identity, principal: Principal, token: string, input: ComputerInput): Promise<void> {
+    await this.use(identity, async (desktop) => {
+      this.requireLease(desktop, principal, token);
+      await this.performInput(desktop, input);
+    });
+  }
+
+  async release(identity: Identity, principal: Principal, token: string): Promise<{ actionId: string | null; frame?: Uint8Array }> {
+    return this.use(identity, async (desktop) => {
+      const { actionId } = this.requireLease(desktop, principal, token);
+      await this.clearHumanClipboard(desktop);
+      const frame = actionId ? await this.readFrame(desktop) : undefined;
+      desktop.human = undefined;
+      return { actionId, frame };
+    });
+  }
+
+  async withAgent(identity: Identity, scope: ToolScope, signal: AbortSignal, input?: ComputerInput): Promise<Uint8Array | undefined> {
+    return this.use(identity, async (desktop) => {
+      await this.ensureReady(desktop);
+      signal.throwIfAborted();
+      this.prune(desktop);
+      if (!this.store.toolScope(scope.runId) || !this.allowedHuman(scope, desktop.botId)) throw new ComputerError("computer_not_found", 404);
+      if (desktop.human) throw new ComputerError("computer_taken_over");
+      if (desktop.agentRunId && desktop.agentRunId !== scope.runId) throw new ComputerError("computer_in_use");
+      await this.clearHumanClipboard(desktop);
+      desktop.agentRunId = scope.runId;
+      if (!input) return this.readFrame(desktop, signal);
+      await this.performInput(desktop, input, signal);
+      return undefined;
+    });
+  }
+
+  private async ensureReady(desktop: Desktop): Promise<void> {
+    if (desktop.state === "ready") return;
+    await this.activation.with(async () => {
+      try {
+        if (!this.initialized) await this.initialize();
+        if (desktop.state === "ready") return;
+        if (desktop.state === "fault") await this.stop(desktop);
+        const active = Array.from(this.desktops.values()).filter(({ state }) => state !== "sleeping");
+        if (active.length >= this.maxActive) {
+          const idle = active.sort((a, b) => a.touched - b.touched).find((other) => {
+            this.prune(other);
+            return other !== desktop && (other.state === "ready" || other.state === "fault")
+              && other.uses === 0 && !other.human && !other.agentRunId;
+          });
+          if (!idle) throw new ComputerError("computer_capacity_reached", 429);
+          await this.stop(idle);
+        }
+        desktop.state = "starting";
+        await this.backend.start(desktop.id);
+        desktop.state = "ready";
+      } catch (error) {
+        if (error instanceof ComputerError) throw error;
+        desktop.state = "fault";
+        throw new ComputerError("computer_backend_unavailable", 503);
+      }
+    });
+  }
+
+  private async stop(desktop: Desktop): Promise<void> {
+    if (desktop.state === "sleeping") return;
+    desktop.state = "stopping";
+    try {
+      await this.backend.stop(desktop.id);
+      desktop.state = "sleeping";
+      desktop.humanClipboard = false;
+    } catch {
+      desktop.state = "fault";
+      throw new ComputerError("computer_backend_unavailable", 503);
+    }
+  }
+
+  private async sweep(): Promise<void> {
+    const jobs = [];
+    for (const desktop of this.desktops.values()) {
+      if (desktop.uses > 0) continue;
+      this.prune(desktop);
+      if (desktop.human || desktop.agentRunId || desktop.state !== "ready" || this.clock() - desktop.touched < this.idleMs) continue;
+      jobs.push(this.sleep(desktop).catch(() => {}));
+    }
+    await Promise.all(jobs);
+  }
+
+  private requireLease(desktop: Desktop, principal: Principal, token: string): HumanLease {
+    this.prune(desktop);
+    const lease = desktop.human;
+    if (!lease || lease.userId !== principal.userId || lease.appId !== principal.appId
+      || !timingSafeEqual(lease.digest, this.leaseDigest(token))) throw new ComputerError("computer_lease_invalid");
+    return lease;
+  }
+
+  private pendingTakeover(botId: string, runId: string | null, actionId: string): boolean {
+    const action = this.store.tools.action(actionId);
+    return action?.kind === "takeover" && action.status === "pending" && action.runId === runId
+      && action.botId === botId && Date.parse(action.expiresAt) > this.clock();
+  }
+
+  private prune(desktop: Desktop): void {
+    const lease = desktop.human;
+    if (lease && (lease.expiresAt <= this.clock() || !this.allowedHuman(lease, desktop.botId)
+      || (lease.runId && !this.allowedRun(lease.runId, lease.userId, desktop.botId))
+      || (lease.actionId && !this.pendingTakeover(desktop.botId, lease.runId, lease.actionId)))) desktop.human = undefined;
+    if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) desktop.agentRunId = undefined;
+  }
+
+  private allowedHuman(principal: Pick<Principal, "userId" | "appId">, botId: string): boolean {
+    return this.store.access.canUse(principal.appId, "computers") && this.store.ownsBot(botId, principal.userId);
+  }
+
+  private activeRun(id: string, botId: string): boolean {
+    const run = this.store.getRun(id);
+    return !!run && run.botId === botId && !isTerminal(run.state) && run.state !== "waiting_child" && this.store.canExecute(id);
+  }
+
+  private allowedRun(id: string, user: string, botId: string): boolean {
+    return this.activeRun(id, botId) && this.store.isRunOwner(id, user);
+  }
+
+  private leaseDigest(token: string): Buffer {
+    return createHash("sha256").update(token).digest();
+  }
+
+  private async readFrame(desktop: Desktop, signal?: AbortSignal): Promise<Uint8Array> {
+    if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
+    try {
+      return await this.backend.snapshot(desktop.id, signal);
+    } catch {
+      signal?.throwIfAborted();
+      desktop.state = "fault";
+      desktop.human = undefined;
+      throw new ComputerError("computer_frame_unavailable", 503);
+    }
+  }
+
+  private async clearHumanClipboard(desktop: Desktop): Promise<void> {
+    if (!desktop.humanClipboard) return;
+    try {
+      await this.backend.clearClipboard(desktop.id);
+      desktop.humanClipboard = false;
+    } catch {
+      desktop.state = "fault";
+      desktop.human = undefined;
+      throw new ComputerError("computer_clipboard_unavailable", 503);
+    }
+  }
+
+  private async performInput(desktop: Desktop, input: ComputerInput, signal?: AbortSignal): Promise<void> {
+    if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
+    signal?.throwIfAborted();
+    try {
+      await this.backend.input(desktop.id, input, signal);
+    } catch (cause) {
+      desktop.state = "fault";
+      desktop.human = undefined;
+      throw new Error("Desktop input outcome unavailable", { cause });
+    }
+  }
+
+  private use<T>(identity: Identity, operation: (desktop: Desktop) => Promise<T>): Promise<T> {
+    const desktop = this.desktop(identity);
+    desktop.uses++;
+    return desktop.gate.with(() => operation(desktop)).finally(() => {
+      desktop.uses--;
+      desktop.touched = this.clock();
+    });
+  }
+
+  private desktop(identity: Identity): Desktop {
+    const existing = this.desktops.get(identity.id);
+    if (existing) return existing;
+    const desktop: Desktop = { ...identity, state: "sleeping", touched: this.clock(), uses: 0, gate: new Mutex() };
+    this.desktops.set(identity.id, desktop);
+    return desktop;
+  }
+}

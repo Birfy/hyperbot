@@ -28,7 +28,7 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
     INSERT INTO events (run_id, state, at) VALUES ('legacy-run', 'succeeded', '2026-11-28T00:00:00Z');
   `);
   legacy.close();
-  const store = new Store(path);
+  let store = new Store(path);
   t.after(() => store.close());
   assert.equal(store.listBots(localAdmin.userId)[0].id, "legacy-bot");
   assert.equal(store.getConversation("legacy-private", localAdmin.userId).botId, "legacy-bot");
@@ -38,6 +38,11 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
   assert.equal(store.enqueue("legacy-bot", "legacy-private", "hello", "old-key").created, false);
   const other = store.access.createUser("Other");
   assert.equal(store.visibleRun("legacy-run", { ...localAdmin, userId: other.id }), undefined);
+  const assigned = store.computer("legacy-bot");
+  assert.match(assigned.id, /^[0-9a-f-]{36}$/);
+  store.close();
+  store = new Store(path);
+  assert.deepEqual(store.computer("legacy-bot"), assigned);
 });
 
 test("handoff restart keeps a queued child and atomically resolves an interrupted child", async (t) => {

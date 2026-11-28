@@ -55,7 +55,7 @@ class ToolDefinition(ProtocolModel):
     version: str = Field(min_length=1, max_length=40)
     description: str = Field(min_length=1, max_length=5000)
     parameters: dict
-    effect: Literal["read", "write", "user_input"]
+    effect: Literal["read", "write", "user_input", "desktop"]
 
 
 class RunRequest(ProtocolModel):
@@ -81,6 +81,7 @@ class ToolReply(ProtocolModel):
     interruptId: str = Field(min_length=1, max_length=128)
     ok: bool
     content: str = Field(max_length=8192)
+    image: str | None = Field(default=None, max_length=2_000_000, pattern=r"^iVBORw0KGgo[A-Za-z0-9+/=]+$")
 
 
 class ResumeRequest(Continuation):
@@ -166,7 +167,10 @@ class JiuwenRuntime:
         del self.pending[key]
         answer = InteractiveInput()
         for reply in request.replies:
-            answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": reply.content})
+            content = reply.content
+            if reply.image and reply.ok:
+                content = [{"type": "text", "text": content}, {"type": "image", "data_url": "data:image/png;base64," + reply.image}]
+            answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})
         return await self.step(request.runId, pending.agent, pending.session,
                                {"query": answer, "conversation_id": request.runId})
 
@@ -258,7 +262,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 307200:
+            limit = 4_000_000 if self.path == "/internal/v1/resume" else 307200
+            if not 0 < size <= limit:
                 self.send_json(413, {"error": "invalid_body_size"})
                 return
             schema, handler = routes[self.path]

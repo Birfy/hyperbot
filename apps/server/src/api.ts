@@ -8,6 +8,9 @@ import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
+import { registerComputerApi } from "./computer-api.js";
+import { DesktopTools } from "./computer-tools.js";
+import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
 import { LocalTextTools, MemoryArtifactStore, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
@@ -29,10 +32,12 @@ interface Options {
   tools?: ToolRegistry;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
+  computers?: ComputerManager;
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  connector, tools = new ToolRegistry([new LocalTextTools()], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
+  connector, computers, tools = new ToolRegistry(computers ? [new LocalTextTools(), new DesktopTools(store, computers)]
+    : [new LocalTextTools()], connector ? [connector] : []), artifacts = new MemoryArtifactStore() }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error) => {
     app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
@@ -57,10 +62,17 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.addHook("onReady", async () => {
     store.interruptStaleRuns();
+    if (computers) {
+      await computers.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
+      computers.startMaintenance();
+    }
     queue.wake();
     taskTimer = setInterval(() => queue.wake(), 5000).unref();
   });
-  app.addHook("preClose", async () => { clearInterval(taskTimer); });
+  app.addHook("preClose", async () => {
+    clearInterval(taskTimer);
+    await computers?.stopMaintenance();
+  });
   app.addHook("onClose", async () => {
     await queue.stop();
     store.close();
@@ -71,6 +83,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerWebhookApi(app, store, () => queue.wake());
   registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs);
   registerTaskApi(app, store, tools, artifacts, () => queue.wake());
+  registerComputerApi(app, store, computers, () => queue.wake());
   if (connector) {
     registerConnectionApi(app, store, connector);
     registerConnectorTriggerApi(app, store, connector, () => queue.wake());
@@ -80,6 +93,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       "run-events", "run-cancel", "actions", "artifacts",
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
+      ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
       ...(connector?.webhookSecret && principal.scopes.includes("connections") && principal.scopes.includes("bots")
         ? ["connector-triggers"] : []),

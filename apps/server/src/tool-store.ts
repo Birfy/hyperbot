@@ -13,6 +13,7 @@ export interface ToolCallRecord {
   parameters: Record<string, unknown>;
   status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
   content: string | null;
+  image: string | null;
 }
 
 export interface PreparedCall extends WorkerToolCall {
@@ -23,13 +24,16 @@ export interface PreparedCall extends WorkerToolCall {
 type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt" | "connectionId"> & {
   parameters: string; resolution: string | null; expiresAt: number; connectionId: string | null;
 };
-const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName, a.kind, a.status,
+const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName,
+  CASE WHEN c.name = 'computer_request_takeover' THEN 'takeover' ELSE a.kind END AS kind, a.status,
   c.parameters, a.expires_at AS expiresAt, a.resolution, g.connection_id AS connectionId FROM action_requests a
   JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
 
 export class ToolStore {
+  private images = new Map<string, { id: string; data: string }>();
+
   constructor(private db: Sqlite) {}
 
   enabled(botId: string): Set<string> {
@@ -47,7 +51,7 @@ export class ToolStore {
     for (const call of calls) {
       const id = randomUUID();
       const effect = call.definition?.effect;
-      const status = !effect ? "denied" : effect === "read" ? "ready" : "pending";
+      const status = !effect ? "denied" : effect === "read" || effect === "desktop" ? "ready" : "pending";
       this.db.prepare(`
         INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content, binding)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -72,14 +76,22 @@ export class ToolStore {
   }
 
   calls(pause: ToolPause): ToolCallRecord[] {
-    return this.db.all<Omit<ToolCallRecord, "parameters"> & { parameters: string }>(`
+    const image = this.images.get(pause.runId);
+    return this.db.all<Omit<ToolCallRecord, "parameters" | "image"> & { parameters: string }>(`
       SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, parameters, status, content, binding
       FROM tool_calls WHERE run_id = ? AND continuation = ? ORDER BY rowid
-    `, pause.runId, pause.continuation).map((row) => ({ ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown> }));
+    `, pause.runId, pause.continuation).map((row) => ({
+      ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>, image: image?.id === row.id ? image.data : null,
+    }));
+  }
+
+  rememberImage(runId: string, id: string, data: string): void {
+    this.images.set(runId, { id, data });
   }
 
   clearPause(runId: string): void {
     this.db.prepare("DELETE FROM tool_pauses WHERE run_id = ?").run(runId);
+    this.images.delete(runId);
   }
 
   interrupt(runId: string): void {

@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { localOwnerId } from "../apps/server/dist/access.js";
+import { createApi } from "../apps/server/dist/api.js";
+import { ComputerManager } from "../apps/server/dist/computers.js";
+import { WorkerRuntime } from "../apps/server/dist/runtime.js";
+import { Store } from "../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { start } from "./support/process.mjs";
+
+const ownerToken = "desktop-ci-owner-token";
+const workerToken = "desktop-test-worker-token-ci";
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKz0AAAAASUVORK5CYII=";
+
+class FixtureDesktop {
+  width = 1024;
+  height = 768;
+  live = new Set();
+  inputByDesktop = new Map();
+  screens = [];
+  cleared = [];
+  async running() { return [...this.live]; }
+  async start(id) { this.live.add(id); }
+  async stop(id) { this.live.delete(id); }
+  async snapshot(id) {
+    assert(this.live.has(id));
+    this.screens.push(id);
+    return Buffer.from(png, "base64");
+  }
+  async input(id, input) {
+    assert(this.live.has(id));
+    this.inputByDesktop.set(id, [...(this.inputByDesktop.get(id) ?? []), input]);
+  }
+  async clearClipboard(id) { this.cleared.push(id); }
+}
+
+async function host(t, runtime, options) {
+  const store = new Store(":memory:");
+  const backend = new FixtureDesktop();
+  const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
+  const app = createApi({ store, computers, runtime, token: ownerToken, memories: store,
+    compressor: new RecentTurns(), retriever: new KeywordMemories() });
+  t.after(() => app.close());
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  return { backend, address, client: new HyperbotClient(address, ownerToken) };
+}
+
+async function takeOverAction(client, id) {
+  const signal = AbortSignal.timeout(10_000);
+  while (!signal.aborted) {
+    const action = (await client.listActions(id)).find(({ kind }) => kind === "takeover");
+    if (action) return action;
+    const { state, error } = await client.getRun(id);
+    assert(!["failed", "interrupted", "cancelled", "succeeded"].includes(state), `Run reached ${state}: ${error}`);
+    await sleep(35, undefined, { signal });
+  }
+}
+
+test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", async (t) => {
+  let now = Date.now();
+  const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
+  const { backend, client, address } = await host(t, runtime, { limit: 2, clock: () => now });
+  const [first, second, third] = await Promise.all(["Scout", "Writer", "Editor"].map((name) => client.createBot(name, "Do tasks")));
+  const [a, b, c] = await Promise.all([first, second, third].map(({ id }) => client.botComputer(id)));
+  assert.equal(new Set([a.id, b.id, c.id]).size, 3);
+  assert.equal(a.state, "sleeping");
+  assert.equal((await client.botComputer(first.id)).id, a.id);
+
+  const app = await client.createApplication("Desktop viewer", ["computers"]);
+  const user = await client.createUser("Other owner");
+  const other = new HyperbotClient(address, await client.issueAppCredential(app.id, user.id));
+  await assert.rejects(other.wakeComputer(first.id), { status: 404 });
+  const sameUser = new HyperbotClient(address, await client.issueAppCredential(app.id, localOwnerId));
+
+  const [leaseA, leaseB] = await Promise.all([client.takeOverComputer(first.id), client.takeOverComputer(second.id)]);
+  assert.deepEqual(backend.live, new Set([a.id, b.id]));
+  assert.equal((await client.botComputer(first.id)).state, "takeover");
+  await assert.rejects(client.wakeComputer(third.id), { status: 429 });
+  await assert.rejects(client.sleepComputer(first.id), { status: 409 });
+  await assert.rejects(sameUser.takeOverComputer(first.id), { status: 409 });
+
+  const move = { type: "move", x: 100, y: 150 };
+  await assert.rejects(sameUser.sendComputerInput(first.id, leaseA.token, move), { status: 409 });
+  await assert.rejects(client.sendComputerInput(second.id, leaseA.token, move), { status: 409 });
+  await assert.rejects(client.sendComputerInput(first.id, leaseA.token, { ...move, x: 1024 }), { status: 400 });
+  await client.sendComputerInput(first.id, leaseA.token, move);
+  assert.deepEqual(backend.inputByDesktop.get(a.id), [move]);
+  assert.equal(backend.inputByDesktop.has(b.id), false);
+  const frame = await client.computerFrame(first.id);
+  assert.equal(frame.headers.get("content-type"), "image/png");
+  assert.equal(frame.headers.get("cache-control"), "no-store");
+  assert.equal(Buffer.from(await frame.arrayBuffer()).toString("base64"), png);
+  await client.returnComputer(second.id, leaseB.token);
+  assert.equal((await client.wakeComputer(third.id)).id, c.id);
+  assert.deepEqual(backend.live, new Set([a.id, c.id]));
+
+  now += 5 * 60_000;
+  assert.equal((await client.botComputer(first.id)).state, "ready");
+  await assert.rejects(client.sendComputerInput(first.id, leaseA.token, move), { status: 409 });
+  await client.sleepComputer(first.id);
+  assert.equal((await client.wakeComputer(first.id)).id, a.id);
+});
+
+test("native Agent Core sends screenshot results and parks for exclusive human takeover", { timeout: 40_000 }, async (t) => {
+  const messages = [];
+  const model = createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const { messages: history } = JSON.parse(Buffer.concat(parts));
+    messages.push(history);
+    const called = history.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id);
+    const askScreen = ["Inspect desktop", "Cancel while parked"].includes(history.find(({ role }) => role === "user")?.content);
+    let message = { role: "assistant", content: "Completed." };
+    if (askScreen && !called.includes("first_view")) {
+      message = call("first_view", "computer_view", {});
+    } else if (askScreen && !called.includes("takeover")) {
+      message = call("takeover", "computer_request_takeover", { reason: "Sign in to the browser." });
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: `chatcmpl-${messages.length}`, object: "chat.completion", created: 1, model: "computer-fixture",
+      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    }));
+  });
+  function call(id, name, args) {
+    return { role: "assistant", content: null, tool_calls: [
+      { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+    ] };
+  }
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+    HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+  }, "Hyperbot worker listening at ");
+  const { backend, client } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken));
+  const bot = await client.createBot("Atlas", "Use the desktop");
+  const other = await client.createBot("Scout", "Work independently");
+  await client.setBotTool(bot.id, "computer_view", true);
+  await client.setBotTool(bot.id, "computer_request_takeover", true);
+  const identity = await client.botComputer(bot.id);
+
+  const run = await client.createRun(bot.id, "Inspect desktop", randomUUID());
+  const action = await takeOverAction(client, run.id).catch((error) => { throw new Error(`${error.message}\n${worker.diagnostics()}`); });
+  assert.equal(action.parameters.reason, "Sign in to the browser.");
+  assert.deepEqual(backend.screens, [identity.id]);
+  assert.ok(JSON.stringify(messages.at(-1)).includes(`data:image/png;base64,${png}`), "screen should reach the model");
+  const lease = await client.takeOverComputer(bot.id, { actionId: action.id });
+  await assert.rejects(client.resolveAction(action.id, { decision: "answer", text: "Done" }), { status: 409 });
+  await assert.rejects(client.takeOverComputer(other.id, { actionId: action.id }), { status: 404 });
+  const input = { type: "text", text: "示例用户名" };
+  await client.sendComputerInput(bot.id, lease.token, input);
+  const independent = await client.createRun(other.id, "Continue in parallel", randomUUID());
+  assert.equal((await client.waitForRun(independent.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
+  assert.equal((await client.getRun(run.id)).state, "waiting_user");
+  await client.returnComputer(bot.id, lease.token);
+  assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
+  assert.deepEqual(backend.screens, [identity.id, identity.id]);
+  assert.deepEqual(backend.inputByDesktop.get(identity.id), [input]);
+  assert.deepEqual(backend.cleared, [identity.id]);
+  assert.ok(JSON.stringify(messages.at(-1)).includes("The user handed the computer back"));
+  assert.ok(JSON.stringify(messages.at(-1)).includes(`data:image/png;base64,${png}`), "handback screen should reach the model");
+
+  const cancelled = await client.createRun(bot.id, "Cancel while parked", randomUUID());
+  const cancelledAction = await takeOverAction(client, cancelled.id);
+  const closedLease = await client.takeOverComputer(bot.id, { actionId: cancelledAction.id });
+  assert.equal((await client.cancelRun(cancelled.id)).state, "cancelled");
+  await assert.rejects(client.sendComputerInput(bot.id, closedLease.token, input), { status: 409 });
+});
