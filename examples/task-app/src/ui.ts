@@ -220,6 +220,7 @@ function drawDetail(current: Selection) {
   if (!summary) return;
   const { run, botName, canManage, delegated, createdAt, canRetryAutomation, failureStage } = summary;
   const canPublish = canManage && !delegated;
+  const canReuse = supports("run-input-artifacts");
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId && !bot.shared);
@@ -239,13 +240,13 @@ function drawDetail(current: Selection) {
     </header>`);
   markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
   markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
-    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, false)).join("")}</section>` : ""}
+    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, false, canReuse)).join("")}</section>` : ""}
     ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
-      ${current.artifacts.map((item) => artifactLink(item, canPublish && !!run.groupId)).join("")}</section>` : ""}
+      ${current.artifacts.map((item) => artifactLink(item, canPublish && !!run.groupId, canReuse)).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
       const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"
@@ -300,7 +301,7 @@ function subscribe(current: Selection) {
   }, (state) => status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]));
 }
 
-function newBot() {
+function newBot(initialFile?: Artifact) {
   const dialog = controls("新建 Bot", `<form id="new-bot" class="sheet-body">
     <label>Bot 名称<input name="name" required maxlength="100"></label>
     <label>Bot 指令<textarea name="instructions" required maxlength="4000" rows="4"></textarea></label>
@@ -313,22 +314,31 @@ function newBot() {
       const bot = await api<Bot>("/api/bots", { name: get("name"), instructions: get("instructions") });
       workspace?.bots.push(bot);
       dialog.close();
-      newTask(bot.id);
+      newTask(bot.id, initialFile);
     });
   };
 }
 
-function newTask(botId = "") {
-  if (!workspace?.bots.length) return newBot();
+function newTask(botId = "", initialFile?: Artifact) {
+  if (!workspace?.bots.length) return newBot(initialFile);
   const dialog = controls("新建任务", `<form id="new-task" class="sheet-body">
     <label>执行 Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
     <label>任务说明<textarea name="input" rows="5" required maxlength="12000" placeholder="描述你希望 Bot 交付的结果"></textarea></label>
     <label>关联会话<select name="conversationId"><option value="">无，作为独立任务运行</option></select></label>
+    ${initialFile ? `<div class="artifact" id="task-attachment"><span>输入文件 · ${h(initialFile.name)}</span>
+      <button type="button" id="remove-task-attachment" aria-label="${h(`移除文件 ${initialFile.name}`)}">移除</button></div>` : ""}
     <button class="primary" type="submit">提交任务</button></form>`);
   const form = $<HTMLFormElement>("#new-task");
   const bots = $<HTMLSelectElement>('[name="botId"]', form);
   const conversations = $<HTMLSelectElement>('[name="conversationId"]', form);
   const without = '<option value="">无，作为独立任务运行</option>';
+  let file = initialFile;
+  const remove = form.querySelector<HTMLButtonElement>("#remove-task-attachment");
+  if (remove) remove.onclick = () => {
+    file = undefined;
+    form.querySelector("#task-attachment")?.remove();
+    form.querySelector("textarea")?.focus();
+  };
   let lookup = 0;
   let draft: { signature: string; key: string; conversationId?: string } | undefined;
   if (botId) bots.value = botId;
@@ -354,13 +364,15 @@ function newTask(botId = "") {
       const bot = get("botId");
       const input = get("input");
       const target = get("conversationId");
-      const signature = JSON.stringify([bot, input, target]);
+      const artifactIds = file ? [file.id] : undefined;
+      const signature = JSON.stringify([bot, input, target, artifactIds]);
       if (draft?.signature !== signature) draft = { signature, key: crypto.randomUUID() };
       if (target === "new" && !draft.conversationId) {
         draft.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, {})).id;
       }
       const run = await api<Run>("/api/runs", { botId: bot, input, key: draft.key,
-        conversationId: target === "new" ? draft.conversationId : target || undefined });
+        conversationId: target === "new" ? draft.conversationId : target || undefined,
+        artifactIds });
       dialog.close();
       state = undefined;
       $<HTMLSelectElement>("#state-filter").value = "";
@@ -393,6 +405,12 @@ async function perform(button: HTMLButtonElement) {
     case "select": return select(id);
     case "create-bot": return newBot();
     case "create-task": return newTask();
+    case "task-from-artifact":
+      if (current) {
+        const file = [...current.artifacts, ...current.inputs].find((item) => item.id === id);
+        if (file) return newTask(current.summary?.run.botId, file);
+      }
+      break;
     case "refresh": return Promise.all([refreshList(), current ? refreshDetail(current) : undefined]);
     case "older": return refreshList(true);
     case "cancel":

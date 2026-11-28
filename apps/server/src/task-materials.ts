@@ -14,9 +14,8 @@ export class TaskMaterialTools implements ScopedToolProvider {
   constructor(private store: Store, private artifacts: ArtifactStore) {}
 
   definitions(scope: ToolScope): BoundTool[] {
-    if (!scope.groupId) return [];
     const offers: BoundTool[] = [];
-    const target = this.store.handoffTarget(scope.runId);
+    const target = scope.groupId ? this.store.handoffTarget(scope.runId) : undefined;
     if (target) offers.push({ binding: `handoff:${target.id}`, definition: {
       name: "delegate", version: "1", effect: "handoff",
       description: `Hand off once to the authorized Bot ${target.name} (ID ${target.id}). Finish your stage first. Provide the next task, a brief summary, and the IDs of the exact files to pass. A successful handoff ends your stage.`,

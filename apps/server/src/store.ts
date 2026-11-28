@@ -354,8 +354,9 @@ export class Store implements MemoryStore {
       if (existing) {
         if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) return undefined;
         const message = conversationId ? this.messageForRun(conversationId, existing.id) : undefined;
+        const savedFiles = message?.artifacts ?? this.tools.inputArtifacts(existing.id);
         if (message?.replyTo?.messageId !== replyToMessageId
-          || JSON.stringify((message?.artifacts ?? []).map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
+          || JSON.stringify(savedFiles.map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
         return { run: existing, created: false };
       }
       const artifacts = artifactIds.map((id) => this.tools.artifact(id)).filter((file): file is Artifact =>
@@ -1010,7 +1011,7 @@ export class Store implements MemoryStore {
 
   executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage"> & { delegatedInput?: string } {
     const run = this.runRecord(id);
-    if (!run?.originMessageId) return {};
+    if (!run) return {};
     const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
     const inputs = artifacts.length ? { inputArtifacts: artifacts } : {};
     if (run.parentRunId && run.handoffText !== null) {
@@ -1018,6 +1019,7 @@ export class Store implements MemoryStore {
       return { ...inputs, handoff: { fromBotId: parent.botId, output: run.handoffText },
         ...(run.handoffInstruction ? { delegatedInput: run.handoffInstruction } : {}) };
     }
+    if (!run.originMessageId) return inputs;
     const conversationId = run.groupId ?? run.conversationId;
     const quotedMessage = conversationId && this.conversations.quotedMessage(conversationId, run.originMessageId);
     return quotedMessage ? { ...inputs, quotedMessage } : inputs;
@@ -1065,7 +1067,7 @@ export class Store implements MemoryStore {
     if (state === "succeeded" && output && run.conversationId && !run.groupId) {
       const bot = this.runBot(run.id);
       if (bot) this.conversations.insert({ conversationId: run.conversationId, authorKind: "bot", authorId: bot.id,
-        authorName: bot.name, text: output, runId: run.id });
+        authorName: bot.name, text: output, runId: run.id, artifacts: this.tools.artifacts(run.id, true).map(artifactReference) });
     }
   }
 

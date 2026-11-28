@@ -34,7 +34,8 @@ async function fixtureModel(t) {
     const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
     const { messages } = body;
     const user = messages.find(({ role }) => role === "user")?.content;
-    const input = typeof user === "string" && user.startsWith("{") ? JSON.parse(user).current_request : user;
+    const context = typeof user === "string" && user.startsWith("{") ? JSON.parse(user) : { current_request: user };
+    const input = context.current_request;
     const previous = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
     let message = { role: "assistant", content: "独立任务已完成。" };
     if (input === "生成交接清单") {
@@ -50,6 +51,13 @@ async function fixtureModel(t) {
         stream.finish();
         return;
       } else message = { role: "assistant", content: "交接清单已经交付。" };
+    } else if (input === "从私聊读取交接清单" || input === "用交接清单启动独立任务") {
+      const file = context.input_artifacts?.[0];
+      const hasReader = body.tools?.some(({ function: definition }) => definition.name === "read_artifact");
+      const result = messages.find(({ tool_call_id }) => tool_call_id === "read-notes");
+      if (!result && file && hasReader) message = tool("read-notes", "read_artifact", { artifact_id: file.id });
+      else if (String(result?.content).includes("已确认交付")) message = { role: "assistant", content: "已读取原始交接清单。" };
+      else message = { role: "assistant", content: "读取附件失败。" };
     } else if (input === "留在待办") {
       message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
     } else if (input === "补跑自动化任务") {
@@ -72,7 +80,7 @@ async function fixtureModel(t) {
 }
 
 async function submitTask(page, input, attach = false) {
-  await page.getByRole("button", { name: /新建任务/ }).click();
+  await page.getByRole("button", { name: "＋ 新建任务", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
   await dialog.getByLabel("任务说明").fill(input);
   if (attach) await dialog.getByLabel("关联会话").selectOption({ label: "会话 1" });
@@ -170,6 +178,27 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const file = await download;
   assert.equal(file.suggestedFilename(), "交接清单.md");
   assert.equal(await readFile(await file.path(), "utf8"), "# 交接清单\n已确认交付。\n");
+  const [notes] = await sdk.listArtifacts(attached.id);
+  const quoteFile = chatPage.getByRole("button", { name: "引用 交接清单.md", exact: true });
+  await quoteFile.click();
+  await chatPage.getByRole("button", { name: "移除引用 交接清单.md", exact: true }).click();
+  await quoteFile.click();
+  await chatPage.getByRole("textbox", { name: "消息" }).fill("从私聊读取交接清单");
+  await chatPage.getByRole("button", { name: /^发送/ }).click();
+  await chatPage.getByText("已读取原始交接清单。", { exact: true }).waitFor();
+  const privateReuse = (await sdk.listRuns(conversation.id)).find(({ input }) => input === "从私聊读取交接清单");
+  assert.deepEqual((await sdk.listInputArtifacts(privateReuse.id)).map(({ id }) => id), [notes.id]);
+
+  await page.getByRole("button", { name: "用 交接清单.md 新建任务" }).click();
+  const newWithFile = page.getByRole("dialog", { name: "新建任务" });
+  await newWithFile.getByText("输入文件 · 交接清单.md").waitFor();
+  await newWithFile.getByLabel("任务说明").fill("用交接清单启动独立任务");
+  await newWithFile.getByRole("button", { name: "提交任务" }).click();
+  await page.getByText("已读取原始交接清单。", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "输入文件" }).waitFor();
+  const standaloneReuse = await sdk.getRun(page.url().split("#run/").at(-1));
+  assert.equal(standaloneReuse.conversationId, null);
+  assert.deepEqual((await sdk.listInputArtifacts(standaloneReuse.id)).map(({ id }) => id), [notes.id]);
 
   await submitTask(page, "留在待办");
   await page.getByText("需要人工确认是否继续。").waitFor();
@@ -183,7 +212,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "停止任务" }).click();
   await page.locator("#detail-heading").getByText("已取消", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(parked.id)).state, "cancelled");
-  assert.deepEqual((await sdk.listRuns(conversation.id)).map(({ id }) => id), [attached.id]);
+  assert.deepEqual((await sdk.listRuns(conversation.id)).map(({ id }) => id), [attached.id, privateReuse.id]);
 
   await page.getByLabel("任务状态").selectOption("");
   const linked = queue.getByRole("button", { name: /生成交接清单/ });

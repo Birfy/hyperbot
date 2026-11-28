@@ -1,4 +1,4 @@
-import type { RunState } from "@hyperbot/contracts";
+import type { RunOptions, RunState } from "@hyperbot/contracts";
 import { mountActions, mountAssets, mountDesktop, openLocalApp, validKey,
   type Key, type Id, type LocalApp, type LocalAppOptions } from "@hyperbot/local-app";
 
@@ -21,9 +21,9 @@ export function createTaskApp(options: LocalAppOptions): LocalApp {
   app.post<Id>("/api/bots/:id/conversations", ({ params }) => client.createConversation(params.id));
   app.get<{ Querystring: { before?: string; state?: RunState } }>("/api/runs", ({ query }) =>
     client.runs({ before: query.before, state: query.state, limit: 30 }));
-  app.post<{ Body: Key & { botId: string; input: string; conversationId?: string } }>("/api/runs", ({ body }, reply) => {
+  app.post<{ Body: Key & RunOptions & { botId: string; input: string } }>("/api/runs", ({ body }, reply) => {
     if (!validKey(body?.key)) return reply.code(400).send({ error: "invalid_request" });
-    return client.createRun(body.botId, body.input, body.key, body.conversationId);
+    return client.createRun(body.botId, body.input, body.key, { conversationId: body.conversationId, artifactIds: body.artifactIds });
   });
   return app;
 }

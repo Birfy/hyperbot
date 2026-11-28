@@ -374,6 +374,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   const privateNote = "PRIVATE_REVIEWER_NOTE";
   const scoutNote = "SCOUT_MEMORY_ONLY";
   const reportName = "晨报.md";
+  const standaloneInput = "在独立任务中使用原始报告附件";
   const reportText = (title) => `# ${title}\n\n- 已核对测试仓库与附件。\n`;
   const reviewerTask = (name, challenge) => [
     `先调用 computer_stage_artifact，将 input_artifacts 中唯一的 ${name} 放入本机。等待批准后继续。`,
@@ -424,7 +425,14 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
       const input = body.messages.find(({ role, content }) => role === "user" && typeof content === "string"
         && content.includes('"input_artifacts"'));
       const context = input ? JSON.parse(input.content) : {};
-      if (!results.has("stage")) {
+      if (context.current_request === standaloneInput) {
+        if (!results.has("stage-standalone")) {
+          reply = call("stage-standalone", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
+        } else {
+          const placed = String(results.get("stage-standalone")).includes("Read-only task copy");
+          reply = { role: "assistant", content: placed ? "独立任务已取得报告附件。" : "独立任务无法读取报告。" };
+        }
+      } else if (!results.has("stage")) {
         reply = call("stage", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
       } else if (!results.has("review")) {
         staged = results.get("stage");
@@ -878,5 +886,18 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
       childRuns: [childId, nextChild, genericChild],
       completedMs: Math.round(performance.now() - startedAt),
     });
-  } else assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
+  } else {
+    assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
+    const standalone = await owner.createRun(reviewer.id, standaloneInput, randomUUID(), { artifactIds: [artifact.id] });
+    assert.deepEqual([standalone.conversationId, standalone.groupId], [null, null]);
+    const importApproval = await approveFor(standalone.id, "computer_stage_artifact");
+    assert.deepEqual(importApproval.parameters, { artifact_id: artifact.id });
+    const stagedPath = `/tmp/hyperbot-inputs/${standalone.id}/${artifact.id}/report.bin`;
+    await assert.rejects(docker("exec", second, "test", "-e", stagedPath));
+    await owner.resolveAction(importApproval.id, { decision: "approve" });
+    assert.equal((await owner.waitForRun(standalone.id, undefined, AbortSignal.timeout(stageTimeout))).output, "独立任务已取得报告附件。");
+    assert.match(await docker("exec", second, "sha256sum", stagedPath), new RegExp(`^${hash} `));
+    assert.equal(await docker("exec", second, "stat", "-c", "%a", stagedPath), "400");
+    await assert.rejects(docker("exec", first, "test", "-e", stagedPath));
+  }
 });

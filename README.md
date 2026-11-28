@@ -243,6 +243,8 @@ const automation = new HyperbotClient(baseUrl, token);
 
 消息可以引用当前用户有权使用的文件。群聊引用该群已发布的文件。私聊可以引用自身产物、已获授权的群文件或显式共享给当前应用和账号的文件。执行时再次校验引用权限。
 
+聊天插件可从私聊交付文件旁选择「引用」。任务工作台可从输入文件或结果文件选择「用此文件新建任务」。SDK 可用 `createRun(botId, input, key, { artifactIds, conversationId })` 提交文件引用，省略 `conversationId` 即创建独立任务。通过 `listInputArtifacts` 可查当前仍有权取用的文件。Agent 可直接读取获准的文本附件，二进制附件可在支持文件传输的 Bot 电脑中按审批流程打开。
+
 用 `postMessage(conversationId, { input, replyToMessageId }, key)` 引用同一会话中的既有消息。历史和消息事件会附上作者及摘录，聊天插件可以从消息旁选择引用。Bot 会收到这条明确选中的历史消息，即使它已超出近期上下文。源消息附带的文件仍按文件引用流程授权。
 
 数据库升级保留原会话和群消息 ID、群事件游标及任务关联。已有私聊输入和回复从运行记录重建。原 SDK 的 `sendMessage`、`postGroupMessage` 和进度订阅继续可用，新应用可以按 `conversation-messages` 能力使用统一接口。

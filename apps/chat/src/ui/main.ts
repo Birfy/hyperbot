@@ -326,10 +326,11 @@ async function send(current: Thread) {
   if (!input || current !== thread) return;
   const key = saveDraft(current, input);
   const replyToMessageId = current.quote?.messageId;
+  const artifactIds = [...current.references.keys()];
   if (current.kind === "bot" && current.conversationId) {
     const path = `/api/conversations/${segment(current.conversationId)}`;
     if (has("message-quotes")) {
-      const { message, runs } = await api<MessageDispatch>(`${path}/dispatch`, { input, key, replyToMessageId });
+      const { message, runs } = await api<MessageDispatch>(`${path}/dispatch`, { input, key, replyToMessageId, artifactIds });
       loadDispatch(current, message, runs);
     } else {
       const run = await api<Run>(`${path}/messages`, { input, key });
@@ -338,13 +339,13 @@ async function send(current: Thread) {
   } else if (current.kind === "group") {
     const { message, runs } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
       input, key, mentionedBotIds: [...current.mentions], handoffBotId: current.handoff || undefined,
-      artifactIds: [...current.references.keys()], replyToMessageId,
+      artifactIds, replyToMessageId,
     });
     loadDispatch(current, message, runs);
     current.mentions.clear();
     current.handoff = "";
-    current.references.clear();
   }
+  for (const id of artifactIds) current.references.delete(id);
   if (current.quote?.messageId === replyToMessageId) current.quote = undefined;
   drafts.delete(draftId(current));
   if (current === thread) {
@@ -532,10 +533,10 @@ async function startInbox() {
   });
 }
 
-function runCard(current: Thread, run: Run, owned: boolean) {
+function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly ArtifactReference[] = []) {
   const stage = run.parentRunId ? "接手" : run.childRunId ? "发起接力" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
-  const artifacts = current.artifacts.get(run.id) ?? [];
+  const artifacts = (current.artifacts.get(run.id) ?? []).filter((file) => !replyFiles.some(({ id }) => id === file.id));
   const pendingReply = owned ? current.pendingReplies.get(run.id) : undefined;
   if (current.kind === "bot" && run.state === "succeeded" && !artifacts.length) return "";
   return `<section class="run-card" data-run-id="${h(run.id)}"><div class="run-header">
@@ -553,7 +554,8 @@ function runCard(current: Thread, run: Run, owned: boolean) {
       <button type="button" data-cmd="retry-delivery" data-id="${h(pendingReply)}" data-run="${h(run.id)}">重试投递</button></div>` : ""}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
-    ${artifacts.map((item) => artifactLink(item, owned && current.kind === "group")).join("")}</section>`;
+    ${artifacts.map((item) => current.kind === "bot" ? fileLink(item, has("run-input-artifacts"))
+      : artifactLink(item, owned)).join("")}</section>`;
 }
 
 function drawLog(current: Thread, forceScroll = false) {
@@ -608,15 +610,18 @@ function renderPrivate(current: Thread) {
   return [...current.runs.values()].map((run) => {
     const source = current.messages.get(current.source.get(run.id) ?? "");
     const reply = replies.get(run.id);
+    const replyFiles = reply?.artifacts ?? [];
     return `<article class="turn">
       <div class="line own"><div class="message-content" ${messageAnchor(source)}>
         ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
         ${renderQuote(current, source?.replyTo)}
-        <div class="message-text">${h(run.input)}</div>${quoteAction(source)}</div></div>
+        <div class="message-text">${h(run.input)}</div>
+        ${source?.artifacts?.map((file) => fileLink(file, has("run-input-artifacts"))).join("") ?? ""}${quoteAction(source)}</div></div>
       <div class="line answer">${threadAvatar(current)}<div class="message-content" ${messageAnchor(reply)}>
         ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>${quoteAction(reply)}` :
       run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
-        ${runCard(current, run, true)}
+        ${replyFiles.map((file) => fileLink(file, has("run-input-artifacts"))).join("")}
+        ${runCard(current, run, true, replyFiles)}
       </div></div></article>`;
   }).join("");
 }
@@ -638,14 +643,26 @@ function renderGroup(current: Thread) {
         <time datetime="${h(message.at)}">${time(message.at)}</time></div>
         ${renderQuote(current, message.replyTo)}
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
-        ${message.artifacts?.map(fileLink).join("") ?? ""}
+        ${message.artifacts?.map((file) => fileLink(file)).join("") ?? ""}
         ${quoteAction(message)}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
   }).join("");
 }
 
-function fileLink(file: ArtifactReference) {
-  return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a></div>`;
+function fileLink(file: ArtifactReference, reference = false) {
+  return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a>
+    ${reference ? `<button type="button" data-cmd="reference-artifact" data-id="${h(file.id)}"
+      aria-label="${h(`引用 ${file.name}`)}">引用</button>` : ""}</div>`;
+}
+
+function referenceArtifact(current: Thread, { id, name, size, mediaType }: ArtifactReference): boolean {
+  if (!current.references.has(id) && current.references.size >= 8) {
+    notice("一条消息最多引用 8 份文件。");
+    return false;
+  }
+  current.references.set(id, { id, name, size, mediaType });
+  drawReferences(current);
+  return true;
 }
 
 async function showGroupFiles(current: Thread) {
@@ -656,11 +673,7 @@ async function showGroupFiles(current: Thread) {
     : '<p class="muted">群里还没有共享文件。</p>'}</div>`);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-reference]")) button.onclick = () => {
     const file = files.find(({ id }) => id === button.dataset.reference);
-    if (!file || thread !== current) return;
-    if (!current.references.has(file.id) && current.references.size >= 8) { notice("一条消息最多引用 8 份文件。"); return; }
-    const { id, name, size, mediaType } = file;
-    current.references.set(id, { id, name, size, mediaType });
-    drawReferences(current);
+    if (!file || thread !== current || !referenceArtifact(current, file)) return;
     dialog.close();
     $("#message-text").focus();
   };
@@ -873,8 +886,15 @@ async function perform(button: HTMLButtonElement) {
       target?.scrollIntoView({ block: "nearest" });
       break;
     }
+    case "reference-artifact":
+      if (current?.kind === "bot" && has("run-input-artifacts")) {
+        const files = [...current.artifacts.values(), ...Array.from(current.messages.values(), ({ artifacts }) => artifacts ?? [])];
+        const file = files.flat().find((candidate) => candidate.id === id);
+        if (file && referenceArtifact(current, file)) $("#message-text").focus();
+      }
+      break;
     case "remove-file-reference":
-      if (current?.kind === "group") {
+      if (current) {
         current.references.delete(id);
         drawReferences(current);
         $("#message-text").focus();
@@ -939,6 +959,8 @@ async function perform(button: HTMLButtonElement) {
         loadPage(current, page, true);
         drawLog(current);
         log.scrollTop = oldTop + log.scrollHeight - oldHeight;
+        const legacyRuns = page.runs.filter(({ run }) => !current.artifacts.has(run.id));
+        if (legacyRuns.length) void refreshArtifacts(current, legacyRuns.map(({ run }) => run.id));
       }
       break;
   }

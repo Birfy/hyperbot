@@ -133,7 +133,11 @@ test("sharing a workspace artifact grants only that file to one subject in one a
     async execute(request) {
       if (request.input === "Read the private attachment") {
         attachmentRequests.push(request);
-        return { protocol: 1, runId: request.runId, output: "Read" };
+        assert(request.tools.some(({ name }) => name === "read_artifact"));
+        return { protocol: 1, runId: request.runId, continuation: "read-artifact", tools: [{
+          interruptId: "read", callId: "read-file", name: "read_artifact",
+          parameters: { artifact_id: request.inputArtifacts[0].id },
+        }] };
       }
       return { protocol: 1, runId: request.runId, continuation: "share-artifact", tools: [{
         interruptId: "save", callId: "report", name: "save_text_artifact", parameters: {
@@ -141,7 +145,10 @@ test("sharing a workspace artifact grants only that file to one subject in one a
         },
       }] };
     },
-    async resume(runId) { return { protocol: 1, runId, output: "Saved" }; },
+    async resume(runId, continuation, replies) {
+      const output = continuation === "read-artifact" ? JSON.parse(replies[0].content).text : "Saved";
+      return { protocol: 1, runId, output };
+    },
   });
   const workspace = await admin.createWorkspace("Reports");
   const outside = await admin.createWorkspace("Other");
@@ -167,6 +174,8 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   await owner.resolveAction((await action(owner, run.id)).id, { decision: "approve" });
   assert.equal((await owner.waitForRun(run.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
   const [artifact] = await owner.listArtifacts(run.id);
+  const reply = (await owner.conversationMessages(conversation.id)).find(({ runId }) => runId === run.id);
+  assert.deepEqual(reply.artifacts.map(({ id }) => id), [artifact.id]);
   await assert.rejects(owner.shareArtifact(artifact.id, outsider.id, foreign.id), { status: 404, code: "workspace_recipient_not_found" });
   await assert.rejects(owner.shareArtifact(artifact.id, reader.id, foreign.id), { status: 404 });
   await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });
@@ -190,15 +199,29 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   const privateChat = await privateReader.createConversation(readerBot.id);
   const input = { input: "Read the private attachment", artifactIds: [artifact.id] };
   await assert.rejects(privateReader.postMessage(privateChat.id, input, randomUUID()), { status: 404, code: "artifact_not_found" });
+  await assert.rejects(privateReader.createRun(readerBot.id, input.input, randomUUID(), input), { status: 404, code: "artifact_not_found" });
   const privateShare = await owner.shareArtifact(artifact.id, privateReaderApp.id, recipient.id);
   await assert.rejects(wrongApp.postMessage(privateChat.id, input, randomUUID()), { status: 404, code: "artifact_not_found" });
   const withAttachment = await privateReader.postMessage(privateChat.id, input, "scoped-file");
   const [attached] = withAttachment.runs;
-  assert.equal((await privateReader.waitForRun(attached.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+  const finish = (id) => privateReader.waitForRun(id, undefined, AbortSignal.timeout(5_000));
+  assert.equal((await finish(attached.id)).output, "# Authorized copy");
   assert.deepEqual(withAttachment.message.artifacts.map(({ id }) => id), [artifact.id]);
-  assert.deepEqual(attachmentRequests[0].inputArtifacts.map(({ id }) => id), [artifact.id]);
+  const material = { artifactIds: [artifact.id] };
+  const standalone = await privateReader.createRun(readerBot.id, input.input, "standalone-file", { artifactIds: [artifact.id, artifact.id] });
+  assert.equal(standalone.conversationId, null);
+  assert.equal((await finish(standalone.id)).output, "# Authorized copy");
+  assert.equal((await privateReader.createRun(readerBot.id, input.input, "standalone-file", material)).id, standalone.id);
+  await assert.rejects(privateReader.createRun(readerBot.id, input.input, "standalone-file"), { status: 409, code: "idempotency_conflict" });
+  await assert.rejects(privateReader.createRun(readerBot.id, input.input, "invalid-file", { artifactIds: ["bad id"] }),
+    { status: 400, code: "invalid_artifact_references" });
+  assert.deepEqual(attachmentRequests.map(({ inputArtifacts }) => inputArtifacts.map(({ id }) => id)), [[artifact.id], [artifact.id]]);
+  assert.deepEqual((await privateReader.listInputArtifacts(standalone.id)).map(({ id }) => id), [artifact.id]);
   await owner.revokeArtifactShare(artifact.id, privateShare.id);
   assert.deepEqual(await privateReader.listInputArtifacts(attached.id), []);
+  assert.deepEqual(await privateReader.listInputArtifacts(standalone.id), []);
+  assert.equal((await privateReader.createRun(readerBot.id, input.input, "standalone-file", material)).id, standalone.id);
+  await assert.rejects(privateReader.createRun(readerBot.id, input.input, "new-standalone", material), { status: 404, code: "artifact_not_found" });
   assert.equal((await privateReader.postMessage(privateChat.id, input, "scoped-file")).message.id, withAttachment.message.id);
   await assert.rejects(privateReader.postMessage(privateChat.id, input, "next-file"), { status: 404, code: "artifact_not_found" });
   await owner.revokeArtifactShare(artifact.id, share.id);

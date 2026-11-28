@@ -414,8 +414,15 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
     const tools = new Set(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id));
     const call = (id, name, parameters) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
       function: { name, arguments: JSON.stringify(parameters) } }] });
+    const user = body.messages.findLast(({ role, content }) => role === "user"
+      && typeof content === "string" && content.startsWith("{"));
+    const materials = user && JSON.parse(user.content).input_artifacts;
     let message = { role: "assistant", content: "文件已交付。" };
-    if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
+    if (materials?.length) {
+      const result = body.messages.find(({ tool_call_id }) => tool_call_id === "read-note");
+      if (!result) message = call("read-note", "read_artifact", { artifact_id: materials[0].id });
+      else message = { role: "assistant", content: String(result.content).includes("确认过的文字") ? "已读取原文件。" : "文件无法读取。" };
+    } else if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
     else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "报告用什么格式？", options: ["详细", "简洁"] });
     modelReply(response, body, message, { id: `tool-native-${requests.length}`, model: "persistent-tools-fixture" });
   }));
@@ -551,4 +558,10 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
   await assert.rejects(client.resolveAction(parkedWrite.id, { decision: "approve" }), { status: 409 });
   assert.deepEqual(await client.listArtifacts(parked.id), []);
   assert.equal(requests.length, 5);
+
+  const followup = await client.createRun(bot.id, "读取之前交付的文件", randomUUID(), { artifactIds: [artifact.id] });
+  assert.equal(followup.conversationId, null);
+  const read = await client.waitForRun(followup.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(read.output, "已读取原文件。", worker.diagnostics());
+  assert.deepEqual((await client.listInputArtifacts(followup.id)).map(({ id }) => id), [artifact.id]);
 });

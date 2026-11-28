@@ -21,9 +21,11 @@ export function actionCard(action: ActionRequest, botName: string) {
   return `<section class="action-card" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
 }
 
-export function artifactLink(artifact: Artifact, canPublish: boolean) {
+export function artifactLink(artifact: Artifact, canPublish: boolean, canStartTask = false) {
   return `<div class="artifact"><a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
-    ${artifact.published ? '<span class="muted">已共享</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">共享到群聊</button>` : ""}</div>`;
+    ${artifact.published ? '<span class="muted">已共享</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">共享到群聊</button>` : ""}
+    ${canStartTask ? `<button type="button" data-cmd="task-from-artifact" data-id="${h(artifact.id)}"
+      aria-label="${h(`用 ${artifact.name} 新建任务`)}">用此文件新建任务</button>` : ""}</div>`;
 }
 
 export function failure(error: string) {

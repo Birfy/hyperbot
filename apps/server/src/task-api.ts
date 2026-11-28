@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ActionRequest, ActionResolution } from "@hyperbot/contracts";
+import type { ActionRequest, ActionResolution, Artifact } from "@hyperbot/contracts";
 import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
@@ -25,10 +25,14 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
   const human = (principal: Principal | undefined): principal is Principal =>
     !!principal && store.access.isHuman(principal.userId);
-  const artifactAccess = ({ principal }: FastifyRequest, runId: string, published: boolean) =>
-    !!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId));
   const sharedApp = ({ principal }: FastifyRequest) => principal.appId
     && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? principal.appId : undefined;
+  const canDownload = (request: FastifyRequest, { id, runId, published }: Artifact) => {
+    const { principal } = request;
+    const appId = sharedApp(request);
+    return (!!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId)))
+      || !!(appId && store.workspaces.canReadSharedArtifact(id, appId, principal.userId));
+  };
   const ownedArtifact = (request: FastifyRequest, id: string) => {
     const artifact = tools.artifact(id);
     return artifact && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)
@@ -102,10 +106,10 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
     return tools.artifacts(params.id, store.canManageRun(params.id, principal.userId));
   });
-  app.get<{ Params: { id: string } }>("/v1/runs/:id/input-artifacts", async ({ params, principal }, reply) => {
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/input-artifacts", async (request, reply) => {
+    const { params, principal } = request;
     if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
-    const canManage = store.canManageRun(params.id, principal.userId);
-    return store.authorizedInputArtifacts(params.id).filter(({ published }) => published || canManage);
+    return store.authorizedInputArtifacts(params.id).filter((file) => canDownload(request, file));
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/deliveries", async ({ params, principal }, reply) =>
     store.listResultDeliveries(params.id, principal) ?? issue(reply, 404, "run_not_found"));
@@ -149,9 +153,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
   });
   app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);
-    const appId = sharedApp(request);
-    if (!artifact || (!artifactAccess(request, artifact.runId, artifact.published)
-      && !(appId && store.workspaces.canReadSharedArtifact(artifact.id, appId, request.principal.userId)))) {
+    if (!artifact || !canDownload(request, artifact)) {
       return issue(reply, 404, "artifact_not_found");
     }
     let content: Uint8Array;

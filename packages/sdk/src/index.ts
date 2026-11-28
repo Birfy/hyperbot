@@ -1,5 +1,5 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
-  type MemorySettings, type Run, type RunEvent, type RunPage,
+  type MemorySettings, type Run, type RunEvent, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactShare, BotComputer, BotShare, BotTool,
@@ -404,8 +404,9 @@ export class HyperbotClient {
     return this.request(`/v1/conversations?botId=${encodeURIComponent(botId)}`);
   }
 
-  createRun(botId: string, input: string, key: string, conversationId?: string): Promise<Run> {
-    return this.request("/v1/runs", { botId, input, conversationId }, key);
+  createRun(botId: string, input: string, key: string, destination?: string | RunOptions): Promise<Run> {
+    const options = typeof destination === "string" ? { conversationId: destination } : destination;
+    return this.request("/v1/runs", { botId, input, conversationId: options?.conversationId, artifactIds: options?.artifactIds }, key);
   }
 
   sendMessage(conversationId: string, input: string, key: string): Promise<Run> {

@@ -12,6 +12,12 @@ export function isConversationResourceId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
 }
 
+export function readArtifactIds(input: unknown): string[] | undefined {
+  const ids = input ?? [];
+  if (!Array.isArray(ids) || ids.length > 8 || !ids.every(isConversationResourceId)) return undefined;
+  return [...new Set(ids)].sort();
+}
+
 function isKind(kind: string): kind is MemberKind {
   return kind === "user" || kind === "bot";
 }
@@ -116,11 +122,11 @@ export function submitGroupMessage(store: Store, wake: () => void, id: string,
     return issue(reply, 400, "invalid_handoff");
   }
   if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
-  const files = value(request.body, "artifactIds") ?? [];
-  if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
+  const files = readArtifactIds(value(request.body, "artifactIds"));
+  if (!files) return issue(reply, 400, "invalid_artifact_references");
   const quote = value(request.body, "replyToMessageId");
   if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
-  const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort(), quote);
+  const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, files, quote);
   if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
   if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);
   if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);

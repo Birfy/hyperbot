@@ -5,7 +5,7 @@ import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
-import { isConversationResourceId, registerGroupApi, submitGroupMessage } from "./group-api.js";
+import { isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
@@ -212,7 +212,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "message-quotes"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares",
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
         || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination", "automation-run-retry"] : []),
@@ -321,7 +321,10 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       const conversation = usableConversation(conversationId, principal);
       if (!conversation || conversation.botId !== botId) return issue(reply, 404, "conversation_not_found");
     }
-    return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000), request.headers["idempotency-key"], principal);
+    const files = readArtifactIds(value(request.body, "artifactIds"));
+    if (!files) return issue(reply, 400, "invalid_artifact_references");
+    return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000),
+      request.headers["idempotency-key"], principal, false, files);
   });
   app.post<{ Params: { id: string }; Querystring: { format?: unknown } }>("/v1/conversations/:id/messages", async (request, reply) => {
     const { principal, params, query } = request;
@@ -333,8 +336,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ? submitGroupMessage(store, () => queue.wake(), conversation.id, request, reply, true)
       : issue(reply, 404, "conversation_not_found");
     const canonical = query.format === "dispatch";
-    const files = canonical ? value(request.body, "artifactIds") ?? [] : [];
-    if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
+    const files = canonical ? readArtifactIds(value(request.body, "artifactIds")) : [];
+    if (!files) return issue(reply, 400, "invalid_artifact_references");
     const quote = value(request.body, "replyToMessageId");
     if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
     if (canonical) {
@@ -343,7 +346,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       if (value(request.body, "handoffBotId") !== undefined) return issue(reply, 400, "invalid_handoff");
     }
     return submit(reply, conversation.botId, conversation.id,
-      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, [...new Set(files)].sort(), quote);
+      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, files, quote);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");

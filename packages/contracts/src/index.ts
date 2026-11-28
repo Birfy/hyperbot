@@ -250,6 +250,7 @@ export type GroupEvent = { id: number; groupId: string; at: string } & (
 export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
 export type RunFailureStage = "authorization" | "configuration" | "context" | "execution" | "human_input" | "tool" | "handoff" | "worker";
 export interface RunQuery { before?: string; limit?: number; state?: RunState }
+export interface RunOptions { conversationId?: string; artifactIds?: readonly string[] }
 export interface Run {
   id: string;
   botId: string;
