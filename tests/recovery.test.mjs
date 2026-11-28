@@ -25,7 +25,7 @@ async function fixtureModel(t, paused = [], approvals = [], reply = "Completed")
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     const { messages } = body;
-    const user = messages.find(({ role }) => role === "user")?.content;
+    const user = messages.findLast(({ role }) => role === "user")?.content;
     const input = typeof user === "string" && user.startsWith("{") ? JSON.parse(user).current_request : user;
     const head = { input, state: "received" };
     requests.push(head);
@@ -74,9 +74,9 @@ async function waitUntil(check, description, milliseconds = 8_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-async function workbench(t, runtime, tools, store = new Store(":memory:")) {
+async function workbench(t, runtime, { tools, persistentAgent = false, store = new Store(":memory:") } = {}) {
   const app = createApi({ store, runtime, token: ownerToken, memories: store, compressor: new RecentTurns(),
-    retriever: new KeywordMemories(), maxActiveRuns: 1, ...(tools ? { tools } : {}) });
+    retriever: new KeywordMemories(), maxActiveRuns: 1, persistentAgent, ...(tools ? { tools } : {}) });
   t.after(() => app.close());
   const origin = await app.listen({ host: "127.0.0.1", port: 0 });
   return new HyperbotClient(origin, ownerToken);
@@ -100,7 +100,7 @@ test("Worker crash retains unstarted work and invalidates previous approvals bef
     async execute() { writes++; return { content: "Write recorded." }; },
   }]);
   const store = new Store(":memory:");
-  const client = await workbench(t, runtime, tools, store);
+  const client = await workbench(t, runtime, { tools, store });
   const bot = await client.createBot("Reporter", "Follow the task.");
   await client.setBotTool(bot.id, "record_approved_write", true);
   const submit = (input) => client.createRun(bot.id, input, randomUUID());
@@ -177,18 +177,22 @@ test("Worker crash retains unstarted work and invalidates previous approvals bef
   assert.equal(writes, 1);
 });
 
-test("accepted Worker execution is cached by ID and the same ID cannot execute a different payload", { timeout: 35_000 }, async (t) => {
-  const model = await fixtureModel(t);
+test("Worker deduplicates execution IDs and keeps scoped cancellation separate from a newer attempt", { timeout: 35_000 }, async (t) => {
+  const model = await fixtureModel(t, ["New execution"], ["Park before cancellation"]);
   const worker = await startWorker(t, model);
   const origin = new URL(worker.address);
-  const instance = await new WorkerRuntime(origin, workerToken).workerId();
+  const runtime = new WorkerRuntime(origin, workerToken);
+  const instance = await runtime.workerId();
   const executionId = randomUUID();
   const runId = randomUUID();
-  const base = { protocol: 1, runId, bot: { id: "bot", name: "Bot", instructions: "Respond." }, history: [], memories: [] };
-  const invoke = (input) => fetch(new URL("/internal/v1/execute", origin), {
+  const base = { protocol: 1, runId, bot: { id: "bot", name: "Bot", instructions: "Respond." }, history: [], memories: [],
+    tools: [{ name: "record_approved_write", version: "1", description: "Record one approved write.", effect: "write",
+      parameters: { type: "object", properties: {} } }] };
+  const post = (path, body, id) => fetch(new URL(`/internal/v1/${path}`, origin), {
     method: "POST", headers: { authorization: `Bearer ${workerToken}`, "x-hyperbot-worker-id": instance,
-      "x-hyperbot-execution-id": executionId, "content-type": "application/json" }, body: JSON.stringify({ ...base, input }),
+      ...(id ? { "x-hyperbot-execution-id": id } : {}), "content-type": "application/json" }, body: JSON.stringify(body),
   });
+  const invoke = (input, id = executionId) => post("execute", { ...base, input }, id);
   const replies = await Promise.all([invoke("Execute once"), invoke("Execute once")]);
   for (const response of replies) {
     assert.equal(response.status, 200);
@@ -200,25 +204,81 @@ test("accepted Worker execution is cached by ID and the same ID cannot execute a
   const conflict = await invoke("Separate work");
   assert.equal(conflict.status, 409);
   assert.deepEqual(await conflict.json(), { error: "execution_id_conflict" });
-  assert.deepEqual(model.requests.map(({ input }) => input), ["Execute once"]);
+
+  const beforeAcceptance = randomUUID();
+  const missingExecution = await post("cancel-execution", { protocol: 1, runId });
+  assert.equal(missingExecution.status, 400);
+  assert.deepEqual(await missingExecution.json(), { error: "invalid_execution_id" });
+  await runtime.cancelExecution(runId, beforeAcceptance, instance);
+  const blocked = await invoke("Cancelled before acceptance", beforeAcceptance);
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(await blocked.json(), { error: "execution_cancelled" });
+
+  const parkedId = randomUUID();
+  const parked = await invoke("Park before cancellation", parkedId);
+  assert.equal(parked.status, 200);
+  const { continuation } = await parked.json();
+  assert.match(continuation, /^[a-f0-9]{32}$/);
+  await runtime.validateContinuation(runId, continuation, instance);
+  await assert.rejects(runtime.cancelExecution(randomUUID(), parkedId, instance), /HTTP 409/);
+  await runtime.cancelExecution(runId, parkedId, instance);
+  const expiredPause = await post("continuation", { protocol: 1, runId, continuation });
+  assert.equal(expiredPause.status, 410);
+  assert.deepEqual(await expiredPause.json(), { error: "continuation_unavailable" });
+  const parkedReplay = await invoke("Park before cancellation", parkedId);
+  assert.equal(parkedReplay.status, 409);
+  assert.deepEqual(await parkedReplay.json(), { error: "execution_cancelled" });
+
+  const nextReply = invoke("New execution", randomUUID());
+  const current = await model.waitFor("New execution");
+  await runtime.cancelExecution(runId, parkedId, instance);
+  assert.equal(current.state, "received");
+  const busy = await invoke("Concurrent execution", randomUUID());
+  assert.equal(busy.status, 503);
+  assert.deepEqual(await busy.json(), { error: "worker_busy" });
+  await runtime.cancel(runId, instance);
+  const cancelled = await nextReply;
+  assert.equal(cancelled.status, 409);
+  assert.deepEqual(await cancelled.json(), { error: "execution_cancelled" });
+  await waitUntil(() => current.state === "disconnected", "the explicitly cancelled request to disconnect");
+  const afterCancellation = await invoke("Cancelled run restarted", randomUUID());
+  assert.equal(afterCancellation.status, 409);
+  assert.deepEqual(await afterCancellation.json(), { error: "execution_cancelled" });
+  assert.deepEqual(model.requests.map(({ input }) => input), ["Execute once", "Park before cancellation", "New execution"]);
 });
 
-test("caller timeout interrupts an accepted model call and continues with the next queued run", { timeout: 35_000 }, async (t) => {
-  const model = await fixtureModel(t, ["Slow execution"]);
+test("caller timeout stops one execution and lets automation retry on the same Worker", { timeout: 45_000 }, async (t) => {
+  const paused = [];
+  const model = await fixtureModel(t, paused);
   const worker = await startWorker(t, model);
-  const client = await workbench(t, new WorkerRuntime(new URL(worker.address), workerToken, 900));
-  const bot = await client.createBot("Timeout fixture", "Answer accurately.");
-  const warmup = await client.createRun(bot.id, "Ready", randomUUID());
-  assert.equal((await done(client, warmup.id)).state, "succeeded");
-  const slow = await client.createRun(bot.id, "Slow execution", randomUUID());
-  const upstream = await model.waitFor("Slow execution");
-  const queued = await client.createRun(bot.id, "After timeout", randomUUID());
-  const stopped = await done(client, slow.id);
-  assert.equal(stopped.state, "interrupted");
-  assert.equal(stopped.error, "worker_timeout");
-  await waitUntil(() => upstream.state === "disconnected", "the model request to be cancelled");
-  assert.equal((await done(client, queued.id)).state, "succeeded");
-  assert.equal(model.requests.filter(({ input }) => input === "Slow execution").length, 1);
+  for (const persistentAgent of [false, true]) {
+    const mode = persistentAgent ? "PersistentAgent" : "ReAct";
+    await t.test(mode, async (caseContext) => {
+      const client = await workbench(caseContext, new WorkerRuntime(new URL(worker.address), workerToken, 2_000), { persistentAgent });
+      const bot = await client.createBot("Timeout fixture", "Answer accurately.");
+      const warmup = await client.createRun(bot.id, `Ready for ${mode}`, randomUUID());
+      assert.equal((await done(client, warmup.id)).state, "succeeded");
+      const instruction = `Slow ${mode} execution`;
+      paused.push(instruction);
+      const schedule = await client.createSchedule({ botId: bot.id, name: "Timeout retry", instruction, timeZone: "UTC",
+        cadence: "once", startAtLocal: "2099-01-01T00:00" });
+      const { runId } = await client.runScheduleNow(schedule.id, "first-run");
+      const upstream = await model.waitFor(instruction);
+      const queued = await client.createRun(bot.id, `After ${mode} timeout`, randomUUID());
+      const stopped = await done(client, runId);
+      assert.equal(stopped.state, "interrupted");
+      assert.equal(stopped.error, "worker_timeout");
+      await waitUntil(() => upstream.state === "disconnected", "the model request to be cancelled");
+      assert.equal((await client.runSummary(runId)).canRetryAutomation, true);
+      paused.length = 0;
+      const retries = await Promise.all([client.retryAutomation(runId, "retry"), client.retryAutomation(runId, "retry")]);
+      assert.deepEqual(retries.map(({ id, attempt }) => [id, attempt]), [[runId, 1], [runId, 1]]);
+      assert.equal((await done(client, queued.id)).state, "succeeded");
+      const retried = await done(client, runId);
+      assert.deepEqual([retried.id, retried.attempt, retried.state, retried.output], [runId, 1, "succeeded", "Completed"]);
+      assert.deepEqual(model.requests.filter(({ input }) => input === instruction).map(({ state }) => state), ["disconnected", "replied"]);
+    });
+  }
 });
 
 test("a Worker replacement between readiness and acceptance releases the lease and retries unstarted work", { timeout: 25_000 }, async (t) => {

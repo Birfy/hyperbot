@@ -22,6 +22,7 @@ const REQUEST_SCHEMA = {
   continuation: "Continuation",
   discard: "Continuation",
   cancel: "RunRequest",
+  "cancel-execution": "RunRequest",
 } as const;
 
 type WorkerRoute = keyof typeof REQUEST_SCHEMA;
@@ -90,6 +91,19 @@ export class WorkerRuntime implements AgentRuntime {
 
   async cancel(runId: string, workerId?: string): Promise<void> {
     const response = await this.send("cancel", { protocol: 1, runId }, workerId);
+    await this.checkCancellation(response, runId);
+  }
+
+  async cancelExecution(runId: string, executionId: string, workerId?: string): Promise<void> {
+    const response = await this.send("cancel-execution", { protocol: 1, runId }, workerId, executionId);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return this.cancel(runId, workerId);
+    }
+    await this.checkCancellation(response, runId);
+  }
+
+  private async checkCancellation(response: Response, runId: string): Promise<void> {
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
@@ -380,8 +394,7 @@ export class Queue {
         }
         return;
       }
-      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted
-        || error instanceof ComputerBackendChanged;
+      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
@@ -391,13 +404,19 @@ export class Queue {
       const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
-      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code, { failureStage: stage });
       this.offered.delete(run.id);
-      if (error instanceof WorkerInterrupted && this.runtime.cancel) {
-        await this.runtime.cancel(run.id, run.workerId).catch((cause: unknown) => {
+      if (error instanceof WorkerInterrupted) {
+        try {
+          await (this.runtime.cancelExecution?.(run.id, run.leaseId, run.workerId) ?? this.runtime.cancel?.(run.id, run.workerId));
+        } catch (cause) {
           if (!(cause instanceof WorkerUnavailable)) this.report(cause, run.id);
-        });
-      } else await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
+        }
+        await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
+        this.store.finish(run.id, "interrupted", null, code, { failureStage: stage, releaseLeaseId: run.leaseId });
+        return;
+      }
+      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code, { failureStage: stage });
+      await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
     }
   }
 

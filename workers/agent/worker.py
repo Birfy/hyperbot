@@ -37,6 +37,7 @@ from worker_protocol import (
 
 LOGGER = logging.getLogger("hyperbot.worker")
 EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+EXECUTION_REPLAY_SECONDS = 180
 STEP_STREAM = "application/x-ndjson"
 
 
@@ -100,6 +101,7 @@ class StepOutput:
 
 @dataclass
 class ExecutionReceipt:
+    run_id: str
     fingerprint: bytes
     task: asyncio.Task
     output: StepOutput
@@ -128,6 +130,7 @@ class JiuwenRuntime:
         self.pending: dict[tuple[str, str], PendingRun] = {}
         self.active: dict[str, asyncio.Task] = {}
         self.cancelled: dict[str, float] = {}
+        self.cancelled_executions: dict[str, tuple[str, float]] = {}
         self.receipts: dict[str, ExecutionReceipt] = {}
 
     async def health(self) -> dict:
@@ -135,29 +138,34 @@ class JiuwenRuntime:
 
     async def begin_step(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes, streaming: bool):
         await self.prune()
+        run_id = request.runId
+        cancelled = self.cancelled_executions.get(execution_id) if execution_id else None
+        if cancelled:
+            if cancelled[0] != run_id:
+                raise ExecutionConflict()
+            raise asyncio.CancelledError()
         receipt = self.receipts.get(execution_id) if execution_id else None
         if receipt:
             if not hmac.compare_digest(receipt.fingerprint, fingerprint):
                 raise ExecutionConflict()
             return receipt
-        run_id = request.runId
         if run_id in self.cancelled:
             raise asyncio.CancelledError()
         if run_id in self.active:
-            raise ContinuationUnavailable()
+            raise WorkerBusy()
         if execution_id and len(self.receipts) >= 512:
             raise WorkerBusy()
         output = StepOutput()
         task = asyncio.create_task(asyncio.wait_for(handler(request, output if streaming else None), timeout=90))
         self.active[run_id] = task
-        receipt = ExecutionReceipt(fingerprint, task, output)
+        receipt = ExecutionReceipt(run_id, fingerprint, task, output)
         if execution_id:
             self.receipts[execution_id] = receipt
 
         def completed(finished: asyncio.Task):
             if self.active.get(run_id) is finished:
                 del self.active[run_id]
-            receipt.expires_at = monotonic() + 180
+            receipt.expires_at = monotonic() + EXECUTION_REPLAY_SECONDS
             output.updated.set()
             if not finished.cancelled():
                 finished.exception()
@@ -301,9 +309,27 @@ class JiuwenRuntime:
             await asyncio.gather(current, return_exceptions=True)
         return {}
 
+    async def cancel_execution(self, request: RunRequest, execution_id: str) -> dict:
+        await self.prune()
+        run_id = request.runId
+        receipt = self.receipts.get(execution_id)
+        cancelled = self.cancelled_executions.get(execution_id)
+        if (receipt and receipt.run_id != run_id) or (cancelled and cancelled[0] != run_id):
+            raise ExecutionConflict()
+        if not cancelled and len(self.cancelled_executions) >= 4096:
+            del self.cancelled_executions[next(iter(self.cancelled_executions))]
+        self.cancelled_executions[execution_id] = (run_id, monotonic() + EXECUTION_REPLAY_SECONDS)
+        if receipt:
+            receipt.task.cancel()
+            result, = await asyncio.gather(receipt.task, return_exceptions=True)
+            if isinstance(result, dict) and (continuation := result.get("continuation")):
+                await self.discard(Continuation(protocol=1, runId=run_id, continuation=continuation))
+        return {}
+
     async def prune(self):
         now = monotonic()
         self.cancelled = {key: expiry for key, expiry in self.cancelled.items() if expiry > now}
+        self.cancelled_executions = {key: entry for key, entry in self.cancelled_executions.items() if entry[1] > now}
         self.receipts = {key: receipt for key, receipt in self.receipts.items() if receipt.expires_at > now}
         for key, entry in list(self.pending.items()):
             if entry.expires_at <= now:
@@ -402,7 +428,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             self.send_error_reply(503, "worker_instance_changed")
             return
         execution_id = self.headers.get("X-Hyperbot-Execution-Id")
-        if execution_id is not None and not EXECUTION_ID.fullmatch(execution_id):
+        if (execution_id is not None and not EXECUTION_ID.fullmatch(execution_id)) or (
+                self.path == "/internal/v1/cancel-execution" and execution_id is None):
             self.send_error_reply(400, "invalid_execution_id")
             return
         routes = {
@@ -411,6 +438,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
+            "/internal/v1/cancel-execution": (RunRequest, lambda request: self.runtime.cancel_execution(request, execution_id)),
         }
         if self.path not in routes:
             self.send_error_reply(404, "not_found")

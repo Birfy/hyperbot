@@ -63,3 +63,28 @@ test("WorkerRuntime validates wire messages before accepting or sending them", a
   await assert.rejects(runtime.cancel(request.runId), /Invalid Worker control reply/);
   assert.deepEqual(requests.slice(0, -1), Array(6).fill(request));
 });
+
+test("execution cancellation falls back to run cancellation when the Worker lacks the route", async (t) => {
+  const request = sample("minimal execution");
+  const execution = "f7f1c61d-6e9a-4bdf-8c15-f0fdad71f348";
+  const paths = [];
+  let scopedStatus = 409;
+  const server = createServer(async (req, response) => {
+    const content = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    paths.push([req.url, req.headers["x-hyperbot-execution-id"], content]);
+    if (req.url === "/internal/v1/cancel-execution") response.writeHead(scopedStatus).end();
+    else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(content));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const runtime = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), "fixture-token");
+  await assert.rejects(runtime.cancelExecution(request.runId, execution), /HTTP 409/);
+  scopedStatus = 404;
+  await runtime.cancelExecution(request.runId, execution);
+  const run = { protocol: 1, runId: request.runId };
+  assert.deepEqual(paths, [
+    ["/internal/v1/cancel-execution", execution, run],
+    ["/internal/v1/cancel-execution", execution, run],
+    ["/internal/v1/cancel", undefined, run],
+  ]);
+});

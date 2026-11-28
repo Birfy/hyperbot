@@ -1094,10 +1094,12 @@ export class Store implements MemoryStore {
   }
 
   finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
-         options?: { memoryCommand?: boolean; failureStage?: RunFailureStage }): void {
+         options?: { memoryCommand?: boolean; failureStage?: RunFailureStage; releaseLeaseId?: string }): void {
     this.db.transaction(() => {
       const run = this.runRecord(id);
       if (run?.state !== "running" && run?.state !== "waiting_user" && run?.state !== "waiting_computer") return;
+      if (options?.releaseLeaseId && !this.db.prepare("DELETE FROM run_leases WHERE run_id = ? AND id = ?")
+        .run(id, options.releaseLeaseId).changes) return;
       if (!this.authorized(run)) {
         this.settle(run, "failed", null, "execution_authorization_revoked");
         return;
