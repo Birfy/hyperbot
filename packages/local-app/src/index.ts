@@ -98,6 +98,9 @@ export function mountActions(app: FastifyInstance, client: HyperbotClient) {
     validKey(body?.key) ? client.retryHandoff(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
   app.get<Id>("/api/runs/:id/input-artifacts", ({ params }) => client.listInputArtifacts(params.id));
   app.get<Id>("/api/runs/:id/artifacts", ({ params }) => client.listArtifacts(params.id));
+  app.get<Id>("/api/runs/:id/deliveries", ({ params }) => client.listResultDeliveries(params.id));
+  app.post<{ Params: { id: string; deliveryId: string } }>("/api/runs/:id/deliveries/:deliveryId/retry",
+    ({ params }) => client.retryResultDelivery(params.id, params.deliveryId));
   app.get<{ Querystring: { runId?: string } }>("/api/actions", ({ query }) => client.listActions(query.runId));
   app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body }) => client.resolveAction(params.id, body));
   app.post<Id>("/api/artifacts/:id/publish", ({ params }) => client.publishArtifact(params.id));

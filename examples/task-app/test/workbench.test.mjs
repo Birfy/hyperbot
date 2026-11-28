@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { modelReply, startModelStream } from "../../../tests/support/openai.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -85,7 +86,13 @@ test("task workbench and chat continue the same authorized Agent Core run across
     HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
   }, "Hyperbot worker listening at ");
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", undefined, {
+    id: "workbench-publisher", version: "1",
+    publish({ delivery }, commit) {
+      if (delivery.attempts === 0) throw new Error("First local delivery unavailable");
+      return commit();
+    },
+  });
   const server = createApi({
     token: ownerKey, store, runtime: new WorkerRuntime(new URL(worker.address), workerKey),
     compressor: new RecentTurns(), retriever: new KeywordMemories(), memories: store,
@@ -95,7 +102,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const admin = new HyperbotClient(baseUrl, ownerKey);
   const owner = await admin.createUser("Taylor");
   const chatApp = await admin.createApplication("Chat browser", ["bots"]);
-  const taskApp = await admin.createApplication("Task browser", ["bots", "computers"]);
+  const taskApp = await admin.createApplication("Task browser", ["bots", "groups", "computers"]);
   const chatCredential = await admin.issueAppCredential(chatApp.id, owner.id);
   const taskCredential = await admin.issueAppCredential(taskApp.id, owner.id);
   const sdk = new HyperbotClient(baseUrl, taskCredential);
@@ -174,6 +181,20 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "电脑", exact: true }).click();
   await page.getByRole("dialog", { name: "Field Notes的电脑" }).getByText("桌面未启用").first().waitFor();
   await page.getByRole("button", { name: "关闭" }).click();
+  const group = await sdk.createGroup("交付群");
+  await sdk.addGroupMember(group.id, "bot", bot.id);
+  const { runs: [groupRun] } = await sdk.postGroupMessage(group.id,
+    { input: "发送群通知", mentionedBotIds: [bot.id] }, randomUUID());
+  await sdk.waitForRun(groupRun.id, undefined, AbortSignal.timeout(8_000));
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await queue.getByRole("button", { name: /发送群通知/ }).click();
+  await page.getByRole("heading", { name: "待投递" }).waitFor();
+  assert.equal((await sdk.listGroupMessages(group.id)).length, 1);
+  await page.getByRole("button", { name: "重试投递 群聊回复" }).click();
+  await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
+  const messages = await sdk.listGroupMessages(group.id);
+  assert.deepEqual(messages.filter(({ authorKind }) => authorKind === "bot").map(({ runId }) => runId), [groupRun.id]);
+  await linked.click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await page.screenshot({ path: join(output, "mobile-result.png"), fullPage: true });

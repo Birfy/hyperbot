@@ -142,7 +142,15 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "chat-fixture", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
   }, "Hyperbot worker listening at ");
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", undefined, {
+    id: "chat-publisher", version: "1",
+    publish(publication, commit) {
+      if (publication.kind === "message" && publication.text === "Quill 已接手并完成发布。" && publication.delivery.attempts === 0) {
+        throw new Error("First handoff delivery unavailable");
+      }
+      return commit();
+    },
+  });
   const base = createApi({
     store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), computers: new ComputerManager(store, backend),
@@ -243,6 +251,9 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByRole("button", { name: "完成", exact: true }).click();
   await page.getByLabel("接手 Bot").selectOption({ label: "Quill" });
   await message(page, "发起群聊接力");
+  await page.getByText("群聊回复待投递", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "重试投递", exact: true }).click();
   await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
   assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
   await page.screenshot({ path: join(output, "desktop-handoff.png") });

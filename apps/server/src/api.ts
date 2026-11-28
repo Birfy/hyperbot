@@ -166,7 +166,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["persistent-agent"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat")
-        ? ["group-chat", "group-artifacts", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
+        ? ["group-chat", "group-artifacts", "result-delivery", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
       ...(connectorTriggersEnabled && principal.scopes.includes("connections") && principal.scopes.includes("bots")

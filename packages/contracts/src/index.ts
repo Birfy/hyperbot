@@ -243,6 +243,18 @@ export interface Artifact {
   published: boolean;
 }
 export type ArtifactReference = Pick<Artifact, "id" | "name" | "mediaType" | "size">;
+export interface ResultDelivery {
+  id: string;
+  runId: string;
+  groupId: string;
+  artifactId: string | null;
+  status: "pending" | "published";
+  attempts: number;
+  publisher: { id: string; version: string } | null;
+  messageId: string | null;
+  createdAt: string;
+  publishedAt: string | null;
+}
 export interface Delegation {
   botId: string;
   instruction: string;

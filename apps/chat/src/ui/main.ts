@@ -1,5 +1,5 @@
 import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
-  GroupMember, GroupMessage, LocalUser, Run } from "@hyperbot/contracts";
+  GroupMember, GroupMessage, LocalUser, ResultDelivery, Run } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations, botSettings, connections } from "./settings.js";
@@ -12,7 +12,7 @@ type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
-  artifacts: Map<string, Artifact[]>; refreshingRuns: Set<string>; before: string | null;
+  artifacts: Map<string, Artifact[]>; pendingReplies: Map<string, string>; refreshingRuns: Set<string>; before: string | null;
   references: Map<string, ArtifactReference>;
   events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
@@ -118,7 +118,8 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   if (!target) return emptyWorkspace();
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
-    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), refreshingRuns: new Set(), references: new Map(),
+    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), pendingReplies: new Map(),
+    refreshingRuns: new Set(), references: new Map(),
   };
   thread = current;
   root.querySelector(".layout")?.classList.remove("nav-open");
@@ -378,7 +379,10 @@ async function refreshGroupRun(current: Thread, id: string) {
 }
 
 function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "group.run.output_changed" }>) {
-  if (event.type === "group.message.created") current.messages.set(event.message.id, event.message);
+  if (event.type === "group.message.created") {
+    current.messages.set(event.message.id, event.message);
+    if (event.message.runId) current.pendingReplies.delete(event.message.runId);
+  }
   else if (event.type === "group.artifact.published") {
     const artifacts = current.artifacts.get(event.artifact.runId) ?? [];
     current.artifacts.set(event.artifact.runId, [...artifacts.filter(({ id }) => id !== event.artifact.id), event.artifact]);
@@ -400,8 +404,22 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
 
 async function refreshArtifacts(current: Thread, ids: string[]) {
   await Promise.all(ids.map(async (id) => {
-    const artifacts = await api<Artifact[]>(`/api/runs/${segment(id)}/artifacts`).catch(() => undefined);
+    const path = `/api/runs/${segment(id)}`;
+    const run = current.runs.get(id);
+    const source = current.messages.get(current.source.get(id) ?? "");
+    const shouldCheckReply = current.kind === "group" && has("result-delivery")
+      && run?.state === "succeeded" && !run.childRunId && source?.authorKind === "user" && source.authorId === overview.user.id
+      && !Array.from(current.messages.values()).some(({ runId }) => runId === id);
+    const [artifacts, deliveries] = await Promise.all([
+      api<Artifact[]>(`${path}/artifacts`).catch(() => undefined),
+      shouldCheckReply ? api<ResultDelivery[]>(`${path}/deliveries`).catch(() => undefined) : undefined,
+    ]);
     if (artifacts) current.artifacts.set(id, artifacts);
+    if (deliveries) {
+      const pending = deliveries.find(({ artifactId, status }) => !artifactId && status === "pending");
+      if (pending && !Array.from(current.messages.values()).some(({ runId }) => runId === id)) current.pendingReplies.set(id, pending.id);
+      else current.pendingReplies.delete(id);
+    }
   }));
   if (thread === current) drawLog(current);
 }
@@ -423,6 +441,7 @@ function runCard(current: Thread, run: Run, owned: boolean) {
   const stage = run.parentRunId ? "接手" : run.childRunId ? "发起接力" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
   const artifacts = current.artifacts.get(run.id) ?? [];
+  const pendingReply = owned ? current.pendingReplies.get(run.id) : undefined;
   if (current.kind === "bot" && run.state === "succeeded" && !artifacts.length) return "";
   return `<section class="run-card" data-run-id="${h(run.id)}"><div class="run-header">
     <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
@@ -435,6 +454,8 @@ function runCard(current: Thread, run: Run, owned: boolean) {
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
+    ${pendingReply ? `<div class="actions"><span class="muted">群聊回复待投递</span>
+      <button type="button" data-cmd="retry-delivery" data-id="${h(pendingReply)}" data-run="${h(run.id)}">重试投递</button></div>` : ""}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => artifactLink(item, owned && current.kind === "group")).join("")}</section>`;
@@ -658,6 +679,15 @@ async function perform(button: HTMLButtonElement) {
     case "retry-handoff": {
       const run = await api<Run>(`/api/runs/${segment(id)}/retry-handoff`, { key: crypto.randomUUID() });
       if (current === thread && current) { current.runs.set(run.id, run); drawLog(current); }
+      break;
+    }
+    case "retry-delivery": {
+      const runId = button.dataset.run;
+      if (current?.kind !== "group" || !runId) return;
+      const receipt = await api<ResultDelivery>(`/api/runs/${segment(runId)}/deliveries/${segment(id)}/retry`, {});
+      if (receipt.status === "published") current.pendingReplies.delete(runId);
+      else notice("投递暂未完成。已保存的结果仍可查看。");
+      if (current === thread) drawLog(current);
       break;
     }
     case "publish":

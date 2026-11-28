@@ -73,12 +73,22 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const ownsRun = store.isRunOwner(params.id, principal.userId);
     return store.authorizedInputArtifacts(params.id).filter(({ published }) => published || ownsRun);
   });
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/deliveries", async ({ params, principal }, reply) =>
+    store.listResultDeliveries(params.id, principal) ?? issue(reply, 404, "run_not_found"));
+  app.post<{ Params: { id: string; deliveryId: string } }>("/v1/runs/:id/deliveries/:deliveryId/retry", async ({ params, principal }, reply) => {
+    const delivery = store.retryResultDelivery(params.id, params.deliveryId, principal);
+    if (!delivery) return issue(reply, 404, "delivery_not_found");
+    if (delivery === "unavailable") return issue(reply, 409, "delivery_destination_unavailable");
+    return delivery;
+  });
   app.post<{ Params: { id: string } }>("/v1/artifacts/:id/publish", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);
     if (!artifact || !usable(request, artifact.runId)) return issue(reply, 404, "artifact_not_found");
     if (!artifact.groupId) return issue(reply, 409, "artifact_has_no_group");
     if (!store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
-    return store.publishArtifact(artifact);
+    const published = store.publishArtifact(artifact.id, request.principal);
+    if (!published) return issue(reply, 404, "artifact_not_found");
+    return published === "pending" ? issue(reply, 503, "result_delivery_pending") : published;
   });
   app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {
     const artifact = tools.artifact(request.params.id);

@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { createApi } from "../apps/server/dist/api.js";
+import { Store } from "../apps/server/dist/store.js";
+import { FileArtifactStore } from "../apps/server/dist/tools.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+
+test("local publication rolls back partial effects and replays the saved result after replacing the publisher", {
+  timeout: 20_000,
+}, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-delivery-"));
+  const path = join(folder, "base.sqlite");
+  const adminToken = "result-delivery-test-admin-token";
+  const input = "生成发布日报";
+  const output = "日报已编写。";
+  const document = "# 本日报告\n";
+  const calls = [];
+  let executes = 0;
+  let resumes = 0;
+  let active;
+  t.after(async () => {
+    try { await active?.close(); } finally { await rm(folder, { recursive: true, force: true }); }
+  });
+  async function boot(publisher) {
+    await active?.close();
+    const store = new Store(path, undefined, publisher);
+    active = createApi({
+      token: adminToken, store, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      artifacts: new FileArtifactStore(join(folder, "artifacts")),
+      runtime: {
+        async execute({ runId, tools }) {
+          executes++;
+          assert(tools.some(({ name }) => name === "save_text_artifact"));
+          return { protocol: 1, runId, continuation: "fixture", tools: [{
+            name: "save_text_artifact", callId: "save-report", interruptId: "approval-report",
+            parameters: { name: "日报.md", text: document, format: "markdown" },
+          }] };
+        },
+        async resume(runId, _continuation, replies) {
+          resumes++;
+          assert(replies[0].ok);
+          return { protocol: 1, runId, output };
+        },
+      },
+    });
+    return active.listen({ host: "127.0.0.1", port: 0 });
+  }
+  let address = await boot({
+    id: "test-publisher", version: "1",
+    publish({ delivery, kind }, commit) {
+      calls.push([delivery.id, kind, commit()]);
+      throw new Error("Simulate a failure after the local write");
+    },
+  });
+  const admin = new HyperbotClient(address, adminToken);
+  const app = await admin.createApplication("Tasks", ["bots", "groups"]);
+  const human = await admin.createUser("Owner");
+  const guest = await admin.createUser("Viewer");
+  const ownerKey = await admin.issueAppCredential(app.id, human.id);
+  const guestKey = await admin.issueAppCredential(app.id, guest.id);
+  let owner = new HyperbotClient(address, ownerKey);
+  let observer = new HyperbotClient(address, guestKey);
+  const bot = await owner.createBot("Writer", "Prepare a report");
+  const group = await owner.createGroup("Reports");
+  await owner.addGroupMember(group.id, "bot", bot.id);
+  await owner.addGroupMember(group.id, "user", guest.id);
+  await owner.setBotTool(bot.id, "save_text_artifact", true);
+
+  const { runs: [run] } = await owner.postGroupMessage(group.id, { input, mentionedBotIds: [bot.id] }, randomUUID());
+  let approval;
+  const deadline = AbortSignal.timeout(4_000);
+  while (!(approval = (await owner.listActions(run.id))[0])) await sleep(25, undefined, { signal: deadline });
+  await owner.resolveAction(approval.id, { decision: "approve" });
+  const final = await owner.waitForRun(run.id, undefined, AbortSignal.timeout(5_000));
+  assert.equal(final.state, "succeeded");
+  assert.equal(final.output, output);
+  const [artifact] = await owner.listArtifacts(run.id);
+  await assert.rejects(owner.publishArtifact(artifact.id), { status: 503, code: "result_delivery_pending" });
+  const [reply, file] = await owner.listResultDeliveries(run.id);
+  assert.deepEqual([reply.artifactId, file.artifactId], [null, artifact.id]);
+  assert(calls.every(([, , messageId]) => typeof messageId === "string"));
+  for (const receipt of [reply, file]) {
+    assert.equal(receipt.status, "pending");
+    assert.equal(receipt.messageId, null);
+    assert.equal(receipt.attempts, 1);
+    assert.deepEqual(receipt.publisher, { id: "test-publisher", version: "1" });
+  }
+  assert.deepEqual(calls.map(([id, kind]) => [id, kind]), [[reply.id, "message"], [file.id, "artifact"]]);
+  assert.deepEqual((await observer.listGroupMessages(group.id)).map(({ text }) => text), [input]);
+  assert.deepEqual(await observer.listGroupArtifacts(group.id), []);
+  assert.deepEqual(await owner.listArtifacts(run.id), [artifact]);
+  await assert.rejects(observer.downloadArtifact(artifact.id), { status: 404 });
+  await assert.rejects(observer.listResultDeliveries(run.id), { status: 404 });
+  await assert.rejects(observer.retryResultDelivery(run.id, reply.id), { status: 404 });
+
+  address = await boot({
+    id: "test-publisher", version: "2",
+    publish({ delivery, kind }, commit) {
+      const messageId = commit();
+      calls.push([delivery.id, kind, messageId]);
+      return messageId;
+    },
+  });
+  owner = new HyperbotClient(address, ownerKey);
+  observer = new HyperbotClient(address, guestKey);
+  assert.deepEqual(await owner.listResultDeliveries(run.id), [reply, file]);
+  await owner.removeGroupMember(group.id, "bot", bot.id);
+  await assert.rejects(owner.retryResultDelivery(run.id, reply.id), { status: 409, code: "delivery_destination_unavailable" });
+  assert.deepEqual(await owner.listResultDeliveries(run.id), [reply, file]);
+  await owner.addGroupMember(group.id, "bot", bot.id);
+  const repeats = await Promise.all([
+    owner.retryResultDelivery(run.id, reply.id), owner.retryResultDelivery(run.id, reply.id),
+    owner.retryResultDelivery(run.id, file.id),
+  ]);
+  assert.deepEqual(repeats[0], repeats[1]);
+  const published = await owner.publishArtifact(artifact.id);
+  assert.equal(published.published, true);
+  assert.deepEqual([repeats[0].status, repeats[2].status], ["published", "published"]);
+  assert(calls.length === 4 && repeats.every((item) => item.attempts === 2 && item.publisher.version === "2"));
+  const messages = await observer.listGroupMessages(group.id);
+  const postedReply = messages.find(({ runId }) => runId === run.id);
+  const postedFile = messages.find(({ source }) => source === "artifact");
+  assert.equal(messages.length, 3);
+  assert.deepEqual([postedReply.id, postedReply.text, postedReply.authorId], [repeats[0].messageId, output, bot.id]);
+  assert.deepEqual([postedFile.id, postedFile.artifacts[0].id], [repeats[2].messageId, artifact.id]);
+  assert.equal(await (await observer.downloadArtifact(artifact.id)).text(), document);
+  assert.deepEqual(await owner.getRun(run.id), final);
+  assert.deepEqual([executes, resumes], [1, 1]);
+  const updates = await Array.fromAsync(owner.events(run.id));
+  assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
+
+  await active.close();
+  active = undefined;
+  const legacy = new DatabaseSync(path);
+  try {
+    const attempts = legacy.prepare("SELECT publisher_version, status FROM group_result_attempts WHERE delivery_id = ? ORDER BY attempt").all(reply.id);
+    assert.deepEqual(attempts.map(({ publisher_version, status }) => [publisher_version, status]), [["1", "failed"], ["2", "published"]]);
+    // Retain only the schema and publication events that existed in database v18.
+    legacy.exec("DROP TABLE group_result_attempts; DROP TABLE group_result_deliveries; PRAGMA user_version = 18;");
+  } finally { legacy.close(); }
+  address = await boot(undefined);
+  owner = new HyperbotClient(address, ownerKey);
+  const migrated = await owner.listResultDeliveries(run.id);
+  assert.deepEqual(migrated.map(({ artifactId, messageId, status }) => [artifactId, messageId, status]),
+    [[null, postedReply.id, "published"], [artifact.id, postedFile.id, "published"]]);
+  assert.deepEqual(await owner.retryResultDelivery(run.id, migrated[0].id), migrated[0]);
+  assert.equal((await owner.listGroupMessages(group.id)).length, 3);
+});

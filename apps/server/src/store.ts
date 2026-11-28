@@ -3,7 +3,7 @@ import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
-  migrateAgentGroupContext, migrateScheduleCapabilityResult } from "./database.js";
+  migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { value } from "./http.js";
 import { AgentState } from "./agent-state.js";
@@ -13,16 +13,17 @@ import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
 import { GroupStore } from "./groups.js";
+import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type Bot, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
-  type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
+  type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
-import { materializeContext, type MemoryStore, type ToolContext, type ToolScope } from "@hyperbot/core";
+import { materializeContext, type MemoryStore, type ResultPublisher, type ToolContext, type ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
@@ -75,6 +76,7 @@ export class Store implements MemoryStore {
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
   private readonly agentState: AgentState;
+  private readonly deliveries: ResultDeliveries;
   readonly access: AccessStore;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
@@ -83,14 +85,15 @@ export class Store implements MemoryStore {
   readonly connections: ConnectionStore;
   readonly connectorTriggers: ConnectorTriggerStore;
 
-  constructor(path: string, readonly features = new FeatureSwitches()) {
+  constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher()) {
     this.db = new Sqlite(path);
+    this.deliveries = new ResultDeliveries(this.db, publisher);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
-      migrateScheduleCapabilityResult];
+      migrateScheduleCapabilityResult, migrateGroupResultDeliveries];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -486,21 +489,62 @@ export class Store implements MemoryStore {
     if (changed && image) this.tools.rememberImage(image.runId, id, image.data);
   }
 
-  publishArtifact(artifact: Artifact): Artifact {
+  publishArtifact(id: string, principal: Principal): Artifact | "pending" | undefined {
     return this.db.transaction(() => {
-      if (this.tools.publishArtifact(artifact.id)) {
-        this.addDetailEvent(artifact.runId, "artifact.published", artifact.id);
-        if (artifact.groupId) {
-          this.groups.addEvent(artifact.groupId, {
-            type: "group.artifact.published", artifact: { ...artifact, published: true },
-          }, new Date().toISOString());
-          const run = this.runRecord(artifact.runId)!;
-          const author = this.access.getUser(run.ownerId)!;
-          this.groups.insert(artifact.groupId, "user", author.id, author.name, "", [], null, null,
-            "artifact", [artifactReference(artifact)]);
-        }
+      const artifact = this.tools.artifact(id);
+      if (!artifact?.groupId || !this.features.enabled("group-chat") || !this.deliveryOwner(artifact.runId, principal)) return undefined;
+      if (artifact.published) return artifact;
+      const delivery = this.deliveries.prepare(artifact.runId, artifact.groupId, artifact.id);
+      const result = this.deliverArtifact(delivery, artifact, principal.userId);
+      return result.status === "published" ? this.tools.artifact(id)! : "pending";
+    });
+  }
+
+  listResultDeliveries(runId: string, principal: Principal): ResultDelivery[] | undefined {
+    return this.deliveryOwner(runId, principal) ? this.deliveries.list(runId) : undefined;
+  }
+
+  retryResultDelivery(runId: string, id: string, principal: Principal): ResultDelivery | "unavailable" | undefined {
+    return this.db.transaction(() => {
+      if (!this.deliveryOwner(runId, principal)) return undefined;
+      const run = this.runRecord(runId);
+      const delivery = this.deliveries.get(runId, id);
+      if (!delivery || delivery.groupId !== run?.groupId) return undefined;
+      if (delivery.status === "published") return delivery;
+      if (!this.features.enabled("group-chat")) return "unavailable";
+      if (delivery.artifactId) {
+        const artifact = this.tools.artifact(delivery.artifactId);
+        if (!artifact || artifact.groupId !== delivery.groupId || artifact.runId !== runId) return "unavailable";
+        return this.deliverArtifact(delivery, artifact, principal.userId);
       }
-      return this.tools.artifact(artifact.id)!;
+      if (run.state !== "succeeded" || !run.output || !this.authorized(run)) return "unavailable";
+      return this.deliverReply(delivery, run.botId, run.output);
+    });
+  }
+
+  private deliveryOwner(runId: string, principal: Principal): boolean {
+    const run = this.visibleRun(runId, principal);
+    return !!run && this.isRunOwner(runId, principal.userId)
+      && this.access.canUse(principal.appId, run.groupId ? "groups" : "bots");
+  }
+
+  private deliverArtifact(delivery: ResultDelivery, artifact: Artifact, userId: string): ResultDelivery {
+    const reference = artifactReference(artifact);
+    return this.deliveries.attempt(delivery, { kind: "artifact", artifact: reference }, () => {
+      if (!this.tools.publishArtifact(artifact.id)) throw new Error("Artifact was already published");
+      const author = this.access.getUser(userId)!;
+      this.addDetailEvent(delivery.runId, "artifact.published", artifact.id);
+      this.groups.addEvent(delivery.groupId, {
+        type: "group.artifact.published", artifact: { ...artifact, published: true },
+      }, new Date().toISOString());
+      return this.groups.insert(delivery.groupId, "user", author.id, author.name, "", [], null, null, "artifact", [reference]).id;
+    });
+  }
+
+  private deliverReply(delivery: ResultDelivery, botId: string, text: string): ResultDelivery {
+    return this.deliveries.attempt(delivery, { kind: "message", text }, () => {
+      const bot = this.getBot(botId)!;
+      return this.groups.insert(delivery.groupId, "bot", bot.id, bot.name, text, [], null, delivery.runId).id;
     });
   }
 
@@ -650,8 +694,8 @@ export class Store implements MemoryStore {
     }
     this.settle(run, state, output, error);
     if (state === "succeeded" && output && run.groupId) {
-      const bot = this.getBot(run.botId)!;
-      this.groups.insert(run.groupId, "bot", bot.id, bot.name, output, [], null, run.id);
+      const delivery = this.deliveries.prepare(run.id, run.groupId, null);
+      if (this.features.enabled("group-chat")) this.deliverReply(delivery, run.botId, output);
     }
   }
 

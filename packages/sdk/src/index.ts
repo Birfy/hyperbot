@@ -1,6 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
-  type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
+  type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, LocalUser, MemberKind } from "@hyperbot/contracts";
@@ -233,6 +233,14 @@ export class HyperbotClient {
 
   listInputArtifacts(runId: string): Promise<Artifact[]> {
     return this.request(`/v1/runs/${encodeURIComponent(runId)}/input-artifacts`);
+  }
+
+  listResultDeliveries(runId: string): Promise<ResultDelivery[]> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/deliveries`);
+  }
+
+  retryResultDelivery(runId: string, deliveryId: string): Promise<ResultDelivery> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/deliveries/${encodeURIComponent(deliveryId)}/retry`, {});
   }
 
   async publishArtifact(id: string): Promise<Artifact> {

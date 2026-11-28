@@ -1,4 +1,4 @@
-import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, Run, RunEvent, RunPage, RunState,
+import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -7,7 +7,8 @@ import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, 
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 type Selection = {
-  id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[]; events: Map<number, RunEvent>;
+  id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[];
+  deliveries: ResultDelivery[]; events: Map<number, RunEvent>;
   cursor: number; terminalAttempt?: number; sequence: number; connection: string; stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
@@ -160,7 +161,8 @@ async function select(id: string, updateHistory = true) {
     return;
   }
   clearSelection();
-  const current: Selection = { id, actions: [], artifacts: [], inputs: [], events: new Map(), cursor: 0, sequence: 0, connection: "连接中" };
+  const current: Selection = { id, actions: [], artifacts: [], inputs: [], deliveries: [], events: new Map(),
+    cursor: 0, sequence: 0, connection: "连接中" };
   selection = current;
   if (updateHistory) history.pushState(null, "", `#run/${id}`);
   else if (!selectedFromHash()) history.replaceState(null, "", `#run/${id}`);
@@ -187,15 +189,19 @@ async function select(id: string, updateHistory = true) {
 async function refreshDetail(current: Selection) {
   const generation = ++current.sequence;
   const path = pathOf(current.id);
-  const [summary, actions, artifacts, inputs] = await Promise.all([
-    api<RunSummary>(`${path}/summary`), api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
+  const summaryResult = api<RunSummary>(`${path}/summary`);
+  const [summary, actions, artifacts, inputs, deliveries] = await Promise.all([
+    summaryResult, api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
     api<Artifact[]>(`${path}/artifacts`), supports("group-artifacts") ? api<Artifact[]>(`${path}/input-artifacts`) : [],
+    summaryResult.then(({ canManage, run }) => canManage && run.groupId && supports("result-delivery")
+      ? api<ResultDelivery[]>(`${path}/deliveries`) : []),
   ]);
   if (selection !== current || generation !== current.sequence) return;
   current.summary = { ...summary, run: mergeRunPreview(summary.run, current.summary?.run) };
   current.actions = actions;
   current.artifacts = artifacts;
   current.inputs = inputs;
+  current.deliveries = deliveries;
   if (page.items.some(({ run }) => run.id === current.id)) {
     page.items = page.items.flatMap((entry) => entry.run.id !== current.id ? [entry] : !state || summary.run.state === state ? [summary] : []);
     drawList();
@@ -214,6 +220,7 @@ function drawDetail(current: Selection) {
   if (!summary) return;
   const { run, botName, canManage, createdAt } = summary;
   const output = run.output ?? run.outputPreview;
+  const pending = current.deliveries.filter(({ status }) => status === "pending");
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
   markup($("#detail-heading"), `<header class="detail-heading"><div class="detail-meta">
     ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>
@@ -234,7 +241,12 @@ function drawDetail(current: Selection) {
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
-      ${current.artifacts.map((item) => artifactLink(item, canManage && !!run.groupId)).join("")}</section>` : ""}`);
+      ${current.artifacts.map((item) => artifactLink(item, canManage && !!run.groupId)).join("")}</section>` : ""}
+    ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
+      const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
+      return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"
+        aria-label="${h(`重试投递 ${title}`)}">重试投递</button></p>`;
+    }).join("")}</section>` : ""}`);
 }
 
 function drawTimeline(current: Selection) {
@@ -388,9 +400,16 @@ async function perform(button: HTMLButtonElement) {
       }
       break;
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
+    case "retry-delivery":
+      if (current) {
+        const delivery = await api<ResultDelivery>(`${pathOf(current.id)}/deliveries/${segment(id)}/retry`, {});
+        if (selection === current) await refreshDetail(current);
+        if (delivery.status === "pending") notice("投递暂未完成。已保存的结果仍可查看。");
+      }
+      break;
     case "publish":
-      await api(`/api/artifacts/${segment(id)}/publish`, {});
-      if (current) await refreshDetail(current);
+      try { await api(`/api/artifacts/${segment(id)}/publish`, {}); }
+      finally { if (current && selection === current) await refreshDetail(current); }
       break;
     case "desktop":
       return openDesktop({ botId: id, name: button.dataset.name ?? "Bot", runId: button.dataset.run || undefined,

@@ -1,5 +1,6 @@
-import type { Artifact, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
-  MemorySource, MemoryVisibility, NativeToolResume, ToolDefinition, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ArtifactReference, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
+  MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
+  WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
 
 export interface ExecutionTarget {
@@ -55,6 +56,17 @@ export interface ScopedToolProvider {
 export interface ArtifactStore {
   put(id: string, bytes: Uint8Array): void;
   read(id: string): Uint8Array;
+}
+
+export type ResultPublication = { delivery: Readonly<ResultDelivery> } & (
+  { kind: "message"; text: string } | { kind: "artifact"; artifact: Readonly<ArtifactReference> }
+);
+
+export interface ResultPublisher {
+  readonly id: string;
+  readonly version: string;
+  /** Publish through the supplied transaction-bound group sink and return its message ID. */
+  publish(publication: Readonly<ResultPublication>, commit: () => string): string;
 }
 
 export interface ComputerBackend {

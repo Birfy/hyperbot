@@ -361,3 +361,34 @@ export function migrateScheduleCapabilityResult(db: Sqlite): void {
     PRAGMA user_version = 18;
   `));
 }
+
+export function migrateGroupResultDeliveries(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE group_result_deliveries (
+      id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
+      group_id TEXT NOT NULL REFERENCES groups(id), artifact_id TEXT UNIQUE REFERENCES artifacts(id),
+      created_at TEXT NOT NULL, message_id TEXT UNIQUE REFERENCES group_messages(id), published_at TEXT,
+      CHECK ((message_id IS NULL) = (published_at IS NULL))
+    ) STRICT;
+    CREATE UNIQUE INDEX group_result_message_per_run ON group_result_deliveries(run_id) WHERE artifact_id IS NULL;
+    CREATE INDEX group_result_deliveries_by_run ON group_result_deliveries(run_id);
+    CREATE TABLE group_result_attempts (
+      delivery_id TEXT NOT NULL REFERENCES group_result_deliveries(id), attempt INTEGER NOT NULL,
+      publisher_id TEXT NOT NULL, publisher_version TEXT NOT NULL, attempted_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('failed', 'published')),
+      PRIMARY KEY (delivery_id, attempt)
+    ) STRICT;
+    INSERT INTO group_result_deliveries
+    SELECT m.id, m.run_id, m.group_id, NULL, m.at, m.id, m.at FROM group_messages m
+    JOIN runs r ON r.id = m.run_id AND r.group_id = m.group_id
+    WHERE m.author_kind = 'bot' AND m.source = 'chat';
+    INSERT INTO group_result_deliveries
+    SELECT m.id, a.run_id, m.group_id, a.id, m.at, m.id, m.at FROM group_messages m
+    JOIN artifacts a ON a.id = json_extract(m.attachments, '$[0].id')
+    JOIN runs r ON r.id = a.run_id AND r.group_id = m.group_id
+    WHERE m.source = 'artifact' AND a.published = 1;
+    INSERT INTO group_result_attempts
+    SELECT id, 1, 'native-group', '1', published_at, 'published' FROM group_result_deliveries;
+    PRAGMA user_version = 19;
+  `));
+}
