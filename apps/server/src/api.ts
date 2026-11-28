@@ -214,7 +214,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
-      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares"] : []),
+      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares", "artifact-preview"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "message-quotes"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),

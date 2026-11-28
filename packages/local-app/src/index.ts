@@ -158,6 +158,7 @@ export function mountActions(app: FastifyInstance) {
     stream(request, reply, (cursor, signal) => request.localClient.actionEvents(cursor, signal)));
   app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body, localClient }) => localClient.resolveAction(params.id, body));
   app.post<Id>("/api/artifacts/:id/publish", ({ params, localClient }) => localClient.publishArtifact(params.id));
+  app.get<Id>("/api/artifacts/:id/preview", ({ params, localClient }) => localClient.previewArtifact(params.id));
   app.get<Id>("/api/artifacts/:id/download", async ({ params, localClient }, reply) => bytes(reply, await localClient.downloadArtifact(params.id)));
 }
 

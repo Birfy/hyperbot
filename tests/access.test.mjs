@@ -179,15 +179,20 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   await assert.rejects(owner.shareArtifact(artifact.id, outsider.id, foreign.id), { status: 404, code: "workspace_recipient_not_found" });
   await assert.rejects(owner.shareArtifact(artifact.id, reader.id, foreign.id), { status: 404 });
   await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });
+  await assert.rejects(peer.previewArtifact(artifact.id), { status: 404, code: "artifact_not_found" });
 
   const share = await owner.shareArtifact(artifact.id, reader.id, recipient.id);
   assert.deepEqual(await owner.shareArtifact(artifact.id, reader.id, recipient.id), share);
   assert.deepEqual(await owner.listArtifactShares(artifact.id), [share]);
   assert.deepEqual(await peer.listSharedArtifacts(), [artifact]);
   assert.equal(await (await peer.downloadArtifact(artifact.id)).text(), "# Authorized copy");
+  assert.deepEqual(await peer.previewArtifact(artifact.id), {
+    id: artifact.id, name: artifact.name, mediaType: "text/markdown", text: "# Authorized copy", truncated: false,
+  });
   for (const unauthorized of [wrongPerson, wrongApp]) {
     assert.deepEqual(await unauthorized.listSharedArtifacts(), []);
     await assert.rejects(unauthorized.downloadArtifact(artifact.id), { status: 404 });
+    await assert.rejects(unauthorized.previewArtifact(artifact.id), { status: 404 });
   }
   await assert.rejects(peer.getRun(run.id), { status: 404 });
   await assert.rejects(peer.listArtifactShares(artifact.id), { status: 404 });
@@ -227,6 +232,7 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   await owner.revokeArtifactShare(artifact.id, share.id);
   assert.deepEqual(await peer.listSharedArtifacts(), []);
   await assert.rejects(peer.downloadArtifact(artifact.id), { status: 404 });
+  await assert.rejects(peer.previewArtifact(artifact.id), { status: 404 });
   assert.equal(await (await owner.downloadArtifact(artifact.id)).text(), "# Authorized copy");
 });
 

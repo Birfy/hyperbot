@@ -10,7 +10,7 @@ import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
-import { ToolRegistry } from "../apps/server/dist/tools.js";
+import { MemoryArtifactStore, ToolRegistry } from "../apps/server/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { start, stop } from "./support/process.mjs";
 
@@ -136,8 +136,10 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
   const [artifact] = await client.listArtifacts(runId);
   assert.equal(artifact.published, false);
   await assert.rejects(observer.downloadArtifact(artifact.id), { status: 404 });
+  await assert.rejects(observer.previewArtifact(artifact.id), { status: 404 });
   const published = await client.publishArtifact(artifact.id);
   assert.deepEqual(await client.publishArtifact(artifact.id), published);
+  assert.equal((await observer.previewArtifact(artifact.id)).text, "# Report\nReady.\n");
   const updates = await Array.fromAsync(client.events(runId));
   assert.deepEqual(updates.filter(({ type }) => type === "action.required").map(({ actionId }) => actionId), [question.id, approval.id]);
   assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
@@ -171,6 +173,33 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
   const file = await next.downloadArtifact(artifact.id);
   assert.match(file.headers.get("content-disposition"), /^attachment; filename\*=UTF-8''/);
   assert.equal(await file.text(), "# Report\nReady.\n");
+});
+
+test("artifact previews preserve a UTF-8 boundary and leave binary downloads intact", async (t) => {
+  const store = new Store(":memory:");
+  const artifacts = new MemoryArtifactStore();
+  const app = createApi({ store, artifacts, token: ownerToken, memories: store, compressor: new RecentTurns(),
+    retriever: new KeywordMemories(), runtime: { execute: async ({ runId }) => ({ protocol: 1, runId, output: "Done." }) } });
+  t.after(() => app.close());
+  const client = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), ownerToken);
+  const bot = await client.createBot("File preview", "Finish the request.");
+  const run = await client.createRun(bot.id, "Create a run to attach fixtures", randomUUID());
+  await client.waitForRun(run.id, undefined, AbortSignal.timeout(5_000));
+  function save(name, mediaType, content) {
+    const id = randomUUID();
+    artifacts.put(id, content);
+    store.tools.registerArtifact({ id, runId: run.id, name, mediaType, size: content.length, createdAt: new Date().toISOString() });
+    return id;
+  }
+  const text = "a".repeat(64 * 1024 - 1);
+  const full = `${text}中。`;
+  const file = save("report.txt", "text/plain", Buffer.from(full));
+  assert.deepEqual(await client.previewArtifact(file), { id: file, name: "report.txt", mediaType: "text/plain", text, truncated: true });
+  assert.equal(await (await client.downloadArtifact(file)).text(), full);
+  const bytes = Buffer.from([0, 255, 16]);
+  const binary = save("report.bin", "application/octet-stream", bytes);
+  await assert.rejects(client.previewArtifact(binary), { status: 415, code: "artifact_preview_unavailable" });
+  assert.deepEqual(Buffer.from(await (await client.downloadArtifact(binary)).arrayBuffer()), bytes);
 });
 
 test("uncertain writes are persisted once and never replayed", async (t) => {

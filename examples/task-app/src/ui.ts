@@ -1,6 +1,6 @@
 import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
-import { actionCard, artifactLink, failure, failureStageName } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
   mergeRunPreview, notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
@@ -221,6 +221,7 @@ function drawDetail(current: Selection) {
   const { run, botName, canManage, delegated, createdAt, canRetryAutomation, failureStage } = summary;
   const canPublish = canManage && !delegated;
   const canReuse = supports("run-input-artifacts");
+  const fileActions = { canStartTask: canReuse, canPreview: supports("artifact-preview") };
   const output = run.output ?? run.outputPreview;
   const pending = current.deliveries.filter(({ status }) => status === "pending");
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId && !bot.shared);
@@ -240,13 +241,13 @@ function drawDetail(current: Selection) {
     </header>`);
   markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
   markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
-    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, false, canReuse)).join("")}</section>` : ""}
+    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, fileActions)).join("")}</section>` : ""}
     ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
       <h3>任务结果</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
-      ${current.artifacts.map((item) => artifactLink(item, canPublish && !!run.groupId, canReuse)).join("")}</section>` : ""}
+      ${current.artifacts.map((item) => artifactLink(item, { ...fileActions, canPublish: canPublish && !!run.groupId })).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
       const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"
@@ -405,6 +406,7 @@ async function perform(button: HTMLButtonElement) {
     case "select": return select(id);
     case "create-bot": return newBot();
     case "create-task": return newTask();
+    case "preview-artifact": return openArtifactPreview(id);
     case "task-from-artifact":
       if (current) {
         const file = [...current.artifacts, ...current.inputs].find((item) => item.id === id);
@@ -448,7 +450,7 @@ async function perform(button: HTMLButtonElement) {
 document.addEventListener("click", (event) => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cmd]") : null;
   if (!button || button.disabled) return;
-  button.disabled = true;
+  button.disabled = button.dataset.cmd !== "preview-artifact";
   void perform(button).catch(notice).finally(() => { button.disabled = false; });
 });
 document.addEventListener("submit", (event) => {

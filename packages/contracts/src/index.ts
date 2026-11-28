@@ -348,6 +348,13 @@ export interface ArtifactShare {
   id: string; artifactId: string; applicationId: string; userId: string; grantedAt: string;
 }
 export type ArtifactReference = Pick<Artifact, "id" | "name" | "mediaType" | "size">;
+export interface ArtifactPreview {
+  id: string;
+  name: string;
+  mediaType: "text/plain" | "text/markdown";
+  text: string;
+  truncated: boolean;
+}
 export interface ResultDelivery {
   id: string;
   runId: string;

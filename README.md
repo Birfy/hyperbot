@@ -292,7 +292,7 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 配置接手 Bot 后，父阶段可以通过 `delegate` 提交接手指令、摘要和选中的文件 ID。接手任务使用自己的 Bot 配置，通过 `read_artifact` 读取获准文件。纯文本接力转发阶段摘要。接手失败后，原发起人可用 `retryHandoff` 以相同的接手任务 ID 重新执行已保存的交付输入。重试请求支持幂等键。
 
-发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天插件的「群文件」提供下载和引用，任务工作台展示当前任务的输入文件。
+发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天和任务工作台提供文本及 Markdown 的纯文字预览，二进制文件可下载。SDK 的 `previewArtifact(id)` 与 `downloadArtifact(id)` 使用相同的权限，只返回 UTF-8 文件开头最多 64 KiB 的内容，并通过 `truncated` 标明是否有省略。
 
 `events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 

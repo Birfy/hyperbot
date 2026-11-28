@@ -18,6 +18,7 @@ import { createTaskApp } from "../dist/server.js";
 const ownerKey = "workbench-browser-owner-token";
 const workerKey = "workbench-browser-worker-token";
 const output = "test-results/task";
+const checklistMarkdown = "# 交接清单\n已确认交付。\n<strong>说明</strong>\n";
 
 function tool(id, name, args) {
   return { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
@@ -41,7 +42,7 @@ async function fixtureModel(t) {
     if (input === "生成交接清单") {
       if (!previous.has("choose")) message = tool("choose", "ask_user", { question: "清单使用哪种格式？", options: ["Markdown", "纯文本"] });
       else if (!previous.has("write")) message = tool("write", "save_text_artifact", {
-        name: "交接清单.md", text: "# 交接清单\n已确认交付。\n", format: "markdown",
+        name: "交接清单.md", text: checklistMarkdown, format: "markdown",
       });
       else if (body.stream) {
         const stream = startModelStream(response, { id: `chatcmpl-workbench-${++requests}`, model: "workbench-model" });
@@ -177,7 +178,13 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("link", { name: /交接清单\.md/ }).click();
   const file = await download;
   assert.equal(file.suggestedFilename(), "交接清单.md");
-  assert.equal(await readFile(await file.path(), "utf8"), "# 交接清单\n已确认交付。\n");
+  assert.equal(await readFile(await file.path(), "utf8"), checklistMarkdown);
+  await page.getByRole("button", { name: "预览 交接清单.md", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "交接清单.md", exact: true });
+  await preview.getByRole("link", { name: "下载文件" }).waitFor();
+  assert.equal(await preview.locator("pre").textContent(), checklistMarkdown);
+  assert.equal(await preview.locator("pre strong").count(), 0);
+  await preview.getByRole("button", { name: "关闭" }).click();
   const [notes] = await sdk.listArtifacts(attached.id);
   const quoteFile = chatPage.getByRole("button", { name: "引用 交接清单.md", exact: true });
   await quoteFile.click();

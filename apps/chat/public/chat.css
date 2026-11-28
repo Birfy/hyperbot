@@ -160,6 +160,8 @@ dialog::backdrop { background: #171a35a0; }
 .sheet-heading { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 17px; background: white; border-bottom: 1px solid var(--border); }
 .sheet-heading h2 { font-size: 1.06rem; }
 .sheet-body, .desktop-body { display: grid; gap: 15px; padding: 16px 19px; }
+#artifact-preview h2, #artifact-preview pre { overflow-wrap: anywhere; }
+#artifact-preview pre { white-space: pre-wrap; margin: 0; line-height: 1.6; }
 .desktop-body { gap: 10px; }
 .desktop-screen {
   display: grid; place-items: center; aspect-ratio: 4 / 3; width: min(100%, 690px); margin: 0 auto; border-radius: 9px;

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ActionRequest, ActionResolution, Artifact } from "@hyperbot/contracts";
+import type { ActionRequest, ActionResolution, Artifact, ArtifactPreview } from "@hyperbot/contracts";
 import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
@@ -7,6 +7,9 @@ import type { ToolRegistry } from "./tools.js";
 import { featureUnavailable } from "./features.js";
 import { serveEvents } from "./events.js";
 import type { Principal } from "./access.js";
+
+const previewByteLimit = 64 * 1024;
+type ArtifactRoute = { Params: { id: string } };
 
 function getResolution(action: ActionRequest, body: unknown): ActionResolution | undefined {
   const decision = value(body, "decision");
@@ -32,6 +35,14 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const appId = sharedApp(request);
     return (!!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId)))
       || !!(appId && store.workspaces.canReadSharedArtifact(id, appId, principal.userId));
+  };
+  const readableArtifact = (request: FastifyRequest<ArtifactRoute>) => {
+    const artifact = tools.artifact(request.params.id);
+    return artifact && canDownload(request, artifact) ? artifact : undefined;
+  };
+  const readArtifact = (id: string) => {
+    try { return artifacts.read(id); }
+    catch { return undefined; }
   };
   const ownedArtifact = (request: FastifyRequest, id: string) => {
     const artifact = tools.artifact(id);
@@ -151,17 +162,27 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     if (!store.workspaces.revokeArtifactShare(id, shareId)) return issue(reply, 404, "artifact_share_not_found");
     return reply.code(204).send();
   });
-  app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {
-    const artifact = tools.artifact(request.params.id);
-    if (!artifact || !canDownload(request, artifact)) {
-      return issue(reply, 404, "artifact_not_found");
-    }
-    let content: Uint8Array;
+  app.get<ArtifactRoute>("/v1/artifacts/:id/preview", async (request, reply) => {
+    const artifact = readableArtifact(request);
+    if (!artifact) return issue(reply, 404, "artifact_not_found");
+    const { id, name, mediaType } = artifact;
+    if (mediaType !== "text/plain" && mediaType !== "text/markdown") return issue(reply, 415, "artifact_preview_unavailable");
+    const content = readArtifact(id);
+    if (!content) return issue(reply, 404, "artifact_content_unavailable");
+    const truncated = content.length > previewByteLimit;
     try {
-      content = artifacts.read(artifact.id);
+      // Keep a partial UTF-8 character buffered when the byte limit cuts it off.
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(content.subarray(0, previewByteLimit), { stream: truncated });
+      return { id, name, mediaType, text, truncated } satisfies ArtifactPreview;
     } catch {
-      return issue(reply, 404, "artifact_content_unavailable");
+      return issue(reply, 415, "artifact_preview_unavailable");
     }
+  });
+  app.get<ArtifactRoute>("/v1/artifacts/:id/download", async (request, reply) => {
+    const artifact = readableArtifact(request);
+    if (!artifact) return issue(reply, 404, "artifact_not_found");
+    const content = readArtifact(artifact.id);
+    if (!content) return issue(reply, 404, "artifact_content_unavailable");
     const filename = encodeURIComponent(artifact.name).replace(/['()*]/g, (part) => `%${part.charCodeAt(0).toString(16)}`);
     return reply.type(artifact.mediaType).header("X-Content-Type-Options", "nosniff")
       .header("Content-Disposition", `attachment; filename*=UTF-8''${filename}`).send(Buffer.from(content));

@@ -1,6 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
   GroupEvent, GroupMember, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
-import { actionCard, artifactLink, failure, failureStageName } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
@@ -555,7 +555,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => current.kind === "bot" ? fileLink(item, has("run-input-artifacts"))
-      : artifactLink(item, owned)).join("")}</section>`;
+      : artifactLink(item, { canPublish: owned, canPreview: has("artifact-preview") })).join("")}</section>`;
 }
 
 function drawLog(current: Thread, forceScroll = false) {
@@ -651,6 +651,7 @@ function renderGroup(current: Thread) {
 
 function fileLink(file: ArtifactReference, reference = false) {
   return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a>
+    ${artifactPreviewButton(file, has("artifact-preview"))}
     ${reference ? `<button type="button" data-cmd="reference-artifact" data-id="${h(file.id)}"
       aria-label="${h(`引用 ${file.name}`)}">引用</button>` : ""}</div>`;
 }
@@ -784,7 +785,7 @@ async function openAction(id: string) {
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${current.error && current.state !== "cancelled" ? `<p class="muted">${h(failure(current.error))}</p>` : ""}
       ${actions.map((item) => actionCard(item, botName)).join("")}
-      ${files.map((item) => artifactLink(item, false)).join("")}`;
+      ${files.map((item) => artifactLink(item, { canPreview: has("artifact-preview") })).join("")}`;
     if (previousMarkup !== markup) {
       detail.innerHTML = markup;
       previousMarkup = markup;
@@ -863,6 +864,7 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), profileChanged); break;
     case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
+    case "preview-artifact": return openArtifactPreview(id);
     case "quote-message": {
       const message = current?.messages.get(id);
       if (current && message) {
@@ -969,7 +971,7 @@ async function perform(button: HTMLButtonElement) {
 document.addEventListener("click", (event) => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cmd]") : null;
   if (!button || button.disabled) return;
-  button.disabled = true;
+  button.disabled = button.dataset.cmd !== "preview-artifact";
   void perform(button).catch(notice).finally(() => { button.disabled = false; });
 });
 document.addEventListener("submit", (event) => {

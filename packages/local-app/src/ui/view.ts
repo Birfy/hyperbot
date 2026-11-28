@@ -44,6 +44,8 @@ const errors: Record<string, string> = {
   group_routing_unavailable: "群聊暂时无法分派任务，请稍后重试。",
   handoff_policy_denied: "当前接力规则不允许这两个 Bot 交接。",
   artifact_not_found: "这份文件当前不可访问，请重新选择文件。",
+  artifact_content_unavailable: "暂时无法读取文件内容。",
+  artifact_preview_unavailable: "这份文件无法预览，可以下载后打开。",
   invalid_artifact_references: "文件引用无效，一次最多可引用 8 份文件。",
   quoted_message_not_found: "无法引用这条消息，请从当前会话重新选择。",
   invalid_message_reference: "消息引用无效，请重新选择。",
@@ -118,7 +120,7 @@ export function avatar(name: string, kind: "bot" | "user" | "group" = "bot", sou
 
 export function controls(title: string, content: string, element = $("#sheet", document) as HTMLDialogElement) {
   if (element.contains($("#notice"))) document.body.append($("#notice"));
-  const id = element.id === "desktop" ? "desktop-title" : "sheet-title";
+  const id = `${element.id}-title`;
   element.innerHTML = `<header class="sheet-heading"><h2 id="${id}">${h(title)}</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>${content}`;
   element.querySelector("[data-close]")?.addEventListener("click", () => element.close());
   if (!element.open) element.showModal();

@@ -2,7 +2,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type MemorySettings, type Run, type RunEvent, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
-  Artifact, ArtifactShare, BotComputer, BotShare, BotTool,
+  Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
@@ -378,6 +378,10 @@ export class HyperbotClient {
 
   downloadArtifact(id: string): Promise<Response> {
     return this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/download`, {});
+  }
+
+  previewArtifact(id: string): Promise<ArtifactPreview> {
+    return this.request(`/v1/artifacts/${encodeURIComponent(id)}/preview`);
   }
 
   listSharedArtifacts(): Promise<Artifact[]> {

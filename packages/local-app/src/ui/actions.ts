@@ -1,6 +1,6 @@
-import type { ActionRequest, Artifact, RunFailureStage } from "@hyperbot/contracts";
+import type { ActionRequest, Artifact, ArtifactPreview, ArtifactReference, RunFailureStage } from "@hyperbot/contracts";
 import { desktopButton } from "./desktop.js";
-import { h, segment } from "./view.js";
+import { $, controls, h, request, segment } from "./view.js";
 
 export function actionCard(action: ActionRequest, botName: string) {
   const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
@@ -21,11 +21,51 @@ export function actionCard(action: ActionRequest, botName: string) {
   return `<section class="action-card" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
 }
 
-export function artifactLink(artifact: Artifact, canPublish: boolean, canStartTask = false) {
+export function artifactPreviewButton(file: ArtifactReference, canPreview: boolean) {
+  return canPreview && (file.mediaType === "text/plain" || file.mediaType === "text/markdown")
+    ? `<button type="button" data-cmd="preview-artifact" data-id="${h(file.id)}" aria-label="${h(`预览 ${file.name}`)}">预览</button>` : "";
+}
+
+export function artifactLink(artifact: Artifact, { canPublish = false, canStartTask = false, canPreview = false } = {}) {
   return `<div class="artifact"><a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
+    ${artifactPreviewButton(artifact, canPreview)}
     ${artifact.published ? '<span class="muted">已共享</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">共享到群聊</button>` : ""}
     ${canStartTask ? `<button type="button" data-cmd="task-from-artifact" data-id="${h(artifact.id)}"
       aria-label="${h(`用 ${artifact.name} 新建任务`)}">用此文件新建任务</button>` : ""}</div>`;
+}
+
+let activePreview: AbortController | undefined;
+
+export async function openArtifactPreview(id: string) {
+  const dialog = $<HTMLDialogElement>("#artifact-preview");
+  const path = `/api/artifacts/${segment(id)}`;
+  activePreview?.abort();
+  const controller = new AbortController();
+  activePreview = controller;
+  const cancel = () => { if (!dialog.open) controller.abort(); };
+  controls("文件预览", `<div class="sheet-body"><p data-preview-status role="status">正在读取文件…</p>
+    <pre hidden></pre><a href="${path}/download" download hidden>下载文件</a></div>`, dialog);
+  dialog.addEventListener("close", cancel, { once: true });
+  try {
+    const response = await request(`${path}/preview`, { signal: controller.signal });
+    const preview: ArtifactPreview = await response.json();
+    if (!dialog.open || controller.signal.aborted) return;
+    $("h2", dialog).textContent = preview.name;
+    const status = $("[data-preview-status]", dialog);
+    status.textContent = preview.truncated ? "仅显示文件开头，下载可查看全文。" : "";
+    status.hidden = !preview.truncated;
+    const text = $("pre", dialog);
+    text.textContent = preview.text;
+    text.hidden = false;
+    $("a", dialog).hidden = false;
+  } catch (error) {
+    if (dialog.open && !controller.signal.aborted) {
+      $("[data-preview-status]", dialog).textContent = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    dialog.removeEventListener("close", cancel);
+    if (activePreview === controller) activePreview = undefined;
+  }
 }
 
 export function failure(error: string) {
