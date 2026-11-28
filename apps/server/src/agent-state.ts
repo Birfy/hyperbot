@@ -44,8 +44,14 @@ export class AgentState {
     return value(payload, "status") === "completed" ? this.replyForOutputs(run, executionId, value(payload, "output_refs")) : undefined;
   }
 
+  sessionId(run: Pick<ClaimedRun, "id" | "attempt">): string {
+    const saved = this.db.get<{ session_id: string | null }>(
+      "SELECT session_id FROM agent_requests WHERE run_id = ? AND attempt = ?", run.id, run.attempt ?? 0);
+    return saved?.session_id ?? run.id;
+  }
+
   hasPause(run: Pick<ClaimedRun, "id" | "botId" | "attempt">, executionId: string): boolean {
-    const key = `pa:${run.botId}:${run.id}:state`;
+    const key = `pa:${run.botId}:${this.sessionId(run)}:state`;
     const window = this.db.get<{ value: string }>("SELECT value FROM agent_windows WHERE run_id = ? AND attempt = ? AND key = ?",
       run.id, run.attempt ?? 0, key);
     if (!window) return false;
@@ -82,7 +88,7 @@ export class AgentState {
   private record(run: ClaimedRun, event: AgentHostEvent): null {
     const { event_id, event_type, local_seq } = event;
     const identity = { agent_id: run.botId, execution_id: run.leaseId, local_seq, namespace_id: "hyperbot",
-      request_id: run.id, session_id: run.id, source_ref: run.id };
+      request_id: run.id, session_id: this.sessionId(run), source_ref: run.id };
     const id = "evt_" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
     if (event_id !== id || Object.entries(identity).some(([field, expected]) => Reflect.get(event, field) !== expected)) throw new InvalidAgentState();
     const json = encoded(event, 262_144);
@@ -97,7 +103,7 @@ export class AgentState {
       }
       if (event.payload.status === "completed") {
         const state = this.db.get(`SELECT 1 FROM agent_windows WHERE run_id = ? AND attempt = ? AND key = ?
-          AND (expires_at IS NULL OR expires_at > ?)`, run.id, run.attempt ?? 0, `pa:${run.botId}:${run.id}:state`, Date.now());
+          AND (expires_at IS NULL OR expires_at > ?)`, run.id, run.attempt ?? 0, `pa:${run.botId}:${identity.session_id}:state`, Date.now());
         if (!state || !this.replyForOutputs(run, run.leaseId, event.payload.output_refs)) throw new AgentStateConflict();
       }
     }
@@ -130,7 +136,7 @@ export class AgentState {
 
   private window(run: ClaimedRun, request: AgentHostWindowRequest): unknown {
     const { key } = request;
-    if (!key.startsWith(`pa:${run.botId}:${run.id}:`)) throw new InvalidAgentState();
+    if (!key.startsWith(`pa:${run.botId}:${this.sessionId(run)}:`)) throw new InvalidAgentState();
     const identity = [run.id, run.attempt ?? 0] as const;
     const match = "run_id = ? AND attempt = ? AND key = ?";
     const prefix = "run_id = ? AND attempt = ? AND substr(key, 1, length(?)) = ?";
@@ -171,7 +177,8 @@ export class AgentStateBridge {
     const token = randomBytes(32).toString("hex");
     this.grants.set(token, run);
     const url = `http://127.0.0.1:${address.port}${agentStateEndpoint}`;
-    const grant = { url, token, executionId: run.leaseId, principalId, principalName: principal.name, receivedAt,
+    const grant = { url, token, executionId: run.leaseId, sessionId: this.store.nativeAgentSessionId(run), principalId,
+      principalName: principal.name, receivedAt,
       ...(run.groupId ? { groupId: run.groupId } : {}) };
     return { grant, close: () => { this.grants.delete(token); } };
   }

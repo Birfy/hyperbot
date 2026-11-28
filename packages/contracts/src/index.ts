@@ -376,6 +376,7 @@ export interface AgentHostGrant {
   url: string;
   token: string;
   executionId: string;
+  sessionId?: string;
   principalId: string;
   principalName: string;
   receivedAt: string;

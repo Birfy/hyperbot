@@ -40,7 +40,16 @@ export function revertServicePrincipals(db) {
   `);
 }
 
+export function revertBotSessions(db) {
+  db.exec(`
+    ALTER TABLE agent_requests DROP COLUMN session_id;
+    DROP TABLE bot_sessions;
+    PRAGMA user_version = 27;
+  `);
+}
+
 function revertConversationHistory(db) {
+  revertBotSessions(db);
   const foreignKeys = db.prepare("PRAGMA foreign_keys").get().foreign_keys;
   db.exec("PRAGMA foreign_keys = OFF");
   try {

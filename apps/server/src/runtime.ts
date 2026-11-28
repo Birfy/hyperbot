@@ -380,9 +380,9 @@ export class Queue {
     if (!this.agentState || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
       return this.runtime.execute(request, target);
     }
+    const frozen = this.store.rememberNativeRequest(run, request);
     const connection = this.agentState.open(run, scope.userId);
     try {
-      const frozen = this.store.rememberNativeRequest(run, request);
       const result = await this.runtime.execute({ ...frozen, agentHost: connection.grant }, target);
       return this.durableResult(run, result);
     } finally {

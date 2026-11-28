@@ -5,7 +5,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
-  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory } from "./database.js";
+  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -124,7 +124,8 @@ export class Store implements MemoryStore {
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
-      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory];
+      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
+      migrateBotSessions];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -1101,10 +1102,26 @@ export class Store implements MemoryStore {
     return stored ? JSON.parse(stored.body) as ExecutionRequest : undefined;
   }
 
+  nativeAgentSessionId(run: ClaimedRun): string {
+    return this.agentState.sessionId(run);
+  }
+
   rememberNativeRequest(run: ClaimedRun, request: ExecutionRequest): ExecutionRequest {
-    this.db.prepare(`INSERT INTO agent_requests (run_id, attempt, body, context_execution_id) VALUES (?, ?, ?, ?)
-      ON CONFLICT (run_id, attempt) DO NOTHING`).run(run.id, run.attempt ?? 0, JSON.stringify(request), run.leaseId);
-    return this.nativeAgentRequest(run)!;
+    return this.db.transaction(() => {
+      const saved = this.nativeAgentRequest(run);
+      if (saved) return saved;
+      const conversationId = run.groupId ?? run.conversationId;
+      let sessionId: string | null = null;
+      if (conversationId) {
+        this.db.prepare("INSERT INTO bot_sessions VALUES (?, ?, ?) ON CONFLICT (conversation_id, bot_id) DO NOTHING")
+          .run(randomUUID(), conversationId, run.botId);
+        sessionId = this.db.get<{ id: string }>("SELECT id FROM bot_sessions WHERE conversation_id = ? AND bot_id = ?",
+          conversationId, run.botId)!.id;
+      }
+      this.db.prepare("INSERT INTO agent_requests (run_id, attempt, body, context_execution_id, session_id) VALUES (?, ?, ?, ?, ?)")
+        .run(run.id, run.attempt ?? 0, JSON.stringify(request), run.leaseId, sessionId);
+      return request;
+    });
   }
 
   runCreatedAt(runId: string): string | undefined {

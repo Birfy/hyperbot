@@ -72,6 +72,7 @@ class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
     executionId: str = Field(min_length=1, max_length=64)
+    sessionId: str | None = Field(default=None, min_length=1, max_length=64)
     principalId: str = Field(min_length=1, max_length=64)
     principalName: str = Field(min_length=1, max_length=100)
     receivedAt: str = Field(min_length=1, max_length=64)

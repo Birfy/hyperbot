@@ -644,3 +644,16 @@ export function migrateConversationHistory(db: Sqlite): void {
     db.exec("PRAGMA foreign_keys = ON");
   }
 }
+
+export function migrateBotSessions(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE bot_sessions (
+      id TEXT PRIMARY KEY NOT NULL,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id),
+      bot_id TEXT NOT NULL REFERENCES bots(id),
+      UNIQUE (conversation_id, bot_id)
+    ) STRICT;
+    ALTER TABLE agent_requests ADD COLUMN session_id TEXT REFERENCES bot_sessions(id);
+    PRAGMA user_version = 28;
+  `));
+}

@@ -22,6 +22,20 @@
           "title": "Executionid",
           "type": "string"
         },
+        "sessionId": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sessionid"
+        },
         "principalId": {
           "maxLength": 64,
           "minLength": 1,

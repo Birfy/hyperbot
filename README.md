@@ -238,6 +238,8 @@ const automation = new HyperbotClient(baseUrl, token);
 
 数据库升级保留原会话和群消息 ID、群事件游标及任务关联。已有私聊输入和回复从运行记录重建。原 SDK 的 `sendMessage`、`postGroupMessage` 和进度订阅继续可用，新应用可以按 `conversation-messages` 能力使用统一接口。
 
+PersistentAgent 为同一会话与 Bot 复用 Agent Core 会话 ID。运行仍有独立的请求 ID 和检查点，已保存的待审批运行沿用原会话 ID 恢复。每次新运行从已授权的历史构建上下文，群聊以触发消息为截止点。独立任务使用自己的运行 ID 作为会话 ID。
+
 ## 接入群聊应用
 
 用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件，`computers` 用于用户拥有的 Bot 电脑。凭据返回一次，由应用服务端保管。

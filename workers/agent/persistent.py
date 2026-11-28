@@ -170,13 +170,13 @@ def host_client(grant):
                              follow_redirects=False, trust_env=False)
 
 
-async def paused_tools(window, run_id, spec, previous_execution_id):
-    raw = await window.get(f"pa:{spec.card.id}:{run_id}:state")
+async def paused_tools(window, session_id, run_id, spec, previous_execution_id):
+    raw = await window.get(f"pa:{spec.card.id}:{session_id}:state")
     if raw is None:
         raise CheckpointUnavailable()
     record = SessionStateRecord.model_validate_json(raw)
     ending = record.ending
-    if (record.agent_id != spec.card.id or record.session_id != run_id or ending is None
+    if (record.agent_id != spec.card.id or record.session_id != session_id or ending is None
             or ending.request_id != run_id or ending.execution_id != previous_execution_id
             or ending.outcome != "awaiting_confirmation" or ending.spec_fingerprint != spec.fingerprint()
             or record.interruption is None):
@@ -203,12 +203,13 @@ async def paused_tools(window, run_id, spec, previous_execution_id):
 
 async def validate_persistent(request, spec, grant, previous_execution_id):
     async with host_client(grant) as http:
-        await paused_tools(HostWindowStore(HostPorts(http, grant.url)), request.runId, spec, previous_execution_id)
+        await paused_tools(HostWindowStore(HostPorts(http, grant.url)), grant.sessionId or request.runId,
+                           request.runId, spec, previous_execution_id)
 
 
 async def run_persistent(request, spec, query, grant, progress, previous_execution_id=None, replies=None):
     execution = ExecutionContext(
-        namespace_id="hyperbot", agent_id=request.bot.id, session_id=request.runId, request_id=request.runId,
+        namespace_id="hyperbot", agent_id=request.bot.id, session_id=grant.sessionId or request.runId, request_id=request.runId,
         execution_id=grant.executionId, source_ref=request.runId, principal_ref=grant.principalId,
         config_version=str(request.botProfileVersion or 1), config_fingerprint=spec.fingerprint(), policy_revision="1",
         startup_scope=frozenset({request.bot.id}), source_scope=frozenset({request.runId}),
@@ -221,7 +222,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
         results = {}
         confirmation = None
         if previous_execution_id is not None:
-            calls = await paused_tools(window, request.runId, spec, previous_execution_id)
+            calls = await paused_tools(window, execution.session_id, request.runId, spec, previous_execution_id)
             by_interrupt = {reply.interruptId: reply for reply in replies}
             if (len(by_interrupt) != len(replies) or set(by_interrupt) != {call["interruptId"] for call in calls}
                     or any(reply.image is not None for reply in replies)):
@@ -260,7 +261,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
                 paused = True
 
         if paused:
-            calls = await paused_tools(window, request.runId, spec, execution.execution_id)
+            calls = await paused_tools(window, execution.session_id, request.runId, spec, execution.execution_id)
             return {"continuation": execution.execution_id.replace("-", ""), "tools": calls}
         text = "".join(candidates[ref] for ref in output_refs or ())
         if not text.strip():

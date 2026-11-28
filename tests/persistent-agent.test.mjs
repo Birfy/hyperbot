@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { revertBotSessions } from "./support/legacy-db.mjs";
 import { modelReply, startModelStream } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
@@ -172,6 +173,18 @@ test("native PersistentAgent commits its window and output before the Worker res
       .then(() => assert.fail("The cancelled model stream remained connected"))]);
   } finally { releaseCancelledModel.resolve(); }
 
+  const chat = await client.createConversation(bot.id);
+  const separateChat = await client.createConversation(bot.id);
+  const firstTurn = await client.createRun(bot.id, "Remember the conversation turn marker.", randomUUID(), chat.id);
+  assert.equal((await finish(firstTurn.id)).output, first.output);
+  await stop(host.child);
+  host = await startHost();
+  client = new HyperbotClient(host.address, nodeToken);
+  const secondTurn = await client.createRun(bot.id, "Summarize our earlier turn.", randomUUID(), chat.id);
+  const separateTurn = await client.createRun(bot.id, "Start a separate conversation.", randomUUID(), separateChat.id);
+  assert.equal((await finish(secondTurn.id)).output, first.output);
+  assert.equal((await finish(separateTurn.id)).output, first.output);
+
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const events = db.prepare("SELECT type FROM agent_events WHERE run_id = ? ORDER BY local_seq").all(second.id).map(({ type }) => type);
@@ -181,6 +194,17 @@ test("native PersistentAgent commits its window and output before the Worker res
     const result = db.prepare("SELECT usage FROM agent_model_calls WHERE run_id = ?").get(second.id);
     assert(["known", "unknown"].includes(JSON.parse(result.usage).status));
     assert.equal(db.prepare("SELECT 1 FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(cancelled.id), undefined);
+    const nativeSession = db.prepare(`SELECT json_extract(proposal, '$.session_id') AS id FROM agent_events
+      WHERE run_id = ? AND type = 'execution.final'`);
+    const session = nativeSession.get(firstTurn.id).id;
+    assert.notEqual(session, firstTurn.id);
+    assert.equal(nativeSession.get(secondTurn.id).id, session);
+    assert.notEqual(nativeSession.get(separateTurn.id).id, session);
+    assert.equal(nativeSession.get(second.id).id, second.id);
+    assert(db.prepare("SELECT 1 FROM agent_windows WHERE run_id = ? AND key = ?").get(secondTurn.id, `pa:${bot.id}:${session}:state`));
+    const prompt = (input) => requests.find(({ messages }) => messages.some(({ role, content }) => role === "user" && content.includes(input)));
+    assert(JSON.stringify(prompt(secondTurn.input)).includes(firstTurn.input));
+    assert(!JSON.stringify(prompt(separateTurn.input)).includes(firstTurn.input));
   } finally { db.close(); }
 });
 
@@ -358,6 +382,12 @@ test("native group handoff keeps scoped context and resumes after both processes
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     assert.equal(db.prepare("SELECT count(*) AS count FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(childId).count, 1);
+    const sessions = db.prepare("SELECT id, bot_id AS botId FROM bot_sessions WHERE conversation_id = ?").all(group.id);
+    assert.deepEqual(new Set(sessions.map(({ botId }) => botId)), new Set([scout.id, writerId]));
+    assert.equal(new Set(sessions.map(({ id }) => id)).size, 2);
+    const sessionEvents = db.prepare("SELECT proposal FROM agent_events WHERE run_id = ?").all(childId);
+    assert(sessionEvents.length && sessionEvents.every(({ proposal }) =>
+      JSON.parse(proposal).session_id === sessions.find(({ botId }) => botId === writerId).id));
   } finally { db.close(); }
 });
 
@@ -440,6 +470,8 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
   assert.deepEqual(await client.listArtifacts(run.id), []);
   await stop(host.child);
   await stop(worker.child);
+  const v27 = new DatabaseSync(dbPath);
+  try { revertBotSessions(v27); } finally { v27.close(); }
   worker = await startWorker();
   host = await startHost();
   client = new HyperbotClient(host.address, apiToken);
