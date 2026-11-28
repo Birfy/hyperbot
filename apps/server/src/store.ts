@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
-  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases } from "./database.js";
+  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding } from "./database.js";
 import { ConnectionStore } from "./connections.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
@@ -36,7 +36,7 @@ const summaryColumns = `${runColumns}, owner_id = ? AS canManage,
   (SELECT name FROM groups WHERE id = runs.group_id) AS groupName,
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage"> & { canManage: number };
-export type ClaimedRun = Run & { leaseId: string };
+export type ClaimedRun = Run & { leaseId: string; workerId?: string };
 
 function visibility(principal: Principal): [number, string, number, string] {
   return [Number(principal.scopes.includes("bots")), principal.userId, Number(principal.scopes.includes("groups")), principal.userId];
@@ -73,7 +73,7 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases];
+      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
@@ -335,7 +335,19 @@ export class Store implements MemoryStore {
     return this.getRun(id)!;
   }
 
-  claim(): ClaimedRun | undefined {
+  hasOutstandingWork(): boolean {
+    return this.tools.hasPauses() || !!this.db.get("SELECT 1 FROM runs WHERE state = 'queued' LIMIT 1");
+  }
+
+  queueState(): { queued: number; waitingUser: number; waitingChild: number } {
+    const counts = this.db.all<{ projected: RunState; total: number }>(`
+      SELECT ${projectedState} AS projected, COUNT(*) AS total FROM runs WHERE state IN ('queued', 'running') GROUP BY projected
+    `);
+    const states = new Map(counts.map(({ projected, total }) => [projected, total]));
+    return { queued: states.get("queued") ?? 0, waitingUser: states.get("waiting_user") ?? 0, waitingChild: states.get("waiting_child") ?? 0 };
+  }
+
+  claim(workerId?: string): ClaimedRun | undefined {
     return this.db.transaction(() => {
       const resumable = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'running'
@@ -344,7 +356,7 @@ export class Store implements MemoryStore {
         ORDER BY rowid LIMIT 1
       `);
       const run = resumable ?? this.db.get<Run>(`
-        SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT EXISTS (
+        SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${isLeased} AND NOT EXISTS (
           SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
           AND (prior.conversation_id = runs.conversation_id OR prior.group_id = runs.group_id)
           AND ((prior.state = 'queued' AND prior.rowid < runs.rowid)
@@ -354,13 +366,13 @@ export class Store implements MemoryStore {
       `);
       if (!run) return undefined;
       const leaseId = randomUUID();
-      this.db.prepare("INSERT INTO run_leases (run_id, id, acquired_at) VALUES (?, ?, ?)")
-        .run(run.id, leaseId, new Date().toISOString());
+      this.db.prepare("INSERT INTO run_leases (run_id, id, acquired_at, worker_id) VALUES (?, ?, ?, ?)")
+        .run(run.id, leaseId, new Date().toISOString(), workerId ?? null);
       if (!resumable) {
         this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
         this.addEvent(run.id, "running");
       }
-      return { ...run, state: "running", leaseId };
+      return { ...run, state: "running", leaseId, workerId };
     });
   }
 
@@ -368,9 +380,17 @@ export class Store implements MemoryStore {
     this.db.prepare("DELETE FROM run_leases WHERE run_id = ? AND id = ?").run(run.id, run.leaseId);
   }
 
-  startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number): void {
+  requeueUnstarted(run: ClaimedRun): void {
     this.db.transaction(() => {
-      const actions = this.tools.createPause(runId, continuation, calls, expiresAt);
+      const update = this.db.prepare(`UPDATE runs SET state = 'queued' WHERE id = ? AND state = 'running'
+        AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = runs.id AND id = ?)`);
+      if (update.run(run.id, run.leaseId).changes) this.addEvent(run.id, "queued");
+    });
+  }
+
+  startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number, workerId?: string): void {
+    this.db.transaction(() => {
+      const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId);
       if (actions.length) this.addEvent(runId, "waiting_user");
       for (const id of actions) this.addDetailEvent(runId, "action.required", id);
     });
@@ -405,6 +425,17 @@ export class Store implements MemoryStore {
         if (run) this.settle(run, "interrupted", null, "action_expired");
       }
       return expired;
+    });
+  }
+
+  interruptLostContinuations(workerId: string): string[] {
+    return this.db.transaction(() => {
+      const lost = this.tools.lostContinuations(workerId);
+      for (const { runId } of lost) {
+        const run = this.getRun(runId);
+        if (run) this.settle(run, "interrupted", null, "continuation_unavailable");
+      }
+      return lost.map(({ runId }) => runId);
     });
   }
 

@@ -157,6 +157,10 @@ export interface RunSummary {
   canManage: boolean;
 }
 export interface RunPage { items: RunSummary[]; before: string | null }
+export interface HyperbotHealth {
+  status: "ready" | "worker_unavailable";
+  queue: { active: number; limit: number; queued: number; waitingUser: number; waitingChild: number };
+}
 
 export type RunEvent = {
   id: number;

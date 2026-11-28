@@ -245,3 +245,11 @@ export function migrateExecutionLeases(db: Sqlite): void {
     PRAGMA user_version = 9;
   `));
 }
+
+export function migrateWorkerBinding(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE tool_pauses ADD COLUMN worker_id TEXT;
+    ALTER TABLE run_leases ADD COLUMN worker_id TEXT;
+    PRAGMA user_version = 10;
+  `));
+}

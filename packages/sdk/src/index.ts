@@ -1,4 +1,4 @@
-import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent, type RunPage,
+import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type Run, type RunEvent, type RunPage,
   type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
@@ -17,6 +17,10 @@ export class HyperbotClient {
 
   async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[] }> {
     return this.request("/v1/capabilities");
+  }
+
+  health(): Promise<HyperbotHealth> {
+    return this.request("/v1/health");
   }
 
   currentUser(): Promise<LocalUser> {

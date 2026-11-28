@@ -1,10 +1,14 @@
 import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
+export interface ExecutionTarget { executionId: string; workerId?: string }
+
 export interface AgentRuntime {
-  execute(request: ExecutionRequest): Promise<ExecutionResult>;
-  resume?(runId: string, continuation: string, replies: WorkerToolReply[]): Promise<ExecutionResult>;
-  discard?(runId: string, continuation: string): Promise<void>;
-  cancel?(runId: string): Promise<void>;
+  workerId?(): Promise<string | null>;
+  execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult>;
+  validateContinuation?(runId: string, continuation: string, workerId?: string): Promise<void>;
+  resume?(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult>;
+  discard?(runId: string, continuation: string, workerId?: string): Promise<void>;
+  cancel?(runId: string, workerId?: string): Promise<void>;
 }
 
 export interface ToolScope {

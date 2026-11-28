@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ActionRequest, ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
-export interface ToolPause { runId: string; continuation: string; expiresAt: number }
+export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null }
 export interface ToolCallRecord {
   id: string;
   runId: string;
@@ -30,6 +30,8 @@ const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name 
   JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
+const pauseSelect = "SELECT run_id AS runId, continuation, expires_at AS expiresAt, worker_id AS workerId FROM tool_pauses";
+const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)";
 
 export class ToolStore {
   private images = new Map<string, { id: string; data: string }>();
@@ -45,8 +47,9 @@ export class ToolStore {
     else this.db.prepare("DELETE FROM bot_tools WHERE bot_id = ? AND name = ?").run(botId, name);
   }
 
-  createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number): string[] {
-    this.db.prepare("INSERT INTO tool_pauses VALUES (?, ?, ?)").run(runId, continuation, expiresAt);
+  createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number, workerId?: string): string[] {
+    this.db.prepare("INSERT INTO tool_pauses (run_id, continuation, expires_at, worker_id) VALUES (?, ?, ?, ?)")
+      .run(runId, continuation, expiresAt, workerId ?? null);
     const actions: string[] = [];
     for (const call of calls) {
       const id = randomUUID();
@@ -68,14 +71,19 @@ export class ToolStore {
   }
 
   pause(runId: string): ToolPause | undefined {
-    return this.db.get("SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses WHERE run_id = ?", runId);
+    return this.db.get(`${pauseSelect} WHERE run_id = ?`, runId);
   }
 
   expired(now: number): ToolPause[] {
-    return this.db.all(`
-      SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses
-      WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)
-    `, now);
+    return this.db.all(`${pauseSelect} WHERE expires_at <= ? AND ${noLease}`, now);
+  }
+
+  lostContinuations(workerId: string): ToolPause[] {
+    return this.db.all(`${pauseSelect} WHERE worker_id IS NOT NULL AND worker_id <> ? AND ${noLease}`, workerId);
+  }
+
+  hasPauses(): boolean {
+    return !!this.db.get("SELECT 1 FROM tool_pauses LIMIT 1");
   }
 
   calls(pause: ToolPause): ToolCallRecord[] {

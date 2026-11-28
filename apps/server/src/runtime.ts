@@ -1,5 +1,5 @@
 import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ContextCompressor, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
@@ -7,37 +7,74 @@ import { validComputerFrame } from "./computer-frame.js";
 
 class ContinuationUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
+class WorkerUnavailable extends Error {}
+class WorkerInterrupted extends Error {
+  constructor(readonly code: "worker_disconnected" | "worker_timeout", cause?: unknown) {
+    super(code, { cause });
+  }
+}
 
 export class WorkerRuntime implements AgentRuntime {
   constructor(private baseUrl: URL, private token: string, private timeout = 95_000) {}
 
-  execute(request: ExecutionRequest): Promise<ExecutionResult> {
-    return this.step("execute", request);
+  async workerId(): Promise<string | null> {
+    try {
+      const response = await fetch(new URL("/internal/v1/health", this.baseUrl), {
+        headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(1_200), redirect: "error",
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return null;
+      }
+      const state = await response.json() as { protocol?: number; workerId?: unknown } | null;
+      return state?.protocol === 1 && typeof state.workerId === "string" && /^[a-f0-9]{32}$/.test(state.workerId) ? state.workerId : null;
+    } catch {
+      return null;
+    }
   }
 
-  resume(runId: string, continuation: string, replies: WorkerToolReply[]): Promise<ExecutionResult> {
-    return this.step("resume", { protocol: 1, runId, continuation, replies });
+  execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
+    return this.step("execute", request, target);
   }
 
-  async discard(runId: string, continuation: string): Promise<void> {
-    const response = await this.send("discard", { protocol: 1, runId, continuation });
+  resume(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult> {
+    return this.step("resume", { protocol: 1, runId, continuation, replies }, target);
+  }
+
+  async validateContinuation(runId: string, continuation: string, workerId?: string): Promise<void> {
+    const response = await this.send("continuation", { protocol: 1, runId, continuation }, workerId);
+    await this.check(response);
     await response.body?.cancel();
   }
 
-  async cancel(runId: string): Promise<void> {
-    const response = await this.send("cancel", { protocol: 1, runId });
+  async discard(runId: string, continuation: string, workerId?: string): Promise<void> {
+    const response = await this.send("discard", { protocol: 1, runId, continuation }, workerId);
+    await response.body?.cancel();
+  }
+
+  async cancel(runId: string, workerId?: string): Promise<void> {
+    const response = await this.send("cancel", { protocol: 1, runId }, workerId);
     await response.body?.cancel();
     if (!response.ok) throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
   }
 
-  private async step<T extends { runId: string }>(path: string, request: T): Promise<ExecutionResult> {
-    const response = await this.send(path, request);
+  private async check(response: Response): Promise<void> {
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 503) throw new WorkerUnavailable();
+      if (response.status === 504) throw new WorkerInterrupted("worker_timeout");
       if (response.status === 410) throw new ContinuationUnavailable();
       throw new Error(`Worker returned HTTP ${response.status}`);
     }
-    const result: unknown = await response.json();
+  }
+
+  private async step<T extends { runId: string }>(path: "execute" | "resume", request: T, target?: ExecutionTarget): Promise<ExecutionResult> {
+    const response = await this.send(path, request, target?.workerId, target?.executionId);
+    await this.check(response);
+    const result: unknown = await response.json().catch((error: unknown) => {
+      if (error instanceof SyntaxError) throw error;
+      throw new WorkerInterrupted(transportCode(error), error);
+    });
     if (!result || typeof result !== "object" || !("protocol" in result) || result.protocol !== 1
       || !("runId" in result) || result.runId !== request.runId) throw new Error("Invalid worker result");
     if ("output" in result && typeof result.output === "string" && result.output.trim() && result.output.length <= 64_000) {
@@ -51,17 +88,28 @@ export class WorkerRuntime implements AgentRuntime {
     throw new Error("Invalid worker result");
   }
 
-  private send(path: string, body: object): Promise<Response> {
-    return fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${this.token}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(path === "discard" || path === "cancel" ? 2_000 : this.timeout),
-      redirect: "error",
-    });
+  private async send(path: string, body: object, workerId?: string, executionId?: string): Promise<Response> {
+    const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
+    if (workerId) headers.set("x-hyperbot-worker-id", workerId);
+    if (executionId) headers.set("x-hyperbot-execution-id", executionId);
+    const json = JSON.stringify(body);
+    try {
+      return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
+        method: "POST", headers, body: json, redirect: "error",
+        signal: AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : 2_000),
+      });
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      if (cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED") throw new WorkerUnavailable();
+      throw new WorkerInterrupted(transportCode(error), error);
+    }
   }
 }
 
+function transportCode(error: unknown): "worker_disconnected" | "worker_timeout" {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+    ? "worker_timeout" : "worker_disconnected";
+}
 function validWorkerCall(value: unknown): value is WorkerToolCall {
   if (!value || typeof value !== "object") return false;
   const text = (name: string, max: number) => {
@@ -74,10 +122,12 @@ function validWorkerCall(value: unknown): value is WorkerToolCall {
 }
 
 export class Queue {
-  private scheduled = false;
+  private scheduled?: Promise<void>;
+  private wakeRequested = false;
   private stopping = false;
+  private retryAfter = 0;
   private readonly offered = new Map<string, ReadonlyMap<string, ToolOffer>>();
-  private readonly active = new Map<string, { control: AbortController; done: Promise<void> }>();
+  private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
   private readonly controls = new Set<Promise<void>>();
 
   constructor(
@@ -86,7 +136,7 @@ export class Queue {
     private compressor: ContextCompressor,
     private memories: MemoryStore,
     private retriever: MemoryRetriever,
-    private report: (error: unknown, runId?: string) => void,
+    private report: (error: unknown, runId?: string, code?: string) => void,
     private registry: ToolRegistry,
     private artifacts: ArtifactStore,
     private concurrency = 2,
@@ -97,27 +147,40 @@ export class Queue {
   }
 
   wake(): void {
-    if (this.stopping || this.scheduled) return;
-    this.scheduled = true;
-    queueMicrotask(() => {
-      this.scheduled = false;
-      if (this.stopping) return;
-      try { this.dispatch(); } catch (error) { this.report(error); }
+    if (this.stopping) return;
+    if (this.scheduled) {
+      this.wakeRequested = true;
+      return;
+    }
+    this.scheduled = Promise.resolve().then(() => this.dispatch()).catch((error: unknown) => this.report(error)).finally(() => {
+      this.scheduled = undefined;
+      if (this.wakeRequested) {
+        this.wakeRequested = false;
+        this.wake();
+      }
     });
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
+    await this.scheduled;
     await Promise.all([...this.active.values()].map(({ done }) => done));
     await Promise.all(this.controls);
+  }
+
+  async health() {
+    const available = this.runtime.workerId ? !!await this.runtime.workerId() : true;
+    return { status: available ? "ready" as const : "worker_unavailable" as const,
+      queue: { active: this.active.size, limit: this.concurrency, ...this.store.queueState() } };
   }
 
   cancel(runId: string, pause?: ToolPause): void {
     const active = this.active.get(runId);
     active?.control.abort();
     this.offered.delete(runId);
-    if (this.runtime.cancel && (active || pause)) this.trackControl(runId, this.runtime.cancel(runId));
-    else if (pause) this.trackControl(runId, this.discard(runId, pause.continuation));
+    if (this.runtime.cancel && (active || pause)) {
+      this.trackControl(runId, this.runtime.cancel(runId, active?.workerId ?? pause?.workerId ?? undefined));
+    } else if (pause) this.trackControl(runId, this.discard(runId, pause.continuation, pause.workerId ?? undefined));
     this.wake();
   }
 
@@ -126,13 +189,20 @@ export class Queue {
     this.controls.add(pending);
   }
 
-  private dispatch(): void {
+  private async dispatch(): Promise<void> {
+    if (this.stopping || !this.store.hasOutstandingWork()) return;
     for (const pause of this.store.expireToolPauses(Date.now())) {
       this.offered.delete(pause.runId);
-      this.trackControl(pause.runId, this.discard(pause.runId, pause.continuation));
+      this.trackControl(pause.runId, this.discard(pause.runId, pause.continuation, pause.workerId ?? undefined));
+    }
+    if (Date.now() < this.retryAfter || this.active.size >= this.concurrency) return;
+    const workerId = this.runtime.workerId ? await this.runtime.workerId() : undefined;
+    if (this.stopping || workerId === null || Date.now() < this.retryAfter) return;
+    if (workerId) {
+      for (const runId of this.store.interruptLostContinuations(workerId)) this.offered.delete(runId);
     }
     while (this.active.size < this.concurrency) {
-      const run = this.store.claim();
+      const run = this.store.claim(workerId);
       if (!run) return;
       const control = new AbortController();
       const done = Promise.resolve().then(() => this.process(run, control.signal)).finally(() => {
@@ -142,24 +212,25 @@ export class Queue {
           this.wake();
         }
       }).catch((error: unknown) => this.report(error, run.id));
-      this.active.set(run.id, { control, done });
+      this.active.set(run.id, { control, done, workerId });
     }
   }
 
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
     const pause = this.store.tools.pause(run.id);
+    const target = { executionId: run.leaseId, workerId: run.workerId };
     let continuation = pause?.continuation;
     try {
       if (signal.aborted) return;
       if (!this.store.canExecute(run.id)) {
         this.store.finish(run.id, "failed", null, "execution_authorization_revoked");
         this.offered.delete(run.id);
-        await this.discard(run.id, continuation);
+        await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
         return;
       }
-      const result = pause ? await this.resume(run, pause, signal) : await this.execute(run);
+      const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target);
       if (signal.aborted) {
-        if ("tools" in result) await this.discard(run.id, result.continuation);
+        if ("tools" in result) await this.discard(run.id, result.continuation, run.workerId);
         return;
       }
       if ("tools" in result) {
@@ -172,24 +243,36 @@ export class Queue {
             && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
             && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
           return { ...call, definition, binding: definition ? offer?.binding : undefined };
-        }), Date.now() + 20 * 60_000);
+        }), Date.now() + 20 * 60_000, run.workerId);
       } else {
         this.store.finish(run.id, "succeeded", result.output, null);
         this.offered.delete(run.id);
       }
     } catch (error) {
       if (signal.aborted) return;
-      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome;
-      this.report(error, run.id);
-      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null,
-        error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
-          ? "continuation_unavailable" : "execution_failed");
+      if (error instanceof WorkerUnavailable) {
+        this.retryAfter = Date.now() + 1_000;
+        if (!pause) {
+          this.store.requeueUnstarted(run);
+          this.offered.delete(run.id);
+        }
+        return;
+      }
+      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted;
+      const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
+        ? "continuation_unavailable" : error instanceof WorkerInterrupted ? error.code : "execution_failed";
+      this.report(error, run.id, code);
+      this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code);
       this.offered.delete(run.id);
-      await this.discard(run.id, continuation);
+      if (error instanceof WorkerInterrupted && this.runtime.cancel) {
+        await this.runtime.cancel(run.id, run.workerId).catch((cause: unknown) => {
+          if (!(cause instanceof WorkerUnavailable)) this.report(cause, run.id);
+        });
+      } else await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
     }
   }
 
-  private execute(run: Run): Promise<ExecutionResult> {
+  private execute(run: Run, target: ExecutionTarget): Promise<ExecutionResult> {
     const bot = this.store.getBot(run.botId);
     if (!bot) throw new Error("Bot unavailable");
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
@@ -200,7 +283,7 @@ export class Queue {
       history: this.compressor.compact(this.store.turnsBefore(run)),
       memories: run.groupId ? [] : this.retriever.retrieve(run.input, this.memories.listMemories(bot.id, 100)),
       ...this.store.executionContext(run.id), ...(tools.length ? { tools } : {}),
-    });
+    }, target);
   }
 
   private currentTools(run: Run): ToolOffer[] {
@@ -208,11 +291,17 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
-  private async resume(run: Run, pause: ToolPause, control: AbortSignal): Promise<ExecutionResult> {
-    if (!this.runtime.resume || !this.offered.has(run.id)) throw new ContinuationUnavailable();
+  private async resume(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult> {
+    if (!this.runtime.resume || !this.offered.has(run.id) || (pause.workerId && pause.workerId !== target.workerId)) {
+      throw new ContinuationUnavailable();
+    }
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
-      if (call.status === "ready") await this.executeTool(run, call, control);
+      if (call.status === "ready") {
+        await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId);
+        control.throwIfAborted();
+        await this.executeTool(run, call, control);
+      }
     }
     const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, image }) => ({
       interruptId, ok: status === "complete", content: content ?? "The tool did not complete.",
@@ -220,8 +309,9 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
+    const result = await this.runtime.resume(run.id, pause.continuation, replies, target);
     this.store.tools.clearPause(run.id);
-    return this.runtime.resume(run.id, pause.continuation, replies);
+    return result;
   }
 
   private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<void> {
@@ -266,10 +356,10 @@ export class Queue {
       createdAt: new Date().toISOString(), published: false };
   }
 
-  private async discard(id: string, continuation?: string): Promise<void> {
+  private async discard(id: string, continuation?: string, workerId?: string): Promise<void> {
     if (!continuation || !this.runtime.discard) return;
     try {
-      await this.runtime.discard(id, continuation);
+      await this.runtime.discard(id, continuation, workerId);
     } catch (error) {
       this.report(error, id);
     }

@@ -23,6 +23,10 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 
 每个实例默认同时执行两个任务，可用 `HYPERBOT_MAX_ACTIVE_RUNS` 配置 1 到 16。基座通过 SQLite 事务领取运行并记录执行租约。同一 Bot 在同一私聊或群聊内按入队顺序执行。等待人工处理时释放并发名额，后续同一会话的任务仍排队。发起 Bot 完成交接后，接手 Bot 按自己的队列继续执行。
 
+Worker 不可用时，未启动的任务留在 SQLite 的队列里。恢复后沿用原任务 ID 开始执行。已开始但连接中断或超时的任务进入中断状态，仍可读取已提交的事件和产物。Worker 更换进程后，旧会话的待处理动作会停止，基座在调用已批准的工具之前会向原 Worker 核验继续状态。
+
+实例管理者可以用 SDK 的 `health()` 查询 Worker 是否就绪、执行名额和队列积压。Worker 的就绪和执行接口使用独立的回环凭据。Worker 以进程标识和执行 ID 绑定请求，同一进程保留三分钟的已完成请求回执，期间相同请求会返回同一结果。
+
 ## 本地运行
 
 需要 Node.js 24、pnpm 11.25.0、Python 3.12 及 OpenAI 兼容模型端点。远程模型端点使用 HTTPS。
@@ -196,6 +200,8 @@ pnpm test
 ```
 
 测试启动真实服务和 Python Worker，用本地模型端点验证执行、重投、群成员身份、双 Bot 接力、私有上下文隔离和 SSE 回放。迁移与恢复测试覆盖旧数据、启动中的接力及应用权限撤销。可用 `HYPERBOT_TEST_PYTHON` 选择测试解释器。GitHub Actions 配置在每个 PR 和提交到 `main` 时运行同样的检查。
+
+恢复测试还覆盖 Worker 进程崩溃和同端口重启、领取与接收之间的进程切换、已接受的模型请求超时，以及旧审批失效。
 
 ```sh
 docker build -t hyperbot-desktop:test apps/computer-image

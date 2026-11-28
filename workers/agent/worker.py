@@ -3,11 +3,13 @@ import asyncio
 from concurrent.futures import CancelledError as RequestCancelled
 from dataclasses import dataclass
 from functools import partial
+from hashlib import sha256
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+import re
 from threading import Thread
 from time import monotonic
 from urllib.parse import urlparse
@@ -22,6 +24,7 @@ from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from pydantic import BaseModel, ConfigDict, Field
 
 LOGGER = logging.getLogger("hyperbot.worker")
+EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class ProtocolModel(BaseModel):
@@ -100,29 +103,65 @@ class ContinuationUnavailable(Exception):
     pass
 
 
+class ExecutionConflict(Exception):
+    pass
+
+
+class WorkerBusy(Exception):
+    pass
+
+
+@dataclass
+class ExecutionReceipt:
+    fingerprint: bytes
+    task: asyncio.Task
+    expires_at: float = float("inf")
+
+
 class JiuwenRuntime:
     def __init__(self, model_name: str, api_base: str, api_key: str):
         self.model_name = model_name
         self.api_base = api_base
         self.api_key = api_key
+        self.worker_id = uuid4().hex
         self.pending: dict[tuple[str, str], PendingRun] = {}
         self.active: dict[str, asyncio.Task] = {}
         self.cancelled: dict[str, float] = {}
+        self.receipts: dict[str, ExecutionReceipt] = {}
 
-    async def execute_active(self, request: RunRequest, handler):
+    async def health(self) -> dict:
+        return {"protocol": 1, "workerId": self.worker_id}
+
+    async def execute_active(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes):
         await self.prune()
+        receipt = self.receipts.get(execution_id) if execution_id else None
+        if receipt:
+            if not hmac.compare_digest(receipt.fingerprint, fingerprint):
+                raise ExecutionConflict()
+            return await asyncio.shield(receipt.task)
         run_id = request.runId
         if run_id in self.cancelled:
             raise asyncio.CancelledError()
         if run_id in self.active:
             raise ContinuationUnavailable()
-        task = asyncio.current_task()
+        if execution_id and len(self.receipts) >= 512:
+            raise WorkerBusy()
+        task = asyncio.create_task(asyncio.wait_for(handler(request), timeout=90))
         self.active[run_id] = task
-        try:
-            return await handler(request)
-        finally:
-            if self.active.get(run_id) is task:
+        receipt = ExecutionReceipt(fingerprint, task) if execution_id else None
+        if receipt and execution_id:
+            self.receipts[execution_id] = receipt
+
+        def completed(finished: asyncio.Task):
+            if self.active.get(run_id) is finished:
                 del self.active[run_id]
+            if receipt:
+                receipt.expires_at = monotonic() + 180
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(completed)
+        return await asyncio.shield(task)
 
     async def execute(self, request: ExecutionRequest) -> dict:
         system = (
@@ -180,6 +219,12 @@ class JiuwenRuntime:
             await pending.session.post_run()
         return {}
 
+    async def validate_continuation(self, request: Continuation) -> dict:
+        await self.prune()
+        if request.runId in self.cancelled or (request.runId, request.continuation) not in self.pending:
+            raise ContinuationUnavailable()
+        return {}
+
     async def cancel(self, request: RunRequest) -> dict:
         run_id = request.runId
         if len(self.cancelled) >= 4096:
@@ -193,11 +238,14 @@ class JiuwenRuntime:
                 pending = self.pending.pop(key, None)
                 if pending:
                     await pending.session.post_run()
+        if current:
+            await asyncio.gather(current, return_exceptions=True)
         return {}
 
     async def prune(self):
         now = monotonic()
         self.cancelled = {key: expiry for key, expiry in self.cancelled.items() if expiry > now}
+        self.receipts = {key: receipt for key, receipt in self.receipts.items() if receipt.expires_at > now}
         for key, entry in list(self.pending.items()):
             if entry.expires_at <= now:
                 pending = self.pending.pop(key, None)
@@ -246,14 +294,41 @@ class WorkerHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def do_POST(self):
+    def authorized(self) -> bool:
         authorization = self.headers.get("Authorization", "").encode("latin-1")
         if not hmac.compare_digest(authorization, f"Bearer {self.token}".encode()):
             self.send_json(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        if self.path != "/internal/v1/health":
+            self.send_json(404, {"error": "not_found"})
+            return
+        pending = asyncio.run_coroutine_threadsafe(self.runtime.health(), self.loop)
+        try:
+            self.send_json(200, pending.result(timeout=0.75))
+        except TimeoutError:
+            pending.cancel()
+            self.send_json(503, {"error": "worker_unavailable"})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        worker_id = self.headers.get("X-Hyperbot-Worker-Id")
+        if worker_id is not None and worker_id != self.runtime.worker_id:
+            self.send_json(503, {"error": "worker_instance_changed"})
+            return
+        execution_id = self.headers.get("X-Hyperbot-Execution-Id")
+        if execution_id is not None and not EXECUTION_ID.fullmatch(execution_id):
+            self.send_json(400, {"error": "invalid_execution_id"})
             return
         routes = {
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
+            "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
         }
@@ -267,20 +342,35 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 self.send_json(413, {"error": "invalid_body_size"})
                 return
             schema, handler = routes[self.path]
-            request = schema.model_validate_json(self.rfile.read(size))
+            raw = self.rfile.read(size)
+            request = schema.model_validate_json(raw)
         except (ValueError, TimeoutError):
             self.send_json(400, {"error": "invalid_request"})
             return
         try:
-            operation = (self.runtime.execute_active(request, handler)
-                         if self.path in {"/internal/v1/execute", "/internal/v1/resume"} else handler(request))
-            pending = asyncio.run_coroutine_threadsafe(asyncio.wait_for(operation, timeout=90), self.loop)
-            result = pending.result(timeout=95)
+            is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
+            if is_step:
+                fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
+                operation = self.runtime.execute_active(request, handler, execution_id, fingerprint)
+            else:
+                operation = asyncio.wait_for(handler(request), timeout=5)
+            pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
+            result = pending.result(timeout=95 if is_step else 6)
         except RequestCancelled:
             self.send_json(409, {"error": "execution_cancelled"})
             return
         except ContinuationUnavailable:
             self.send_json(410, {"error": "continuation_unavailable"})
+            return
+        except ExecutionConflict:
+            self.send_json(409, {"error": "execution_id_conflict"})
+            return
+        except WorkerBusy:
+            self.send_json(503, {"error": "worker_busy"})
+            return
+        except TimeoutError:
+            pending.cancel()
+            self.send_json(504, {"error": "worker_timeout"})
             return
         except Exception as error:
             LOGGER.warning("Agent execution failed (%s)", type(error).__name__)
