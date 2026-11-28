@@ -12,6 +12,8 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 应用登记与可撤销的服务端凭据。每条凭据绑定一个应用和一个本地用户，按应用范围、资源归属与群成员身份授权。
 - 通用 Webhook 通过原始请求体验签，按规则与外部事件 ID 去重。入队、群触发记录和接收回执在同一事务提交。
 - 定时任务支持单次、每天、工作日、每周、暂停和立即运行。日程按 IANA 时区计算，与 Webhook 共用队列和群结果投递。
+- 每个 Bot 可配置工具。基座按工具定义校验输入，读取类工具直接执行，写操作需要审批。澄清和审批期间，同一个 Agent Core 任务暂停，其他 Bot 可以继续工作。
+- 文本和 Markdown 产物由基座保存，可查询、下载，或显式发布到任务所在群。应用通过运行和群事件更新界面。
 
 基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
 
@@ -100,6 +102,14 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 `setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销。服务离线错过的周期会跳过，同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
 
+## 工具与待处理动作
+
+`listBotTools` 返回当前可用工具及启用状态。Bot 所有者用 `setBotTool` 启用 `get_utc_time`、`ask_user` 或 `save_text_artifact`。服务端插件实现 `ToolProvider`，提交带版本的工具说明、JSON Schema 和操作类型。工具授权在调用及审批后执行时重新检查。
+
+应用通过 `action.required` 事件发现待处理动作。任务发起人用 `listActions` 查看问题或待执行参数，用 `resolveAction` 提交 `approve`、`deny` 或 `answer`。相同的重复响应返回原处理结果。Python Worker 使用 Agent Core 的原生工具中断和继续接口。等待有时限。重启导致继续状态不可用时，任务标记为中断，已记录的工具结果保留，执行结果未知的写操作进入待核对状态。
+
+应用用 `listArtifacts` 和 `downloadArtifact` 获取任务文件。群任务的产物默认向任务发起人开放，`publishArtifact` 将指定版本共享给当前群成员。产物字节保存在 SQLite 同级的 `artifacts` 目录，备份时一并保留该目录。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -131,4 +141,4 @@ pnpm test:modelarts
 
 真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
-后续接入模块化工具、Composio、独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。
+后续接入 Composio、独立电脑、预览和人工接管。聊天参考插件和任务工作台分别增加体验测试。

@@ -1,0 +1,88 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { ActionRequest, ActionResolution } from "@hyperbot/contracts";
+import type { ArtifactStore } from "@hyperbot/core";
+import { field, issue, value } from "./http.js";
+import type { Store } from "./store.js";
+import type { ToolRegistry } from "./tools.js";
+
+function getResolution(action: ActionRequest, body: unknown): ActionResolution | undefined {
+  const decision = value(body, "decision");
+  if (action.kind === "approval") return decision === "approve" || decision === "deny" ? { decision } : undefined;
+  const text = field(body, "text", 2000);
+  const options = action.parameters.options;
+  if (decision === "answer" && text && (!Array.isArray(options) || options.includes(text))) return { decision, text };
+  return undefined;
+}
+
+export function registerTaskApi(app: FastifyInstance, store: Store, registry: ToolRegistry,
+                                artifacts: ArtifactStore, wake: () => void) {
+  const { tools } = store;
+  const usable = ({ principal }: FastifyRequest, runId: string) =>
+    !!store.visibleRun(runId, principal) && store.isRunOwner(runId, principal.userId);
+  const artifactAccess = ({ principal }: FastifyRequest, runId: string, published: boolean) =>
+    !!store.visibleRun(runId, principal) && (published || store.isRunOwner(runId, principal.userId));
+
+  app.get<{ Params: { id: string } }>("/v1/bots/:id/tools", async ({ params, principal }, reply) => {
+    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    const enabled = tools.enabled(params.id);
+    return registry.definitions().map((tool) => ({ ...tool, enabled: enabled.has(tool.name) }));
+  });
+
+  app.put<{ Params: { id: string; name: string } }>("/v1/bots/:id/tools/:name", async ({ params, body, principal }, reply) => {
+    if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    if (!registry.has(params.name)) return issue(reply, 404, "tool_not_found");
+    const enabled = value(body, "enabled");
+    if (typeof enabled !== "boolean") return issue(reply, 400, "invalid_tool_state");
+    tools.setEnabled(params.id, params.name, enabled);
+    return reply.code(204).send();
+  });
+
+  app.get<{ Querystring: { runId?: string } }>("/v1/actions", async (request) => {
+    const { principal, query } = request;
+    return tools.pendingActions(principal.userId, query.runId)
+      .filter((action) => usable(request, action.runId) && store.canExecute(action.runId)
+        && Date.parse(action.expiresAt) > Date.now());
+  });
+
+  app.post<{ Params: { id: string } }>("/v1/actions/:id/resolve", async (request, reply) => {
+    const action = tools.action(request.params.id);
+    if (!action || !usable(request, action.runId)) return issue(reply, 404, "action_not_found");
+    const resolution = getResolution(action, request.body);
+    if (!resolution) return issue(reply, 400, "invalid_action_response");
+    if (action.status !== "pending") {
+      if (JSON.stringify(action.resolution) === JSON.stringify(resolution)) return action;
+      return issue(reply, 409, "action_already_closed");
+    }
+    if (Date.parse(action.expiresAt) <= Date.now() || !store.canExecute(action.runId)) {
+      wake();
+      return issue(reply, 409, "action_unavailable");
+    }
+    const updated = store.resolveAction(action, resolution);
+    wake();
+    return updated;
+  });
+
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/artifacts", async ({ params, principal }, reply) => {
+    if (!store.visibleRun(params.id, principal)) return issue(reply, 404, "run_not_found");
+    return tools.artifacts(params.id, store.isRunOwner(params.id, principal.userId));
+  });
+  app.post<{ Params: { id: string } }>("/v1/artifacts/:id/publish", async (request, reply) => {
+    const artifact = tools.artifact(request.params.id);
+    if (!artifact || !usable(request, artifact.runId)) return issue(reply, 404, "artifact_not_found");
+    if (!artifact.groupId) return issue(reply, 409, "artifact_has_no_group");
+    return store.publishArtifact(artifact);
+  });
+  app.get<{ Params: { id: string } }>("/v1/artifacts/:id/download", async (request, reply) => {
+    const artifact = tools.artifact(request.params.id);
+    if (!artifact || !artifactAccess(request, artifact.runId, artifact.published)) return issue(reply, 404, "artifact_not_found");
+    let content: Uint8Array;
+    try {
+      content = artifacts.read(artifact.id);
+    } catch {
+      return issue(reply, 404, "artifact_content_unavailable");
+    }
+    const filename = encodeURIComponent(artifact.name).replace(/['()*]/g, (part) => `%${part.charCodeAt(0).toString(16)}`);
+    return reply.type(artifact.mediaType).header("X-Content-Type-Options", "nosniff")
+      .header("Content-Disposition", `attachment; filename*=UTF-8''${filename}`).send(Buffer.from(content));
+  });
+}

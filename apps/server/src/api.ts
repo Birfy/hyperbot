@@ -5,10 +5,12 @@ import { registerAdminApi } from "./admin-api.js";
 import { registerGroupApi } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
+import { registerTaskApi } from "./task-api.js";
+import { LocalTextTools, MemoryArtifactStore, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
 import { field, issue, requestKey } from "./http.js";
 import { isTerminal } from "@hyperbot/contracts";
-import type { AgentRuntime, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryRetriever, MemoryStore } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { Store } from "./store.js";
 
@@ -21,14 +23,18 @@ interface Options {
   token: string;
   clock?: () => number;
   schedulePollMs?: number;
+  tools?: ToolRegistry;
+  artifacts?: ArtifactStore;
 }
 
-export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs }: Options) {
+export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
+  tools = new ToolRegistry([new LocalTextTools()]), artifacts = new MemoryArtifactStore() }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
   const queue = new Queue(store, runtime, compressor, memories, retriever, (error) => {
     app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Job execution failed");
-  });
+  }, tools, artifacts);
   const expected = Buffer.from(`Bearer ${token}`);
+  let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
   function authorize(header: string | undefined) {
     const provided = Buffer.from(header ?? "");
@@ -48,7 +54,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.addHook("onReady", async () => {
     store.interruptStaleRuns();
     queue.wake();
+    taskTimer = setInterval(() => queue.wake(), 5000).unref();
   });
+  app.addHook("preClose", async () => { clearInterval(taskTimer); });
   app.addHook("onClose", async () => {
     await queue.stop();
     store.close();
@@ -58,9 +66,10 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerGroupApi(app, store, () => queue.wake(), authorize);
   registerWebhookApi(app, store, () => queue.wake());
   registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs);
+  registerTaskApi(app, store, tools, artifacts, () => queue.wake());
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
-      "run-events",
+      "run-events", "actions", "artifacts",
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
     ],

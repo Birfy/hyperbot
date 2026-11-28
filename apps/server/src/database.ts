@@ -142,3 +142,37 @@ export function migrateSchedules(db: Sqlite): void {
     PRAGMA user_version = 4;
   `));
 }
+
+export function migrateTools(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE bot_tools (
+      bot_id TEXT NOT NULL REFERENCES bots(id), name TEXT NOT NULL, PRIMARY KEY (bot_id, name)
+    ) STRICT;
+    CREATE TABLE tool_pauses (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id), continuation TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE tool_calls (
+      id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), continuation TEXT NOT NULL,
+      interrupt_id TEXT NOT NULL, model_call_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+      parameters TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('ready', 'pending', 'executing', 'complete', 'denied', 'failed', 'unknown')),
+      content TEXT, UNIQUE (run_id, interrupt_id), UNIQUE (run_id, model_call_id)
+    ) STRICT;
+    CREATE INDEX tool_calls_by_pause ON tool_calls(run_id, continuation, status);
+    CREATE TABLE action_requests (
+      id TEXT PRIMARY KEY NOT NULL REFERENCES tool_calls(id), kind TEXT NOT NULL CHECK (kind IN ('approval', 'clarification')),
+      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'answered', 'expired')),
+      expires_at INTEGER NOT NULL, resolution TEXT
+    ) STRICT;
+    CREATE INDEX action_requests_by_status ON action_requests(status, expires_at);
+    CREATE TABLE artifacts (
+      id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), name TEXT NOT NULL,
+      media_type TEXT NOT NULL CHECK (media_type IN ('text/plain', 'text/markdown')), size INTEGER NOT NULL,
+      created_at TEXT NOT NULL, published INTEGER NOT NULL CHECK (published IN (0, 1)) DEFAULT 0
+    ) STRICT;
+    CREATE INDEX artifacts_by_run ON artifacts(run_id);
+    ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'run.state_changed';
+    ALTER TABLE events ADD COLUMN reference_id TEXT;
+    PRAGMA user_version = 5;
+  `));
+}

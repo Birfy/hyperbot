@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { createApi } from "../apps/server/dist/api.js";
+import { Store } from "../apps/server/dist/store.js";
+import { ToolRegistry } from "../apps/server/dist/tools.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { start, stop } from "./support/process.mjs";
+
+const ownerToken = "tools-test-owner-token-ci";
+const workerToken = "tools-test-worker-token-ci";
+
+async function pending(client, runId, kind) {
+  const wait = AbortSignal.timeout(15_000);
+  while (true) {
+    const actions = await client.listActions(runId);
+    const action = actions.find((item) => item.kind === kind);
+    if (action) return action;
+    const run = await client.getRun(runId);
+    if (run.state === "failed" || run.state === "interrupted" || run.state === "succeeded") {
+      assert.fail(`Run reached ${run.state} (${run.error}) before expected ${kind}`);
+    }
+    await sleep(40, undefined, { signal: wait });
+  }
+}
+
+test("native Agent Core pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-tools-"));
+  const upstream = [];
+  const model = createServer(async (request, response) => {
+    assert.equal(request.url, "/v1/chat/completions");
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    const last = body.messages.at(-1);
+    upstream.push(last);
+    let message = { role: "assistant", content: "Independent task finished." };
+    function call(id, name, args) {
+      return { role: "assistant", content: null, tool_calls: [{
+        id, type: "function", function: { name, arguments: JSON.stringify(args) },
+      }] };
+    }
+    if (last.role === "user" && last.content === "Prepare a file") {
+      assert.deepEqual(new Set(body.tools.map(({ function: tool }) => tool.name)), new Set(["ask_user", "save_text_artifact"]));
+      message = call("choice_1", "ask_user", { question: "Which format?", options: ["Text", "Markdown"] });
+    } else if (last.tool_call_id === "choice_1") {
+      assert.match(last.content, /Markdown/);
+      message = call("file_1", "save_text_artifact", { name: "日报.md", text: "# Report\nReady.\n", format: "markdown" });
+    } else if (last.tool_call_id === "file_1") {
+      assert.match(last.content, /Artifact ID:/);
+      message = { role: "assistant", content: "Report saved." };
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      id: `chatcmpl-${upstream.length}`, object: "chat.completion", created: 1, model: "hyperbot-fixture",
+      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    }));
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_PORT: "0",
+    HYPERBOT_MODEL: "hyperbot-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
+    HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const serverEnv = {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
+  };
+  const launch = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
+  const server = await launch();
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  const client = new HyperbotClient(server.address, ownerToken);
+  const user = await client.createUser("Reviewer");
+  const viewer = await client.createApplication("Group viewer", ["groups"]);
+  const viewerToken = await client.issueAppCredential(viewer.id, user.id);
+  const observer = new HyperbotClient(server.address, viewerToken);
+  const bot = await client.createBot("Writer", "Prepare the requested report.");
+  await client.setBotTool(bot.id, "ask_user", true);
+  await client.setBotTool(bot.id, "save_text_artifact", true);
+  const enabled = (await client.listBotTools(bot.id)).filter(({ enabled }) => enabled);
+  assert.deepEqual(enabled.map(({ name }) => name), ["ask_user", "save_text_artifact"]);
+  const group = await client.createGroup("Approvals");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  await client.addGroupMember(group.id, "user", user.id);
+  const dispatch = await client.postGroupMessage(group.id, { input: "Prepare a file", mentionedBotIds: [bot.id] }, randomUUID());
+  const runId = dispatch.runs[0].id;
+  const question = await pending(client, runId, "clarification").catch((error) => {
+    throw new Error(`${error.message}\n${worker.diagnostics()}\n${server.diagnostics()}`);
+  });
+  assert.equal((await observer.getRun(runId)).state, "waiting_user");
+  assert.deepEqual(await observer.listActions(runId), []);
+  await assert.rejects(observer.resolveAction(question.id, { decision: "answer", text: "Markdown" }), { status: 404 });
+  await assert.rejects(client.resolveAction(question.id, { decision: "answer", text: "Invalid" }), { status: 400 });
+
+  const other = await client.createBot("Independent", "Independent task");
+  const separate = await client.createRun(other.id, "Run while the other task is parked.", randomUUID());
+  assert.equal((await client.waitForRun(separate.id, undefined, AbortSignal.timeout(8_000))).output, "Independent task finished.");
+  assert.equal((await client.getRun(runId)).state, "waiting_user");
+
+  const answer = { decision: "answer", text: "Markdown" };
+  const answered = await client.resolveAction(question.id, answer);
+  assert.deepEqual(await client.resolveAction(question.id, answer), answered);
+  await assert.rejects(client.resolveAction(question.id, { decision: "answer", text: "Text" }), { status: 409 });
+  const approval = await pending(client, runId, "approval").catch((error) => {
+    throw new Error(`${error.message}\n${worker.diagnostics()}\n${server.diagnostics()}`);
+  });
+  assert.equal(approval.parameters.name, "日报.md");
+  assert.deepEqual(await client.listArtifacts(runId), []);
+  await client.resolveAction(approval.id, { decision: "approve" });
+  const completed = await client.waitForRun(runId, undefined, AbortSignal.timeout(10_000));
+  assert.equal(completed.output, "Report saved.", worker.diagnostics());
+  assert.deepEqual((await client.listGroupMessages(group.id)).map(({ text }) => text), ["Prepare a file", "Report saved."]);
+
+  const [artifact] = await client.listArtifacts(runId);
+  assert.equal(artifact.published, false);
+  await assert.rejects(observer.downloadArtifact(artifact.id), { status: 404 });
+  const published = await client.publishArtifact(artifact.id);
+  assert.deepEqual(await client.publishArtifact(artifact.id), published);
+  const updates = await Array.fromAsync(client.events(runId));
+  assert.deepEqual(updates.filter(({ type }) => type === "action.required").map(({ actionId }) => actionId), [question.id, approval.id]);
+  assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
+
+  await stop(server.child);
+  const restarted = await launch();
+  t.after(() => stop(restarted.child));
+  const next = new HyperbotClient(restarted.address, viewerToken);
+  const file = await next.downloadArtifact(artifact.id);
+  assert.match(file.headers.get("content-disposition"), /^attachment; filename\*=UTF-8''/);
+  assert.equal(await file.text(), "# Report\nReady.\n");
+});
+
+test("uncertain writes are persisted once and never replayed", async (t) => {
+  const store = new Store(":memory:");
+  const def = { name: "write_once", version: "1", description: "Write once", effect: "write",
+    parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false } };
+  let writes = 0;
+  let resumes = 0;
+  let discarded = 0;
+  const app = createApi({
+    store, token: ownerToken, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: {
+      execute: async ({ runId }) => ({ protocol: 1, runId, continuation: "deadbeef", tools: [
+        { interruptId: "approval-1", callId: "call-1", name: "write_once", parameters: { value: "approved" } },
+      ] }),
+      resume: async () => { resumes++; throw new Error("Must not resume an uncertain write"); },
+      discard: async () => { discarded++; },
+    },
+    tools: new ToolRegistry([{
+      definitions: () => [def], async execute() { writes++; throw new Error("Provider disconnected after request"); },
+    }]),
+  });
+  t.after(() => app.close());
+  const client = new HyperbotClient(await app.listen({ port: 0, host: "127.0.0.1" }), ownerToken);
+  const bot = await client.createBot("Writer", "Write if permitted");
+  await client.setBotTool(bot.id, "write_once", true);
+  const run = await client.createRun(bot.id, "write", randomUUID());
+  const action = await pending(client, run.id, "approval");
+  await client.resolveAction(action.id, { decision: "approve" });
+  assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(6_000))).error, "tool_outcome_unknown");
+  await client.resolveAction(action.id, { decision: "approve" });
+  assert.deepEqual([writes, resumes, discarded], [1, 0, 1]);
+});

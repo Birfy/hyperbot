@@ -68,9 +68,10 @@ export interface GroupDispatch { message: GroupMessage; runs: Run[] }
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
   | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state">; sourceMessageId: string }
+  | { type: "group.artifact.published"; artifact: Artifact }
 );
 
-export type RunState = "queued" | "running" | "waiting_child" | "succeeded" | "failed" | "interrupted";
+export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted";
 export interface Run {
   id: string;
   botId: string;
@@ -84,12 +85,45 @@ export interface Run {
   error: string | null;
 }
 
-export interface RunEvent {
+export type RunEvent = {
   id: number;
-  type: "run.state_changed";
   runId: string;
-  state: RunState;
   at: string;
+} & ({ type: "run.state_changed"; state: RunState }
+  | { type: "action.required"; actionId: string }
+  | { type: "artifact.published"; artifactId: string });
+
+export interface ToolDefinition {
+  name: string;
+  version: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  effect: "read" | "write" | "user_input";
+}
+export interface BotTool extends ToolDefinition { enabled: boolean }
+
+export interface ActionRequest {
+  id: string;
+  runId: string;
+  botId: string;
+  toolName: string;
+  kind: "approval" | "clarification";
+  status: "pending" | "approved" | "denied" | "answered" | "expired";
+  parameters: Record<string, unknown>;
+  expiresAt: string;
+  resolution: ActionResolution | null;
+}
+export type ActionResolution = { decision: "approve" | "deny" } | { decision: "answer"; text: string };
+
+export interface Artifact {
+  id: string;
+  runId: string;
+  name: string;
+  mediaType: "text/plain" | "text/markdown";
+  size: number;
+  createdAt: string;
+  groupId: string | null;
+  published: boolean;
 }
 
 export interface Turn {
@@ -106,13 +140,26 @@ export interface ExecutionRequest {
   memories: string[];
   groupHistory?: Pick<GroupMessage, "authorKind" | "authorName" | "text">[];
   handoff?: { fromBotId: string; output: string };
+  tools?: ToolDefinition[];
 }
 
-export interface ExecutionResult {
+export interface WorkerToolCall {
+  interruptId: string;
+  callId: string;
+  name: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface WorkerToolReply {
+  interruptId: string;
+  ok: boolean;
+  content: string;
+}
+
+export type ExecutionResult = {
   protocol: 1;
   runId: string;
-  output: string;
-}
+} & ({ output: string } | { continuation: string; tools: WorkerToolCall[] });
 
 export const isTerminal = (state: RunState): boolean =>
   state === "succeeded" || state === "failed" || state === "interrupted";

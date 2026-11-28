@@ -1,0 +1,153 @@
+import { randomUUID } from "node:crypto";
+import type { ActionRequest, ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
+import type { Sqlite } from "./database.js";
+
+export interface ToolPause { runId: string; continuation: string; expiresAt: number }
+export interface ToolCallRecord {
+  id: string;
+  runId: string;
+  interruptId: string;
+  name: string;
+  version: string;
+  parameters: Record<string, unknown>;
+  status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
+  content: string | null;
+}
+
+export interface PreparedCall extends WorkerToolCall {
+  definition?: ToolDefinition;
+}
+
+type ActionRow = Omit<ActionRequest, "parameters" | "resolution" | "expiresAt"> & {
+  parameters: string; resolution: string | null; expiresAt: number;
+};
+const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name AS toolName, a.kind, a.status,
+  c.parameters, a.expires_at AS expiresAt, a.resolution FROM action_requests a
+  JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id`;
+const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
+  a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
+
+export class ToolStore {
+  constructor(private db: Sqlite) {}
+
+  enabled(botId: string): Set<string> {
+    return new Set(this.db.all<{ name: string }>("SELECT name FROM bot_tools WHERE bot_id = ?", botId).map(({ name }) => name));
+  }
+
+  setEnabled(botId: string, name: string, enabled: boolean): void {
+    if (enabled) this.db.prepare("INSERT OR IGNORE INTO bot_tools VALUES (?, ?)").run(botId, name);
+    else this.db.prepare("DELETE FROM bot_tools WHERE bot_id = ? AND name = ?").run(botId, name);
+  }
+
+  createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number): string[] {
+    this.db.prepare("INSERT INTO tool_pauses VALUES (?, ?, ?)").run(runId, continuation, expiresAt);
+    const actions: string[] = [];
+    for (const call of calls) {
+      const id = randomUUID();
+      const effect = call.definition?.effect;
+      const status = !effect ? "denied" : effect === "read" ? "ready" : "pending";
+      this.db.prepare(`
+        INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version, parameters, status, content)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, runId, continuation, call.interruptId, call.callId, call.name, call.definition?.version ?? "",
+        JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.");
+      if (status === "pending") {
+        this.db.prepare(`
+          INSERT INTO action_requests (id, kind, status, expires_at) VALUES (?, ?, 'pending', ?)
+        `).run(id, effect === "write" ? "approval" : "clarification", expiresAt);
+        actions.push(id);
+      }
+    }
+    return actions;
+  }
+
+  pause(runId: string): ToolPause | undefined {
+    return this.db.get("SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses WHERE run_id = ?", runId);
+  }
+
+  expired(now: number): ToolPause[] {
+    return this.db.all("SELECT run_id AS runId, continuation, expires_at AS expiresAt FROM tool_pauses WHERE expires_at <= ?", now);
+  }
+
+  calls(pause: ToolPause): ToolCallRecord[] {
+    return this.db.all<Omit<ToolCallRecord, "parameters"> & { parameters: string }>(`
+      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, parameters, status, content
+      FROM tool_calls WHERE run_id = ? AND continuation = ? ORDER BY rowid
+    `, pause.runId, pause.continuation).map((row) => ({ ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown> }));
+  }
+
+  clearPause(runId: string): void {
+    this.db.prepare("DELETE FROM tool_pauses WHERE run_id = ?").run(runId);
+  }
+
+  interrupt(runId: string): void {
+    this.db.prepare(`
+      UPDATE action_requests SET status = 'expired' WHERE status = 'pending' AND id IN
+      (SELECT id FROM tool_calls WHERE run_id = ?)
+    `).run(runId);
+    this.db.prepare(`
+      UPDATE tool_calls SET status = CASE WHEN status = 'executing' THEN 'unknown' ELSE 'denied' END
+      WHERE run_id = ? AND status IN ('pending', 'ready', 'executing')
+    `).run(runId);
+    this.clearPause(runId);
+  }
+
+  action(id: string): ActionRequest | undefined {
+    const row = this.db.get<ActionRow>(`${actionSelect} WHERE a.id = ?`, id);
+    return row && this.decodeAction(row);
+  }
+
+  pendingActions(userId: string, runId?: string): ActionRequest[] {
+    return this.db.all<ActionRow>(`
+      ${actionSelect} WHERE r.owner_id = ? AND a.status = 'pending' AND (? IS NULL OR r.id = ?)
+      ORDER BY a.rowid LIMIT 100
+    `, userId, runId ?? null, runId ?? null).map((row) => this.decodeAction(row));
+  }
+
+  resolve(action: ActionRequest, resolution: ActionResolution): ActionRequest {
+    const status = resolution.decision === "approve" ? "approved" : resolution.decision === "deny" ? "denied" : "answered";
+    this.db.prepare("UPDATE action_requests SET status = ?, resolution = ? WHERE id = ? AND status = 'pending'")
+      .run(status, JSON.stringify(resolution), action.id);
+    const toolStatus = resolution.decision === "approve" ? "ready" : resolution.decision === "deny" ? "denied" : "complete";
+    const result = resolution.decision === "answer" ? resolution.text
+      : resolution.decision === "deny" ? "The user declined this tool call." : null;
+    this.db.prepare("UPDATE tool_calls SET status = ?, content = ? WHERE id = ? AND status = 'pending'")
+      .run(toolStatus, result, action.id);
+    return this.action(action.id)!;
+  }
+
+  beginCall(id: string): boolean {
+    return this.db.prepare("UPDATE tool_calls SET status = 'executing' WHERE id = ? AND status = 'ready'").run(id).changes === 1;
+  }
+
+  finishCall(id: string, status: "complete" | "failed" | "unknown", content: string): boolean {
+    return this.db.prepare("UPDATE tool_calls SET status = ?, content = ? WHERE id = ? AND status = 'executing'")
+      .run(status, content, id).changes === 1;
+  }
+
+  registerArtifact(artifact: Artifact): void {
+    this.db.prepare(`
+      INSERT INTO artifacts (id, run_id, name, media_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(artifact.id, artifact.runId, artifact.name, artifact.mediaType, artifact.size, artifact.createdAt);
+  }
+
+  publishArtifact(id: string): boolean {
+    return this.db.prepare("UPDATE artifacts SET published = 1 WHERE id = ? AND published = 0").run(id).changes === 1;
+  }
+
+  artifact(id: string): Artifact | undefined {
+    const row = this.db.get<Artifact>(`${artifactSelect} WHERE a.id = ?`, id);
+    return row && { ...row, published: !!row.published };
+  }
+
+  artifacts(runId: string, includePrivate: boolean): Artifact[] {
+    return this.db.all<Artifact>(`${artifactSelect} WHERE a.run_id = ? AND (? = 1 OR a.published = 1) ORDER BY a.rowid`,
+      runId, Number(includePrivate)).map((item) => ({ ...item, published: !!item.published }));
+  }
+
+  private decodeAction(row: ActionRow): ActionRequest {
+    return { ...row, expiresAt: new Date(row.expiresAt).toISOString(),
+      parameters: JSON.parse(row.parameters) as Record<string, unknown>,
+      resolution: row.resolution ? JSON.parse(row.resolution) as ActionResolution : null };
+  }
+}

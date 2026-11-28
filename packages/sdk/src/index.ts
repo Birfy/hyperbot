@@ -1,5 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type Memory, type Run, type RunEvent } from "@hyperbot/contracts";
-import type { Application, AppScope, Group, GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
+import type { ActionRequest, ActionResolution, Application, AppScope, Artifact, BotTool, Group,
+  GroupDispatch, GroupEvent, GroupMember, GroupMessage, LocalUser, MemberKind } from "@hyperbot/contracts";
 import type { WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
@@ -113,6 +114,37 @@ export class HyperbotClient {
 
   createBot(name: string, instructions: string): Promise<Bot> {
     return this.request("/v1/bots", { name, instructions });
+  }
+
+  listBotTools(botId: string): Promise<BotTool[]> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/tools`);
+  }
+
+  async setBotTool(botId: string, name: string, enabled: boolean): Promise<void> {
+    await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(name)}`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
+    });
+  }
+
+  listActions(runId?: string): Promise<ActionRequest[]> {
+    return this.request(`/v1/actions${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`);
+  }
+
+  resolveAction(id: string, resolution: ActionResolution): Promise<ActionRequest> {
+    return this.request(`/v1/actions/${encodeURIComponent(id)}/resolve`, resolution);
+  }
+
+  listArtifacts(runId: string): Promise<Artifact[]> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/artifacts`);
+  }
+
+  async publishArtifact(id: string): Promise<Artifact> {
+    const response = await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/publish`, { method: "POST" });
+    return await response.json() as Artifact;
+  }
+
+  downloadArtifact(id: string): Promise<Response> {
+    return this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/download`, {});
   }
 
   createConversation(botId: string): Promise<Conversation> {

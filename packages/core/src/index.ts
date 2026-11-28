@@ -1,7 +1,34 @@
-import type { ExecutionRequest, ExecutionResult, Memory, Turn } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
 export interface AgentRuntime {
   execute(request: ExecutionRequest): Promise<ExecutionResult>;
+  resume?(runId: string, continuation: string, replies: WorkerToolReply[]): Promise<ExecutionResult>;
+  discard?(runId: string, continuation: string): Promise<void>;
+}
+
+export interface ToolContext {
+  runId: string;
+  botId: string;
+  userId: string;
+  appId: string | null;
+  groupId: string | null;
+  callId: string;
+  signal: AbortSignal;
+}
+
+export interface ToolResult {
+  content: string;
+  artifact?: Pick<Artifact, "name" | "mediaType"> & { text: string };
+}
+
+export interface ToolProvider {
+  definitions(): readonly ToolDefinition[];
+  execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+export interface ArtifactStore {
+  put(id: string, bytes: Uint8Array): void;
+  read(id: string): Uint8Array;
 }
 
 export interface ContextCompressor {

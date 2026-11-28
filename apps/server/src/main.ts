@@ -1,9 +1,10 @@
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { KeywordMemories, RecentTurns } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
+import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
 
 process.umask(0o077);
 
@@ -24,9 +25,10 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const path = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
 const store = new Store(path);
+const artifacts = path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts"));
 const app = createApi({
   store, memories: store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
-  compressor: new RecentTurns(), retriever: new KeywordMemories(),
+  compressor: new RecentTurns(), retriever: new KeywordMemories(), artifacts,
 });
 
 const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };

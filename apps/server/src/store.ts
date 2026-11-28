@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
-import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules } from "./database.js";
+import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools } from "./database.js";
 import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
-import type { Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState,
+import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
+import type { ActionRequest, ActionResolution, Artifact, Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState,
   Schedule, ScheduleOccurrence, Turn, WebhookReceipt } from "@hyperbot/contracts";
-import type { MemoryStore } from "@hyperbot/core";
+import type { MemoryStore, ToolContext } from "@hyperbot/core";
 
+const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
+  ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  input, CASE WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
+  input, CASE WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
+    WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
     THEN 'waiting_child' ELSE state END AS state, output, error`;
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
   handoff_bot_id AS handoffBotId, handoff_text AS handoffText`;
@@ -30,18 +34,20 @@ export class Store implements MemoryStore {
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
+  readonly tools: ToolStore;
 
   constructor(path: string) {
     this.db = new Sqlite(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules];
+    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
     this.groups = new GroupStore(this.db);
     this.webhooks = new WebhookStore(this.db);
     this.schedules = new ScheduleStore(this.db);
+    this.tools = new ToolStore(this.db);
   }
 
   createBot(name: string, instructions: string, ownerId = localOwnerId): Bot {
@@ -232,12 +238,78 @@ export class Store implements MemoryStore {
 
   claim(): Run | undefined {
     return this.db.transaction(() => {
-      const run = this.db.get<Run>(`SELECT ${runColumns} FROM runs WHERE state = 'queued' ORDER BY rowid LIMIT 1`);
+      const resumable = this.db.get<Run>(`
+        SELECT ${runColumns} FROM runs WHERE state = 'running'
+        AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id) AND NOT ${pendingUserAction}
+        ORDER BY rowid LIMIT 1
+      `);
+      if (resumable) return resumable;
+      const run = this.db.get<Run>(`
+        SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT EXISTS (
+          SELECT 1 FROM tool_pauses p JOIN runs parked ON parked.id = p.run_id WHERE parked.bot_id = runs.bot_id
+          AND (parked.conversation_id = runs.conversation_id OR parked.group_id = runs.group_id)
+        ) ORDER BY rowid LIMIT 1
+      `);
       if (!run) return undefined;
       this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
       this.addEvent(run.id, "running");
       return { ...run, state: "running" };
     });
+  }
+
+  startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number): void {
+    this.db.transaction(() => {
+      const actions = this.tools.createPause(runId, continuation, calls, expiresAt);
+      if (actions.length) this.addEvent(runId, "waiting_user");
+      for (const id of actions) this.addDetailEvent(runId, "action.required", id);
+    });
+  }
+
+  toolContext(runId: string, callId: string, signal: AbortSignal): ToolContext | undefined {
+    const run = this.runRecord(runId);
+    if (run?.state !== "running" || !this.authorized(run)) return undefined;
+    return { runId, callId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId, signal };
+  }
+
+  resolveAction(action: ActionRequest, resolution: ActionResolution): ActionRequest {
+    return this.db.transaction(() => {
+      const resolved = this.tools.resolve(action, resolution);
+      if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
+      return resolved;
+    });
+  }
+
+  expireToolPauses(now: number): ToolPause[] {
+    return this.db.transaction(() => {
+      const expired = this.tools.expired(now);
+      for (const pause of expired) {
+        const run = this.getRun(pause.runId);
+        if (run) this.settle(run, "interrupted", null, "action_expired");
+      }
+      return expired;
+    });
+  }
+
+  finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: Artifact): void {
+    this.db.transaction(() => {
+      if (this.tools.finishCall(id, status, content) && artifact) this.tools.registerArtifact(artifact);
+    });
+  }
+
+  publishArtifact(artifact: Artifact): Artifact {
+    return this.db.transaction(() => {
+      if (this.tools.publishArtifact(artifact.id)) {
+        this.addDetailEvent(artifact.runId, "artifact.published", artifact.id);
+        if (artifact.groupId) this.groups.addEvent(artifact.groupId, {
+          type: "group.artifact.published", artifact: { ...artifact, published: true },
+        }, new Date().toISOString());
+      }
+      return this.tools.artifact(artifact.id)!;
+    });
+  }
+
+  isRunOwner(runId: string, userId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM runs WHERE id = ? AND owner_id = ?", runId, userId);
   }
 
   canExecute(id: string): boolean {
@@ -257,10 +329,10 @@ export class Store implements MemoryStore {
     return groupHistory.length ? { groupHistory } : {};
   }
 
-  finish(id: string, state: "succeeded" | "failed", output: string | null, error: string | null): void {
+  finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
     this.db.transaction(() => {
       const run = this.runRecord(id);
-      if (run?.state !== "running") return;
+      if (run?.state !== "running" && run?.state !== "waiting_user") return;
       if (!this.authorized(run)) {
         this.settle(run, "failed", null, "execution_authorization_revoked");
         return;
@@ -309,7 +381,10 @@ export class Store implements MemoryStore {
 
   private settle(run: Run, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null): void {
     const update = this.db.prepare("UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ? AND state = 'running'");
-    if (update.run(state, output, error, run.id).changes) this.addEvent(run.id, state);
+    if (update.run(state, output, error, run.id).changes) {
+      if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
+      this.addEvent(run.id, state);
+    }
     if (run.parentRunId && update.run(state, output, error, run.parentRunId).changes) this.addEvent(run.parentRunId, state);
   }
 
@@ -336,10 +411,19 @@ export class Store implements MemoryStore {
   }
 
   eventsAfter(runId: string, cursor: number): RunEvent[] {
-    return this.db.all(`
-      SELECT id, 'run.state_changed' AS type, run_id AS runId, state, at FROM events
+    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string }>(`
+      SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId FROM events
       WHERE run_id = ? AND id > ? ORDER BY id
-    `, runId, cursor);
+    `, runId, cursor).map(({ id, type, runId, state, at, referenceId }) => {
+      if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
+      if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
+      return { id, runId, at, type, state };
+    });
+  }
+
+  private addDetailEvent(runId: string, type: "action.required" | "artifact.published", referenceId: string): void {
+    this.db.prepare("INSERT INTO events (run_id, state, at, kind, reference_id) VALUES (?, '', ?, ?, ?)")
+      .run(runId, new Date().toISOString(), type, referenceId);
   }
 
   listMemories(botId: string, limit = 500): Memory[] {

@@ -13,7 +13,7 @@ const bots = await client.listBots();
 const bot = bots[0] ?? await client.createBot("助手", "你是用户的任务助手。按要求完成任务，给出清晰的结果。");
 const run = await client.createRun(bot.id, input, randomUUID());
 const result = await client.waitForRun(run.id, (event) => {
-  console.error(event.state, event.runId);
+  if (event.type === "run.state_changed") console.error(event.state, event.runId);
 }, AbortSignal.timeout(110_000));
 
 if (result.state === "succeeded") console.log(result.output);

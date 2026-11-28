@@ -1,0 +1,125 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Ajv, type ValidateFunction } from "ajv";
+import type { ToolDefinition } from "@hyperbot/contracts";
+import type { ArtifactStore, ToolContext, ToolProvider, ToolResult } from "@hyperbot/core";
+
+interface RegisteredTool { definition: ToolDefinition; provider: ToolProvider; validate: ValidateFunction }
+
+export class ToolRegistry {
+  private readonly tools = new Map<string, RegisteredTool>();
+
+  constructor(providers: readonly ToolProvider[]) {
+    const schemas = new Ajv({ strict: false });
+    for (const provider of providers) {
+      for (const definition of provider.definitions()) {
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(definition.name) || this.tools.has(definition.name)) {
+          throw new Error(`Invalid or duplicate tool name: ${definition.name}`);
+        }
+        const copy = structuredClone(definition);
+        this.tools.set(copy.name, { definition: copy, provider, validate: schemas.compile(copy.parameters) });
+      }
+    }
+  }
+
+  definitions(): ToolDefinition[] {
+    return Array.from(this.tools.values(), ({ definition }) => definition);
+  }
+
+  has(name: string): boolean {
+    return this.tools.has(name);
+  }
+
+  validated(name: string, parameters: Record<string, unknown>): ToolDefinition | undefined {
+    const tool = this.tools.get(name);
+    return tool?.validate(parameters) ? tool.definition : undefined;
+  }
+
+  async execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+    context.signal.throwIfAborted();
+    if (!this.validated(name, parameters)) throw new Error("Invalid tool request");
+    return this.tools.get(name)!.provider.execute(name, parameters, context);
+  }
+}
+
+const textTools = [
+  {
+    name: "get_utc_time", version: "1", description: "Read the current time in UTC.", effect: "read",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "ask_user", version: "1", description: "Ask the user for input and wait for the response.", effect: "user_input",
+    parameters: {
+      type: "object", properties: {
+        question: { type: "string", minLength: 1, maxLength: 1000 },
+        options: { type: "array", items: { type: "string", minLength: 1, maxLength: 160 }, uniqueItems: true, minItems: 2, maxItems: 5 },
+      }, required: ["question"], additionalProperties: false,
+    },
+  },
+  {
+    name: "save_text_artifact", version: "1", description: "Save a plain-text or Markdown deliverable to this task. The user will be asked to approve the file.", effect: "write",
+    parameters: {
+      type: "object", properties: {
+        name: { type: "string", minLength: 1, maxLength: 120 },
+        text: { type: "string", minLength: 1, maxLength: 24_000 },
+        format: { type: "string", enum: ["text", "markdown"] },
+      }, required: ["name", "text", "format"], additionalProperties: false,
+    },
+  },
+] satisfies ToolDefinition[];
+
+export class LocalTextTools implements ToolProvider {
+  definitions(): readonly ToolDefinition[] { return textTools; }
+
+  async execute(name: string, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+    context.signal.throwIfAborted();
+    if (name === "get_utc_time") return { content: new Date().toISOString() };
+    if (name === "save_text_artifact") return {
+      content: "The user approved saving this file.",
+      artifact: {
+        name: parameters.name as string, text: parameters.text as string,
+        mediaType: parameters.format === "markdown" ? "text/markdown" : "text/plain",
+      },
+    };
+    throw new Error("This tool has no host-side execution");
+  }
+}
+
+export class FileArtifactStore implements ArtifactStore {
+  constructor(private directory: string) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
+
+  put(id: string, bytes: Uint8Array): void {
+    const target = this.path(id);
+    const temp = join(this.directory, `.partial-${randomUUID()}`);
+    try {
+      writeFileSync(temp, bytes, { mode: 0o600, flag: "wx" });
+      renameSync(temp, target);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+
+  read(id: string): Uint8Array {
+    return readFileSync(this.path(id));
+  }
+
+  private path(id: string): string {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid artifact ID");
+    return join(this.directory, id);
+  }
+}
+
+export class MemoryArtifactStore implements ArtifactStore {
+  private readonly files = new Map<string, Uint8Array>();
+
+  put(id: string, bytes: Uint8Array): void { this.files.set(id, Uint8Array.from(bytes)); }
+
+  read(id: string): Uint8Array {
+    const bytes = this.files.get(id);
+    if (!bytes) throw new Error("Missing artifact");
+    return Uint8Array.from(bytes);
+  }
+}

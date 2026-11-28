@@ -4,7 +4,8 @@ import type { Sqlite } from "./database.js";
 
 type MessageRow = Omit<GroupMessage, "mentionedBotIds"> & { mentionedBotIds: string };
 type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
-  | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">;
+  | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">
+  | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">;
 const messageColumns = `id, group_id AS groupId, author_kind AS authorKind, author_id AS authorId,
   author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId`;
 
