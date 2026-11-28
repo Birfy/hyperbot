@@ -15,6 +15,7 @@ export interface ExecutionTarget {
 
 export interface AgentRuntime {
   workerId?(): Promise<string | null>;
+  acceptsImages?(workerId: string | undefined): boolean | undefined;
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult>;
   validateContinuation?(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void>;
   resume?(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult>;

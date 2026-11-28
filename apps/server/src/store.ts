@@ -6,7 +6,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
-  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait } from "./database.js";
+  migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -137,7 +137,7 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait];
+      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -162,7 +162,7 @@ export class Store implements MemoryStore {
       this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id, avatar) VALUES (?, ?, ?, ?, ?)")
         .run(id, name, instructions, ownerId, avatar);
       this.saveBotRevision(id);
-      this.db.prepare("INSERT INTO bot_computers VALUES (?, ?)").run(randomUUID(), id);
+      this.db.prepare("INSERT INTO bot_computers (id, bot_id) VALUES (?, ?)").run(randomUUID(), id);
       return this.getBot(id)!;
     });
   }
@@ -189,8 +189,17 @@ export class Store implements MemoryStore {
     return this.db.get("SELECT id, bot_id AS botId FROM bot_computers WHERE bot_id = ?", botId);
   }
 
-  allComputers(): { id: string; botId: string }[] {
-    return this.db.all("SELECT id, bot_id AS botId FROM bot_computers");
+  allComputers(): { id: string; botId: string; reservedRunId: string | null }[] {
+    return this.db.all("SELECT id, bot_id AS botId, reserved_run_id AS reservedRunId FROM bot_computers");
+  }
+
+  reserveComputer(id: string, runId: string): boolean {
+    return this.db.prepare(`UPDATE bot_computers SET reserved_run_id = ? WHERE id = ? AND reserved_run_id IS NULL
+      AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND bot_id = bot_computers.bot_id)`).run(runId, id, runId).changes === 1;
+  }
+
+  clearComputerReservation(id: string, runId: string): void {
+    this.db.prepare("UPDATE bot_computers SET reserved_run_id = NULL WHERE id = ? AND reserved_run_id = ?").run(id, runId);
   }
 
   getBot(id: string): Bot | undefined {

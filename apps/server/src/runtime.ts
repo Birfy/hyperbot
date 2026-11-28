@@ -35,6 +35,8 @@ class WorkerInterrupted extends Error {
 }
 
 export class WorkerRuntime implements AgentRuntime {
+  private imageCapability?: { workerId: string; acceptsImages: boolean };
+
   constructor(private baseUrl: URL, private token: string, private timeout = 95_000) {}
 
   async workerId(): Promise<string | null> {
@@ -47,10 +49,19 @@ export class WorkerRuntime implements AgentRuntime {
         return null;
       }
       const state: unknown = await response.json();
-      return isWorkerMessage("HealthReply", state) ? state.workerId : null;
+      if (!isWorkerMessage("HealthReply", state)) return null;
+      const images = response.headers.get("x-hyperbot-model-accepts-images");
+      this.imageCapability = images === "0" || images === "1"
+        ? { workerId: state.workerId, acceptsImages: images === "1" } : undefined;
+      return state.workerId;
     } catch {
       return null;
     }
+  }
+
+  acceptsImages(workerId: string | undefined): boolean | undefined {
+    const capability = this.imageCapability;
+    return capability && capability.workerId === workerId ? capability.acceptsImages : undefined;
   }
 
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
@@ -390,7 +401,9 @@ export class Queue {
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
-    const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
+    const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
+    const offers = this.runtime.resume ? this.currentTools(run)
+      .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
@@ -412,7 +425,8 @@ export class Queue {
   }
 
   private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget): Promise<ExecutionResult> {
-    if (!this.agentState || request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
+    const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
+    if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       return this.runtime.execute(request, target);
     }
     const frozen = this.store.rememberNativeRequest(run, request);
@@ -449,7 +463,12 @@ export class Queue {
       const connection = this.agentState.open(run, scope.userId);
       try {
         const nativeTarget = { ...target, nativeResume: { request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
-        this.offered.set(run.id, new Map(this.currentTools(run).map((tool) => [tool.definition.name, tool])));
+        const frozen = new Map(request.tools?.map((tool) => [tool.name, tool]));
+        const offers = this.currentTools(run).filter(({ definition }) => {
+          const original = frozen.get(definition.name);
+          return original?.version === definition.version && original.effect === definition.effect;
+        });
+        this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
         const result = await this.continueTools(run, pause, control, nativeTarget, enterExecution);
         return result && this.durableResult(run, result);
       } finally { connection.close(); }

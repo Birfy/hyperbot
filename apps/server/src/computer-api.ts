@@ -128,8 +128,9 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
       if (action?.status === "pending" && store.canExecute(action.runId) && managedRun(request, action.runId)
         && store.access.canUsePrincipal(request.principal, "computers")) {
         const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;
-        store.resolveAction(action, { decision: "answer", text: "The user handed the computer back. Continue from the current screen." },
-          { id: request.principal.userId, image });
+        const text = image ? "The user handed the computer back. Continue from the current screen."
+          : "The user handed the computer back. Read the current window with computer_read_window if it is available.";
+        store.resolveAction(action, { decision: "answer", text }, { id: request.principal.userId, image });
         wake();
       }
       return reply.code(204).send();

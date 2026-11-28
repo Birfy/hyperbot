@@ -388,7 +388,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         pending = asyncio.run_coroutine_threadsafe(self.runtime.health(), self.loop)
         try:
-            self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump())
+            self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump(),
+                           {"X-Hyperbot-Model-Accepts-Images": "1" if self.runtime.accepts_images else "0"})
         except TimeoutError:
             pending.cancel()
             self.send_error_reply(503, "worker_unavailable")
@@ -518,12 +519,14 @@ class WorkerHandler(BaseHTTPRequestHandler):
     def send_error_reply(self, status, code):
         self.send_json(status, WorkerError.model_validate({"error": code}).model_dump())
 
-    def send_json(self, status: int, value: dict):
+    def send_json(self, status: int, value: dict, headers: dict[str, str] | None = None):
         body = json.dumps(value).encode()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for name, header in (headers or {}).items():
+                self.send_header(name, header)
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
@@ -542,7 +545,7 @@ def main():
         raise SystemExit("Set HYPERBOT_MODEL, HYPERBOT_MODEL_URL and HYPERBOT_MODEL_KEY")
     if model_url.scheme == "http" and model_url.hostname not in {"127.0.0.1", "::1", "localhost"}:
         raise SystemExit("HYPERBOT_MODEL_URL must use HTTPS for remote models")
-    accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "1")
+    accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "0" if model_name == "deepseek-v4-flash" else "1")
     if accepts_images not in {"0", "1"}:
         raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
     runtime = JiuwenRuntime(model_name, api_base, api_key, accepts_images=accepts_images == "1")

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { localOwnerId } from "../apps/server/dist/access.js";
@@ -11,7 +14,7 @@ import { WorkerRuntime } from "../apps/server/dist/runtime.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { start } from "./support/process.mjs";
+import { start, stop } from "./support/process.mjs";
 
 const ownerToken = "desktop-ci-owner-token";
 const workerToken = "desktop-test-worker-token-ci";
@@ -121,6 +124,98 @@ test("desktop contention parks the original tool without holding a model slot or
   assert.deepEqual((await Array.fromAsync(client.events(resumed.id))).map(({ state }) => state),
     ["queued", "running", "waiting_computer", "running", "succeeded"]);
   assert.equal((await client.getRun(cancelled.id)).state, "cancelled");
+});
+
+test("DeepSeek V4 Flash text desktop resumes after replacing both the host and Worker", { timeout: 45_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-text-desktop-"));
+  const database = join(directory, "hyperbot.sqlite");
+  let app;
+  const move = { type: "move", x: 20, y: 30 };
+  const approval = { type: "text", text: "Operator verified" };
+  const requests = [];
+  const backend = new class extends FixtureDesktop {
+    async readWindow(id) {
+      assert(this.live.has(id));
+      return `Active window: ${this.inputByDesktop.get(id)?.at(-1)?.text}`;
+    }
+  }();
+  const modelName = "deepseek-v4-flash";
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    requests.push(body);
+    const results = new Map(body.messages.filter(({ role }) => role === "tool")
+      .map(({ tool_call_id, content }) => [tool_call_id, content]));
+    const call = (id, name, parameters) => ({ role: "assistant", content: null, tool_calls: [{
+      id, type: "function", function: { name, arguments: JSON.stringify(parameters) },
+    }] });
+    let message;
+    if (!results.has("move")) message = call("move", "computer_input", move);
+    else if (!results.has("takeover")) message = call("takeover", "computer_request_takeover", { reason: "Verify the window." });
+    else if (!results.has("read")) message = call("read", "computer_read_window", {});
+    else message = { role: "assistant", content: String(results.get("read")) };
+    modelReply(response, body, message, { id: `desktop-text-${requests.length}`, model: modelName });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await app?.close();
+    await new Promise((resolve) => model.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const newWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+    HYPERBOT_MODEL: modelName, HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: undefined,
+  }, "Hyperbot worker listening at ");
+  async function newHost(worker) {
+    const store = new Store(database);
+    const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
+    app = createApi({ store, computers: new ComputerManager(store, backend), runtime, token: ownerToken, memories: store,
+      compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: true });
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    return { store, client: new HyperbotClient(address, ownerToken) };
+  }
+
+  const firstWorker = await newWorker();
+  const first = await newHost(firstWorker);
+  const bot = await first.client.createBot("Desktop reviewer", "Follow the operator's instructions.");
+  for (const name of ["computer_view", "computer_input", "computer_request_takeover", "computer_read_window"]) {
+    await first.client.setBotTool(bot.id, name, true);
+  }
+  const run = await first.client.createRun(bot.id, "Verify the desktop", randomUUID());
+  const action = await takeOverAction(first.client, run.id);
+  const checkpoint = first.store.tools.pause(run.id).nativeExecutionId;
+  assert(checkpoint);
+  const oldLease = await first.client.takeOverComputer(bot.id, { actionId: action.id });
+  const computerId = oldLease.computerId;
+  assert.deepEqual(backend.inputByDesktop.get(computerId), [move]);
+  const requestsBeforeRestart = requests.length;
+  await app.close();
+  app = undefined;
+  await stop(firstWorker.child);
+
+  const secondWorker = await newWorker();
+  const { store, client } = await newHost(secondWorker);
+  assert.equal(store.tools.pause(run.id).nativeExecutionId, checkpoint);
+  const computer = await client.botComputer(bot.id);
+  assert.deepEqual([computer.id, computer.state, computer.runId], [computerId, "agent", run.id]);
+  assert.equal((await takeOverAction(client, run.id)).id, action.id);
+  await assert.rejects(client.takeOverComputer(bot.id), { status: 409, code: "computer_reserved_for_run" });
+  await assert.rejects(client.sendComputerInput(bot.id, oldLease.token, approval), { status: 409, code: "computer_lease_invalid" });
+  assert.equal(requests.length, requestsBeforeRestart);
+
+  const lease = await client.takeOverComputer(bot.id, { actionId: action.id });
+  await client.sendComputerInput(bot.id, lease.token, approval);
+  await client.returnComputer(bot.id, lease.token);
+  const final = await client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
+  assert.equal(final.output, "Active window: Operator verified", secondWorker.diagnostics());
+  assert.deepEqual(backend.inputByDesktop.get(computerId), [move, approval]);
+  assert.deepEqual(backend.screens, []);
+  assert(requests.every((body) => body.model === modelName && !body.tools?.some(({ function: tool }) => tool.name === "computer_view")));
+  assert(requests.slice(requestsBeforeRestart).some((body) => body.messages.some(({ role, content }) => role === "tool"
+    && typeof content === "string" && content.includes("The user handed the computer back") && content.includes("computer_read_window"))));
+  assert.equal((await client.botComputer(bot.id)).runId, null);
 });
 
 test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", { timeout: 20_000 }, async (t) => {

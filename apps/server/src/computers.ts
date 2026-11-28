@@ -54,11 +54,13 @@ export class ComputerManager {
 
   async initialize(): Promise<void> {
     const running = new Set(await this.callBackend(() => this.backend.running()));
-    for (const identity of this.store.allComputers()) {
-      const desktop = this.desktop(identity);
-      const isRunning = running.has(identity.id);
+    for (const { id, botId, reservedRunId } of this.store.allComputers()) {
+      const desktop = this.desktop({ id, botId });
+      const isRunning = running.has(id);
       desktop.state = isRunning ? "ready" : "sleeping";
       desktop.humanClipboard = isRunning;
+      desktop.agentRunId = reservedRunId ?? undefined;
+      this.prune(desktop);
     }
     this.initialized = true;
   }
@@ -135,7 +137,7 @@ export class ComputerManager {
       const expiresAt = this.clock() + 5 * 60_000;
       if (!desktop.human) await this.clearHumanClipboard(desktop);
       if (!valid()) throw new ComputerError("computer_not_found", 404);
-      if (runId) desktop.agentRunId = runId;
+      if (runId) this.reserve(desktop, runId);
       desktop.humanClipboard = true;
       desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId,
         credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId,
@@ -155,9 +157,10 @@ export class ComputerManager {
 
   async release(identity: Identity, principal: Principal, token: string): Promise<{ actionId: string | null; frame?: Uint8Array }> {
     return this.use(identity, async (desktop) => {
-      const { actionId } = this.requireLease(desktop, principal, token);
+      const { actionId, runId } = this.requireLease(desktop, principal, token);
       await this.clearHumanClipboard(desktop);
-      const frame = actionId ? await this.readFrame(desktop) : undefined;
+      const durable = runId && this.store.tools.pause(runId)?.nativeExecutionId;
+      const frame = actionId && !durable ? await this.readFrame(desktop) : undefined;
       this.requireLease(desktop, principal, token);
       desktop.human = undefined;
       return { actionId, frame };
@@ -244,7 +247,13 @@ export class ComputerManager {
     await this.clearHumanClipboard(desktop);
     signal.throwIfAborted();
     this.requireAgent(desktop, scope);
-    desktop.agentRunId = scope.runId;
+    this.reserve(desktop, scope.runId);
+  }
+
+  private reserve(desktop: Desktop, runId: string): void {
+    if (desktop.agentRunId === runId) return;
+    if (!this.store.reserveComputer(desktop.id, runId)) throw new ComputerError("computer_in_use");
+    desktop.agentRunId = runId;
   }
 
   private requireAgent(desktop: Desktop, scope: ToolScope): void {
@@ -334,7 +343,10 @@ export class ComputerManager {
       || (lease.runId && !this.allowedRun(lease.runId, lease, desktop.botId))
       || (lease.runId && this.store.operatorRevision("runs", lease.runId, lease.userId) !== lease.runOperatorRevision)
       || (lease.actionId && !this.pendingTakeover(desktop.botId, lease.runId, lease.actionId)))) desktop.human = undefined;
-    if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) desktop.agentRunId = undefined;
+    if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) {
+      this.store.clearComputerReservation(desktop.id, desktop.agentRunId);
+      desktop.agentRunId = undefined;
+    }
   }
 
   private allowedHuman(principal: HumanPrincipal, botId: string): boolean {

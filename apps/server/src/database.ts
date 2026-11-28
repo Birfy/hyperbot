@@ -732,3 +732,10 @@ export function migrateDesktopWait(db: Sqlite): void {
     PRAGMA user_version = 32;
   `));
 }
+
+export function migrateComputerReservation(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE bot_computers ADD COLUMN reserved_run_id TEXT REFERENCES runs(id);
+    PRAGMA user_version = 33;
+  `));
+}

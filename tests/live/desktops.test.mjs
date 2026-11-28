@@ -421,7 +421,9 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
       { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
     ] });
     let reply;
-    if (tools.has("delegate")) {
+    if (body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+      reply = { role: "assistant", content: JSON.stringify({ decision: "ignore", effort: "quick", reason: "Explicit route fixture" }) };
+    } else if (tools.has("delegate")) {
       if (!results.has("connector-read")) reply = call("connector-read", readRepo, repository);
       else if (!results.has("download")) reply = call("download", "computer_input", { type: "open_url", url: `${fixtureUrl}/${download.path}` });
       else if (!results.has("export")) reply = call("export", "computer_export_file", { path: `Downloads/${download.name}` });
