@@ -44,11 +44,13 @@ export class WorkerRuntime implements AgentRuntime {
   }
 
   resume(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult> {
-    return this.step("resume", { protocol: 1, runId, continuation, replies }, target);
+    return this.step("resume", { protocol: 1, runId, continuation, replies,
+      ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) }, target);
   }
 
-  async validateContinuation(runId: string, continuation: string, workerId?: string): Promise<void> {
-    const response = await this.send("continuation", { protocol: 1, runId, continuation }, workerId);
+  async validateContinuation(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void> {
+    const body = { protocol: 1, runId, continuation, ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) };
+    const response = await this.send("continuation", body, workerId, target?.executionId);
     await this.check(response);
     await response.body?.cancel();
   }
@@ -137,7 +139,7 @@ export class WorkerRuntime implements AgentRuntime {
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",
-        signal: AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : 2_000),
+        signal: AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : path === "continuation" && executionId ? 8_000 : 2_000),
       });
     } catch (error) {
       const cause = error instanceof Error ? error.cause : undefined;
@@ -300,7 +302,7 @@ export class Queue {
             && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
             && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
           return { ...call, definition, binding: definition ? offer?.binding : undefined };
-        }), Date.now() + 20 * 60_000, run.workerId);
+        }), Date.now() + 20 * 60_000, result.durable ? undefined : run.workerId, result.durable ? run.leaseId : undefined);
       } else {
         this.store.finish(run.id, "succeeded", result.output, null);
         this.offered.delete(run.id);
@@ -316,7 +318,8 @@ export class Queue {
         return;
       }
       const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof WorkerInterrupted;
-      const durableOutput = this.agentState && !pause && !run.groupId ? this.store.completedAgentReply(run) : undefined;
+      const durableOutput = this.agentState && (!pause || pause.nativeExecutionId) && !run.groupId
+        ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
         this.store.finish(run.id, "succeeded", durableOutput, null);
         return;
@@ -356,18 +359,28 @@ export class Queue {
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
     };
-    if (!this.agentState || run.groupId || tools.length) return this.runtime.execute(request, target);
+    if (!this.agentState || run.groupId || tools.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"))) {
+      return this.runtime.execute(request, target);
+    }
     const scope = this.store.toolScope(run.id);
     if (!scope) throw new Error("Agent state authorization was removed");
     const connection = this.agentState.open(run, scope.userId);
     try {
-      const result = await this.runtime.execute({ ...request, agentHost: connection.grant }, target);
-      const output = this.store.completedAgentReply(run);
-      if (!output || !("output" in result) || result.output !== output) throw new Error("PersistentAgent result differs from its committed reply");
-      return { protocol: 1, runId: run.id, output };
+      const frozen = this.store.rememberNativeRequest(run, request);
+      const result = await this.runtime.execute({ ...frozen, agentHost: connection.grant }, target);
+      return this.durableResult(run, result);
     } finally {
       connection.close();
     }
+  }
+
+  private durableResult(run: ClaimedRun, result: ExecutionResult): ExecutionResult {
+    if ("tools" in result && result.continuation === run.leaseId.replaceAll("-", "") && this.store.hasNativePause(run, run.leaseId)) {
+      return { ...result, durable: true };
+    }
+    const output = this.store.completedAgentReply(run);
+    if (!output || !("output" in result) || result.output !== output) throw new Error("PersistentAgent result differs from its committed state");
+    return { protocol: 1, runId: run.id, output };
   }
 
   private currentTools(run: Run): ToolOffer[] {
@@ -375,14 +388,32 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
-  private async resume(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
+  private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
+    if (pause.nativeExecutionId) {
+      const request = this.store.nativeAgentRequest(run);
+      const scope = this.store.toolScope(run.id);
+      if (!this.agentState || !request || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
+        || this.store.tools.hasExecutingCalls(run.id) || !this.runtime.validateContinuation) throw new ContinuationUnavailable();
+      const connection = this.agentState.open(run, scope.userId);
+      try {
+        const nativeTarget = { ...target, nativeResume: { request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
+        this.offered.set(run.id, new Map(this.currentTools(run).map((tool) => [tool.definition.name, tool])));
+        const result = await this.continueTools(run, pause, control, nativeTarget);
+        return result && this.durableResult(run, result);
+      } finally { connection.close(); }
+    }
     if (!this.runtime.resume || !this.offered.has(run.id) || (pause.workerId && pause.workerId !== target.workerId)) {
       throw new ContinuationUnavailable();
     }
+    return this.continueTools(run, pause, control, target);
+  }
+
+  private async continueTools(run: Run, pause: ToolPause, control: AbortSignal, target: ExecutionTarget): Promise<ExecutionResult | undefined> {
+    if (!this.runtime.resume) throw new ContinuationUnavailable();
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
       if (call.status === "ready") {
-        await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId);
+        await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId, target.nativeResume ? target : undefined);
         control.throwIfAborted();
         if (await this.executeTool(run, call, control)) {
           await this.discard(run.id, pause.continuation, target.workerId);
@@ -396,9 +427,7 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
-    const result = await this.runtime.resume(run.id, pause.continuation, replies, target);
-    this.store.tools.clearPause(run.id);
-    return result;
+    return this.runtime.resume(run.id, pause.continuation, replies, target);
   }
 
   private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {

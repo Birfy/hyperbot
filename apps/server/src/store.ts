@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
-  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState } from "./database.js";
+  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses } from "./database.js";
 import { AgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
@@ -86,7 +86,7 @@ export class Store implements MemoryStore {
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState];
+      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -414,10 +414,12 @@ export class Store implements MemoryStore {
     });
   }
 
-  startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number, workerId?: string): void {
+  startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
+                 workerId?: string, nativeExecutionId?: string): void {
     this.db.transaction(() => {
       this.clearRunOutput(runId);
-      const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId);
+      if (this.tools.pause(runId)) this.tools.clearPause(runId);
+      const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId);
       if (actions.length) this.addEvent(runId, "waiting_user");
       for (const id of actions) this.addDetailEvent(runId, "action.required", id);
     });
@@ -630,7 +632,7 @@ export class Store implements MemoryStore {
     });
   }
 
-  interruptStaleRuns(): void {
+  interruptStaleRuns(persistentAgent = false): void {
     this.db.transaction(() => {
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
@@ -639,8 +641,12 @@ export class Store implements MemoryStore {
       for (const run of stale) {
         const lease = this.db.get<{ id: string }>("SELECT id FROM run_leases WHERE run_id = ?", run.id);
         const output = lease && !run.groupId && this.authorized(run) ? this.agentState.completedReply(run.id, lease.id) : undefined;
-        if (output) this.settle(run, "succeeded", output, null);
-        else this.settle(run, "interrupted", null, "host_restarted");
+        if (output) { this.settle(run, "succeeded", output, null); continue; }
+        if (this.tools.hasExecutingCalls(run.id)) { this.settle(run, "interrupted", null, "tool_outcome_unknown"); continue; }
+        const pause = this.tools.pause(run.id);
+        if (persistentAgent && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
+          && this.nativeAgentRequest(run) && this.agentState.hasPause(run, pause.nativeExecutionId)) continue;
+        this.settle(run, "interrupted", null, "host_restarted");
       }
       this.db.prepare("DELETE FROM run_leases").run();
     });
@@ -707,6 +713,20 @@ export class Store implements MemoryStore {
 
   completedAgentReply(claim: ClaimedRun): string | undefined {
     return this.agentState.completedReply(claim.id, claim.leaseId);
+  }
+
+  hasNativePause(run: Run, executionId: string): boolean {
+    return this.agentState.hasPause(run, executionId);
+  }
+
+  nativeAgentRequest(run: Run): ExecutionRequest | undefined {
+    const stored = this.db.get<{ body: string }>("SELECT body FROM agent_requests WHERE run_id = ? AND attempt = ?", run.id, run.attempt ?? 0);
+    return stored ? JSON.parse(stored.body) as ExecutionRequest : undefined;
+  }
+
+  rememberNativeRequest(run: Run, request: ExecutionRequest): ExecutionRequest {
+    this.db.prepare("INSERT OR IGNORE INTO agent_requests VALUES (?, ?, ?)").run(run.id, run.attempt ?? 0, JSON.stringify(request));
+    return this.nativeAgentRequest(run)!;
   }
 
   runCreatedAt(runId: string): string | undefined {

@@ -1,17 +1,18 @@
 import type { Artifact, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
-  MemorySource, MemoryVisibility, ToolDefinition, WorkerToolReply } from "@hyperbot/contracts";
+  MemorySource, MemoryVisibility, NativeToolResume, ToolDefinition, WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
 
 export interface ExecutionTarget {
   executionId: string;
   workerId?: string;
+  nativeResume?: NativeToolResume;
   onOutput?(text: string): void;
 }
 
 export interface AgentRuntime {
   workerId?(): Promise<string | null>;
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult>;
-  validateContinuation?(runId: string, continuation: string, workerId?: string): Promise<void>;
+  validateContinuation?(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void>;
   resume?(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult>;
   discard?(runId: string, continuation: string, workerId?: string): Promise<void>;
   cancel?(runId: string, workerId?: string): Promise<void>;

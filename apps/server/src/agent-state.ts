@@ -56,6 +56,20 @@ export class AgentState {
     return value(payload, "status") === "completed" ? this.replyForOutputs(runId, executionId, value(payload, "output_refs")) : undefined;
   }
 
+  hasPause(run: Pick<ClaimedRun, "id" | "botId" | "attempt">, executionId: string): boolean {
+    const key = `pa:${run.botId}:${run.id}:state`;
+    const window = this.db.get<{ value: string }>("SELECT value FROM agent_windows WHERE run_id = ? AND attempt = ? AND key = ?",
+      run.id, run.attempt ?? 0, key);
+    if (!window) return false;
+    const data = value(JSON.parse(window.value), "data");
+    if (typeof data !== "string") return false;
+    try {
+      const ending = value(JSON.parse(data), "ending");
+      if (value(ending, "execution_id") !== executionId || value(ending, "outcome") !== "awaiting_confirmation") return false;
+    } catch { return false; }
+    return this.events(run.id, executionId, "execution.paused").some(({ payload }) => value(payload, "reason") === "awaiting_confirmation");
+  }
+
   private events(runId: string, executionId: string, type?: string): Record<string, unknown>[] {
     return this.db.all<{ proposal: string }>(`
       SELECT proposal FROM agent_events WHERE run_id = ? AND execution_id = ?

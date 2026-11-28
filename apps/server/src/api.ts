@@ -76,7 +76,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     request.principal = principal;
   });
   app.addHook("onReady", async () => {
-    store.interruptStaleRuns();
+    store.interruptStaleRuns(persistentAgent);
     if (computers) {
       await computers.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
       computers.startMaintenance();

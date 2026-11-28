@@ -328,3 +328,14 @@ export function migrateAgentState(db: Sqlite): void {
     PRAGMA user_version = 15;
   `));
 }
+
+export function migrateAgentPauses(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE tool_pauses ADD COLUMN native_execution_id TEXT;
+    CREATE TABLE agent_requests (
+      run_id TEXT NOT NULL REFERENCES runs(id), attempt INTEGER NOT NULL, body TEXT NOT NULL,
+      PRIMARY KEY (run_id, attempt)
+    ) STRICT;
+    PRAGMA user_version = 16;
+  `));
+}

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ActionRequest, ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
-export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null }
+export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
 export interface ToolCallRecord {
   id: string;
   runId: string;
@@ -30,7 +30,8 @@ const actionSelect = `SELECT a.id, c.run_id AS runId, r.bot_id AS botId, c.name 
   JOIN tool_calls c ON c.id = a.id JOIN runs r ON r.id = c.run_id LEFT JOIN connector_grants g ON g.id = c.binding`;
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
   a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
-const pauseSelect = "SELECT run_id AS runId, continuation, expires_at AS expiresAt, worker_id AS workerId FROM tool_pauses";
+const pauseSelect = `SELECT run_id AS runId, continuation, expires_at AS expiresAt, worker_id AS workerId,
+  native_execution_id AS nativeExecutionId FROM tool_pauses`;
 const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)";
 
 export class ToolStore {
@@ -47,9 +48,10 @@ export class ToolStore {
     else this.db.prepare("DELETE FROM bot_tools WHERE bot_id = ? AND name = ?").run(botId, name);
   }
 
-  createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number, workerId?: string): string[] {
-    this.db.prepare("INSERT INTO tool_pauses (run_id, continuation, expires_at, worker_id) VALUES (?, ?, ?, ?)")
-      .run(runId, continuation, expiresAt, workerId ?? null);
+  createPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
+              workerId?: string, nativeExecutionId?: string): string[] {
+    this.db.prepare("INSERT INTO tool_pauses (run_id, continuation, expires_at, worker_id, native_execution_id) VALUES (?, ?, ?, ?, ?)")
+      .run(runId, continuation, expiresAt, workerId ?? null, nativeExecutionId ?? null);
     const actions: string[] = [];
     for (const call of calls) {
       const id = randomUUID();
@@ -186,6 +188,10 @@ export class ToolStore {
 
   hasUnknownCalls(runId: string): boolean {
     return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'unknown' LIMIT 1", runId);
+  }
+
+  hasExecutingCalls(runId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'executing' LIMIT 1", runId);
   }
 
   private decodeAction(row: ActionRow): ActionRequest {

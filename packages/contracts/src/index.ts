@@ -314,10 +314,16 @@ export interface WorkerToolReply {
   image?: string;
 }
 
+export interface NativeToolResume {
+  request: ExecutionRequest;
+  agentHost: AgentHostGrant;
+  previousExecutionId: string;
+}
+
 export type ExecutionResult = {
   protocol: 1;
   runId: string;
-} & ({ output: string } | { continuation: string; tools: WorkerToolCall[] });
+} & ({ output: string } | { continuation: string; tools: WorkerToolCall[]; durable?: true });
 
 export const isTerminal = (state: RunState): boolean =>
   state === "succeeded" || state === "failed" || state === "interrupted" || state === "cancelled";

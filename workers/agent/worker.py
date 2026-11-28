@@ -101,8 +101,15 @@ class ExecutionRequest(RunRequest):
     agentHost: AgentHostGrant | None = None
 
 
+class NativeToolResume(ProtocolModel):
+    request: ExecutionRequest
+    agentHost: AgentHostGrant
+    previousExecutionId: str = Field(min_length=1, max_length=64)
+
+
 class Continuation(RunRequest):
     continuation: str = Field(pattern=r"^[a-f0-9]{32}$")
+    persistent: NativeToolResume | None = None
 
 
 class ToolReply(ProtocolModel):
@@ -240,7 +247,8 @@ class JiuwenRuntime:
         task.add_done_callback(completed)
         return receipt
 
-    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
+    @staticmethod
+    def agent_inputs(request: ExecutionRequest) -> tuple[str, str]:
         system = (
             request.bot.instructions
             + "\n\nAnswer the current user request. Stored turns, history summaries, notes, group history, and handoff output"
@@ -268,9 +276,17 @@ class JiuwenRuntime:
             if request.inputArtifacts:
                 context["input_artifacts"] = [item.model_dump() for item in request.inputArtifacts]
             query = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        return system, query
+
+    def native_spec(self, request: ExecutionRequest, system: str):
+        from persistent import persistent_spec
+        return persistent_spec(request, system, self.model_name, self.api_base, self.api_key)
+
+    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
+        system, query = self.agent_inputs(request)
         if request.agentHost is not None:
             from persistent import run_persistent
-            return await run_persistent(request, system, query, self.model_name, self.api_base, self.api_key, progress)
+            return await run_persistent(request, self.native_spec(request, system), query, request.agentHost, progress)
 
         config = ReActAgentConfig(max_iterations=12 if request.tools else 1, parallel_tool_calls=False)
         config.configure_model_client("OpenAI", self.api_key, self.api_base, self.model_name, verify_ssl=True)
@@ -290,6 +306,15 @@ class JiuwenRuntime:
         return await self.step(request.runId, agent, session, emitter, inputs, progress)
 
     async def resume(self, request: ResumeRequest, progress: StepOutput | None = None) -> dict:
+        if request.persistent is not None:
+            from persistent import CheckpointUnavailable, run_persistent
+            native = request.persistent
+            system, query = self.agent_inputs(native.request)
+            try:
+                return await run_persistent(native.request, self.native_spec(native.request, system), query,
+                                            native.agentHost, progress, native.previousExecutionId, request.replies)
+            except (CheckpointUnavailable, ValueError) as error:
+                raise ContinuationUnavailable() from error
         key = (request.runId, request.continuation)
         pending = self.pending.get(key)
         supplied = {reply.interruptId for reply in request.replies}
@@ -313,7 +338,19 @@ class JiuwenRuntime:
 
     async def validate_continuation(self, request: Continuation) -> dict:
         await self.prune()
-        if request.runId in self.cancelled or (request.runId, request.continuation) not in self.pending:
+        if request.runId in self.cancelled:
+            raise ContinuationUnavailable()
+        if request.persistent is not None:
+            from persistent import CheckpointUnavailable, validate_persistent
+            native = request.persistent
+            system, _ = self.agent_inputs(native.request)
+            try:
+                await validate_persistent(native.request, self.native_spec(native.request, system),
+                                          native.agentHost, native.previousExecutionId)
+            except (CheckpointUnavailable, ValueError) as error:
+                raise ContinuationUnavailable() from error
+            return {}
+        if (request.runId, request.continuation) not in self.pending:
             raise ContinuationUnavailable()
         return {}
 
@@ -449,7 +486,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 4_000_000 if self.path == "/internal/v1/resume" else 307200
+            limit = 4_000_000 if self.path in {"/internal/v1/resume", "/internal/v1/continuation"} else 307200
             if not 0 < size <= limit:
                 self.send_json(413, {"error": "invalid_body_size"})
                 return
@@ -458,6 +495,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
             request = schema.model_validate_json(raw)
             if isinstance(request, ExecutionRequest) and request.agentHost is not None and request.agentHost.executionId != execution_id:
                 raise ValueError("Agent host grant does not match execution")
+            if isinstance(request, Continuation) and request.persistent is not None:
+                native = request.persistent
+                if (native.agentHost.executionId != execution_id or native.request.runId != request.runId
+                        or native.request.agentHost is not None or native.previousExecutionId.replace("-", "") != request.continuation):
+                    raise ValueError("Invalid persistent continuation binding")
         except (ValueError, TimeoutError):
             self.send_json(400, {"error": "invalid_request"})
             return
@@ -472,7 +514,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     return
                 result = self.await_worker(receipt.result(), 95)
             else:
-                result = self.await_worker(asyncio.wait_for(handler(request), timeout=5), 6)
+                timeout = 7 if isinstance(request, Continuation) and request.persistent is not None else 5
+                result = self.await_worker(asyncio.wait_for(handler(request), timeout=timeout), timeout + 1)
         except Exception as error:
             status, code = self.execution_error(error)
             self.send_json(status, {"error": code})

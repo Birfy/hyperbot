@@ -9,8 +9,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { startModelStream } from "./support/openai.mjs";
-import { start } from "./support/process.mjs";
+import { modelReply, startModelStream } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
 
 async function listen(t, server, release = () => {}) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -153,4 +153,143 @@ test("native PersistentAgent commits its window and output before the Worker res
     assert(["known", "unknown"].includes(JSON.parse(result.usage).status));
     assert.equal(db.prepare("SELECT 1 FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(cancelled.id), undefined);
   } finally { db.close(); }
+});
+
+test("native tool approval survives a cold Worker and host replacement", { timeout: 55_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-tools-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbPath = join(directory, "review.sqlite");
+  const requests = [];
+  const model = await listen(t, createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts));
+    requests.push(body);
+    const tools = new Set(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id));
+    const call = (id, name, parameters) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
+      function: { name, arguments: JSON.stringify(parameters) } }] });
+    let message = { role: "assistant", content: "文件已交付。" };
+    if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
+    else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "报告用什么格式？", options: ["详细", "简洁"] });
+    modelReply(response, body, message, { id: `tool-native-${requests.length}`, model: "persistent-tools-fixture" });
+  }));
+  const apiToken = "native-tools-base-key-local";
+  const workerToken = "native-tools-worker-key-local";
+  const startWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "persistent-tools-fixture",
+    HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  let worker = await startWorker();
+  const firstResume = Promise.withResolvers();
+  const releaseResume = Promise.withResolvers();
+  let block = true;
+  const proxy = await listen(t, createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const body = parts.length ? Buffer.concat(parts) : undefined;
+    if (request.url === "/internal/v1/resume" && block) {
+      block = false;
+      firstResume.resolve();
+      await releaseResume.promise;
+      response.destroy();
+      return;
+    }
+    const headers = new Headers();
+    for (const name of ["authorization", "content-type", "accept", "x-hyperbot-execution-id", "x-hyperbot-worker-id"]) {
+      if (typeof request.headers[name] === "string") headers.set(name, request.headers[name]);
+    }
+    try {
+      const upstream = await fetch(new URL(request.url, worker.address), { method: request.method, headers, body });
+      response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
+      for await (const part of upstream.body) response.write(part);
+      response.end();
+    } catch { response.destroy(); }
+  }), releaseResume.resolve);
+  const startHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
+    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ");
+
+  let host = await startHost();
+  let client = new HyperbotClient(host.address, apiToken);
+  const bot = await client.createBot("Writer", "Use the requested tools to write the note.");
+  await client.setBotTool(bot.id, "save_text_artifact", true);
+  await client.setBotTool(bot.id, "ask_user", true);
+  const run = await client.createRun(bot.id, "保存备忘录", randomUUID());
+  async function actionOf(kind, runId = run.id) {
+    const deadline = AbortSignal.timeout(12_000);
+    for (;;) {
+      const action = (await client.listActions(runId)).find((item) => item.kind === kind);
+      if (action) return action;
+      const status = await client.getRun(runId);
+      if (["failed", "interrupted", "cancelled", "succeeded"].includes(status.state)) {
+        assert.fail(`Run became ${status.state} (${status.error}) before ${kind}\n${worker.diagnostics()}\n${host.diagnostics()}`);
+      }
+      await sleep(60, undefined, { signal: deadline });
+    }
+  }
+
+  const write = await actionOf("approval");
+  assert.deepEqual(write.parameters, { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
+  assert.deepEqual(await client.listArtifacts(run.id), []);
+  await stop(host.child);
+  await stop(worker.child);
+  worker = await startWorker();
+  host = await startHost();
+  client = new HyperbotClient(host.address, apiToken);
+  assert.equal((await client.getRun(run.id)).state, "waiting_user");
+  assert.equal((await actionOf("approval")).id, write.id);
+  const approved = await client.resolveAction(write.id, { decision: "approve" });
+  let savedArtifact;
+  try {
+    await Promise.race([firstResume.promise, sleep(10_000, undefined, { ref: false })
+      .then(() => assert.fail(`Host never sent the saved tool result\n${worker.diagnostics()}\n${host.diagnostics()}`))]);
+    [savedArtifact] = await client.listArtifacts(run.id);
+    assert(savedArtifact);
+    assert.equal(requests.length, 1);
+    const exited = once(host.child, "exit");
+    host.child.kill("SIGKILL");
+    await exited;
+  } finally { releaseResume.resolve(); }
+  await stop(worker.child);
+  worker = await startWorker();
+  host = await startHost();
+  client = new HyperbotClient(host.address, apiToken);
+
+  const question = await actionOf("clarification");
+  assert.equal(question.parameters.question, "报告用什么格式？");
+  assert.deepEqual(await client.resolveAction(write.id, { decision: "approve" }), approved);
+  const [artifact] = await client.listArtifacts(run.id);
+  assert.equal(artifact.id, savedArtifact.id);
+  assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# 确认过的文字\n");
+  await client.resolveAction(question.id, { decision: "answer", text: "简洁" });
+  const answer = await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(answer.output, "文件已交付。", worker.diagnostics());
+  assert.equal((await client.listArtifacts(run.id)).length, 1);
+  assert.equal(requests.length, 3);
+  const last = requests.at(-1).messages.filter(({ role }) => role === "tool");
+  assert.deepEqual(last.map(({ tool_call_id }) => tool_call_id), ["save-note", "ask-size"]);
+  assert.equal(last[1].content, "简洁");
+
+  const uncertain = await client.createRun(bot.id, "保存另一份备忘录", randomUUID());
+  const uncertainWrite = await actionOf("approval", uncertain.id);
+  const killed = once(host.child, "exit");
+  host.child.kill("SIGKILL");
+  await killed;
+  // Inject the durable boundary after claiming a write and before receiving its result.
+  const injection = new DatabaseSync(dbPath);
+  try {
+    injection.exec("BEGIN IMMEDIATE");
+    injection.prepare("UPDATE action_requests SET status = 'approved', resolution = ? WHERE id = ?")
+      .run(JSON.stringify({ decision: "approve" }), uncertainWrite.id);
+    injection.prepare("UPDATE tool_calls SET status = 'executing' WHERE id = ?").run(uncertainWrite.id);
+    injection.exec("COMMIT");
+  } finally { injection.close(); }
+  host = await startHost();
+  client = new HyperbotClient(host.address, apiToken);
+  const interrupted = await client.getRun(uncertain.id);
+  assert.equal(interrupted.state, "interrupted");
+  assert.equal(interrupted.error, "tool_outcome_unknown");
+  assert.deepEqual(await client.listArtifacts(uncertain.id), []);
+  assert.equal(requests.length, 4);
 });

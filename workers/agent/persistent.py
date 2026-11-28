@@ -2,20 +2,60 @@
 
 from base64 import b64decode, b64encode
 from datetime import datetime
+import json
 from urllib.parse import urlparse
 
 import httpx
-from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig, ToolMessage
 from openjiuwen.core.foundation.store.base_kv_store import BaseKVStore, BasedKVStorePipeline
+from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.checkpointer import NoopCheckpointer
 from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.core.single_agent.interrupt.response import InterruptKind, InterruptRequest
 from openjiuwen.harness.persistent_agent import (
-    BudgetAdmission, BudgetReport, DirectMessageSource, ExecutionContext, InvocationRef,
-    PersistentAgentSpec, PersistentBuildContext, PersistentPorts, RequestInput, execute_persistent_request,
+    BudgetAdmission, BudgetReport, ConfirmReply, DirectMessageSource, ExecutionContext, InvocationRef, PermissionResponse,
+    PersistentAgentSpec, PersistentBuildContext, PersistentPorts, RequestInput, execute_persistent_request, resume_persistent_request,
 )
 from openjiuwen.harness.persistent_agent.schema.events import AgentEvent
-from openjiuwen.harness.schema.deep_agent_spec import TeamModelConfig
+from openjiuwen.harness.persistent_agent.schema.session_record import SessionStateRecord, decode_interruption
+from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
+from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
+from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
+
+
+HOST_GATE = "hyperbot_host_tools"
+
+
+class CheckpointUnavailable(Exception):
+    pass
+
+
+class HostToolGate(BaseInterruptRail):
+    interrupt_kind = InterruptKind.CONFIRM
+
+    def __init__(self, names, results):
+        super().__init__(tool_names=names)
+        self.interrupt_owner = HOST_GATE
+        self.results = results
+
+    async def resolve_interrupt(self, ctx, tool_call, user_input, auto_confirm_config=None):
+        if user_input is None:
+            return self.interrupt(InterruptRequest(message="Hyperbot will resolve this tool call.",
+                                                   payload_schema=ConfirmPayload.to_schema()))
+        result = self.results.get(tool_call.id)
+        if not isinstance(user_input, ConfirmPayload) or result is None or result.ok != user_input.approved:
+            raise CheckpointUnavailable()
+        # Supply the host-owned tool result without invoking the registered client placeholder.
+        return RejectResult(tool_result=result.content, tool_message=ToolMessage(
+            content=result.content, tool_call_id=tool_call.id))
+
+
+def build_host_gate(params, context):
+    return HostToolGate(params["names"], context.extras[HOST_GATE])
+
+
+register_rail_provider(HOST_GATE, build_host_gate)
 
 
 class HostPorts:
@@ -99,23 +139,68 @@ class HostWindowStore(BaseKVStore):
         return BasedKVStorePipeline(execute)
 
 
-async def run_persistent(request, system: str, query: str, model_name: str, api_base: str, api_key: str, progress):
-    grant = request.agentHost
-    parsed = urlparse(grant.url)
-    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None
-            or parsed.path != "/internal/v1/agent-state" or parsed.params or parsed.query or parsed.fragment
-            or parsed.username is not None or parsed.password is not None or request.tools):
-        raise ValueError("Invalid PersistentAgent host or unsupported permissions")
-
+def persistent_spec(request, system, model_name, api_base, api_key):
     card = AgentCard(id=request.bot.id, name=request.bot.name, description="Hyperbot task")
     model = TeamModelConfig(
         model_client_config=ModelClientConfig(client_id=f"hyperbot-{request.bot.id}", client_provider="OpenAI",
                                               api_key=api_key, api_base=api_base, verify_ssl=True),
         model_request_config=ModelRequestConfig(model_name=model_name),
     )
-    spec = PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
+    tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
+                      input_params=tool.parameters, execution="client", stateless=True, parallel_safe=False) for tool in request.tools]
+    rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else None
+    return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
-                               max_iterations=4)
+                               max_iterations=12 if tools else 4, tools=tools, rails=rails)
+
+
+def host_client(grant):
+    parsed = urlparse(grant.url)
+    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None
+            or parsed.path != "/internal/v1/agent-state" or parsed.params or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None):
+        raise ValueError("Invalid PersistentAgent host")
+    return httpx.AsyncClient(headers={"Authorization": f"Bearer {grant.token}"}, timeout=4.0,
+                             follow_redirects=False, trust_env=False)
+
+
+async def paused_tools(window, run_id, spec, previous_execution_id):
+    raw = await window.get(f"pa:{spec.card.id}:{run_id}:state")
+    if raw is None:
+        raise CheckpointUnavailable()
+    record = SessionStateRecord.model_validate_json(raw)
+    ending = record.ending
+    if (record.agent_id != spec.card.id or record.session_id != run_id or ending is None
+            or ending.request_id != run_id or ending.execution_id != previous_execution_id
+            or ending.outcome != "awaiting_confirmation" or ending.spec_fingerprint != spec.fingerprint()
+            or record.interruption is None):
+        raise CheckpointUnavailable()
+    interrupted = decode_interruption(record.interruption)
+    calls = []
+    allowed_names = {tool.name for tool in spec.tools or ()}
+    for entry in interrupted.interrupted_tools.values():
+        if entry.is_sub_agent or len(entry.interrupt_requests) != 1:
+            raise CheckpointUnavailable()
+        for call_id, request in entry.interrupt_requests.items():
+            call = entry.paused_call or entry.tool_call
+            if (call.id != call_id or call.name not in allowed_names or request.interrupt_owner != HOST_GATE
+                    or request.interrupt_kind != InterruptKind.CONFIRM):
+                raise CheckpointUnavailable()
+            parameters = json.loads(call.arguments) if isinstance(call.arguments, str) else call.arguments
+            if not isinstance(parameters, dict):
+                raise CheckpointUnavailable()
+            calls.append({"interruptId": request.interrupt_id, "callId": call_id, "name": call.name, "parameters": parameters})
+    if not 0 < len(calls) <= 16 or len({call["interruptId"] for call in calls}) != len(calls):
+        raise CheckpointUnavailable()
+    return calls
+
+
+async def validate_persistent(request, spec, grant, previous_execution_id):
+    async with host_client(grant) as http:
+        await paused_tools(HostWindowStore(HostPorts(http, grant.url)), request.runId, spec, previous_execution_id)
+
+
+async def run_persistent(request, spec, query, grant, progress, previous_execution_id=None, replies=None):
     execution = ExecutionContext(
         namespace_id="hyperbot", agent_id=request.bot.id, session_id=request.runId, request_id=request.runId,
         execution_id=grant.executionId, source_ref=request.runId, principal_ref=grant.principalId,
@@ -123,25 +208,47 @@ async def run_persistent(request, system: str, query: str, model_name: str, api_
         startup_scope=frozenset({request.bot.id}), source_scope=frozenset({request.runId}),
         capability_snapshot=spec.enabled_features,
     )
-    source = DirectMessageSource(message_id=request.runId, sender_id=grant.principalId, sender_name=grant.principalName,
-                                 received_at=datetime.fromisoformat(grant.receivedAt))
-    task = RequestInput(kind="direct_message", text=query, source=source, reply_target=request.runId)
-    async with httpx.AsyncClient(headers={"Authorization": f"Bearer {grant.token}"}, timeout=4.0,
-                                 follow_redirects=False, trust_env=False) as http:
+    async with host_client(grant) as http:
         host = HostPorts(http, grant.url)
+        window = HostWindowStore(host)
+        results = {}
+        confirmation = None
+        if previous_execution_id is not None:
+            calls = await paused_tools(window, request.runId, spec, previous_execution_id)
+            by_interrupt = {reply.interruptId: reply for reply in replies}
+            if (len(by_interrupt) != len(replies) or set(by_interrupt) != {call["interruptId"] for call in calls}
+                    or any(reply.image is not None for reply in replies)):
+                raise CheckpointUnavailable()
+            results = {call["callId"]: by_interrupt[call["interruptId"]] for call in calls}
+            confirmation = ConfirmReply(responses=tuple(
+                PermissionResponse(tool_call_id=call_id, choice="approve" if result.ok else "reject")
+                for call_id, result in results.items()))
         context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
-                                         card=card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=HostWindowStore(host)))
+                                         card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
+                                             commit=host, budget=host, window_backend=window), extras={HOST_GATE: results})
+        if confirmation is None:
+            source = DirectMessageSource(message_id=request.runId, sender_id=grant.principalId, sender_name=grant.principalName,
+                                         received_at=datetime.fromisoformat(grant.receivedAt))
+            task = RequestInput(kind="direct_message", text=query, source=source, reply_target=request.runId)
+            events = execute_persistent_request(spec, context, task)
+        else:
+            events = resume_persistent_request(spec, context, confirmation)
         candidates = {}
         output_refs = None
-        async for event in execute_persistent_request(spec, context, task):
+        paused = False
+        async for event in events:
             if event.event_type == "reply.delta" and progress is not None:
                 progress.append(event.payload.text)
             elif event.event_type == "output.proposed" and event.payload.share_mode == "message":
                 candidates[event.payload.output_id] = event.payload.text
             elif event.event_type == "execution.final" and event.payload.status == "completed":
                 output_refs = event.payload.output_refs
+            elif event.event_type == "execution.paused" and event.payload.reason == "awaiting_confirmation":
+                paused = True
 
+        if paused:
+            calls = await paused_tools(window, request.runId, spec, execution.execution_id)
+            return {"continuation": execution.execution_id.replace("-", ""), "tools": calls}
         text = "".join(candidates[ref] for ref in output_refs or ())
         if not text.strip():
             raise RuntimeError("PersistentAgent did not commit an answer")
