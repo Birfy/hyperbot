@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { loadServerExtension } from "../apps/server/dist/server-extension.js";
+import { loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
 import { Store } from "../apps/server/dist/store.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
@@ -34,6 +34,16 @@ test("an incompatible extension prevents the normal server entry point from acce
   }, "Hyperbot API listening at "), /requires apiVersion 1/);
   await writeFile(path + ".mjs", 'export default { apiVersion: 1, id: "test-module", version: "1", authorization: {} };');
   await assert.rejects(loadServerExtension(path + ".mjs"), /Invalid server extension component: authorization/);
+  const first = join(directory, "one .mjs");
+  const next = join(directory, "two.mjs");
+  await writeFile(first, 'export default { apiVersion: 1, id: "one", version: "1", identity: { resolve() {} } };');
+  await writeFile(next, 'export default { apiVersion: 1, id: "two", version: "1", identity: { resolve() {} } };');
+  await assert.rejects(loadServerExtensions({ HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([first, first]) }), /Duplicate server extension ID: one/);
+  await assert.rejects(loadServerExtensions({ HYPERBOT_SERVER_EXTENSIONS: "{\"oops\":true}" }), /JSON array/);
+  await assert.rejects(start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: "fixture-extension-admin-token", HYPERBOT_WORKER_TOKEN: "fixture-extension-worker-token",
+    HYPERBOT_SERVER_EXTENSION: first, HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([next]), HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0",
+  }, "Hyperbot API listening at "), /one and two both provide identity/);
 });
 
 test("start the same Hyperbot database with replacement components and preserve native grants and idempotency", { timeout: 48_000 }, async (t) => {
@@ -69,7 +79,7 @@ test("start the same Hyperbot database with replacement components and preserve 
   const launch = (options = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "0",
-    HYPERBOT_SERVER_EXTENSION: "", ...options,
+    HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "", ...options,
   }, "Hyperbot API listening at ");
   const finish = (client, runId) => client.waitForRun(runId, undefined, AbortSignal.timeout(8_000));
   let host = await launch();
@@ -107,6 +117,7 @@ test("start the same Hyperbot database with replacement components and preserve 
   } finally { store.close(); }
   host = await launch({
     HYPERBOT_SERVER_EXTENSION: fileURLToPath(new URL("./support/extension-fixture.mjs", import.meta.url)),
+    HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([fileURLToPath(new URL("./support/tool-extension.mjs", import.meta.url))]),
     HYPERBOT_TEST_OWNER_CREDENTIAL: native.token, HYPERBOT_TEST_RESTRICTED_CREDENTIAL: limited.token,
     HYPERBOT_TEST_RESTRICTED_APP: restricted.id, HYPERBOT_TEST_USER: user.id, HYPERBOT_TEST_SCHEDULE_ENABLED: scheduleFlag,
     HYPERBOT_TEST_DENIED_HANDOFF: receiver.id,

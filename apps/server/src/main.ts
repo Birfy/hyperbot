@@ -9,7 +9,7 @@ import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
-import { configureScheduleSource, loadServerExtension } from "./server-extension.js";
+import { configureScheduleSource, loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
 import { RemoteComputerBackend } from "./remote-computer.js";
 import { desktopToken } from "./desktop-wire.js";
@@ -33,7 +33,7 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-const extension = await loadServerExtension(process.env.HYPERBOT_SERVER_EXTENSION);
+const { components: extension, modules } = await loadServerExtensions();
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
@@ -59,15 +59,18 @@ if (features.enabled("desktop-cua")) {
 const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
 const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
 let connector: ComposioProvider | undefined;
-if (features.enabled("app-connections") && (composioKey || policy)) {
+if (features.enabled("app-connections") && (composioKey || policy || extension.connectorTransport)) {
   const address = process.env.HYPERBOT_PUBLIC_URL;
-  if (!composioKey || !policy || !address) throw new Error("Configure the Composio API key, toolkit policy and Hyperbot public URL together");
+  if (!policy || !address || (!extension.connectorTransport && !composioKey)) {
+    throw new Error("Configure the toolkit policy, Hyperbot public URL and either a connector transport or the Composio API key");
+  }
   const url = new URL(address);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password) {
     throw new Error("Hyperbot public URL for Composio must use HTTPS outside loopback");
   }
-  connector = new ComposioProvider(store, new ComposioSdkTransport(composioKey), readConnectorPolicy(policy), url,
+  const transport = extension.connectorTransport ?? new ComposioSdkTransport(composioKey!);
+  connector = new ComposioProvider(store, transport, readConnectorPolicy(policy), url,
     process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
 }
 const app = createApi({
@@ -90,7 +93,7 @@ process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 try {
   const address = await app.listen({ host: "127.0.0.1", port: Number(process.env.HYPERBOT_PORT ?? 8701) });
-  if (extension) console.log(`Hyperbot server extension ${extension.id} ${extension.version}`);
+  for (const [id, version] of modules) console.log(`Hyperbot server extension ${id} ${version}`);
   console.log(`Hyperbot API listening at ${address}`);
 } catch (error) {
   await app.close();

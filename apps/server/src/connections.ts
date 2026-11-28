@@ -1,14 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AppConnection, ConnectionGrant, ToolDefinition } from "@hyperbot/contracts";
-import type { ToolScope } from "@hyperbot/core";
+import type { ConnectorAccount, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
-export interface AccountRecord extends AppConnection {
-  userId: string;
-  authConfigId: string;
-  remoteId: string;
-}
+export type AccountRecord = ConnectorAccount;
 
 export interface LinkRecord {
   id: string;

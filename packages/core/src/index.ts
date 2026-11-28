@@ -2,9 +2,9 @@ import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Dele
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
-export type { ApplicationSubject, AuthorizationPolicy, HandoffPolicy, IdentityProvider, MessageRouter,
+export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, HandoffPolicy, IdentityProvider, MessageRouter,
   PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
-  WebhookIngress } from "./server-extension.js";
+  VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
 
 export interface ExecutionTarget {
   executionId: string;

@@ -177,7 +177,8 @@ test("the desktop host preserves a non-socket path and prevents a second listene
   });
   const launch = () => start(t, process.execPath, "apps/server/dist/desktop-main.js", {
     HYPERBOT_DESKTOP_SOCKET: socket, HYPERBOT_DESKTOP_TOKEN: token, HYPERBOT_DESKTOP_IMAGE: "",
-    HYPERBOT_SERVER_EXTENSION: fileURLToPath(new URL("./support/desktop-extension.mjs", import.meta.url)),
+    HYPERBOT_SERVER_EXTENSION: "",
+    HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([fileURLToPath(new URL("./support/desktop-extension.mjs", import.meta.url))]),
     HYPERBOT_DOCKER_COMMAND: "/no/docker",
   }, "Hyperbot desktop host listening at ", { expectedAddress: socket });
   await writeFile(socket, "existing file");

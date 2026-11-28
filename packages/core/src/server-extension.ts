@@ -1,4 +1,4 @@
-import type { AppScope, Memory, MemoryRevision } from "@hyperbot/contracts";
+import type { AppConnection, AppScope, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { ContextCompressor } from "./context.js";
 import type { ArtifactStore, ComputerBackend, MemoryRetriever, MemoryStore, ResultPublisher, ToolProvider } from "./index.js";
 
@@ -33,6 +33,40 @@ export interface WebhookIngress {
   verify(receipt: Readonly<{
     secret: string; body: Uint8Array; eventId: string; timestamp?: string; signature?: string;
   }>): boolean;
+}
+
+export interface ConnectorAccount extends AppConnection {
+  userId: string;
+  authConfigId: string;
+  remoteId: string;
+}
+
+export interface VerifiedTriggerEvent {
+  triggerId: string;
+  triggerSlug: string;
+  accountId: string;
+  userId: string;
+  authConfigId: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ConnectorTransport {
+  link(userId: string, authConfigId: string, callbackUrl: string): Promise<{ remoteId: string; url: string }>;
+  isActive(account: Pick<ConnectorAccount, "userId" | "toolkit" | "authConfigId" | "remoteId">): Promise<boolean>;
+  disableAccount(remoteId: string): Promise<void>;
+  loadTool(slug: string): Promise<{ toolkit: string; description: string; parameters: Record<string, unknown> }>;
+  /** Bind the operation to this account and check authorization immediately before invoking the provider. */
+  execute(account: Readonly<ConnectorAccount>, tool: string, input: Record<string, unknown>, signal: AbortSignal,
+          stillAuthorized: () => boolean): Promise<unknown>;
+  createTrigger(account: Readonly<ConnectorAccount>, slug: string, config: Record<string, unknown>,
+                stillAuthorized: () => boolean): Promise<string>;
+  disableTrigger(remoteId: string): Promise<void>;
+  verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string): Promise<VerifiedTriggerEvent | undefined>;
+}
+
+export interface VersionedConnectorTransport extends ConnectorTransport {
+  readonly id: string;
+  readonly version: string;
 }
 
 export type StoredMemory = Pick<Memory, "id" | "botId" | "text" | "tags" | "visibility" | "pinned" | "version"> & {
@@ -76,6 +110,7 @@ export interface ServerExtensionV1 {
   readonly computerBackend?: ComputerBackend;
   readonly localTools?: ToolProvider;
   readonly toolProviders?: readonly ToolProvider[];
+  readonly connectorTransport?: VersionedConnectorTransport;
   readonly scheduleSource?: (native: ScheduleSource) => ScheduleSource;
   readonly webhookIngress?: WebhookIngress;
   readonly resultPublisher?: ResultPublisher;

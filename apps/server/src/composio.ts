@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Composio } from "@composio/core";
 import { Ajv } from "ajv";
 import type { ConnectorToolkit, ToolDefinition } from "@hyperbot/contracts";
-import type { BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
+import type { BoundTool, ConnectorTransport, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
 import type { AccountRecord, GrantRecord } from "./connections.js";
 import type { Store } from "./store.js";
 
@@ -12,21 +12,7 @@ interface ToolkitPolicy {
   triggers: string[];
 }
 export type ConnectorPolicy = ReadonlyMap<string, ToolkitPolicy>;
-export interface VerifiedTriggerEvent {
-  triggerId: string; triggerSlug: string; accountId: string; userId: string;
-  authConfigId: string; payload: Record<string, unknown>;
-}
-export interface ComposioTransport {
-  link(userId: string, authConfigId: string, callbackUrl: string): Promise<{ remoteId: string; url: string }>;
-  isActive(account: Pick<AccountRecord, "userId" | "toolkit" | "authConfigId" | "remoteId">): Promise<boolean>;
-  disableAccount(remoteId: string): Promise<void>;
-  loadTool(slug: string): Promise<{ toolkit: string; description: string; parameters: Record<string, unknown> }>;
-  execute(account: AccountRecord, tool: string, input: Record<string, unknown>, signal: AbortSignal,
-          stillAuthorized: () => boolean): Promise<unknown>;
-  createTrigger(account: AccountRecord, slug: string, config: Record<string, unknown>, stillAuthorized: () => boolean): Promise<string>;
-  disableTrigger(remoteId: string): Promise<void>;
-  verifyEvent(raw: Buffer, headers: Record<string, string | string[] | undefined>, secret: string): Promise<VerifiedTriggerEvent | undefined>;
-}
+export type { VerifiedTriggerEvent } from "@hyperbot/core";
 
 const slugPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -60,7 +46,7 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export class ComposioSdkTransport implements ComposioTransport {
+export class ComposioSdkTransport implements ConnectorTransport {
   private client: Composio;
 
   constructor(apiKey: string) {
@@ -137,8 +123,8 @@ export class ComposioSdkTransport implements ComposioTransport {
     await this.client.triggers.disable(id, { signal: AbortSignal.timeout(12_000) });
   }
 
-  async verifyEvent(raw: Buffer, headers: Record<string, string | string[] | undefined>, secret: string) {
-    const result = await this.client.triggers.parse({ body: raw, headers }, {
+  async verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string) {
+    const result = await this.client.triggers.parse({ body: Buffer.isBuffer(raw) ? raw : Buffer.from(raw), headers }, {
       verifySecret: secret, tolerance: 300, maxBodyBytes: 256_000,
     });
     const event = result.payload;
@@ -150,15 +136,23 @@ export class ComposioSdkTransport implements ComposioTransport {
 }
 
 export class ComposioProvider implements ScopedToolProvider {
-  constructor(private store: Store, readonly transport: ComposioTransport, readonly policy: ConnectorPolicy,
-              readonly publicUrl: URL, readonly webhookSecret?: string) {}
+  private readonly transportIdentity: readonly [string, string] | undefined;
+
+  constructor(private store: Store, readonly transport: ConnectorTransport, readonly policy: ConnectorPolicy,
+              readonly publicUrl: URL, readonly webhookSecret?: string) {
+    if ("id" in transport && typeof transport.id === "string" && "version" in transport && typeof transport.version === "string") {
+      this.transportIdentity = [transport.id, transport.version];
+    }
+  }
 
   toolkits(): ConnectorToolkit[] {
     return Array.from(this.policy, ([slug, config]) => ({ slug, tools: Object.keys(config.tools), triggers: config.triggers }));
   }
 
   definitions(scope: ToolScope): BoundTool[] {
-    return this.visibleGrants(scope).map(({ definition, id }) => ({ definition, binding: id }));
+    return this.visibleGrants(scope).map(({ definition, id }) => ({
+      definition: this.transportIdentity ? { ...definition, version: this.executionVersion(definition.version) } : definition, binding: id,
+    }));
   }
 
   async toolDefinition(account: AccountRecord, slug: string, fixed: Record<string, string>): Promise<ToolDefinition | undefined> {
@@ -185,7 +179,7 @@ export class ComposioProvider implements ScopedToolProvider {
 
   async execute(tool: BoundTool, input: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     const load = () => this.visibleGrants(context).find((grant) => grant.id === tool.binding && grant.tool === tool.definition.name
-      && grant.definition.version === tool.definition.version);
+      && this.executionVersion(grant.definition.version) === tool.definition.version);
     const grant = load();
     if (!grant) throw new Error("Connection grant unavailable");
     const account = this.store.connections.account(grant.connectionId);
@@ -196,6 +190,12 @@ export class ComposioProvider implements ScopedToolProvider {
       () => !!this.store.toolScope(context.runId) && !!load());
     const text = typeof data === "string" ? data : JSON.stringify(data);
     return { content: (text || "Composio tool completed.").slice(0, 8000).toWellFormed() };
+  }
+
+  private executionVersion(schemaVersion: string): string {
+    return this.transportIdentity
+      ? createHash("sha256").update(JSON.stringify([schemaVersion, ...this.transportIdentity])).digest("hex").slice(0, 24)
+      : schemaVersion;
   }
 
   private visibleGrants(scope: ToolScope): GrantRecord[] {

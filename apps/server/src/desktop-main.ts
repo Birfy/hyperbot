@@ -5,7 +5,7 @@ import { createDesktopHost } from "./desktop-host.js";
 import { desktopSocketOwner, desktopSocketPath, desktopToken } from "./desktop-wire.js";
 import { lockFile } from "./data-directory.js";
 import { DockerComputerBackend } from "./docker-computer.js";
-import { loadServerExtension } from "./server-extension.js";
+import { loadServerExtensions } from "./server-extension.js";
 
 process.umask(0o077);
 
@@ -33,7 +33,7 @@ async function removeOrphan(path: string): Promise<void> {
 
 const socket = desktopSocketPath(process.env.HYPERBOT_DESKTOP_SOCKET ?? "");
 const token = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
-const extension = await loadServerExtension(process.env.HYPERBOT_SERVER_EXTENSION);
+const { components: extension } = await loadServerExtensions();
 const image = process.env.HYPERBOT_DESKTOP_IMAGE;
 const backend = extension?.computerBackend
   ?? (image ? new DockerComputerBackend(image, process.env.HYPERBOT_DOCKER_COMMAND || "docker") : undefined);

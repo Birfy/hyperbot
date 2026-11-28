@@ -63,13 +63,15 @@ test("move a live data set from native storage to extensions and restore it back
 
     const cli = (database, command, bundle, adapter = "", extra = {}) => runFile(process.execPath,
       ["apps/server/dist/backup-cli.js", command, bundle], {
-        env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: adapter, ...extra },
+        env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: "",
+          HYPERBOT_SERVER_EXTENSIONS: adapter ? JSON.stringify([adapter]) : "", ...extra },
         timeout: 9_000,
       });
     const workerEnv = {};
     const launch = (database, adapter = "", extra = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
-      HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: adapter,
+      HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: "",
+      HYPERBOT_SERVER_EXTENSIONS: adapter ? JSON.stringify([adapter]) : "",
       HYPERBOT_PERSISTENT_AGENT: "1", ...workerEnv, ...extra,
     }, "Hyperbot API listening at ");
 

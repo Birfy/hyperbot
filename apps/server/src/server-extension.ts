@@ -15,9 +15,13 @@ const methods = {
   artifactStore: ["open"],
   computerBackend: ["running", "start", "stop", "snapshot", "input", "clearClipboard"],
   localTools: ["definitions", "execute"],
+  connectorTransport: ["link", "isActive", "disableAccount", "loadTool", "execute", "createTrigger", "disableTrigger", "verifyEvent"],
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
+const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "artifactStore", "connectorTransport"]);
+type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
+const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], "scheduleSource"] as const;
 
 function hasMethods(value: unknown, required: readonly string[]): boolean {
   return value !== null && typeof value === "object" && required.every((key) => typeof Reflect.get(value, key) === "function");
@@ -43,7 +47,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   for (const [key, required] of Object.entries(methods)) {
     const component: unknown = Reflect.get(loaded, key);
     if (component !== undefined && (!hasMethods(component, required)
-      || (["contextCompressor", "resultPublisher", "memoryStore", "artifactStore"].includes(key) && !hasIdentity(component as object)))) {
+      || (versioned.has(key) && !hasIdentity(component as object)))) {
       throw new Error(`Invalid server extension component: ${key}`);
     }
   }
@@ -63,7 +67,42 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   return loaded;
 }
 
-export function configureScheduleSource(extension: ServerExtensionV1 | undefined, native: ScheduleSource): ScheduleSource | undefined {
+export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env) {
+  const { HYPERBOT_SERVER_EXTENSION: legacy, HYPERBOT_SERVER_EXTENSIONS: list } = env;
+  const paths = legacy ? [legacy] : [];
+  if (list) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(list); } catch { throw new Error("HYPERBOT_SERVER_EXTENSIONS requires a JSON array of local module paths"); }
+    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string" && item.trim())) {
+      throw new Error("HYPERBOT_SERVER_EXTENSIONS requires a JSON array of local module paths");
+    }
+    paths.push(...parsed);
+  }
+
+  const modules = new Map<string, string>();
+  const components: ServerComponents = {};
+  const owners = new Map<string, string>();
+  const toolProviders = [];
+  for (const path of paths) {
+    const extension = (await loadServerExtension(path))!;
+    if (modules.has(extension.id)) throw new Error(`Duplicate server extension ID: ${extension.id}`);
+    modules.set(extension.id, extension.version);
+    for (const slot of singleComponents) {
+      const component = extension[slot];
+      if (component === undefined) continue;
+      const owner = owners.get(slot);
+      if (owner) throw new Error(`Server extensions ${owner} and ${extension.id} both provide ${slot}`);
+      owners.set(slot, extension.id);
+      Object.assign(components, { [slot]: component });
+    }
+    toolProviders.push(...extension.toolProviders ?? []);
+  }
+  if (toolProviders.length) Object.assign(components, { toolProviders });
+  return { components, modules };
+}
+
+export function configureScheduleSource(extension: Pick<ServerComponents, "scheduleSource"> | undefined,
+                                        native: ScheduleSource): ScheduleSource | undefined {
   if (!extension?.scheduleSource) return undefined;
   const source = extension.scheduleSource({ due: (now) => native.due(now).map(({ id }) => ({ id })) });
   if (!hasMethods(source, ["due"])) throw new Error("Server extension scheduleSource must return a schedule source");

@@ -36,15 +36,6 @@ export default {
   memoryRetriever: {
     retrieve: (_input, candidates) => candidates.filter(({ tags }) => tags.includes("extension-fixture")).map(({ text }) => text),
   },
-  localTools: {
-    definitions: () => [],
-    execute() { throw new Error("No local tool is registered in the fixture"); },
-  },
-  toolProviders: [{
-    definitions: () => [{ name: "read_fixture", version: "2", description: "Read a fixture value.", effect: "read",
-      parameters: { type: "object", properties: {}, additionalProperties: false } }],
-    async execute() { return { content: "output from extension tool" }; },
-  }],
   scheduleSource: (native) => ({
     due(now) {
       if (!existsSync(process.env.HYPERBOT_TEST_SCHEDULE_ENABLED)) return [];

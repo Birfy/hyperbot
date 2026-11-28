@@ -107,7 +107,7 @@ HYPERBOT_DB=/srv/hyperbot/target/state.sqlite HYPERBOT_SERVER_EXTENSION=/srv/hyp
 
 ### 服务端扩展
 
-将可信的本地 ESM 模块路径填入 `HYPERBOT_SERVER_EXTENSION`。模块默认导出一个实现 `@hyperbot/core` 的 `ServerExtensionV1` 的对象。声明 `apiVersion: 1`、稳定的 `id` 和 `version` 后，可以按需提供实现。空值使用内置装配。基座启动时检查声明、接口和本地工具定义。
+将可信的本地 ESM 模块路径填入 `HYPERBOT_SERVER_EXTENSIONS`，值为 JSON 数组，例如 `["/srv/hyperbot/memory.mjs","/srv/hyperbot/tools.mjs"]`。原有的 `HYPERBOT_SERVER_EXTENSION` 单模块配置可继续使用，也可与数组一起加载。每个模块默认导出 `@hyperbot/core` 的 `ServerExtensionV1`，声明 `apiVersion: 1`、稳定的 `id` 和 `version`。基座启动时检查接口并拒绝重复模块 ID 或冲突端口。不同模块提供的 `toolProviders` 可以合并，工具名须唯一。基座、独立桌面进程和备份命令使用同一套装配规则。
 
 ```js
 export default {
@@ -130,6 +130,7 @@ export default {
 | `memoryStore`、`artifactStore` | 各自声明 ID、版本和 `open(dataDirectory)`。适配器使用分配给该数据目录的存储，提供运行时读写和可重复的离线导入。SQLite 继续保存任务和产物元数据。 |
 | `computerBackend` | 提供桌面生命周期、截图、输入和可选的文件传输。可直接装配到基座，也可装配到独立桌面进程。独立进程的 v1 协议要求 1024×768 和文件传输。 |
 | `localTools`、`toolProviders` | 替换内置本地工具或添加新的工具。Bot 按工具名启用。工具契约或执行行为变化时递增工具版本，等待中的旧调用按原版本核对。 |
+| `connectorTransport` | 替换 Composio 的连接、工具执行和事件传输实现。继续使用 `HYPERBOT_COMPOSIO_TOOLKITS` 声明工具及触发权限，并配置 `HYPERBOT_PUBLIC_URL`。使用自定义传输时由该模块配置自身凭据。与既有账号和权限兼容的实现可继续使用原连接。传输 ID 或版本变化会中断基于旧实现的未完成调用，保留审批记录和授权。 |
 | `scheduleSource`、`webhookIngress` | 定时来源可基于内置队列筛选候选规则。Webhook 适配器验证原始请求。基座统一管理规则、目标权限、时间检查和去重。 |
 | `resultPublisher` | 使用事务中的群消息提交函数投递结果。回执保留投递实现的 ID 和版本，投递失败可用原结果重试。 |
 
