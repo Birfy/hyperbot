@@ -80,6 +80,14 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert.equal(store.getRun(interrupted.id).state, "interrupted");
   assert.equal(store.getRun(interrupted.childRunId).state, "interrupted");
   assert.equal(store.claim(), undefined);
+
+  const cancellable = enqueue("Cancel the child");
+  const stopped = store.cancelRun(cancellable);
+  assert.deepEqual(stopped.stopped.map(({ runId }) => runId), [cancellable.id, cancellable.childRunId]);
+  assert.equal(store.getRun(cancellable.id).state, "cancelled");
+  assert.equal(store.getRun(cancellable.childRunId).state, "cancelled");
+  assert.deepEqual(store.cancelRun(cancellable).stopped, []);
+  assert.equal(store.claim(), undefined);
 });
 
 test("disabling an application closes its stream and rejects its pending execution and publication", async (t) => {

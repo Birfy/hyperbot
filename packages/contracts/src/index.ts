@@ -71,7 +71,7 @@ export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.artifact.published"; artifact: Artifact }
 );
 
-export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted";
+export type RunState = "queued" | "running" | "waiting_user" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
 export interface Run {
   id: string;
   botId: string;
@@ -162,4 +162,4 @@ export type ExecutionResult = {
 } & ({ output: string } | { continuation: string; tools: WorkerToolCall[] });
 
 export const isTerminal = (state: RunState): boolean =>
-  state === "succeeded" || state === "failed" || state === "interrupted";
+  state === "succeeded" || state === "failed" || state === "interrupted" || state === "cancelled";

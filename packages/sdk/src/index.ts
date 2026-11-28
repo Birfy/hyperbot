@@ -167,6 +167,11 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(id)}`);
   }
 
+  async cancelRun(id: string): Promise<Run> {
+    const response = await this.fetch(`/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+    return await response.json() as Run;
+  }
+
   listMemories(botId: string): Promise<Memory[]> {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`);
   }

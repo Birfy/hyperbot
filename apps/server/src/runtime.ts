@@ -23,6 +23,12 @@ export class WorkerRuntime implements AgentRuntime {
     await response.body?.cancel();
   }
 
+  async cancel(runId: string): Promise<void> {
+    const response = await this.send("cancel", { protocol: 1, runId });
+    await response.body?.cancel();
+    if (!response.ok) throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
+  }
+
   private async step<T extends { runId: string }>(path: string, request: T): Promise<ExecutionResult> {
     const response = await this.send(path, request);
     if (!response.ok) {
@@ -49,7 +55,7 @@ export class WorkerRuntime implements AgentRuntime {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${this.token}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(path === "discard" ? 2_000 : this.timeout),
+      signal: AbortSignal.timeout(path === "discard" || path === "cancel" ? 2_000 : this.timeout),
       redirect: "error",
     });
   }
@@ -70,6 +76,7 @@ export class Queue {
   private draining?: Promise<void>;
   private stopping = false;
   private readonly offered = new Map<string, ReadonlyMap<string, ToolDefinition>>();
+  private readonly active = new Map<string, AbortController>();
 
   constructor(
     private store: Store,
@@ -94,6 +101,14 @@ export class Queue {
     await this.draining;
   }
 
+  cancel(runId: string, pause?: ToolPause): void {
+    this.active.get(runId)?.abort();
+    this.offered.delete(runId);
+    if (this.runtime.cancel) void this.runtime.cancel(runId).catch(this.report);
+    else if (pause) void this.discard(runId, pause.continuation);
+    this.wake();
+  }
+
   private async drain(): Promise<void> {
     while (!this.stopping) {
       for (const pause of this.store.expireToolPauses(Date.now())) {
@@ -102,6 +117,8 @@ export class Queue {
       }
       const run = this.store.claim();
       if (!run) return;
+      const control = new AbortController();
+      this.active.set(run.id, control);
       const pause = this.store.tools.pause(run.id);
       let continuation = pause?.continuation;
       try {
@@ -111,7 +128,11 @@ export class Queue {
           await this.discard(run.id, continuation);
           continue;
         }
-        const result = pause ? await this.resume(run, pause) : await this.execute(run);
+        const result = pause ? await this.resume(run, pause, control.signal) : await this.execute(run);
+        if (control.signal.aborted) {
+          if ("tools" in result) await this.discard(run.id, result.continuation);
+          continue;
+        }
         if ("tools" in result) {
           continuation = result.continuation;
           const granted = this.store.tools.enabled(run.botId);
@@ -127,6 +148,7 @@ export class Queue {
           this.offered.delete(run.id);
         }
       } catch (error) {
+        if (control.signal.aborted) continue;
         const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome;
         this.report(error);
         this.store.finish(run.id, interrupted ? "interrupted" : "failed", null,
@@ -134,6 +156,8 @@ export class Queue {
             ? "continuation_unavailable" : "execution_failed");
         this.offered.delete(run.id);
         await this.discard(run.id, continuation);
+      } finally {
+        this.active.delete(run.id);
       }
     }
   }
@@ -152,22 +176,24 @@ export class Queue {
     });
   }
 
-  private async resume(run: Run, pause: ToolPause): Promise<ExecutionResult> {
+  private async resume(run: Run, pause: ToolPause, control: AbortSignal): Promise<ExecutionResult> {
     if (!this.runtime.resume || !this.offered.has(run.id)) throw new ContinuationUnavailable();
     for (const call of this.store.tools.calls(pause)) {
-      if (call.status === "ready") await this.executeTool(run, call);
+      control.throwIfAborted();
+      if (call.status === "ready") await this.executeTool(run, call, control);
     }
     const replies = this.store.tools.calls(pause).map(({ status, interruptId, content }) => ({
       interruptId, ok: status === "complete", content: content ?? "The tool did not complete.",
     }));
+    control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
     this.store.tools.clearPause(run.id);
     return this.runtime.resume(run.id, pause.continuation, replies);
   }
 
-  private async executeTool(run: Run, call: ToolCallRecord): Promise<void> {
+  private async executeTool(run: Run, call: ToolCallRecord, control: AbortSignal): Promise<void> {
     const definition = this.registry.validated(call.name, call.parameters);
-    const signal = AbortSignal.timeout(25_000);
+    const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");
     const stillAllowed = context && this.store.tools.enabled(run.botId).has(call.name)
@@ -178,6 +204,8 @@ export class Queue {
     }
     try {
       const result = await withDeadline(this.registry.execute(call.name, call.parameters, context), signal);
+      signal.throwIfAborted();
+      if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       const content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact);

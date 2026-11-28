@@ -69,7 +69,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerTaskApi(app, store, tools, artifacts, () => queue.wake());
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
-      "run-events", "actions", "artifacts",
+      "run-events", "run-cancel", "actions", "artifacts",
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff"] : []),
     ],
@@ -122,6 +122,13 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");
+  });
+  app.post<{ Params: { id: string } }>("/v1/runs/:id/cancel", async ({ params, principal }, reply) => {
+    const run = store.visibleRun(params.id, principal);
+    if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");
+    const result = store.cancelRun(run);
+    for (const stopped of result.stopped) queue.cancel(stopped.runId, stopped.pause);
+    return result.run;
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;

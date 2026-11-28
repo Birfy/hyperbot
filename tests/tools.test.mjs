@@ -23,7 +23,7 @@ async function pending(client, runId, kind) {
     const action = actions.find((item) => item.kind === kind);
     if (action) return action;
     const run = await client.getRun(runId);
-    if (run.state === "failed" || run.state === "interrupted" || run.state === "succeeded") {
+    if (["failed", "interrupted", "succeeded", "cancelled"].includes(run.state)) {
       assert.fail(`Run reached ${run.state} (${run.error}) before expected ${kind}`);
     }
     await sleep(40, undefined, { signal: wait });
@@ -33,6 +33,8 @@ async function pending(client, runId, kind) {
 test("native Agent Core pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-tools-"));
   const upstream = [];
+  const slowStarted = Promise.withResolvers();
+  const slowDisconnected = Promise.withResolvers();
   const model = createServer(async (request, response) => {
     assert.equal(request.url, "/v1/chat/completions");
     const parts = [];
@@ -40,6 +42,15 @@ test("native Agent Core pauses, resumes addressed tools, and delivers an approve
     const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
     const last = body.messages.at(-1);
     upstream.push(last);
+    if (last.content === "Wait to be cancelled.") {
+      const fallback = setTimeout(() => response.writeHead(502).end(), 6_000);
+      response.once("close", () => {
+        clearTimeout(fallback);
+        if (!response.writableFinished) slowDisconnected.resolve();
+      });
+      slowStarted.resolve();
+      return;
+    }
     let message = { role: "assistant", content: "Independent task finished." };
     function call(id, name, args) {
       return { role: "assistant", content: null, tool_calls: [{
@@ -131,6 +142,28 @@ test("native Agent Core pauses, resumes addressed tools, and delivers an approve
   const updates = await Array.fromAsync(client.events(runId));
   assert.deepEqual(updates.filter(({ type }) => type === "action.required").map(({ actionId }) => actionId), [question.id, approval.id]);
   assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
+
+  const waiting = await client.createRun(bot.id, "Prepare a file", randomUUID());
+  const waitingAction = await pending(client, waiting.id, "clarification");
+  assert.equal((await client.cancelRun(waiting.id)).state, "cancelled");
+  await assert.rejects(client.resolveAction(waitingAction.id, answer), { status: 409 });
+  assert.deepEqual(await client.listActions(waiting.id), []);
+
+  const active = await client.createRun(other.id, "Wait to be cancelled.", randomUUID());
+  await slowStarted.promise;
+  const follower = await client.createRun(other.id, "Continue after cancel.", randomUUID());
+  await assert.rejects(observer.cancelRun(active.id), { status: 404 });
+  assert.equal((await client.cancelRun(active.id)).state, "cancelled");
+  assert.equal((await client.cancelRun(active.id)).state, "cancelled");
+  const cancelTimer = setTimeout(() => slowDisconnected.reject(new Error("Worker did not close the model request")), 4_000);
+  try {
+    await slowDisconnected.promise;
+  } finally {
+    clearTimeout(cancelTimer);
+  }
+  assert.equal((await client.waitForRun(follower.id, undefined, AbortSignal.timeout(5_000))).output, "Independent task finished.");
+  const cancelEvents = await Array.fromAsync(client.events(active.id));
+  assert.deepEqual(cancelEvents.map(({ state }) => state), ["queued", "running", "cancelled"]);
 
   await stop(server.child);
   const restarted = await launch();

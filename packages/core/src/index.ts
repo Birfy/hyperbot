@@ -4,6 +4,7 @@ export interface AgentRuntime {
   execute(request: ExecutionRequest): Promise<ExecutionResult>;
   resume?(runId: string, continuation: string, replies: WorkerToolReply[]): Promise<ExecutionResult>;
   discard?(runId: string, continuation: string): Promise<void>;
+  cancel?(runId: string): Promise<void>;
 }
 
 export interface ToolContext {

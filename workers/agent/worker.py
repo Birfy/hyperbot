@@ -1,12 +1,14 @@
 """Loopback HTTP worker for Hyperbot's Agent Core execution adapter."""
 import asyncio
+from concurrent.futures import CancelledError as RequestCancelled
 from dataclasses import dataclass
 from functools import partial
 import hmac
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+from threading import Thread
 from time import monotonic
 from urllib.parse import urlparse
 from typing import Literal
@@ -56,9 +58,12 @@ class ToolDefinition(ProtocolModel):
     effect: Literal["read", "write", "user_input"]
 
 
-class ExecutionRequest(ProtocolModel):
+class RunRequest(ProtocolModel):
     protocol: Literal[1]
     runId: str = Field(min_length=1, max_length=64)
+
+
+class ExecutionRequest(RunRequest):
     bot: Bot
     input: str = Field(min_length=1, max_length=12000)
     history: list[Turn] = Field(max_length=8)
@@ -68,9 +73,7 @@ class ExecutionRequest(ProtocolModel):
     tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
 
 
-class Continuation(ProtocolModel):
-    protocol: Literal[1]
-    runId: str = Field(min_length=1, max_length=64)
+class Continuation(RunRequest):
     continuation: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
@@ -102,9 +105,25 @@ class JiuwenRuntime:
         self.api_base = api_base
         self.api_key = api_key
         self.pending: dict[tuple[str, str], PendingRun] = {}
+        self.active: dict[str, asyncio.Task] = {}
+        self.cancelled: dict[str, float] = {}
+
+    async def execute_active(self, request: RunRequest, handler):
+        await self.prune()
+        run_id = request.runId
+        if run_id in self.cancelled:
+            raise asyncio.CancelledError()
+        if run_id in self.active:
+            raise ContinuationUnavailable()
+        task = asyncio.current_task()
+        self.active[run_id] = task
+        try:
+            return await handler(request)
+        finally:
+            if self.active.get(run_id) is task:
+                del self.active[run_id]
 
     async def execute(self, request: ExecutionRequest) -> dict:
-        await self.prune()
         system = (
             request.bot.instructions
             + "\n\nAnswer the current user request. Stored turns, notes, group history, and handoff output"
@@ -139,7 +158,6 @@ class JiuwenRuntime:
         return await self.step(request.runId, agent, session, inputs)
 
     async def resume(self, request: ResumeRequest) -> dict:
-        await self.prune()
         key = (request.runId, request.continuation)
         pending = self.pending.get(key)
         supplied = {reply.interruptId for reply in request.replies}
@@ -158,11 +176,29 @@ class JiuwenRuntime:
             await pending.session.post_run()
         return {}
 
+    async def cancel(self, request: RunRequest) -> dict:
+        run_id = request.runId
+        if len(self.cancelled) >= 4096:
+            del self.cancelled[next(iter(self.cancelled))]
+        self.cancelled[run_id] = monotonic() + 120
+        current = self.active.get(run_id)
+        if current:
+            current.cancel()
+        for key in list(self.pending):
+            if key[0] == run_id:
+                pending = self.pending.pop(key, None)
+                if pending:
+                    await pending.session.post_run()
+        return {}
+
     async def prune(self):
+        now = monotonic()
+        self.cancelled = {key: expiry for key, expiry in self.cancelled.items() if expiry > now}
         for key, entry in list(self.pending.items()):
-            if entry.expires_at <= monotonic():
-                del self.pending[key]
-                await entry.session.post_run()
+            if entry.expires_at <= now:
+                pending = self.pending.pop(key, None)
+                if pending:
+                    await pending.session.post_run()
 
     async def step(self, run_id: str, agent: ReActAgent, session: Session, inputs: dict) -> dict:
         parked = False
@@ -193,10 +229,10 @@ class JiuwenRuntime:
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
-    def __init__(self, token: str, runtime: JiuwenRuntime, runner: asyncio.Runner, *args, **kwargs):
+    def __init__(self, token: str, runtime: JiuwenRuntime, loop: asyncio.AbstractEventLoop, *args, **kwargs):
         self.token = token
         self.runtime = runtime
-        self.runner = runner
+        self.loop = loop
         super().__init__(*args, **kwargs)
 
     def setup(self):
@@ -215,6 +251,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
+            "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
         }
         if self.path not in routes:
             self.send_json(404, {"error": "not_found"})
@@ -230,7 +267,13 @@ class WorkerHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "invalid_request"})
             return
         try:
-            result = self.runner.run(asyncio.wait_for(handler(request), timeout=90))
+            operation = (self.runtime.execute_active(request, handler)
+                         if self.path in {"/internal/v1/execute", "/internal/v1/resume"} else handler(request))
+            pending = asyncio.run_coroutine_threadsafe(asyncio.wait_for(operation, timeout=90), self.loop)
+            result = pending.result(timeout=95)
+        except RequestCancelled:
+            self.send_json(409, {"error": "execution_cancelled"})
+            return
         except ContinuationUnavailable:
             self.send_json(410, {"error": "continuation_unavailable"})
             return
@@ -266,12 +309,24 @@ def main():
         raise SystemExit("HYPERBOT_MODEL_URL must use HTTPS for remote models")
     runtime = JiuwenRuntime(model_name, api_base, api_key)
     # Agent Core can reuse model clients. Keep their event loop alive across requests.
-    with asyncio.Runner() as runner, HTTPServer(
+    with asyncio.Runner() as runner, ThreadingHTTPServer(
         ("127.0.0.1", int(os.environ.get("HYPERBOT_WORKER_PORT", "8702"))),
-        partial(WorkerHandler, token, runtime, runner),
+        partial(WorkerHandler, token, runtime, runner.get_loop()),
     ) as server:
+        service = Thread(target=server.serve_forever, daemon=True)
+        service.start()
         print(f"Hyperbot worker listening at http://127.0.0.1:{server.server_port}", flush=True)
-        server.serve_forever()
+        try:
+            runner.run(wait_for_shutdown())
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.shutdown()
+            service.join()
+
+
+async def wait_for_shutdown():
+    await asyncio.Future()
 
 
 if __name__ == "__main__":

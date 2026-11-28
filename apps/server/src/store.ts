@@ -5,15 +5,17 @@ import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
-import type { ActionRequest, ActionResolution, Artifact, Bot, Conversation, ExecutionRequest, GroupDispatch, Memory, Run, RunEvent, RunState,
-  Schedule, ScheduleOccurrence, Turn, WebhookReceipt } from "@hyperbot/contracts";
+import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
+  type GroupDispatch, type Memory, type Run, type RunEvent, type RunState,
+  type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore, ToolContext } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  input, CASE WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
+  input, CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
+    WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
     WHEN state = 'running' AND EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)
     THEN 'waiting_child' ELSE state END AS state, output, error`;
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
@@ -314,7 +316,27 @@ export class Store implements MemoryStore {
 
   canExecute(id: string): boolean {
     const run = this.runRecord(id);
-    return !!run && this.authorized(run);
+    return !!run && !isTerminal(run.state) && this.authorized(run);
+  }
+
+  cancelRun(run: Run): { run: Run; stopped: { runId: string; pause?: ToolPause }[] } {
+    return this.db.transaction(() => {
+      const stopped: { runId: string; pause?: ToolPause }[] = [];
+      const current = this.getRun(run.id)!;
+      if (isTerminal(current.state)) return { run: current, stopped };
+      const root = current.parentRunId ? this.getRun(current.parentRunId)! : current;
+      const abort = this.db.prepare(`
+        UPDATE runs SET state = 'interrupted', error = 'cancelled' WHERE id = ? AND state IN ('queued', 'running')
+      `);
+      for (const id of [root.id, root.childRunId]) {
+        if (!id || !abort.run(id).changes) continue;
+        const pause = this.tools.pause(id);
+        this.tools.interrupt(id);
+        this.addEvent(id, "cancelled");
+        stopped.push({ runId: id, pause });
+      }
+      return { run: this.getRun(current.id)!, stopped };
+    });
   }
 
   executionContext(id: string): Pick<ExecutionRequest, "groupHistory" | "handoff"> {
