@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
-  migrateMemorySettings, migrateArtifactInputs } from "./database.js";
+  migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots } from "./database.js";
+import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
@@ -11,13 +12,13 @@ import { GroupStore } from "./groups.js";
 import { WebhookStore, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
-import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type Bot, type Conversation,
+import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type Bot, type ContextSource, type Conversation,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
-  type Run, type RunEvent, type RunPage, type RunQuery,
+  type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
-import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
+import { materializeContext, type MemoryStore, type ToolContext, type ToolScope } from "@hyperbot/core";
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
@@ -83,7 +84,7 @@ export class Store implements MemoryStore {
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs];
+      migrateArtifactInputs, migrateContextSnapshots];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -582,7 +583,7 @@ export class Store implements MemoryStore {
     this.addEvent(run.id, "waiting_child");
   }
 
-  executionContext(id: string): Pick<ExecutionRequest, "groupHistory" | "handoff" | "inputArtifacts"> & { delegatedInput?: string } {
+  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts"> & { delegatedInput?: string } {
     const run = this.runRecord(id);
     if (!run?.groupId || !run.originMessageId) return {};
     const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
@@ -592,9 +593,7 @@ export class Store implements MemoryStore {
       return { ...inputs, handoff: { fromBotId: parent.botId, output: run.handoffText },
         ...(run.handoffInstruction ? { delegatedInput: run.handoffInstruction } : {}) };
     }
-    const groupHistory = this.groups.before(run.groupId, run.originMessageId).slice(0, 8).reverse()
-      .map(({ authorKind, authorName, text }) => ({ authorKind, authorName, text: text.slice(0, 1_000).toWellFormed() }));
-    return { ...inputs, ...(groupHistory.length ? { groupHistory } : {}) };
+    return inputs;
   }
 
   finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
@@ -662,12 +661,42 @@ export class Store implements MemoryStore {
     if (run.parentRunId && update.run(state, output, error, run.parentRunId).changes) this.addEvent(run.parentRunId, state);
   }
 
-  turnsBefore(run: Run): Turn[] {
+  historyBefore(run: Run): ContextSource[] {
+    if (run.groupId) {
+      const record = this.runRecord(run.id);
+      if (!record?.originMessageId || run.parentRunId) return [];
+      return this.groups.before(run.groupId, record.originMessageId).reverse().map(({ id, authorKind, authorName, text }) => ({
+        kind: "group_message", id, value: { authorKind, authorName, text },
+      }));
+    }
     if (!run.conversationId) return [];
-    return this.db.all<Turn>(`
-      SELECT input, output FROM runs WHERE conversation_id = ? AND state = 'succeeded' AND memory_command = 0
+    return this.db.all<Turn & { id: string }>(`
+      SELECT id, input, output FROM runs WHERE conversation_id = ? AND bot_id = ? AND state = 'succeeded'
+      AND output IS NOT NULL AND memory_command = 0
       AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT 32
-    `, run.conversationId, run.id).reverse();
+    `, run.conversationId, run.botId, run.id).reverse().map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
+  }
+
+  saveRunContext(claim: ClaimedRun, snapshot: ContextSnapshot): boolean {
+    return this.db.transaction(() => {
+      const run = this.runRecord(claim.id);
+      if (!run || run.state !== "running" || !this.authorized(run)
+        || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return false;
+      this.db.prepare("INSERT INTO context_snapshots VALUES (?, ?, ?, ?, ?)")
+        .run(claim.leaseId, claim.id, run.attempt ?? 0, new Date().toISOString(), JSON.stringify(snapshot));
+      return true;
+    });
+  }
+
+  runContext(run: Run, attempt?: number): RunContext | undefined {
+    const row = this.db.get<{ attempt: number; createdAt: string; snapshot: string }>(`
+      SELECT attempt, created_at AS createdAt, snapshot FROM context_snapshots
+      WHERE run_id = ? AND (? IS NULL OR attempt = ?) ORDER BY rowid DESC LIMIT 1
+    `, run.id, attempt ?? null, attempt ?? null);
+    if (!row) return undefined;
+    const saved = JSON.parse(row.snapshot) as ContextSnapshot;
+    return { ...saved, runId: run.id, attempt: row.attempt, createdAt: row.createdAt,
+      modelHistory: materializeContext(this.historyBefore(run), saved.fragments) };
   }
 
   appendRunOutput(claim: ClaimedRun, text: string): void {

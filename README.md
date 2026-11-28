@@ -132,6 +132,14 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使用它提出一条私有记忆，待所有者对原内容作出确认后才保存。
 
+## 会话上下文压缩
+
+基座在执行前按当前 Bot 和会话选择已完成的私聊轮次，或按触发消息的顺序截取群历史。默认 `recent-turns` 保留预算内最近的完整内容。`HYPERBOT_CONTEXT_TOKEN_BUDGET` 默认是 `12000`，设为 `0` 可关闭历史注入。历史预算采用序列化内容的 UTF-8 字节数作为保守估算。当前指令、Bot 指令以及 Agent 正在处理的工具调用和结果由各自的执行流程提供。
+
+部署可向 `createApi` 注入带 ID 和版本的 `ContextCompressor`。`compact(history, tokenBudget, signal)` 可以返回近期原文的来源 ID，也可以用一段摘要引用若干旧来源。基座校验来源、顺序和预算。压缩策略抛错、超时或返回无效结果时，基座使用默认策略，并记录发生切换时的策略 ID。
+
+任务发起人可用 `runContext(runId, attempt?)` 查看保留的来源、策略、预算和重建后的模型历史。快照随任务持久化。重启或切换策略后，旧快照仍按当时的选择从完整会话重建。
+
 ## 接入外部 Webhook
 
 应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。指定群时，还可配置一位同群接手 Bot。接口返回规则 ID 和签名密钥，密钥只在创建时返回。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。

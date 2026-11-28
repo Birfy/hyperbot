@@ -1,0 +1,50 @@
+import type { ContextFragment, ContextSource, ContextStrategy, RunContext } from "@hyperbot/contracts";
+import { estimateContextTokens, materializeContext, RecentTurns, type ContextCompressor } from "@hyperbot/core";
+import { withDeadline } from "./async.js";
+
+export type ContextSnapshot = Omit<RunContext, "runId" | "attempt" | "createdAt" | "modelHistory">;
+
+const fallback = new RecentTurns();
+
+export class ContextBuilder {
+  private readonly strategy: ContextStrategy;
+
+  constructor(private compressor: ContextCompressor, private tokenBudget: number) {
+    const identity = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+    if (typeof compressor.id !== "string" || typeof compressor.version !== "string" || typeof compressor.compact !== "function"
+      || !identity.test(compressor.id) || !identity.test(compressor.version)) {
+      throw new Error("Context compressor requires a stable ID, version and compact implementation");
+    }
+    if (!Number.isSafeInteger(tokenBudget) || tokenBudget < 0 || tokenBudget > 32_000) {
+      throw new Error("HYPERBOT_CONTEXT_TOKEN_BUDGET must be an integer from 0 to 32000");
+    }
+    this.strategy = { id: compressor.id, version: compressor.version };
+  }
+
+  async build(sources: ContextSource[], signal: AbortSignal, onFallback: (cause: unknown) => void) {
+    signal.throwIfAborted();
+    if (!sources.length || !this.tokenBudget) return this.select(sources, [], this.strategy);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+    try {
+      const input = structuredClone(sources);
+      const selection = await withDeadline(Promise.resolve(this.compressor.compact(input, this.tokenBudget, deadline)), deadline);
+      return this.select(sources, selection, this.strategy);
+    } catch (cause) {
+      signal.throwIfAborted();
+      onFallback(cause);
+      const recovered = this.select(sources, fallback.compact(sources, this.tokenBudget), { id: fallback.id, version: fallback.version });
+      return { ...recovered, snapshot: { ...recovered.snapshot, fallbackFrom: this.strategy } };
+    }
+  }
+
+  private select(sources: ContextSource[], selection: readonly ContextFragment[], strategy: ContextStrategy) {
+    const modelHistory = materializeContext(sources, selection);
+    const estimatedTokens = estimateContextTokens(modelHistory);
+    if (estimatedTokens > this.tokenBudget) throw new Error("Context selection exceeds its token budget");
+    const fragments = selection.map((fragment): ContextFragment => fragment.kind === "source"
+      ? { kind: "source", sourceId: fragment.sourceId }
+      : { kind: "summary", sourceIds: [...fragment.sourceIds], text: fragment.text.toWellFormed() });
+    const snapshot: ContextSnapshot = { strategy, tokenBudget: this.tokenBudget, estimatedTokens, fragments };
+    return { modelHistory, snapshot };
+  }
+}

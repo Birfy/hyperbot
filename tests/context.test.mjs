@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { createApi } from "../apps/server/dist/api.js";
+import { WorkerRuntime } from "../apps/server/dist/runtime.js";
+import { Store } from "../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns, estimateContextTokens } from "../packages/core/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start } from "./support/process.mjs";
+
+test("context strategies enforce the history budget, persist provenance, and protect the current input", { timeout: 45_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-context-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = [];
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const raw = body.messages.find(({ role }) => role === "user")?.content;
+    const context = raw.startsWith("{") ? JSON.parse(raw) : { current_request: raw };
+    calls.push({ body, context });
+    const answer = { role: "assistant", content: "收到。" };
+    if (context.current_request === "先问我交付格式" && !body.messages.some(({ role }) => role === "tool")) {
+      answer.content = null;
+      answer.tool_calls = [{ id: "format", type: "function", function: { name: "ask_user",
+        arguments: JSON.stringify({ question: "用哪种格式？", options: ["Markdown", "文本"] }) } }];
+    }
+    modelReply(response, body, answer, { id: `context-${calls.length}`, model: "context-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const token = "context-test-owner-token-local";
+  const workerToken = "context-test-worker-token-local";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "context-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+
+  let app;
+  async function open(compressor, contextTokenBudget) {
+    const store = new Store(join(directory, "context.sqlite"));
+    app = createApi({ store, token, compressor, contextTokenBudget, memories: store, retriever: new KeywordMemories(),
+      runtime: new WorkerRuntime(new URL(worker.address), workerToken) });
+    const base = await app.listen({ host: "127.0.0.1", port: 0 });
+    return { base, client: new HyperbotClient(base, token) };
+  }
+  t.after(async () => { await app?.close(); });
+  const recentTurns = new RecentTurns();
+  let { base, client } = await open(recentTurns, 220);
+  const bot = await client.createBot("Guide", "Always use the current instruction with the Bot's charter.");
+  const conversation = await client.createConversation(bot.id);
+  const send = (input) => client.sendMessage(conversation.id, input, randomUUID());
+  async function finish(id) {
+    const result = await client.waitForRun(id, undefined, AbortSignal.timeout(8_000));
+    assert.equal(result.state, "succeeded", worker.diagnostics());
+    return result;
+  }
+
+  const older = await send(`第一轮原文${"旧".repeat(110)}`);
+  await finish(older.id);
+  const newest = await send("最近一轮");
+  await finish(newest.id);
+  const protectedRequest = `当前指令：${"关键".repeat(80)}🌱`;
+  const first = await send(protectedRequest);
+  await finish(first.id);
+  const saved = await client.runContext(first.id, 0);
+  assert.deepEqual(saved.strategy, { id: "recent-turns", version: "1" });
+  assert.deepEqual(saved.fragments, [{ kind: "source", sourceId: newest.id }]);
+  assert.equal(saved.estimatedTokens, estimateContextTokens(saved.modelHistory));
+  assert(saved.estimatedTokens < 220);
+  assert.deepEqual(calls.at(-1).context, { current_request: protectedRequest,
+    prior_turns: [{ input: newest.input, output: "收到。" }], bot_notes: [] });
+  assert.match(calls.at(-1).body.messages[0].content, /Bot's charter/);
+  await assert.rejects(client.runContext(first.id, -1), { status: 400 });
+  await assert.rejects(client.runContext(first.id, 1), { status: 404 });
+
+  const groupGate = Promise.withResolvers();
+  const groupArrived = Promise.withResolvers();
+  let groupMode = "gate";
+  t.after(() => groupGate.resolve());
+  const summary = "之前讨论了格式和本轮任务。";
+  const summaryCompressor = { id: "summary-plus-recent", version: "2",
+    async compact(history, budget) {
+      if (history[0].kind === "group_message") {
+        if (groupMode === "reject") return [{ kind: "source", sourceId: older.id }];
+        if (groupMode === "over-budget") return [{ kind: "summary", sourceIds: [history[0].id], text: "长".repeat(400) }];
+        groupArrived.resolve();
+        await groupGate.promise;
+        return recentTurns.compact(history, budget);
+      }
+      const raw = history.at(-1);
+      raw.value.input = "插件尝试改写";
+      return [{ kind: "summary", sourceIds: history.slice(0, -1).map(({ id }) => id), text: summary },
+        { kind: "source", sourceId: raw.id }];
+    } };
+  await app.close();
+  ({ base, client } = await open(summaryCompressor, 900));
+  const second = await send(protectedRequest);
+  await finish(second.id);
+  const changed = await client.runContext(second.id);
+  assert.deepEqual(changed.strategy, { id: "summary-plus-recent", version: "2" });
+  assert.deepEqual(changed.fragments, [{ kind: "summary", sourceIds: [older.id, newest.id], text: summary },
+    { kind: "source", sourceId: first.id }]);
+  assert.equal(changed.estimatedTokens, estimateContextTokens(changed.modelHistory));
+  assert(changed.estimatedTokens <= 900);
+  assert.deepEqual(calls.at(-1).context.history_summaries, [summary]);
+  assert.deepEqual(calls.at(-1).context.prior_turns, [{ input: protectedRequest, output: "收到。" }]);
+  assert.equal(calls.at(-1).context.current_request, protectedRequest);
+  assert.deepEqual(await client.runContext(first.id), saved);
+  assert.equal((await client.listRuns(conversation.id))[0].input, older.input);
+
+  const user = await client.createUser("Peer");
+  const peerApp = await client.createApplication("Group", ["groups"]);
+  const peer = new HyperbotClient(base, await client.issueAppCredential(peerApp.id, user.id));
+  const group = await client.createGroup("Discussion");
+  const another = await client.createGroup("Separate");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  await client.addGroupMember(group.id, "user", user.id);
+  const before = await client.postGroupMessage(group.id, { input: "之前的群消息" }, randomUUID());
+  await client.postGroupMessage(another.id, { input: "隔壁群消息" }, randomUUID());
+  const meeting = (await client.postGroupMessage(group.id, { input: "汇总讨论", mentionedBotIds: [bot.id] }, randomUUID())).runs[0];
+  try {
+    await Promise.race([groupArrived.promise, sleep(5_000, undefined, { ref: false })
+      .then(() => assert.fail("Group compressor was not reached"))]);
+    await peer.postGroupMessage(group.id, { input: "任务之后的消息" }, randomUUID());
+  } finally { groupGate.resolve(); }
+  await finish(meeting.id);
+  assert.deepEqual((await client.runContext(meeting.id)).fragments, [{ kind: "source", sourceId: before.message.id }]);
+  assert.deepEqual(calls.at(-1).context.group_history.map(({ text }) => text), [before.message.text]);
+  await assert.rejects(peer.runContext(meeting.id), { status: 404 });
+
+  groupMode = "reject";
+  const protectedRun = (await client.postGroupMessage(group.id, { input: "继续汇总", mentionedBotIds: [bot.id] }, randomUUID())).runs[0];
+  await finish(protectedRun.id);
+  const recovered = await client.runContext(protectedRun.id);
+  assert.deepEqual(recovered.strategy, { id: "recent-turns", version: "1" });
+  assert.deepEqual(recovered.fallbackFrom, changed.strategy);
+  assert(!recovered.fragments.some(({ sourceId }) => sourceId === older.id));
+  assert.equal(calls.at(-1).context.current_request, "继续汇总");
+
+  groupMode = "over-budget";
+  const fallbackRun = (await client.postGroupMessage(group.id, { input: "整理定稿", mentionedBotIds: [bot.id] }, randomUUID())).runs[0];
+  await finish(fallbackRun.id);
+  const budgetRecovered = await client.runContext(fallbackRun.id);
+  assert.deepEqual(budgetRecovered.fallbackFrom, changed.strategy);
+  assert(budgetRecovered.estimatedTokens <= 900);
+  assert.equal(calls.at(-1).context.history_summaries, undefined);
+
+  await app.close();
+  ({ client } = await open({ id: "off-test", version: "1", compact() { throw new Error("Must not run when budget is zero"); } }, 0));
+  await client.setBotTool(bot.id, "ask_user", true);
+  const approvalRun = await send("先问我交付格式");
+  let action;
+  const deadline = AbortSignal.timeout(8_000);
+  while (!action) {
+    [action] = await client.listActions(approvalRun.id);
+    if (!action) await sleep(35, undefined, { signal: deadline });
+  }
+  await client.resolveAction(action.id, { decision: "answer", text: "Markdown" });
+  await finish(approvalRun.id);
+  assert.deepEqual((await client.runContext(approvalRun.id)).modelHistory, { history: [] });
+  assert.equal(calls.at(-1).context.current_request, "先问我交付格式");
+  assert.equal(calls.at(-1).body.messages.find(({ role }) => role === "tool").tool_call_id, "format");
+});

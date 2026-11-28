@@ -7,6 +7,7 @@ import { registerWebhookApi } from "./webhook-api.js";
 import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
+import { ContextBuilder } from "./context.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
@@ -36,6 +37,7 @@ interface Options {
   clock?: () => number;
   schedulePollMs?: number;
   maxActiveRuns?: number;
+  contextTokenBudget?: number;
   tools?: ToolRegistry;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
@@ -43,12 +45,14 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs,
-  maxActiveRuns, connector, computers, artifacts = new MemoryArtifactStore(),
+  maxActiveRuns, contextTokenBudget = 12_000, connector, computers, artifacts = new MemoryArtifactStore(),
   tools = new ToolRegistry([new LocalTextTools(), new MemoryTools(memories), ...(computers ? [new DesktopTools(store, computers)] : [])],
     [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]) }: Options) {
   const app = Fastify({ bodyLimit: 65_536, logger: { level: "warn" }, forceCloseConnections: true });
-  const queue = new Queue(store, runtime, compressor, memories, retriever, (error, runId, code) => {
-    app.log.error({ runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" }, "Job execution failed");
+  const queue = new Queue(store, runtime, new ContextBuilder(compressor, contextTokenBudget), memories, retriever, (error, runId, code) => {
+    const details = { runId, code, kind: error instanceof Error ? error.constructor.name : "UnknownError" };
+    if (code === "context_compressor_fallback") app.log.warn(details, "Context compressor fell back to recent turns");
+    else app.log.error(details, "Job execution failed");
   }, tools, artifacts, maxActiveRuns);
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;
@@ -101,7 +105,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get("/v1/capabilities", async ({ principal }) => ({
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts",
-      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list"] : []),
+      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-memory", "webhooks", "schedules"] : []),
       ...(principal.scopes.includes("groups") ? ["group-chat", "bot-handoff", "handoff-retry", "group-artifacts"] : []),
       ...(principal.scopes.includes("computers") ? ["bot-computer", ...(computers ? ["desktop-cua"] : [])] : []),
@@ -192,6 +196,13 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) =>
     store.visibleRunSummary(params.id, principal) ?? issue(reply, 404, "run_not_found"));
+  app.get<{ Params: { id: string }; Querystring: { attempt?: unknown } }>("/v1/runs/:id/context", async ({ params, principal, query }, reply) => {
+    const run = store.visibleRun(params.id, principal);
+    if (!run || !store.isRunOwner(params.id, principal.userId)) return issue(reply, 404, "run_not_found");
+    const attempt = typeof query.attempt === "string" && /^\d+$/.test(query.attempt) ? Number(query.attempt) : undefined;
+    if (query.attempt !== undefined && !Number.isSafeInteger(attempt)) return issue(reply, 400, "invalid_run_attempt");
+    return store.runContext(run, attempt) ?? issue(reply, 404, "run_context_not_found");
+  });
   app.post<{ Params: { id: string } }>("/v1/runs/:id/cancel", async ({ params, principal }, reply) => {
     const run = store.visibleRun(params.id, principal);
     if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");

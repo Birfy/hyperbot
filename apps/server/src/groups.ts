@@ -93,7 +93,7 @@ export class GroupStore {
     return this.db.all<MessageRow>(`
       SELECT ${messageColumns} FROM group_messages WHERE group_id = ? AND text != ''
       AND rowid < (SELECT rowid FROM group_messages WHERE id = ?)
-      ORDER BY rowid DESC LIMIT 12
+      ORDER BY rowid DESC LIMIT 32
     `, groupId, messageId).map((row) => this.decode(row));
   }
 

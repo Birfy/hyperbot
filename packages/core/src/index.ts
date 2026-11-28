@@ -1,5 +1,6 @@
 import type { Artifact, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit, MemoryRevision, MemorySettings,
-  MemorySource, MemoryVisibility, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
+  MemorySource, MemoryVisibility, ToolDefinition, WorkerToolReply } from "@hyperbot/contracts";
+export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
 
 export interface ExecutionTarget {
   executionId: string;
@@ -66,10 +67,6 @@ export interface ComputerBackend {
   clearClipboard(id: string): Promise<void>;
 }
 
-export interface ContextCompressor {
-  compact(history: readonly Turn[]): Turn[];
-}
-
 export interface MemoryStore {
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource): Memory;
@@ -81,20 +78,6 @@ export interface MemoryStore {
 
 export interface MemoryRetriever {
   retrieve(input: string, candidates: readonly Memory[]): string[];
-}
-
-export class RecentTurns implements ContextCompressor {
-  compact(history: readonly Turn[]): Turn[] {
-    const selected: Turn[] = [];
-    let remaining = 12_000;
-    for (const turn of history.slice(-8).reverse()) {
-      const size = turn.input.length + turn.output.length;
-      if (size > remaining) break;
-      selected.push(turn);
-      remaining -= size;
-    }
-    return selected.reverse();
-  }
 }
 
 export class KeywordMemories implements MemoryRetriever {

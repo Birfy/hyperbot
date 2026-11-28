@@ -1,5 +1,7 @@
 import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ContextCompressor, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+import { withDeadline } from "./async.js";
+import type { ContextBuilder } from "./context.js";
 import type { ClaimedRun, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
@@ -171,7 +173,7 @@ export class Queue {
   constructor(
     private store: Store,
     private runtime: AgentRuntime,
-    private compressor: ContextCompressor,
+    private contexts: ContextBuilder,
     private memories: MemoryStore,
     private retriever: MemoryRetriever,
     private report: (error: unknown, runId?: string, code?: string) => void,
@@ -277,7 +279,7 @@ export class Queue {
         this.store.finish(run.id, "succeeded", answer, null, { memoryCommand: true });
         return;
       }
-      const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target);
+      const result = pause ? await this.resume(run, pause, signal, target) : await this.execute(run, target, signal);
       if (!result) {
         this.offered.delete(run.id);
         return;
@@ -325,7 +327,11 @@ export class Queue {
     }
   }
 
-  private execute(run: Run, target: ExecutionTarget): Promise<ExecutionResult> {
+  private async execute(run: ClaimedRun, target: ExecutionTarget, signal: AbortSignal): Promise<ExecutionResult> {
+    const { modelHistory, snapshot } = await this.contexts.build(this.store.historyBefore(run), signal,
+      (error) => this.report(error, run.id, "context_compressor_fallback"));
+    signal.throwIfAborted();
+    if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
     const bot = this.store.getBot(run.botId);
     if (!bot) throw new Error("Bot unavailable");
     const offers = this.runtime.resume ? this.currentTools(run).slice(0, 32) : [];
@@ -339,7 +345,7 @@ export class Queue {
     const notes = new Set(this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)));
     return this.runtime.execute({
       protocol: 1, runId: run.id, bot, input,
-      history: this.compressor.compact(this.store.turnsBefore(run)),
+      ...modelHistory,
       memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
       ...context, ...(tools.length ? { tools } : {}),
     }, target);
@@ -429,19 +435,5 @@ export class Queue {
     } catch (error) {
       this.report(error, id);
     }
-  }
-}
-
-async function withDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  let cancel!: () => void;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    cancel = () => reject(signal.reason);
-    signal.addEventListener("abort", cancel, { once: true });
-    if (signal.aborted) cancel();
-  });
-  try {
-    return await Promise.race([work, deadline]);
-  } finally {
-    signal.removeEventListener("abort", cancel);
   }
 }

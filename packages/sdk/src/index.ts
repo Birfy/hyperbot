@@ -1,6 +1,6 @@
 import { isTerminal, type Bot, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
-  type RunQuery, type RunSummary } from "@hyperbot/contracts";
+  type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, LocalUser, MemberKind } from "@hyperbot/contracts";
@@ -279,6 +279,11 @@ export class HyperbotClient {
 
   runSummary(id: string): Promise<RunSummary> {
     return this.request(`/v1/runs/${encodeURIComponent(id)}/summary`);
+  }
+
+  runContext(id: string, attempt?: number): Promise<RunContext> {
+    const suffix = attempt === undefined ? "" : `?attempt=${encodeURIComponent(String(attempt))}`;
+    return this.request(`/v1/runs/${encodeURIComponent(id)}/context${suffix}`);
   }
 
   async cancelRun(id: string): Promise<Run> {

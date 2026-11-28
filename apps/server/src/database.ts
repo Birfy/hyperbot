@@ -299,3 +299,14 @@ export function migrateArtifactInputs(db: Sqlite): void {
     PRAGMA user_version = 13;
   `));
 }
+
+export function migrateContextSnapshots(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE context_snapshots (
+      execution_id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
+      attempt INTEGER NOT NULL, created_at TEXT NOT NULL, snapshot TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX context_snapshots_by_run ON context_snapshots(run_id, attempt);
+    PRAGMA user_version = 14;
+  `));
+}

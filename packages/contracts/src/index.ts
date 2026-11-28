@@ -255,14 +255,36 @@ export interface Turn {
   output: string;
 }
 
-export interface ExecutionRequest {
+export type GroupHistoryMessage = Pick<GroupMessage, "authorKind" | "authorName" | "text">;
+export type ContextSource = { id: string } & (
+  { kind: "turn"; value: Turn } | { kind: "group_message"; value: GroupHistoryMessage }
+);
+export type ContextFragment = { kind: "source"; sourceId: string }
+  | { kind: "summary"; sourceIds: string[]; text: string };
+export interface ContextModelInput {
+  history: Turn[];
+  groupHistory?: GroupHistoryMessage[];
+  historySummaries?: string[];
+}
+export interface ContextStrategy { id: string; version: string }
+export interface RunContext {
+  runId: string;
+  attempt: number;
+  strategy: ContextStrategy;
+  fallbackFrom?: ContextStrategy;
+  tokenBudget: number;
+  estimatedTokens: number;
+  fragments: ContextFragment[];
+  createdAt: string;
+  modelHistory: ContextModelInput;
+}
+
+export interface ExecutionRequest extends ContextModelInput {
   protocol: 1;
   runId: string;
   bot: Bot;
   input: string;
-  history: Turn[];
   memories: string[];
-  groupHistory?: Pick<GroupMessage, "authorKind" | "authorName" | "text">[];
   handoff?: { fromBotId: string; output: string };
   inputArtifacts?: ArtifactReference[];
   tools?: ToolDefinition[];
