@@ -35,7 +35,9 @@ const accessToken = "docker-desktop-test-owner-token";
 const runFile = promisify(execFile);
 const fixtureUrl = "http://127.0.0.1:8765";
 const liveBriefing = process.env.HYPERBOT_LIVE_GROUP_ACCEPTANCE === "1";
-if (liveBriefing && existsSync(".env")) process.loadEnvFile();
+const liveModel = liveBriefing || process.env.HYPERBOT_LIVE_GROUP_MODEL === "1";
+const groupReportName = liveBriefing ? "live-group" : "model-group";
+if (liveModel && existsSync(".env")) process.loadEnvFile();
 const githubEnvironment = { HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN,
   GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY };
 delete process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN;
@@ -361,10 +363,11 @@ test("two real Linux desktops isolate files and login through host restart, slee
 });
 
 test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
-  : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
-  { timeout: liveBriefing ? 900_000 : 150_000 }, async (t) => {
+  : liveModel ? "Huawei Cloud and a signed fixture event deliver a reviewed briefing through two desktops"
+    : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
+  { timeout: liveModel ? 900_000 : 150_000 }, async (t) => {
   const startedAt = performance.now();
-  const cloud = liveBriefing ? modelArtsSettings() : undefined;
+  const cloud = liveModel ? modelArtsSettings() : undefined;
   const connection = liveBriefing ? composioSettings() : undefined;
   const repository = connection?.repository ?? { owner: "fixture-owner", repo: "morning-report" };
   const pushToken = connection && githubAcceptanceToken(repository, githubEnvironment);
@@ -508,7 +511,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   reviewerId = reviewer.id;
   const store = new Store(database);
   const diagnosticRecords = [];
-  if (cloud) t.after(() => writePerformanceReport("test-results/diagnostics/live-group.json", { runs: diagnosticRecords }));
+  if (cloud) t.after(() => writePerformanceReport(`test-results/diagnostics/${groupReportName}.json`, { runs: diagnosticRecords }));
   const socket = join(directory, "host.sock");
   const desktopToken = randomBytes(32).toString("hex");
   await desktopHost(t, socket, desktopToken);
@@ -892,8 +895,9 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
 
   if (cloud) {
     assert(forwardedCompletions > 0 && repositoryReads.length >= 3 && repositoryReads.every((name) => name === repository.repo));
-    await writePerformanceReport("test-results/performance/live-group.json", {
-      model: cloud.model, endpointType: cloud.endpointType, triggerSource: "composio-realtime-github-commit",
+    await writePerformanceReport(`test-results/performance/${groupReportName}.json`, {
+      model: cloud.model, endpointType: cloud.endpointType,
+      triggerSource: connection ? "composio-realtime-github-commit" : "signed-fixture-event",
       webhook: "locally-signed-v3", triggerReceivedMs,
       providerCompletions: forwardedCompletions, connectorReads: repositoryReads.length,
       rootRuns: [parent.id, occurrence.runId, genericRunId],

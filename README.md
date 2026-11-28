@@ -513,6 +513,12 @@ pnpm test:modelarts
 HYPERBOT_LIVE_GROUP_ACCEPTANCE=1 node --test --test-name-pattern='^Huawei Cloud and Composio' tests/live/desktops.test.mjs
 ```
 
+只有华为云凭据时，可以用本地签名的测试事件和两台独立 Linux 桌面预演晨报流程。预演调用真实模型，验证接管、产物、接力、工作日日程和通用 Webhook。性能报告保存到 `test-results/performance/model-group.json`，诊断记录保存到 `test-results/diagnostics/model-group.json`。真实 Composio 发布门禁使用独立的 `live-group.json` 报告。
+
+```sh
+HYPERBOT_LIVE_GROUP_MODEL=1 node --test --test-name-pattern='^Huawei Cloud and a signed fixture event' tests/live/desktops.test.mjs
+```
+
 ### 性能基线
 
 ```sh
