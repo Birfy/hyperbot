@@ -27,8 +27,13 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
-    const user = body.messages.find(({ role }) => role === "user")?.content;
-    const context = user.startsWith("{") ? JSON.parse(user) : { current_request: user };
+    if (body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+      modelReply(response, body, { role: "assistant", content: '{"decision":"respond","effort":"quick","reason":"fixture"}' },
+        { id: "handoff-participation", model: "handoff-fixture" });
+      return;
+    }
+    const user = body.messages.findLast(({ role }) => role === "user")?.content;
+    const context = user?.startsWith("{") ? JSON.parse(user) : { current_request: user };
     const results = new Map(body.messages.filter(({ role }) => role === "tool").map((entry) => [entry.tool_call_id, entry.content]));
     const reply = { role: "assistant", content: "交付已完成。" };
     function call(id, name, args) {
@@ -73,7 +78,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   }, "Hyperbot worker listening at ");
   const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"),
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: undefined,
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let owner = new HyperbotClient(host.address, apiToken);
@@ -99,7 +104,11 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     const signal = AbortSignal.timeout(9_000);
     while (!action) {
       [action] = await owner.listActions(parent.id);
-      if (!action) await sleep(35, undefined, { signal });
+      if (!action) {
+        const { state, error } = await owner.getRun(parent.id);
+        assert.ok(["queued", "running", "waiting_user"].includes(state), `Parent reached ${state}: ${error}\n${worker.diagnostics()}`);
+        await sleep(35, undefined, { signal });
+      }
     }
     assert.equal(action.parameters.name, name);
     await owner.resolveAction(action.id, { decision: "approve" });

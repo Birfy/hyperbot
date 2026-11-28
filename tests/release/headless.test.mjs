@@ -61,7 +61,7 @@ test("the previous SDK can use a packaged headless server after migrating a v1 d
   const startHost = () => start(t, process.execPath, serverFile, {
     HYPERBOT_DB: db, HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
     HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
-    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
   }, "Hyperbot API listening at ", options);
   host = await startHost();
   let client = new HyperbotClient(host.address, token);

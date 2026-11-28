@@ -44,7 +44,7 @@ async function host(t, runtime, options) {
   const backend = new FixtureDesktop();
   const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
   const app = createApi({ store, computers, runtime, token: ownerToken, memories: store,
-    compressor: new RecentTurns(), retriever: new KeywordMemories() });
+    compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: options?.persistentAgent });
   t.after(() => app.close());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
   return { backend, address, client: new HyperbotClient(address, ownerToken) };
@@ -106,7 +106,7 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   assert.equal((await client.wakeComputer(first.id)).id, a.id);
 });
 
-test("native Agent Core sends screenshot results and parks for exclusive human takeover", { timeout: 40_000 }, async (t) => {
+test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive human takeover", { timeout: 40_000 }, async (t) => {
   const messages = [];
   const model = createServer(async (request, response) => {
     const parts = [];
@@ -137,7 +137,8 @@ test("native Agent Core sends screenshot results and parks for exclusive human t
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
-  const { backend, client } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken));
+  const { backend, client } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken), { persistentAgent: true });
+  assert((await client.capabilities()).features.includes("persistent-agent"));
   const bot = await client.createBot("Atlas", "Use the desktop");
   const other = await client.createBot("Scout", "Work independently");
   await client.setBotTool(bot.id, "computer_view", true);

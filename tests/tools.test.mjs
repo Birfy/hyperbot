@@ -31,7 +31,7 @@ async function pending(client, runId, kind) {
   }
 }
 
-test("native Agent Core pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
+test("ReAct pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-tools-"));
   const upstream = [];
   const slowStarted = Promise.withResolvers();
@@ -85,6 +85,7 @@ test("native Agent Core pauses, resumes addressed tools, and delivers an approve
   const serverEnv = {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_MAX_ACTIVE_RUNS: "1",
+    HYPERBOT_PERSISTENT_AGENT: "0",
   };
   const launch = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
   const server = await launch();

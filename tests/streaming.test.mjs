@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { startModelStream } from "./support/openai.mjs";
+import { modelReply, startModelStream } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 
 test("Agent Core previews arrive before the model finishes and replay from the SDK cursor", { timeout: 35_000 }, async (t) => {
@@ -18,7 +18,8 @@ test("Agent Core previews arrive before the model finishes and replay from the S
     for await (const buffer of request) buffers.push(buffer);
     const body = JSON.parse(Buffer.concat(buffers));
     if (!body.stream) {
-      response.writeHead(400).end();
+      modelReply(response, body, { role: "assistant", content: '{"decision":"respond","effort":"quick","reason":"fixture"}' },
+        { id: "stream-participation", model: "stream-fixture" });
       return;
     }
     const stream = startModelStream(response, { id: "live-stream", model: "stream-fixture" });
@@ -42,7 +43,7 @@ test("Agent Core previews arrive before the model finishes and replay from the S
   }, "Hyperbot worker listening at ");
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: undefined,
   }, "Hyperbot API listening at ");
   const client = new HyperbotClient(server.address, apiToken);
   const bot = await client.createBot("Bot", "Follow the prompt.");

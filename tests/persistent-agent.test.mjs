@@ -92,10 +92,11 @@ test("native PersistentAgent commits its window and output before the Worker res
   }), releaseLostReply.resolve);
   const startHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: nodeToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: path, HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_DB: path, HYPERBOT_PERSISTENT_AGENT: undefined,
   }, "Hyperbot API listening at ");
   let host = await startHost();
   let client = new HyperbotClient(host.address, nodeToken);
+  assert((await client.capabilities()).features.includes("persistent-agent"));
   const bot = await client.createBot("Writer", "Use the requested output format.");
   const active = await client.createRun(bot.id, "Write a test answer", randomUUID());
   try {

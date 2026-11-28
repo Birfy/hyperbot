@@ -354,6 +354,7 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
     store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
+    persistentAgent: true,
   });
   const names = [];
   t.after(async () => {
@@ -364,6 +365,7 @@ test("signed connector, weekday schedule and Webhook deliver a reviewed group br
   });
   const address = await api.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(address, accessToken);
+  assert((await owner.capabilities()).features.includes("persistent-agent"));
   const [alpha, beta] = await Promise.all([scout, reviewer].map(({ id }) => owner.botComputer(id)));
   names.push(...[alpha, beta].map(({ id }) => `hyperbot-computer-${id}`));
   const [first, second] = names;
