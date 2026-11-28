@@ -5,6 +5,8 @@ import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 
+const WORKER_STREAM = "application/x-ndjson";
+
 class ContinuationUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
 class WorkerUnavailable extends Error {}
@@ -69,12 +71,14 @@ export class WorkerRuntime implements AgentRuntime {
   }
 
   private async step<T extends { runId: string }>(path: "execute" | "resume", request: T, target?: ExecutionTarget): Promise<ExecutionResult> {
-    const response = await this.send(path, request, target?.workerId, target?.executionId);
+    const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput);
     await this.check(response);
-    const result: unknown = await response.json().catch((error: unknown) => {
-      if (error instanceof SyntaxError) throw error;
-      throw new WorkerInterrupted(transportCode(error), error);
-    });
+    const result: unknown = response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
+      ? await this.readStream(response, target?.onOutput)
+      : await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) throw error;
+        throw new WorkerInterrupted(transportCode(error), error);
+      });
     if (!result || typeof result !== "object" || !("protocol" in result) || result.protocol !== 1
       || !("runId" in result) || result.runId !== request.runId) throw new Error("Invalid worker result");
     if ("output" in result && typeof result.output === "string" && result.output.trim() && result.output.length <= 64_000) {
@@ -88,8 +92,41 @@ export class WorkerRuntime implements AgentRuntime {
     throw new Error("Invalid worker result");
   }
 
-  private async send(path: string, body: object, workerId?: string, executionId?: string): Promise<Response> {
+  private async readStream(response: Response, onOutput?: ExecutionTarget["onOutput"]): Promise<unknown> {
+    if (!response.body) throw new WorkerInterrupted("worker_disconnected");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read().catch((error: unknown) => {
+          throw new WorkerInterrupted(transportCode(error), error);
+        });
+        if (done) throw new WorkerInterrupted("worker_disconnected");
+        const lines = (pending + value).split("\n");
+        pending = lines.pop() ?? "";
+        if (pending.length > 2_100_000) throw new Error("Worker stream record too large");
+        for (const line of lines) {
+          if (line.length > 2_100_000) throw new Error("Worker stream record too large");
+          const frame = JSON.parse(line) as { type?: string; text?: unknown; status?: number } | null;
+          if (frame?.type === "result") return frame;
+          if (frame?.type === "error") {
+            if (frame.status === 410) throw new ContinuationUnavailable();
+            if (frame.status === 504) throw new WorkerInterrupted("worker_timeout");
+            throw new Error(`Accepted Worker execution failed with status ${frame.status}`);
+          }
+          if (frame?.type !== "output" || typeof frame.text !== "string") throw new Error("Invalid Worker stream record");
+          if (frame.text) onOutput?.(frame.text);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  private async send(path: string, body: object, workerId?: string, executionId?: string, streaming = false): Promise<Response> {
     const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
+    if (streaming) headers.set("accept", WORKER_STREAM);
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
@@ -218,7 +255,12 @@ export class Queue {
 
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
     const pause = this.store.tools.pause(run.id);
-    const target = { executionId: run.leaseId, workerId: run.workerId };
+    const target: ExecutionTarget = {
+      executionId: run.leaseId, workerId: run.workerId,
+      onOutput: (text) => {
+        if (!signal.aborted) this.store.appendRunOutput(run, text);
+      },
+    };
     let continuation = pause?.continuation;
     try {
       if (signal.aborted) return;

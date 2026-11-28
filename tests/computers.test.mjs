@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -110,7 +111,8 @@ test("native Agent Core sends screenshot results and parks for exclusive human t
   const model = createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) parts.push(part);
-    const { messages: history } = JSON.parse(Buffer.concat(parts));
+    const body = JSON.parse(Buffer.concat(parts));
+    const { messages: history } = body;
     messages.push(history);
     const called = history.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id);
     const askScreen = ["Inspect desktop", "Cancel while parked"].includes(history.find(({ role }) => role === "user")?.content);
@@ -120,11 +122,9 @@ test("native Agent Core sends screenshot results and parks for exclusive human t
     } else if (askScreen && !called.includes("takeover")) {
       message = call("takeover", "computer_request_takeover", { reason: "Sign in to the browser." });
     }
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: `chatcmpl-${messages.length}`, object: "chat.completion", created: 1, model: "computer-fixture",
-      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
-      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
-    }));
+    modelReply(response, body, message, {
+      id: `chatcmpl-${messages.length}`, model: "computer-fixture", usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    });
   });
   function call(id, name, args) {
     return { role: "assistant", content: null, tool_calls: [

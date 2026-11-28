@@ -1,6 +1,10 @@
 import type { Artifact, ComputerInput, ExecutionRequest, ExecutionResult, Memory, ToolDefinition, Turn, WorkerToolReply } from "@hyperbot/contracts";
 
-export interface ExecutionTarget { executionId: string; workerId?: string }
+export interface ExecutionTarget {
+  executionId: string;
+  workerId?: string;
+  onOutput?(text: string): void;
+}
 
 export interface AgentRuntime {
   workerId?(): Promise<string | null>;

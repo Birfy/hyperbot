@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "../../../tests/support/openai.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -28,7 +29,8 @@ function fixtureModel(t) {
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const body = JSON.parse(Buffer.concat(chunks));
+    const { messages } = body;
     requests.push(messages);
     const first = messages.find(({ role }) => role === "user")?.content;
     let prompt = first;
@@ -50,11 +52,9 @@ function fixtureModel(t) {
       else text = "电脑已归还，任务继续完成。";
     }
     const message = result ?? { role: "assistant", content: text };
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: `chatcmpl-${requests.length}`, object: "chat.completion", created: 1, model: "chat-fixture",
-      choices: [{ index: 0, message, finish_reason: result ? "tool_calls" : "stop" }],
-      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
-    }));
+    modelReply(response, body, message, {
+      id: `chatcmpl-${requests.length}`, model: "chat-fixture", usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    });
   });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () =>

@@ -3,7 +3,7 @@ import type { ActionRequest, Artifact, Bot, Conversation, Group, GroupChatPage, 
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations, botSettings, connections } from "./settings.js";
-import { $, api, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, notice, observeEvents,
+import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
   segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
@@ -12,7 +12,8 @@ type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
-  artifacts: Map<string, Artifact[]>; before: string | null; events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+  artifacts: Map<string, Artifact[]>; refreshingRuns: Set<string>; before: string | null;
+  events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
 const root = $("#app");
@@ -116,7 +117,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   if (!target) return emptyWorkspace();
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
-    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(),
+    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), refreshingRuns: new Set(),
   };
   thread = current;
   root.querySelector(".layout")?.classList.remove("nav-open");
@@ -307,7 +308,7 @@ async function refreshPrivate(current: Thread) {
   const runs = await api<Run[]>(`/api/conversations/${segment(current.conversationId)}/runs`);
   if (thread !== current) return;
   const existing = current.runs;
-  current.runs = new Map(runs.map((run) => [run.id, run]));
+  current.runs = new Map(runs.map((run) => [run.id, mergeRunPreview(run, existing.get(run.id))]));
   for (const [id, run] of existing) if (!current.runs.has(id)) current.runs.set(id, run);
   drawHeader(current);
   drawLog(current);
@@ -317,9 +318,24 @@ async function refreshPrivate(current: Thread) {
 function subscribe(current: Thread, path: string, cursor = 0) {
   current.events = observeEvents<GroupEvent | RunEvent>(path, cursor, (event) => {
     if (thread !== current) return;
-    if ("groupId" in event) applyGroupEvent(current, event);
-    clearTimeout(current.reload);
+    if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {
+      const run = current.runs.get(event.runId);
+      const next = run && applyOutputChange(run, event.change);
+      if (next) {
+        if (next !== run) {
+          current.runs.set(next.id, next);
+          drawLog(current);
+        }
+        return;
+      }
+      if (event.type === "group.run.output_changed") {
+        if (run) void refreshGroupRun(current, run.id);
+        return;
+      }
+    } else if ("groupId" in event) applyGroupEvent(current, event);
+    if (current.reload) return;
     current.reload = setTimeout(() => {
+      current.reload = undefined;
       if (thread !== current) return;
       if (current.kind === "bot") void refreshPrivate(current).catch((error: unknown) => {
         if (!(error instanceof ChatError) || error.code !== "network_offline") notice(error);
@@ -334,7 +350,19 @@ function subscribe(current: Thread, path: string, cursor = 0) {
   });
 }
 
-function applyGroupEvent(current: Thread, event: GroupEvent) {
+async function refreshGroupRun(current: Thread, id: string) {
+  if (current.refreshingRuns.has(id)) return;
+  current.refreshingRuns.add(id);
+  try {
+    const snapshot = await api<Run>(`/api/runs/${segment(id)}`);
+    if (thread !== current) return;
+    current.runs.set(id, mergeRunPreview(snapshot, current.runs.get(id)));
+    drawLog(current);
+  } catch { /* A later event or reopening the group can refresh the snapshot. */ }
+  finally { current.refreshingRuns.delete(id); }
+}
+
+function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "group.run.output_changed" }>) {
   if (event.type === "group.message.created") current.messages.set(event.message.id, event.message);
   else if (event.type === "group.artifact.published") {
     const artifacts = current.artifacts.get(event.artifact.runId) ?? [];
@@ -349,11 +377,7 @@ function applyGroupEvent(current: Thread, event: GroupEvent) {
     current.source.set(run.id, event.sourceMessageId);
     if (isDone(run.state) || run.state === "waiting_user" || run.state === "waiting_child") {
       void refreshArtifacts(current, [run.id]);
-      if (isDone(run.state) && run.state !== "succeeded") void api<Run>(`/api/runs/${segment(run.id)}`).then((detail) => {
-        if (thread !== current) return;
-        current.runs.set(detail.id, detail);
-        drawLog(current);
-      }).catch(() => {});
+      if (isDone(run.state) && run.state !== "succeeded") void refreshGroupRun(current, run.id);
     }
   }
 }
@@ -392,6 +416,7 @@ function runCard(current: Thread, run: Run, owned: boolean) {
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
+    ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => artifactLink(item, owned && current.kind === "group")).join("")}</section>`;
@@ -409,7 +434,8 @@ function drawLog(current: Thread, forceScroll = false) {
   const recent = current.kind === "bot" ? [...current.runs.values()].map((run) => `<article class="turn">
     <div class="line own"><div class="message-text">${h(run.input)}</div></div>
     <div class="line answer">${avatar(current.name)}<div class="message-content">
-      ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>` : ""}
+      ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>` :
+    run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
       ${runCard(current, run, true)}
     </div></div></article>`).join("") : renderGroup(current);
   log.innerHTML = `<div class="log-inner">${current.before ? '<button class="older" type="button" data-cmd="older">加载更早的消息</button>' : ""}

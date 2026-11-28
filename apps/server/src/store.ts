@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
-  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding } from "./database.js";
+  migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput } from "./database.js";
 import { ConnectionStore } from "./connections.js";
 import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
@@ -11,7 +11,7 @@ import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { isTerminal, type ActionRequest, type ActionResolution, type Artifact, type Bot, type Conversation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type Memory, type Run, type RunEvent, type RunPage, type RunQuery,
-  type RunState, type RunSummary,
+  type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
 import type { MemoryStore, ToolContext, ToolScope } from "@hyperbot/core";
 
@@ -25,7 +25,7 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   THEN 'waiting_child' ELSE state END`;
 const runColumns = `id, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId,
   parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
-  input, ${projectedState} AS state, output, error`;
+  input, ${projectedState} AS state, output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
 const visibleRunFilter = `(
   (? AND group_id IS NULL AND EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = ?))
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members
@@ -73,7 +73,7 @@ export class Store implements MemoryStore {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding];
+      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.access = new AccessStore(this.db);
@@ -390,6 +390,7 @@ export class Store implements MemoryStore {
 
   startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number, workerId?: string): void {
     this.db.transaction(() => {
+      this.clearRunOutput(runId);
       const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId);
       if (actions.length) this.addEvent(runId, "waiting_user");
       for (const id of actions) this.addDetailEvent(runId, "action.required", id);
@@ -483,6 +484,7 @@ export class Store implements MemoryStore {
         if (!id || !abort.run(id).changes) continue;
         const pause = this.tools.pause(id);
         this.tools.interrupt(id);
+        this.clearRunOutput(id);
         this.addEvent(id, "cancelled");
         stopped.push({ runId: id, pause });
       }
@@ -560,6 +562,7 @@ export class Store implements MemoryStore {
     const update = this.db.prepare("UPDATE runs SET state = ?, output = ?, error = ? WHERE id = ? AND state = 'running'");
     if (update.run(state, output, error, run.id).changes) {
       if (this.tools.pause(run.id)) this.tools.interrupt(run.id);
+      this.clearRunOutput(run.id);
       this.addEvent(run.id, state);
     }
     if (run.parentRunId && update.run(state, output, error, run.parentRunId).changes) this.addEvent(run.parentRunId, state);
@@ -571,6 +574,33 @@ export class Store implements MemoryStore {
       SELECT input, output FROM runs WHERE conversation_id = ? AND state = 'succeeded'
       AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT 32
     `, run.conversationId, run.id).reverse();
+  }
+
+  appendRunOutput(claim: ClaimedRun, text: string): void {
+    this.db.transaction(() => {
+      const run = this.runRecord(claim.id);
+      if (!run || run.state !== "running" || run.handoffBotId || !this.authorized(run)
+        || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return;
+      const preview = run.outputPreview ?? "";
+      const delta = text.slice(0, 64_000 - preview.length).toWellFormed();
+      if (delta) this.writeRunOutput(run.id, run.groupId, (run.outputRevision ?? 0) + 1, preview + delta, delta);
+    });
+  }
+
+  private clearRunOutput(runId: string): void {
+    const existing = this.db.get<{ groupId: string | null; revision: number }>(`
+      SELECT group_id AS groupId, output_revision AS revision FROM runs WHERE id = ? AND output_preview IS NOT NULL
+    `, runId);
+    if (existing) this.writeRunOutput(runId, existing.groupId, existing.revision + 1, null, null);
+  }
+
+  private writeRunOutput(runId: string, groupId: string | null, revision: number, preview: string | null, delta: string | null): void {
+    const change: RunOutputChange = { revision, delta };
+    const at = new Date().toISOString();
+    this.db.prepare("UPDATE runs SET output_preview = ?, output_revision = ? WHERE id = ?").run(preview, revision, runId);
+    this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.output_changed', ?)")
+      .run(runId, at, JSON.stringify(change));
+    if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, change }, at);
   }
 
   private addEvent(runId: string, state: RunState): void {
@@ -596,12 +626,13 @@ export class Store implements MemoryStore {
   }
 
   private readRunEvents(scope: string, id: string, cursor: number): RunEvent[] {
-    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string }>(`
-      SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId FROM events
+    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string; payload: string }>(`
+      SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId, payload FROM events
       WHERE ${scope} AND id > ? ORDER BY id
-    `, id, cursor).map(({ id, type, runId, state, at, referenceId }) => {
+    `, id, cursor).map(({ id, type, runId, state, at, referenceId, payload }) => {
       if (type === "action.required") return { id, runId, at, type, actionId: referenceId };
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
+      if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload) as RunOutputChange };
       return { id, runId, at, type, state };
     });
   }

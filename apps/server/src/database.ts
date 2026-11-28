@@ -253,3 +253,12 @@ export function migrateWorkerBinding(db: Sqlite): void {
     PRAGMA user_version = 10;
   `));
 }
+
+export function migrateRunOutput(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE runs ADD COLUMN output_preview TEXT;
+    ALTER TABLE runs ADD COLUMN output_revision INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE events ADD COLUMN payload TEXT;
+    PRAGMA user_version = 11;
+  `));
+}

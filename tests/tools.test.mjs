@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -67,12 +68,9 @@ test("native Agent Core pauses, resumes addressed tools, and delivers an approve
       assert.match(last.content, /Artifact ID:/);
       message = { role: "assistant", content: "Report saved." };
     }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({
-      id: `chatcmpl-${upstream.length}`, object: "chat.completion", created: 1, model: "hyperbot-fixture",
-      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
-      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
-    }));
+    modelReply(response, body, message, {
+      id: `chatcmpl-${upstream.length}`, model: "hyperbot-fixture", usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+    });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));

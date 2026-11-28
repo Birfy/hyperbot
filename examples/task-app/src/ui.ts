@@ -2,8 +2,8 @@ import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, Run, RunEve
   RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
-import { $, api, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
-  notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+import { $, api, applyOutputChange, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
+  mergeRunPreview, notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 type Selection = {
@@ -192,7 +192,7 @@ async function refreshDetail(current: Selection) {
     api<Artifact[]>(`${path}/artifacts`),
   ]);
   if (selection !== current || generation !== current.sequence) return;
-  current.summary = summary;
+  current.summary = { ...summary, run: mergeRunPreview(summary.run, current.summary?.run) };
   current.actions = actions;
   current.artifacts = artifacts;
   if (page.items.some(({ run }) => run.id === current.id)) {
@@ -206,6 +206,7 @@ function drawDetail(current: Selection) {
   const summary = current.summary;
   if (!summary) return;
   const { run, botName, canManage, createdAt } = summary;
+  const output = run.output ?? run.outputPreview;
   const ownedComputer = supports("bot-computer") && workspace?.bots.some((bot) => bot.id === run.botId);
   markup($("#detail-heading"), `<header class="detail-heading"><div class="detail-meta">
     ${avatar(botName)}<div><p>${h(botName)}</p><small>${h(groupOrSession(summary))}${createdAt ? ` · ${h(runTime(createdAt))}` : ""}</small></div>
@@ -219,9 +220,9 @@ function drawDetail(current: Selection) {
     </header>`);
   markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
   markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
-    ${run.output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
+    ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
       <h3>任务结果</h3>
-      ${run.output ? `<p class="reading">${h(run.output)}</p>` : ""}
+      ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
       ${current.artifacts.map((item) => artifactLink(item, canManage && !!run.groupId)).join("")}</section>` : ""}`);
 }
@@ -240,13 +241,26 @@ function subscribe(current: Selection) {
     if (selection === current) { current.connection = caption; drawTimeline(current); }
   };
   function reload() {
-    clearTimeout(current.reload);
-    current.reload = setTimeout(() => void refreshDetail(current).catch((error: unknown) => {
-      if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
-    }), 55);
+    if (current.reload) return;
+    current.reload = setTimeout(() => {
+      current.reload = undefined;
+      void refreshDetail(current).catch((error: unknown) => {
+        if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
+      });
+    }, 55);
   }
   current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events`, 0, (event) => {
     if (selection !== current) return;
+    if (event.type === "run.output_changed") {
+      const summary = current.summary;
+      const run = summary && applyOutputChange(summary.run, event.change);
+      if (!run) reload();
+      else if (run !== summary.run) {
+        current.summary = { ...summary, run };
+        drawDetail(current);
+      }
+      return;
+    }
     current.events.set(event.id, event);
     if (event.type === "run.state_changed" && isDone(event.state)) {
       current.stream?.close();

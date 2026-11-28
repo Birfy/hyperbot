@@ -19,7 +19,7 @@ Hyperbot 是基于 openJiuwen Agent Core 的 Bot 应用基座。TypeScript 服�
 - 可选聊天参考插件提供 Bot 联系人、私聊、群成员、点名接力、待办、电脑预览、文件与自动化设置。
 - 可选任务工作台可直接向 Bot 下发任务，按状态筛选，处理确认并下载结果。任务可关联到用户拥有的私聊会话。
 
-基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。执行当前为文本回复，SSE 推送持久化的运行状态和已提交的群消息。
+基座监听回环地址，当前使用单实例运行队列。`HYPERBOT_API_TOKEN` 是实例管理者凭据。应用服务端使用登记的受限凭据。SSE 推送持久化的运行状态、流式回复和已提交的群消息。
 
 每个实例默认同时执行两个任务，可用 `HYPERBOT_MAX_ACTIVE_RUNS` 配置 1 到 16。基座通过 SQLite 事务领取运行并记录执行租约。同一 Bot 在同一私聊或群聊内按入队顺序执行。等待人工处理时释放并发名额，后续同一会话的任务仍排队。发起 Bot 完成交接后，接手 Bot 按自己的队列继续执行。
 
@@ -115,6 +115,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 ```
 
 群主可加入其他本地用户和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息，交接发给接手者的是当前任务和阶段结果。私聊历史和 Bot 私有记忆只用于相应的私有执行。
+
+`events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 
 群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。
 

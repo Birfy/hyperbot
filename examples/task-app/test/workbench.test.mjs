@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply, startModelStream } from "../../../tests/support/openai.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -23,10 +24,13 @@ function tool(id, name, args) {
 
 async function fixtureModel(t) {
   let requests = 0;
+  const releaseReply = Promise.withResolvers();
+  t.after(() => releaseReply.resolve());
   const server = createServer(async (request, response) => {
     const bytes = [];
     for await (const chunk of request) bytes.push(chunk);
-    const { messages } = JSON.parse(Buffer.concat(bytes).toString("utf8"));
+    const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
+    const { messages } = body;
     const user = messages.find(({ role }) => role === "user")?.content;
     const input = typeof user === "string" && user.startsWith("{") ? JSON.parse(user).current_request : user;
     const previous = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
@@ -36,19 +40,24 @@ async function fixtureModel(t) {
       else if (!previous.has("write")) message = tool("write", "save_text_artifact", {
         name: "交接清单.md", text: "# 交接清单\n已确认交付。\n", format: "markdown",
       });
-      else message = { role: "assistant", content: "交接清单已经交付。" };
+      else if (body.stream) {
+        const stream = startModelStream(response, { id: `chatcmpl-workbench-${++requests}`, model: "workbench-model" });
+        stream.write({ content: "交接清单" });
+        await releaseReply.promise;
+        stream.write({ content: "已经交付。" });
+        stream.finish();
+        return;
+      } else message = { role: "assistant", content: "交接清单已经交付。" };
     } else if (input === "留在待办") {
       message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
     }
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: `chatcmpl-workbench-${++requests}`, object: "chat.completion", created: 1, model: "workbench-model",
-      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
-      usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
-    }));
+    modelReply(response, body, message, {
+      id: `chatcmpl-workbench-${++requests}`, model: "workbench-model", usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  return `http://127.0.0.1:${server.address().port}/v1`;
+  return { base: `http://127.0.0.1:${server.address().port}/v1`, releaseReply: releaseReply.resolve };
 }
 
 async function submitTask(page, input, attach = false) {
@@ -71,10 +80,10 @@ test("task workbench and chat continue the same authorized Agent Core run across
     try { await context.tracing.stop({ path: join(output, "trace.zip") }); }
     finally { await browser.close(); }
   });
-  const modelUrl = await fixtureModel(t);
+  const model = await fixtureModel(t);
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_WORKER_PORT: "0",
-    HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: modelUrl, HYPERBOT_MODEL_KEY: "local-fixture",
+    HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:");
   const server = createApi({
@@ -130,6 +139,11 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
   await page.screenshot({ path: join(output, "desktop-approval.png") });
   await page.getByRole("button", { name: "允许这一次" }).click();
+  try {
+    await Promise.all([page, chatPage].map((tab) => tab.locator("[data-stream-output]").filter({ hasText: /^交接清单$/ }).waitFor()));
+  } finally {
+    model.releaseReply();
+  }
   await page.getByText("交接清单已经交付。", { exact: true }).waitFor();
   await chatPage.getByText("交接清单已经交付。", { exact: true }).waitFor();
   assert.equal(await page.locator("#timeline").getByText("请求用户处理", { exact: true }).count(), 2);

@@ -47,9 +47,13 @@ test("Huawei Cloud MaaS via the real Hyperbot API and Agent Core worker", { time
     const bot = await client.createBot("MaaS smoke test", "Follow the user's response format exactly.");
     const marker = `HYPERBOT_MAAS_${randomBytes(4).toString("hex")}`;
     const run = await client.createRun(bot.id, `Reply with exactly this ASCII text and nothing else: ${marker}`, randomUUID());
-    const final = await client.waitForRun(run.id, undefined, AbortSignal.timeout(105_000));
+    const chunks = [];
+    const final = await client.waitForRun(run.id, (event) => {
+      if (event.type === "run.output_changed" && event.change.delta !== null) chunks.push(event.change.delta);
+    }, AbortSignal.timeout(105_000));
     assert.equal(final.state, "succeeded", `ModelArts execution failed with ${final.error ?? final.state}`);
     assert.ok(final.output?.includes(marker), "ModelArts reply did not contain the smoke test marker");
+    assert.ok(chunks.join("").includes(marker), "ModelArts did not produce the smoke test marker in streamed output");
   } finally {
     if (activeServer) await stop(activeServer);
     if (activeWorker) await stop(activeWorker);

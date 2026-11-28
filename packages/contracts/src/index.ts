@@ -132,6 +132,7 @@ export interface GroupChatPage {
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
   | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state">; sourceMessageId: string }
+  | { type: "group.run.output_changed"; runId: string; change: RunOutputChange }
   | { type: "group.artifact.published"; artifact: Artifact }
 );
 
@@ -147,6 +148,8 @@ export interface Run {
   input: string;
   state: RunState;
   output: string | null;
+  outputPreview?: string | null;
+  outputRevision?: number;
   error: string | null;
 }
 export interface RunSummary {
@@ -161,12 +164,18 @@ export interface HyperbotHealth {
   status: "ready" | "worker_unavailable";
   queue: { active: number; limit: number; queued: number; waitingUser: number; waitingChild: number };
 }
+export interface RunOutputChange {
+  revision: number;
+  /** Text to append, or null to clear the streaming preview. */
+  delta: string | null;
+}
 
 export type RunEvent = {
   id: number;
   runId: string;
   at: string;
 } & ({ type: "run.state_changed"; state: RunState }
+  | { type: "run.output_changed"; change: RunOutputChange }
   | { type: "action.required"; actionId: string }
   | { type: "artifact.published"; artifactId: string });
 

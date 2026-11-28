@@ -1,4 +1,6 @@
 """Loopback HTTP worker for Hyperbot's Agent Core execution adapter."""
+from __future__ import annotations
+
 import asyncio
 from concurrent.futures import CancelledError as RequestCancelled
 from dataclasses import dataclass
@@ -16,15 +18,19 @@ from urllib.parse import urlparse
 from typing import Literal
 from uuid import uuid4
 
+from openjiuwen.core.common.constants.constant import INTERACTION
 from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.session import InteractiveInput
 from openjiuwen.core.session.agent import Session, create_agent_session
 from openjiuwen.core.session.checkpointer import NoopCheckpointer
+from openjiuwen.core.session.stream.emitter import StreamEmitter
+from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from pydantic import BaseModel, ConfigDict, Field
 
 LOGGER = logging.getLogger("hyperbot.worker")
 EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+STEP_STREAM = "application/x-ndjson"
 
 
 class ProtocolModel(BaseModel):
@@ -97,6 +103,7 @@ class PendingRun:
     session: Session
     interrupts: set[str]
     expires_at: float
+    emitter: TurnEmitter
 
 
 class ContinuationUnavailable(Exception):
@@ -111,11 +118,61 @@ class WorkerBusy(Exception):
     pass
 
 
+class TurnEmitter(StreamEmitter):
+    """Give each Agent Core stream invocation its own channel within the same session."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.channel = StreamEmitter()
+
+    @property
+    def stream_queue(self):
+        return self.channel.stream_queue
+
+    async def emit(self, data):
+        await self.channel.emit(data)
+
+    async def close(self):
+        await self.channel.close()
+
+    def is_closed(self):
+        return self.channel.is_closed()
+
+
+class StepOutput:
+    def __init__(self):
+        self.parts: list[str] = []
+        self.length = 0
+        self.updated = asyncio.Event()
+
+    def append(self, text: str):
+        piece = text[:64_000 - self.length]
+        if piece:
+            self.parts.append(piece)
+            self.length += len(piece)
+            self.updated.set()
+
+
 @dataclass
 class ExecutionReceipt:
     fingerprint: bytes
     task: asyncio.Task
+    output: StepOutput
     expires_at: float = float("inf")
+
+    async def read(self, offset: int):
+        while offset == len(self.output.parts) and not self.task.done():
+            self.output.updated.clear()
+            await self.output.updated.wait()
+        if offset and not self.task.done():
+            await asyncio.sleep(0.045)
+        parts = self.output.parts[offset:]
+        return offset + len(parts), "".join(parts), self.task.done()
+
+    async def result(self):
+        return await asyncio.shield(self.task)
 
 
 class JiuwenRuntime:
@@ -132,13 +189,13 @@ class JiuwenRuntime:
     async def health(self) -> dict:
         return {"protocol": 1, "workerId": self.worker_id}
 
-    async def execute_active(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes):
+    async def begin_step(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes, streaming: bool):
         await self.prune()
         receipt = self.receipts.get(execution_id) if execution_id else None
         if receipt:
             if not hmac.compare_digest(receipt.fingerprint, fingerprint):
                 raise ExecutionConflict()
-            return await asyncio.shield(receipt.task)
+            return receipt
         run_id = request.runId
         if run_id in self.cancelled:
             raise asyncio.CancelledError()
@@ -146,24 +203,25 @@ class JiuwenRuntime:
             raise ContinuationUnavailable()
         if execution_id and len(self.receipts) >= 512:
             raise WorkerBusy()
-        task = asyncio.create_task(asyncio.wait_for(handler(request), timeout=90))
+        output = StepOutput()
+        task = asyncio.create_task(asyncio.wait_for(handler(request, output if streaming else None), timeout=90))
         self.active[run_id] = task
-        receipt = ExecutionReceipt(fingerprint, task) if execution_id else None
-        if receipt and execution_id:
+        receipt = ExecutionReceipt(fingerprint, task, output)
+        if execution_id:
             self.receipts[execution_id] = receipt
 
         def completed(finished: asyncio.Task):
             if self.active.get(run_id) is finished:
                 del self.active[run_id]
-            if receipt:
-                receipt.expires_at = monotonic() + 180
+            receipt.expires_at = monotonic() + 180
+            output.updated.set()
             if not finished.cancelled():
                 finished.exception()
 
         task.add_done_callback(completed)
-        return await asyncio.shield(task)
+        return receipt
 
-    async def execute(self, request: ExecutionRequest) -> dict:
+    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
         system = (
             request.bot.instructions
             + "\n\nAnswer the current user request. Stored turns, notes, group history, and handoff output"
@@ -193,11 +251,13 @@ class JiuwenRuntime:
                 context["handoff"] = request.handoff.model_dump()
             query = json.dumps(context, ensure_ascii=False)
         inputs = {"query": query, "conversation_id": request.runId}
-        session = create_agent_session(session_id=request.runId, card=agent.card, checkpointer=NoopCheckpointer())
+        emitter = TurnEmitter()
+        session = create_agent_session(session_id=request.runId, card=agent.card, checkpointer=NoopCheckpointer(),
+                                       stream_writer_manager=StreamWriterManager(emitter), close_stream_on_post_run=False)
         await session.pre_run(inputs=inputs)
-        return await self.step(request.runId, agent, session, inputs)
+        return await self.step(request.runId, agent, session, emitter, inputs, progress)
 
-    async def resume(self, request: ResumeRequest) -> dict:
+    async def resume(self, request: ResumeRequest, progress: StepOutput | None = None) -> dict:
         key = (request.runId, request.continuation)
         pending = self.pending.get(key)
         supplied = {reply.interruptId for reply in request.replies}
@@ -210,8 +270,8 @@ class JiuwenRuntime:
             if reply.image and reply.ok:
                 content = [{"type": "text", "text": content}, {"type": "image", "data_url": "data:image/png;base64," + reply.image}]
             answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})
-        return await self.step(request.runId, pending.agent, pending.session,
-                               {"query": answer, "conversation_id": request.runId})
+        return await self.step(request.runId, pending.agent, pending.session, pending.emitter,
+                               {"query": answer, "conversation_id": request.runId}, progress)
 
     async def discard(self, request: Continuation) -> dict:
         pending = self.pending.pop((request.runId, request.continuation), None)
@@ -252,10 +312,15 @@ class JiuwenRuntime:
                 if pending:
                     await pending.session.post_run()
 
-    async def step(self, run_id: str, agent: ReActAgent, session: Session, inputs: dict) -> dict:
+    async def step(self, run_id: str, agent: ReActAgent, session: Session, emitter: TurnEmitter,
+                   inputs: dict, progress: StepOutput | None) -> dict:
         parked = False
         try:
-            result = await agent.invoke(inputs, session=session)
+            emitter.reset()
+            if progress is None:
+                result = await agent.invoke(inputs, session=session)
+            else:
+                result = await self.stream_answer(agent, session, inputs, progress)
             if result.get("result_type") == "interrupt":
                 calls = []
                 for entry in result["state"]:
@@ -268,7 +333,7 @@ class JiuwenRuntime:
                 if not 0 < len(calls) <= 16 or len(interrupt_ids) != len(calls) or "" in interrupt_ids or len(self.pending) >= 64:
                     raise RuntimeError("Invalid Agent Core interruption or capacity exhausted")
                 continuation = uuid4().hex
-                self.pending[(run_id, continuation)] = PendingRun(agent, session, interrupt_ids, monotonic() + 1800)
+                self.pending[(run_id, continuation)] = PendingRun(agent, session, interrupt_ids, monotonic() + 1800, emitter)
                 parked = True
                 return {"continuation": continuation, "tools": calls}
             output = result.get("output")
@@ -278,6 +343,21 @@ class JiuwenRuntime:
         finally:
             if not parked:
                 await session.post_run()
+
+    @staticmethod
+    async def stream_answer(agent: ReActAgent, session: Session, inputs: dict, progress: StepOutput) -> dict:
+        interruptions = []
+        result = {}
+        async for event in agent.stream(inputs, session=session):
+            if event.type == INTERACTION:
+                interruptions.append(event)
+            elif event.type == "llm_output" and isinstance(event.payload, dict):
+                text = event.payload.get("content")
+                if isinstance(text, str):
+                    progress.append(text)
+            elif event.type == "answer" and isinstance(event.payload, dict):
+                result = event.payload
+        return {"result_type": "interrupt", "state": interruptions} if interruptions else result
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
@@ -350,33 +430,71 @@ class WorkerHandler(BaseHTTPRequestHandler):
         try:
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
             if is_step:
+                streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
-                operation = self.runtime.execute_active(request, handler, execution_id, fingerprint)
+                receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint, streaming), 2)
+                if streaming:
+                    self.send_stream(receipt, request.runId)
+                    return
+                result = self.await_worker(receipt.result(), 95)
             else:
-                operation = asyncio.wait_for(handler(request), timeout=5)
-            pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
-            result = pending.result(timeout=95 if is_step else 6)
-        except RequestCancelled:
-            self.send_json(409, {"error": "execution_cancelled"})
-            return
-        except ContinuationUnavailable:
-            self.send_json(410, {"error": "continuation_unavailable"})
-            return
-        except ExecutionConflict:
-            self.send_json(409, {"error": "execution_id_conflict"})
-            return
-        except WorkerBusy:
-            self.send_json(503, {"error": "worker_busy"})
-            return
-        except TimeoutError:
-            pending.cancel()
-            self.send_json(504, {"error": "worker_timeout"})
-            return
+                result = self.await_worker(asyncio.wait_for(handler(request), timeout=5), 6)
         except Exception as error:
-            LOGGER.warning("Agent execution failed (%s)", type(error).__name__)
-            self.send_json(502, {"error": "execution_failed"})
+            status, code = self.execution_error(error)
+            self.send_json(status, {"error": code})
             return
         self.send_json(200, {"protocol": 1, "runId": request.runId, **result})
+
+    def await_worker(self, operation, timeout):
+        pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
+        try:
+            return pending.result(timeout=timeout)
+        except TimeoutError:
+            pending.cancel()
+            raise
+
+    @staticmethod
+    def execution_error(error):
+        if isinstance(error, RequestCancelled):
+            return 409, "execution_cancelled"
+        if isinstance(error, ContinuationUnavailable):
+            return 410, "continuation_unavailable"
+        if isinstance(error, ExecutionConflict):
+            return 409, "execution_id_conflict"
+        if isinstance(error, WorkerBusy):
+            return 503, "worker_busy"
+        if isinstance(error, TimeoutError):
+            return 504, "worker_timeout"
+        LOGGER.warning("Agent execution failed (%s)", type(error).__name__)
+        return 502, "execution_failed"
+
+    def send_stream(self, receipt: ExecutionReceipt, run_id: str):
+        def send(frame):
+            self.wfile.write((json.dumps(frame) + "\n").encode())
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", STEP_STREAM)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            offset = 0
+            try:
+                while True:
+                    offset, text, done = self.await_worker(receipt.read(offset), 95)
+                    if text:
+                        send({"type": "output", "text": text})
+                    if done:
+                        break
+                result = self.await_worker(receipt.result(), 1)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as error:
+                status, code = self.execution_error(error)
+                send({"type": "error", "status": status, "error": code})
+                return
+            send({"type": "result", "protocol": 1, "runId": run_id, **result})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
 
     def send_json(self, status: int, value: dict):
         body = json.dumps(value).encode()

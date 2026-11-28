@@ -1,4 +1,4 @@
-import type { RunState } from "@hyperbot/contracts";
+import type { Run, RunOutputChange, RunState } from "@hyperbot/contracts";
 
 export const $ = <E extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
   root.querySelector<E>(selector)!;
@@ -12,6 +12,19 @@ export const labels: Record<RunState, string> = {
   queued: "排队中", running: "运行中", waiting_user: "等待你处理", waiting_child: "接力中",
   succeeded: "完成", failed: "执行失败", interrupted: "任务中断", cancelled: "已取消",
 };
+
+export function applyOutputChange(run: Run, change: RunOutputChange): Run | undefined {
+  const current = run.outputRevision ?? 0;
+  if (change.revision <= current) return run;
+  if (change.delta !== null && change.revision !== current + 1) return undefined;
+  return { ...run, outputRevision: change.revision,
+    outputPreview: change.delta === null ? null : (run.outputPreview ?? "") + change.delta };
+}
+
+export function mergeRunPreview(snapshot: Run, current?: Run): Run {
+  if (!current || isDone(snapshot.state) || (current.outputRevision ?? 0) <= (snapshot.outputRevision ?? 0)) return snapshot;
+  return { ...snapshot, outputPreview: current.outputPreview, outputRevision: current.outputRevision };
+}
 
 const errors: Record<string, string> = {
   hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",

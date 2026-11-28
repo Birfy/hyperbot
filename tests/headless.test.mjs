@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -31,11 +32,9 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
       response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "fixture error" } }));
       return;
     }
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: "chatcmpl-hyperbot-fixture", object: "chat.completion", created: 1, model: "hyperbot-fixture",
-      choices: [{ index: 0, message: { role: "assistant", content: `reply-${upstreamRequests.length}` }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
-    }));
+    modelReply(response, body, { role: "assistant", content: `reply-${upstreamRequests.length}` }, {
+      id: "chatcmpl-hyperbot-fixture", model: "hyperbot-fixture", usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+    });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
@@ -82,13 +81,16 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
 
   const second = await client.sendMessage(conversation.id, "second apples", randomUUID());
   const states = [];
-  const finished = await client.waitForRun(first.id, (event) => states.push(event.state), AbortSignal.timeout(20_000));
+  const finished = await client.waitForRun(first.id, (event) => {
+    if (event.type === "run.state_changed") states.push(event.state);
+  }, AbortSignal.timeout(20_000));
   assert.equal(finished.state, "succeeded", worker.diagnostics());
   assert.equal(finished.output, "reply-1");
   assert.deepEqual(states, ["queued", "running", "succeeded"]);
   assert.equal((await client.waitForRun(second.id, undefined, AbortSignal.timeout(10_000))).output, "reply-2", worker.diagnostics());
   const events = await Array.fromAsync(client.events(first.id));
-  assert.deepEqual((await Array.fromAsync(client.events(first.id, events[0].id))).map((event) => event.state),
+  assert.deepEqual((await Array.fromAsync(client.events(first.id, events[0].id)))
+    .filter(({ type }) => type === "run.state_changed").map(({ state }) => state),
     ["running", "succeeded"]);
   assert.deepEqual(await Array.fromAsync(client.events(first.id, events.at(-1).id)), []);
   assert.equal((await client.listRuns(conversation.id)).length, 2);
@@ -162,7 +164,9 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.equal(root.id, retry.runs[0].id);
   await assert.rejects(aliceDesk.postGroupMessage(group.id, { ...submission, handoffBotId: undefined }, groupKey), { status: 409 });
   const handoffStates = [];
-  const completed = await bobDesk.waitForRun(root.id, ({ state }) => handoffStates.push(state), AbortSignal.timeout(20_000));
+  const completed = await bobDesk.waitForRun(root.id, (event) => {
+    if (event.type === "run.state_changed") handoffStates.push(event.state);
+  }, AbortSignal.timeout(20_000));
   assert.deepEqual(handoffStates, ["queued", "running", "waiting_child", "succeeded"]);
   assert.equal(completed.output, `reply-${beforeHandoff + 2}`);
   const child = await aliceDesk.getRun(completed.childRunId);
@@ -187,6 +191,9 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   }
   assert.deepEqual(groupEvents.filter((event) => event.type === "group.run.state_changed" && event.run.id === root.id)
     .map(({ run }) => run.state), ["queued", "running", "waiting_child", "succeeded"]);
+  assert.deepEqual(groupEvents.filter(({ type }) => type === "group.run.output_changed").map(({ runId, change }) => ({ runId, delta: change.delta })), [
+    { runId: child.id, delta: child.output }, { runId: child.id, delta: null },
+  ]);
   const resumed = [];
   for await (const event of bobDesk.groupEvents(group.id, groupEvents[0].id, AbortSignal.timeout(5_000))) {
     resumed.push(event);

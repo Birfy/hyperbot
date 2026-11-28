@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -22,7 +23,8 @@ async function fixtureModel(t, paused = [], approvals = [], reply = "Completed")
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const body = JSON.parse(Buffer.concat(chunks));
+    const { messages } = body;
     const user = messages.find(({ role }) => role === "user")?.content;
     const input = typeof user === "string" && user.startsWith("{") ? JSON.parse(user).current_request : user;
     const head = { input, state: "received" };
@@ -40,11 +42,9 @@ async function fixtureModel(t, paused = [], approvals = [], reply = "Completed")
       }] };
     }
     head.state = "replied";
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: `chatcmpl-${requests.length}`, object: "chat.completion", created: 1, model: "recovery-fixture",
-      choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
-      usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
-    }));
+    modelReply(response, body, message, {
+      id: `chatcmpl-${requests.length}`, model: "recovery-fixture", usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
@@ -148,11 +148,14 @@ test("Worker crash retains unstarted work and invalidates previous approvals bef
     assert.deepEqual(await client.listActions(run.id), []);
   }
   await assert.rejects(client.resolveAction(unansweredAction.id, { decision: "approve" }), { status: 409 });
-  assert.deepEqual(await done(client, queued.id), { ...queued, state: "succeeded", output: "Completed" });
+  const completed = await done(client, queued.id);
+  assert.equal(completed.state, "succeeded");
+  assert.equal(completed.output, "Completed");
   assert.equal(writes, 0);
   assert.equal(model.requests.filter(({ input }) => input === "In-flight run").length, 1);
   assert.equal(model.requests.filter(({ input }) => input === "Pending start").length, 1);
-  assert.deepEqual((await Array.fromAsync(client.events(queued.id))).map(({ state }) => state), ["queued", "running", "succeeded"]);
+  assert.deepEqual((await Array.fromAsync(client.events(queued.id)))
+    .filter(({ type }) => type === "run.state_changed").map(({ state }) => state), ["queued", "running", "succeeded"]);
 
   const abandoned = await submit("Missing continuation");
   const abandonedAction = await action(abandoned.id);

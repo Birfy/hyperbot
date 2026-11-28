@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -99,7 +100,8 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
   const model = createServer(async (request, response) => {
     const chunks = [];
     for await (const part of request) chunks.push(part);
-    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const body = JSON.parse(Buffer.concat(chunks));
+    const { messages } = body;
     const raw = messages.at(-1).content;
     const context = raw.startsWith("{") ? JSON.parse(raw) : { current_request: raw };
     const bot = messages[0].content.split(" ")[1].trim();
@@ -117,11 +119,9 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
     await gates.get(key)?.promise;
     if (response.destroyed) return;
     handle.completed = true;
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: `chatcmpl-${bot}`, object: "chat.completion", created: 1, model: "concurrent-fixture",
-      choices: [{ index: 0, message: { role: "assistant", content: `Done ${context.current_request} by ${bot}` }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-    }));
+    modelReply(response, body, { role: "assistant", content: `Done ${context.current_request} by ${bot}` }, {
+      id: `chatcmpl-${bot}`, model: "concurrent-fixture", usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+    });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
