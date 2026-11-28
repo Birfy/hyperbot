@@ -102,13 +102,14 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const address = await base.listen({ port: 0, host: "127.0.0.1" });
   const admin = new HyperbotClient(address, adminToken);
   const user = await admin.createUser("Tester");
-  const app = await admin.createApplication("Minimal chat", ["bots", "groups", "connections"]);
+  const applicationOrigin = "https://chat.example.test";
+  const app = await admin.createApplication("Minimal chat", ["bots", "groups", "connections"], { allowedOrigins: [applicationOrigin] });
   store.connections.saveLink("browser-link", "browser-state", { userId: user.id, appId: app.id },
     "github", "ac_browser", "ca_browser_github", Date.now() + 60_000);
   assert.equal(store.connections.activateLink(store.connections.link("browser-state")), true);
   const credential = await admin.issueAppCredential(app.id, user.id);
-  const sdk = new HyperbotClient(address, credential);
-  const chat = createChatApp({ baseUrl: address, credential, accessKey });
+  const sdk = new HyperbotClient(address, credential, { origin: applicationOrigin });
+  const chat = createChatApp({ baseUrl: address, credential, accessKey, applicationOrigin });
   t.after(() => chat.close());
   const website = await chat.listen({ port: 0, host: "127.0.0.1" });
   const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });

@@ -1,5 +1,21 @@
 import { Sqlite, migrateV1 } from "../../apps/server/dist/database.js";
 
+export function revertApplicationCredentials(db) {
+  db.exec(`
+    ALTER TABLE connector_links DROP COLUMN credential_id;
+    ALTER TABLE connector_links DROP COLUMN request_origin;
+    ALTER TABLE applications DROP COLUMN allowed_origins;
+    CREATE TABLE app_credentials_v22 (
+      token_hash TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
+      user_id TEXT NOT NULL REFERENCES users(id)
+    ) STRICT;
+    INSERT INTO app_credentials_v22 SELECT token_hash, application_id, user_id FROM app_credentials ORDER BY rowid;
+    DROP TABLE app_credentials;
+    ALTER TABLE app_credentials_v22 RENAME TO app_credentials;
+    DROP INDEX runs_by_application;
+  `);
+}
+
 export function seedLegacyDatabase(path) {
   const db = new Sqlite(path);
   try {

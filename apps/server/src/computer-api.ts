@@ -55,7 +55,7 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if (!id) return issue(reply, 404, "computer_not_found");
     return perform(reply, async () => {
       const frame = await computers.view(id);
-      if (!owned(request) || !store.access.canUse(request.principal.appId, "computers")) return issue(reply, 404, "computer_not_found");
+      if (!owned(request) || !store.access.canUsePrincipal(request.principal, "computers")) return issue(reply, 404, "computer_not_found");
       if (!validComputerFrame(frame)) return issue(reply, 503, "computer_frame_unavailable");
       return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(frame));
     });
@@ -99,7 +99,7 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
       const { actionId, frame } = await computers.release(id, request.principal, lease);
       const action = actionId ? store.tools.action(actionId) : undefined;
       if (action?.status === "pending" && store.canExecute(action.runId) && store.isRunOwner(action.runId, request.principal.userId)
-        && store.access.canUse(request.principal.appId, "computers")) {
+        && store.access.canUsePrincipal(request.principal, "computers")) {
         const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;
         store.resolveAction(action, { decision: "answer", text: "The user handed the computer back. Continue from the current screen." }, image);
         wake();

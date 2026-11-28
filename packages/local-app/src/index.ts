@@ -5,7 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { ActionResolution, ComputerInput, GroupEvent, MemberKind, RunEvent } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
-export type LocalAppOptions = { baseUrl: string; credential: string; accessKey: string };
+export type LocalAppOptions = { baseUrl: string; credential: string; accessKey: string; applicationOrigin?: string };
 export type LocalApp = FastifyInstance;
 export type Id = { Params: { id: string } };
 export type WithBody<Body> = Id & { Body: Body };
@@ -23,9 +23,9 @@ const imports = JSON.stringify({ imports: {
 } });
 const importsHash = createHash("sha256").update(imports).digest("base64");
 
-export function openLocalApp({ baseUrl, credential, accessKey }: LocalAppOptions, cookie: string) {
+export function openLocalApp({ baseUrl, credential, accessKey, applicationOrigin }: LocalAppOptions, cookie: string) {
   const app = Fastify({ bodyLimit: 65_536, forceCloseConnections: true });
-  const client = new HyperbotClient(baseUrl, credential);
+  const client = new HyperbotClient(baseUrl, credential, { origin: applicationOrigin });
   const signingKey = randomBytes(32);
   const expectedAccess = digest(accessKey);
   const sign = (value: string) => createHmac("sha256", signingKey).update(value).digest("base64url");
@@ -171,7 +171,7 @@ export async function startLocalApp(name: string, prefix: "HYPERBOT_CHAT" | "HYP
   if (base.username || base.password || !(base.protocol === "https:" || (loopback && base.protocol === "http:"))) {
     throw new Error("Use HTTPS for a remote Hyperbot API");
   }
-  const app = createApp({ baseUrl: base.href, credential, accessKey });
+  const app = createApp({ baseUrl: base.href, credential, accessKey, applicationOrigin: process.env[`${prefix}_ORIGIN`] || undefined });
   const address = await app.listen({ host: "127.0.0.1", port: Number(process.env[`${prefix}_PORT`] ?? defaultPort) });
   console.log(`${name} listening at ${address}`);
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => { void app.close(); });

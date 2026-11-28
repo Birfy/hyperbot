@@ -61,7 +61,7 @@ async function takeOverAction(client, id) {
   }
 }
 
-test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", async (t) => {
+test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", { timeout: 20_000 }, async (t) => {
   let now = Date.now();
   const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
   const { backend, client, address } = await host(t, runtime, { limit: 2, clock: () => now });
@@ -104,6 +104,39 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   await assert.rejects(client.sendComputerInput(first.id, leaseA.token, move), { status: 409 });
   await client.sleepComputer(first.id);
   assert.equal((await client.wakeComputer(first.id)).id, a.id);
+
+  const origin = "https://desktop.example.test";
+  await client.setApplicationOrigins(app.id, [origin]);
+  const primary = await client.createAppCredential(app.id, localOwnerId, "first instance");
+  const backup = await client.createAppCredential(app.id, localOwnerId, "second instance");
+  const session = new HyperbotClient(address, primary.token, { origin });
+  const successor = new HyperbotClient(address, backup.token, { origin });
+  const restricted = await session.takeOverComputer(first.id);
+  await assert.rejects(successor.takeOverComputer(first.id), { status: 409, code: "computer_already_leased" });
+  await assert.rejects(successor.sendComputerInput(first.id, restricted.token, move), { status: 409, code: "computer_lease_invalid" });
+  const entered = Promise.withResolvers();
+  const releaseFrame = Promise.withResolvers();
+  const snapshot = backend.snapshot.bind(backend);
+  backend.snapshot = async (id) => {
+    entered.resolve();
+    await releaseFrame.promise;
+    return snapshot(id);
+  };
+  const fetching = assert.rejects(session.computerFrame(first.id), { status: 404 });
+  try {
+    await entered.promise;
+    await client.revokeAppCredential(app.id, primary.credential.id);
+  } finally { releaseFrame.resolve(); }
+  await fetching;
+  await assert.rejects(session.sendComputerInput(first.id, restricted.token, move), { status: 401 });
+  const replacement = await successor.takeOverComputer(first.id);
+  await successor.sendComputerInput(first.id, replacement.token, move);
+  const nextOrigin = "https://other-desktop.example.test";
+  await client.setApplicationOrigins(app.id, [nextOrigin]);
+  const moved = new HyperbotClient(address, backup.token, { origin: nextOrigin });
+  await assert.rejects(moved.sendComputerInput(first.id, replacement.token, move), { status: 409, code: "computer_lease_invalid" });
+  await moved.takeOverComputer(first.id);
+  assert.deepEqual(backend.inputByDesktop.get(a.id), [move, move]);
 });
 
 test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive human takeover", { timeout: 40_000 }, async (t) => {

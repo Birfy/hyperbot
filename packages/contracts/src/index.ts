@@ -43,6 +43,22 @@ export interface Memory {
 export interface LocalUser { id: string; name: string }
 export type AppScope = "bots" | "groups" | "connections" | "computers";
 export interface Application { id: string; name: string; scopes: AppScope[] }
+export interface ApplicationRegistration extends Application { allowedOrigins: string[]; enabled: boolean }
+export interface ApplicationCredential {
+  id: string;
+  applicationId: string;
+  userId: string;
+  label: string | null;
+  createdAt: string | null;
+  revokedAt: string | null;
+}
+export interface IssuedApplicationCredential { credential: ApplicationCredential; token: string }
+
+export function parseApplicationOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\/[^/\s?#\\@]+\/?$/i.test(value)) return undefined;
+  try { return new URL(value).origin; } catch { return undefined; }
+}
+
 export interface ConnectorToolkit { slug: string; tools: string[]; triggers: string[] }
 export interface AppConnection { id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string }
 export interface ConnectionLink { id: string; url: string; expiresAt: string }

@@ -4,7 +4,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
-  migrateBinaryArtifacts, migrateBotProfiles } from "./database.js";
+  migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -105,7 +105,8 @@ export class Store implements MemoryStore {
     const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
       migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
-      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles];
+      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
+      migrateApplicationCredentials];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -641,6 +642,23 @@ export class Store implements MemoryStore {
   private blockedExecution(run: RunRecord) {
     if (run.originConnectionId && !this.features.enabled("app-connections")) return "app-connections";
     return this.features.destination(run.groupId, run.handoffBotId ?? (run.parentRunId ? run.botId : null));
+  }
+
+  disableApplication(appId: string): { runId: string; pause?: ToolPause }[] | undefined {
+    return this.db.transaction(() => {
+      if (!this.access.disableApplication(appId)) return undefined;
+      const jobs = this.db.all<Run>(`
+        SELECT ${runColumns} FROM runs WHERE application_id = ? AND state IN ('queued', 'running')
+        ORDER BY parent_run_id IS NULL, rowid
+      `, appId);
+      return jobs.map((run) => {
+        const pause = this.tools.pause(run.id);
+        const uncertain = this.tools.hasExecutingCalls(run.id);
+        this.settle(run, uncertain ? "interrupted" : "failed", null,
+          uncertain ? "tool_outcome_unknown" : "execution_authorization_revoked", true);
+        return { runId: run.id, pause };
+      });
+    });
   }
 
   cancelRun(run: Run): { run: Run; stopped: { runId: string; pause?: ToolPause }[] } {

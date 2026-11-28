@@ -122,6 +122,7 @@ test("disabling an application closes its stream and rejects its pending executi
   const pending = Promise.withResolvers();
   const started = Promise.withResolvers();
   const executed = [];
+  const cancelled = [];
   const app = createApi({
     store, token: ownerToken, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     runtime: {
@@ -131,6 +132,7 @@ test("disabling an application closes its stream and rejects its pending executi
         await pending.promise;
         return { protocol: 1, runId: request.runId, output: "must not publish" };
       },
+      async cancel(runId) { cancelled.push(runId); },
     },
   });
   t.after(async () => {
@@ -157,13 +159,14 @@ test("disabling an application closes its stream and rejects its pending executi
   assert.equal((await stream.next()).value.state, "running");
   await owner.disableApplication(source.id);
   assert.equal((await stream.next()).done, true);
-  pending.resolve();
 
   for (const job of [active, queued]) {
     const result = await seeing.waitForRun(job.id, undefined, AbortSignal.timeout(4_000));
     assert.equal(result.state, "failed");
     assert.equal(result.error, "execution_authorization_revoked");
   }
+  assert.deepEqual(cancelled, [active.id]);
+  pending.resolve();
   assert.deepEqual(executed, [active.id]);
   assert.deepEqual((await seeing.listGroupMessages(group.id)).map(({ authorKind }) => authorKind), ["user", "user"]);
 });

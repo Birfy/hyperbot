@@ -1,35 +1,65 @@
 import type { FastifyInstance } from "fastify";
-import type { AppScope } from "@hyperbot/contracts";
-import type { AccessStore } from "./access.js";
+import { parseApplicationOrigin, type AppScope } from "@hyperbot/contracts";
+import type { Store } from "./store.js";
+import type { ToolPause } from "./tool-store.js";
 import { field, issue, value } from "./http.js";
 
-export function registerAdminApi(app: FastifyInstance, access: AccessStore) {
-  app.post("/v1/admin/users", async (request, reply) => {
-    if (request.principal.appId !== null) return issue(reply, 403, "owner_required");
-    const name = field(request.body, "name", 100);
-    if (!name) return issue(reply, 400, "invalid_name");
-    return reply.code(201).send(access.createUser(name));
-  });
-  app.post("/v1/admin/apps", async (request, reply) => {
-    if (request.principal.appId !== null) return issue(reply, 403, "owner_required");
-    const name = field(request.body, "name", 100);
-    const scopes = value(request.body, "scopes");
-    if (!name || !Array.isArray(scopes) || scopes.length < 1 || scopes.length > 4
-      || !scopes.every((scope): scope is AppScope => scope === "groups" || scope === "bots" || scope === "connections" || scope === "computers")) {
-      return issue(reply, 400, "invalid_application");
-    }
-    return reply.code(201).send(access.createApplication(name, [...new Set(scopes)]));
-  });
-  app.post<{ Params: { id: string } }>("/v1/admin/apps/:id/credentials", async (request, reply) => {
-    if (request.principal.appId !== null) return issue(reply, 403, "owner_required");
-    const userId = field(request.body, "userId", 64);
-    const token = userId && access.issueCredential(request.params.id, userId);
-    if (!token) return issue(reply, 404, "app_or_user_not_found");
-    return reply.code(201).send({ token });
-  });
-  app.delete<{ Params: { id: string } }>("/v1/admin/apps/:id", async (request, reply) => {
-    if (request.principal.appId !== null) return issue(reply, 403, "owner_required");
-    if (!access.disableApplication(request.params.id)) return issue(reply, 404, "app_not_found");
-    return reply.code(204).send();
-  });
+const knownScopes: readonly AppScope[] = ["bots", "groups", "connections", "computers"];
+
+function parseOrigins(input: unknown): string[] | undefined {
+  if (!Array.isArray(input) || input.length > 32) return undefined;
+  const origins = input.map(parseApplicationOrigin);
+  return origins.every((origin) => origin !== undefined) ? [...new Set(origins)] : undefined;
+}
+
+export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runId: string, pause?: ToolPause) => void) {
+  const { access } = store;
+  app.register(async (admin) => {
+    admin.addHook("onRequest", async ({ principal }, reply) => {
+      if (principal.appId !== null) return issue(reply, 403, "owner_required");
+    });
+
+    admin.post("/users", async (request, reply) => {
+      const name = field(request.body, "name", 100);
+      if (!name) return issue(reply, 400, "invalid_name");
+      return reply.code(201).send(access.createUser(name));
+    });
+    admin.get("/apps", async () => access.listApplications());
+    admin.post("/apps", async (request, reply) => {
+      const name = field(request.body, "name", 100);
+      const scopes = value(request.body, "scopes");
+      const origins = value(request.body, "allowedOrigins");
+      const allowedOrigins = parseOrigins(origins === undefined ? [] : origins);
+      if (!name || !Array.isArray(scopes) || scopes.length < 1 || scopes.length > knownScopes.length
+        || !scopes.every((scope): scope is AppScope => knownScopes.includes(scope)) || !allowedOrigins) {
+        return issue(reply, 400, "invalid_application");
+      }
+      return reply.code(201).send(access.createApplication(name, [...new Set(scopes)], allowedOrigins));
+    });
+    admin.put<{ Params: { id: string } }>("/apps/:id/origins", async ({ params, body }, reply) => {
+      const origins = parseOrigins(value(body, "allowedOrigins"));
+      if (!origins) return issue(reply, 400, "invalid_application_origins");
+      return access.setOrigins(params.id, origins) ?? issue(reply, 404, "app_not_found");
+    });
+    admin.get<{ Params: { id: string } }>("/apps/:id/credentials", async ({ params }, reply) =>
+      access.listCredentials(params.id) ?? issue(reply, 404, "app_not_found"));
+    admin.post<{ Params: { id: string } }>("/apps/:id/credentials", async ({ params, body }, reply) => {
+      const userId = field(body, "userId", 64);
+      const label = field(body, "label", 100);
+      if (value(body, "label") !== undefined && !label) return issue(reply, 400, "invalid_credential_label");
+      const issued = userId && access.issueCredential(params.id, userId, label ?? null);
+      if (!issued) return issue(reply, 404, "app_or_user_not_found");
+      return reply.code(201).send(issued);
+    });
+    admin.delete<{ Params: { id: string; credentialId: string } }>("/apps/:id/credentials/:credentialId", async ({ params }, reply) => {
+      if (!access.revokeCredential(params.id, params.credentialId)) return issue(reply, 404, "credential_not_found");
+      return reply.code(204).send();
+    });
+    admin.delete<{ Params: { id: string } }>("/apps/:id", async ({ params }, reply) => {
+      const jobs = store.disableApplication(params.id);
+      if (!jobs) return issue(reply, 404, "app_not_found");
+      for (const { runId, pause } of jobs) stop(runId, pause);
+      return reply.code(204).send();
+    });
+  }, { prefix: "/v1/admin" });
 }

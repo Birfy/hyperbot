@@ -1,9 +1,10 @@
-import { isTerminal, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
+import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
-import type { ActionRequest, ActionResolution, Application, AppConnection, AppScope, Artifact, BotComputer, BotTool,
+import type { ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope, Artifact, BotComputer, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Group,
-  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, LocalUser, MemberKind } from "@hyperbot/contracts";
+  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
+  MemberKind } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 
@@ -14,7 +15,12 @@ export class HyperbotHttpError extends Error {
 }
 
 export class HyperbotClient {
-  constructor(private baseUrl: string, private token: string) {}
+  private readonly origin?: string;
+
+  constructor(private baseUrl: string, private token: string, options?: { origin?: string }) {
+    this.origin = parseApplicationOrigin(options?.origin);
+    if (options?.origin !== undefined && !this.origin) throw new Error("Invalid Hyperbot application origin");
+  }
 
   async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[] }> {
     return this.request("/v1/capabilities");
@@ -32,13 +38,35 @@ export class HyperbotClient {
     return this.request("/v1/admin/users", { name });
   }
 
-  createApplication(name: string, scopes: AppScope[]): Promise<Application> {
-    return this.request("/v1/admin/apps", { name, scopes });
+  createApplication(name: string, scopes: AppScope[], options?: { allowedOrigins?: string[] }): Promise<ApplicationRegistration> {
+    return this.request("/v1/admin/apps", { name, scopes, allowedOrigins: options?.allowedOrigins });
+  }
+
+  listApplications(): Promise<ApplicationRegistration[]> {
+    return this.request("/v1/admin/apps");
+  }
+
+  async setApplicationOrigins(appId: string, allowedOrigins: string[]): Promise<ApplicationRegistration> {
+    const response = await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}/origins`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ allowedOrigins }),
+    });
+    return await response.json() as ApplicationRegistration;
+  }
+
+  listAppCredentials(appId: string): Promise<ApplicationCredential[]> {
+    return this.request(`/v1/admin/apps/${encodeURIComponent(appId)}/credentials`);
+  }
+
+  createAppCredential(appId: string, userId: string, label?: string): Promise<IssuedApplicationCredential> {
+    return this.request(`/v1/admin/apps/${encodeURIComponent(appId)}/credentials`, { userId, label });
   }
 
   async issueAppCredential(appId: string, userId: string): Promise<string> {
-    const result = await this.request<{ token: string }>(`/v1/admin/apps/${encodeURIComponent(appId)}/credentials`, { userId });
-    return result.token;
+    return (await this.createAppCredential(appId, userId)).token;
+  }
+
+  async revokeAppCredential(appId: string, credentialId: string): Promise<void> {
+    await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}/credentials/${encodeURIComponent(credentialId)}`, { method: "DELETE" });
   }
 
   async disableApplication(appId: string): Promise<void> {
@@ -416,6 +444,7 @@ export class HyperbotClient {
   private async fetch(path: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set("authorization", `Bearer ${this.token}`);
+    if (this.origin) headers.set("origin", this.origin);
     const response = await fetch(new URL(path, this.baseUrl), { ...init, headers, redirect: "error" });
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string; feature?: string };

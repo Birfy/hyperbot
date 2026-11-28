@@ -6,7 +6,8 @@ import type { Store } from "./store.js";
 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
-type HumanLease = { digest: Buffer; userId: string; appId: string | null; runId: string | null; actionId: string | null; expiresAt: number };
+type HumanPrincipal = Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">;
+type HumanLease = HumanPrincipal & { digest: Buffer; runId: string | null; actionId: string | null; expiresAt: number };
 type Desktop = Identity & {
   state: ViewState; touched: number; uses: number; gate: Mutex; human?: HumanLease; agentRunId?: string;
   humanClipboard?: boolean;
@@ -105,7 +106,7 @@ export class ComputerManager {
         && (!actionId || this.pendingTakeover(desktop.botId, runId, actionId));
       if (!valid()) throw new ComputerError("computer_not_found", 404);
       this.prune(desktop);
-      if (desktop.human && (desktop.human.userId !== principal.userId || desktop.human.appId !== principal.appId
+      if (desktop.human && (!sameHolder(desktop.human, principal)
         || desktop.human.actionId !== actionId || desktop.human.runId !== runId)) throw new ComputerError("computer_already_leased");
       if (desktop.agentRunId && desktop.agentRunId !== runId) throw new ComputerError("computer_reserved_for_run");
       const token = randomBytes(32).toString("base64url");
@@ -114,7 +115,8 @@ export class ComputerManager {
       if (!valid()) throw new ComputerError("computer_not_found", 404);
       if (runId) desktop.agentRunId = runId;
       desktop.humanClipboard = true;
-      desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId, expiresAt, runId, actionId };
+      desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId,
+        credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId };
       return { token, computerId: desktop.id, expiresAt: new Date(expiresAt).toISOString() };
     });
   }
@@ -131,6 +133,7 @@ export class ComputerManager {
       const { actionId } = this.requireLease(desktop, principal, token);
       await this.clearHumanClipboard(desktop);
       const frame = actionId ? await this.readFrame(desktop) : undefined;
+      this.requireLease(desktop, principal, token);
       desktop.human = undefined;
       return { actionId, frame };
     });
@@ -244,7 +247,7 @@ export class ComputerManager {
   private requireLease(desktop: Desktop, principal: Principal, token: string): HumanLease {
     this.prune(desktop);
     const lease = desktop.human;
-    if (!lease || lease.userId !== principal.userId || lease.appId !== principal.appId
+    if (!lease || !sameHolder(lease, principal)
       || !timingSafeEqual(lease.digest, this.leaseDigest(token))) throw new ComputerError("computer_lease_invalid");
     return lease;
   }
@@ -263,8 +266,8 @@ export class ComputerManager {
     if (desktop.agentRunId && !this.activeRun(desktop.agentRunId, desktop.botId)) desktop.agentRunId = undefined;
   }
 
-  private allowedHuman(principal: Pick<Principal, "userId" | "appId">, botId: string): boolean {
-    return this.store.access.canUse(principal.appId, "computers") && this.store.ownsBot(botId, principal.userId);
+  private allowedHuman(principal: HumanPrincipal, botId: string): boolean {
+    return this.store.access.canUsePrincipal(principal, "computers") && this.store.ownsBot(botId, principal.userId);
   }
 
   private activeRun(id: string, botId: string): boolean {
@@ -332,4 +335,9 @@ export class ComputerManager {
     this.desktops.set(identity.id, desktop);
     return desktop;
   }
+}
+
+function sameHolder(lease: HumanLease, principal: HumanPrincipal): boolean {
+  return lease.userId === principal.userId && lease.appId === principal.appId
+    && lease.credentialId === principal.credentialId && lease.requestOrigin === principal.requestOrigin;
 }

@@ -133,6 +133,21 @@ Bot 所有者可在聊天插件的设置中编辑显示名称、角色指令和�
 
 修改资料沿用 Bot 和电脑的原有 ID。运行记录中的 `botProfileVersion` 表示入队时选定的名称和指令版本。任务从等待中恢复时继续使用该版本，新提交的任务采用当前版本。
 
+## 应用登记与凭据
+
+管理者可用 SDK 登记应用、指定能力和允许的 HTTP 来源。来源按协议、主机和端口核对。设置来源列表后，应用服务端在每次指令、查询和订阅请求中发送配置好的 `Origin`。空列表适用于无需声明来源的无界面应用。浏览器使用插件会话，应用凭据存放在服务端。来源限制与凭据、应用能力和资源权限共同生效。[Web Origin 定义](https://html.spec.whatwg.org/multipage/browsers.html#concept-origin)
+
+```ts
+const origin = "http://127.0.0.1:8710";
+const app = await admin.createApplication("Chat", ["bots", "groups", "computers"], { allowedOrigins: [origin] });
+const { token, credential } = await admin.createAppCredential(app.id, user.id, "Chat 本地实例");
+const client = new HyperbotClient(baseUrl, token, { origin });
+```
+
+聊天和任务工作台分别用 `HYPERBOT_CHAT_ORIGIN` 与 `HYPERBOT_TASK_ORIGIN` 配置所登记的来源。管理者可用 `listApplications`、`setApplicationOrigins` 和 `listAppCredentials` 查看或更新接入配置。签发时返回明文 token，清单只显示凭据 ID、所属用户、标签和状态。已有的 `issueAppCredential` 继续提供只返回 token 的签发方式。
+
+轮换时先签发替代凭据，再用 `revokeAppCredential(app.id, credential.id)` 撤销旧凭据。撤销会关闭旧凭据的事件流和电脑接管。已受理任务继续按应用和用户的授权运行。停用整个应用会终止其尚未完成的任务，可能已发出的工具操作会标为待核对。其他获准应用仍可读取保存的历史和产物。
+
 ## 接入群聊应用
 
 用管理者 SDK 客户端注册用户与应用，并为用户签发凭据。`bots` 用于管理用户自己的 Bot、私聊和记忆，`groups` 用于用户所在的群，`connections` 用于应用连接、工具与事件，`computers` 用于用户拥有的 Bot 电脑。凭据返回一次，由应用服务端保管。

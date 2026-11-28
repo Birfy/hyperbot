@@ -46,7 +46,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
       const result = await connector.transport.link(request.principal.userId, config.authConfigId, callback.href);
       const link = new URL(result.url);
       if (link.protocol !== "https:" || link.username || link.password || !result.remoteId) throw new Error("Invalid Connect Link");
-      if (!store.access.canUse(request.principal.appId, "connections")) return issue(reply, 403, "scope_revoked");
+      if (!store.access.canUsePrincipal(request.principal, "connections")) return issue(reply, 403, "scope_revoked");
       const expiry = Date.now() + 15 * 60_000;
       connections.saveLink(id, state, request.principal, toolkit, config.authConfigId, result.remoteId, expiry);
       return reply.code(201).send({ id, url: link.href, expiresAt: new Date(expiry).toISOString() });
@@ -61,7 +61,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
       const { hb_state: state, status, connected_account_id: remoteId } = query;
       const link = typeof state === "string" && /^[A-Za-z0-9_-]{43}$/.test(state) ? connections.link(state) : undefined;
       if (status !== "success" || !link || link.expiresAt <= Date.now() || remoteId !== link.remoteId
-        || !store.access.canUse(link.appId, "connections") || connector.policy.get(link.toolkit)?.authConfigId !== link.authConfigId) {
+        || !store.access.canUsePrincipal(link, "connections") || connector.policy.get(link.toolkit)?.authConfigId !== link.authConfigId) {
         return issue(reply, 400, "invalid_connection_callback");
       }
       if (!link.completedAt) {
@@ -70,7 +70,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
         } catch {
           return issue(reply, 502, "connector_account_unavailable");
         }
-        if (!store.access.canUse(link.appId, "connections") || !connections.activateLink(link)) {
+        if (!store.access.canUsePrincipal(link, "connections") || !connections.activateLink(link)) {
           return issue(reply, 409, "connector_account_unavailable");
         }
       }
@@ -114,7 +114,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
       return issue(reply, 502, "connector_schema_unavailable");
     }
     if (!definition) return issue(reply, 400, "connector_tool_or_arguments_not_allowed");
-    if (!store.access.canUse(request.principal.appId, "connections") || owned(request, account.id)?.status !== "active"
+    if (!store.access.canUsePrincipal(request.principal, "connections") || owned(request, account.id)?.status !== "active"
       || !canGrant(request, botId, groupId)) return issue(reply, 409, "connection_grant_unavailable");
     const grant = connections.registerGrant(account.id, botId, groupId, definition, fixed);
     return grant ? reply.code(201).send(grant) : issue(reply, 409, "connection_grant_conflict");

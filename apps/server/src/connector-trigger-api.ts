@@ -55,7 +55,7 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     const disabled = store.features.destination(target.groupId, target.handoffBotId);
     if (disabled) return featureUnavailable(reply, disabled);
     const destinationAvailable = () => store.connections.account(connectionId)?.status === "active"
-      && store.access.canUse(principal.appId, "connections")
+      && store.access.canUsePrincipal(principal, "connections")
       && store.canConfigureAutomation(principal, botId, target);
     if (!destinationAvailable()) return issue(reply, 404, "automation_destination_unavailable");
     try {

@@ -204,3 +204,47 @@ test("uncertain writes are persisted once and never replayed", async (t) => {
   await client.resolveAction(action.id, { decision: "approve" });
   assert.deepEqual([writes, resumes, discarded], [1, 0, 1]);
 });
+
+test("disabling the submitting app preserves an in-flight write as an unknown outcome", { timeout: 15_000 }, async (t) => {
+  const store = new Store(":memory:");
+  const started = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let resumeCount = 0;
+  const app = createApi({
+    store, token: ownerToken, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: {
+      execute: async ({ runId }) => ({ protocol: 1, runId, continuation: "write-pause", tools: [
+        { interruptId: "confirm", callId: "external-write", name: "post_report", parameters: {} },
+      ] }),
+      resume: async () => { resumeCount++; throw new Error("Must not resume an uncertain write"); },
+    },
+    tools: new ToolRegistry([{
+      definitions: () => [{ name: "post_report", version: "1", description: "Post a report", effect: "write",
+        parameters: { type: "object", additionalProperties: false } }],
+      async execute() {
+        started.resolve();
+        await finished.promise;
+        return { content: "Late receipt" };
+      },
+    }]),
+  });
+  t.after(async () => {
+    finished.resolve();
+    await app.close();
+    assert.equal(resumeCount, 0);
+  });
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const admin = new HyperbotClient(base, ownerToken);
+  const bot = await admin.createBot("Publisher", "Post when confirmed");
+  await admin.setBotTool(bot.id, "post_report", true);
+  const registered = await admin.createApplication("Original publisher", ["bots"]);
+  const submitter = new HyperbotClient(base, await admin.issueAppCredential(registered.id, (await admin.currentUser()).id));
+  const run = await submitter.createRun(bot.id, "Publish the report", randomUUID());
+  const approval = await pending(submitter, run.id, "approval");
+  await submitter.resolveAction(approval.id, { decision: "approve" });
+  await started.promise;
+  await admin.disableApplication(registered.id);
+  const outcome = await admin.getRun(run.id);
+  assert.deepEqual([outcome.state, outcome.error, outcome.output], ["interrupted", "tool_outcome_unknown", null]);
+  assert(store.tools.hasUnknownCalls(run.id));
+});

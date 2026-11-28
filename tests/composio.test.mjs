@@ -223,4 +223,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await event("msg_after_revocation")).status, 204);
   await owner.disableConnectorTrigger(privateRule.id);
   assert.deepEqual(disabled, ["ti_repo", links[0].remoteId, "ti_repo"]);
+
+  const callbackApp = await owner.createApplication("OAuth app", ["connections"]);
+  const exchange = await owner.createAppCredential(callbackApp.id, (await owner.currentUser()).id);
+  await new HyperbotClient(base, exchange.token).connectToolkit("github");
+  await owner.revokeAppCredential(callbackApp.id, exchange.credential.id);
+  assert.equal((await callback(2)).status, 400);
+  assert.equal((await owner.listConnections()).length, 2);
 });

@@ -11,6 +11,7 @@ import { Store } from "../apps/server/dist/store.js";
 import { FileArtifactStore } from "../apps/server/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { revertApplicationCredentials } from "./support/legacy-db.mjs";
 
 test("local publication rolls back partial effects and replays the saved result after replacing the publisher", {
   timeout: 20_000,
@@ -143,6 +144,7 @@ test("local publication rolls back partial effects and replays the saved result 
     const attempts = legacy.prepare("SELECT publisher_version, status FROM group_result_attempts WHERE delivery_id = ? ORDER BY attempt").all(reply.id);
     assert.deepEqual(attempts.map(({ publisher_version, status }) => [publisher_version, status]), [["1", "failed"], ["2", "published"]]);
     // Retain only the schema and publication events that existed in database v18.
+    revertApplicationCredentials(legacy);
     legacy.exec(`
       DROP TABLE bot_profile_revisions;
       ALTER TABLE bots DROP COLUMN profile_version;

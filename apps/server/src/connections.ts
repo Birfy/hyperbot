@@ -14,6 +14,8 @@ export interface LinkRecord {
   id: string;
   userId: string;
   appId: string | null;
+  credentialId: string | null;
+  requestOrigin: string | null;
   toolkit: string;
   authConfigId: string;
   remoteId: string;
@@ -39,15 +41,17 @@ export class ConnectionStore {
   saveLink(id: string, state: string, principal: Principal, toolkit: string, authConfigId: string,
            remoteId: string, expiresAt: number): void {
     this.db.prepare(`
-      INSERT INTO connector_links (id, state_hash, owner_id, application_id, toolkit, auth_config_id, remote_account_id, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, this.digest(state), principal.userId, principal.appId, toolkit, authConfigId, remoteId, expiresAt);
+      INSERT INTO connector_links (id, state_hash, owner_id, application_id, toolkit, auth_config_id, remote_account_id, expires_at,
+        credential_id, request_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, this.digest(state), principal.userId, principal.appId, toolkit, authConfigId, remoteId, expiresAt,
+      principal.credentialId ?? null, principal.requestOrigin ?? null);
   }
 
   link(state: string): LinkRecord | undefined {
     return this.db.get(`
       SELECT id, owner_id AS userId, application_id AS appId, toolkit, auth_config_id AS authConfigId,
-        remote_account_id AS remoteId, expires_at AS expiresAt, completed_at AS completedAt
+        remote_account_id AS remoteId, expires_at AS expiresAt, completed_at AS completedAt,
+        credential_id AS credentialId, request_origin AS requestOrigin
       FROM connector_links WHERE state_hash = ?
     `, this.digest(state));
   }

@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import Fastify, { type FastifyReply } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { localAdmin, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerBotApi } from "./bot-api.js";
@@ -74,20 +74,33 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   const expected = Buffer.from(`Bearer ${token}`);
   let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
-  function authorize(header: string | undefined) {
+  function authenticate({ headers }: FastifyRequest) {
+    const header = headers.authorization;
     const provided = Buffer.from(header ?? "");
     if (provided.length === expected.length && timingSafeEqual(provided, expected)) return localAdmin;
-    return header?.startsWith("Bearer ") ? store.access.resolve(header.slice(7)) : undefined;
+    return header?.startsWith("Bearer ") ? store.access.resolve(header.slice(7), headers.origin) : undefined;
   }
-  app.addHook("onRequest", async (request, reply) => {
-    reply.header("Cache-Control", "no-store");
+  function authorize(request: FastifyRequest): Principal | undefined {
+    const principal = authenticate(request);
+    return principal === "origin_not_allowed" ? undefined : principal;
+  }
+  function authenticateRequest(request: FastifyRequest, reply: FastifyReply) {
     if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback || request.routeOptions.config.agentStateCallback) return;
-    const principal = authorize(request.headers.authorization);
+    const principal = authenticate(request);
+    if (principal === "origin_not_allowed") return issue(reply, 403, principal);
     if (!principal) {
       reply.header("WWW-Authenticate", "Bearer");
       return issue(reply, 401, "unauthorized");
     }
     request.principal = principal;
+  }
+  app.addHook("onRequest", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return authenticateRequest(request, reply);
+  });
+  app.addHook("preHandler", async (request, reply) => {
+    // Credential or origin policy may have changed while the body was being read.
+    if (request.body !== undefined) return authenticateRequest(request, reply);
   });
   app.addHook("onReady", async () => {
     store.interruptStaleRuns(persistentAgent, (run, pause, specification) => {
@@ -116,7 +129,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     store.close();
   });
 
-  registerAdminApi(app, store.access);
+  registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize);
   else registerUnavailable(app, "group-chat", "/v1/groups");
   if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake());
@@ -202,7 +215,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const canRead = (principal?: Principal) => principal?.scopes.includes("bots") && store.getConversation(id, principal.userId);
     if (!canRead(request.principal)) return issue(reply, 404, "conversation_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `conversation:${id}` },
-      () => !!canRead(authorize(request.headers.authorization)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
+      () => !!canRead(authorize(request)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
   });
 
   function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal) {
@@ -282,7 +295,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const { id } = request.params;
     if (!store.visibleRun(id, request.principal)) return issue(reply, 404, "run_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `run:${id}` }, () => {
-      const principal = authorize(request.headers.authorization);
+      const principal = authorize(request);
       return !!principal && !!store.visibleRun(id, principal);
     }, (cursor) => {
       const done = isTerminal(store.getRun(id)!.state);

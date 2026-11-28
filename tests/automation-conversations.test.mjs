@@ -14,6 +14,7 @@ import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
+import { revertApplicationCredentials } from "./support/legacy-db.mjs";
 import { start } from "./support/process.mjs";
 
 function deliver(origin, { rule, secret }, eventId, payload) {
@@ -201,6 +202,7 @@ test("v19 automation rules and delivery keys survive migration with their trigge
 
   const legacy = new DatabaseSync(path);
   try {
+    revertApplicationCredentials(legacy);
     legacy.exec(`
       DROP TABLE bot_profile_revisions;
       ALTER TABLE bots DROP COLUMN profile_version;

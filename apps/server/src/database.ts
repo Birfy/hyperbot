@@ -476,3 +476,23 @@ export function migrateBotProfiles(db: Sqlite): void {
     PRAGMA user_version = 22;
   `));
 }
+
+export function migrateApplicationCredentials(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE applications ADD COLUMN allowed_origins TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE app_credentials RENAME TO app_credentials_v22;
+    CREATE TABLE app_credentials (
+      id TEXT PRIMARY KEY NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+      application_id TEXT NOT NULL REFERENCES applications(id), user_id TEXT NOT NULL REFERENCES users(id),
+      label TEXT, created_at TEXT, revoked_at TEXT
+    ) STRICT;
+    INSERT INTO app_credentials (id, token_hash, application_id, user_id)
+      SELECT lower(hex(randomblob(16))), token_hash, application_id, user_id FROM app_credentials_v22 ORDER BY rowid;
+    DROP TABLE app_credentials_v22;
+    CREATE INDEX app_credentials_by_application ON app_credentials(application_id);
+    ALTER TABLE connector_links ADD COLUMN credential_id TEXT REFERENCES app_credentials(id);
+    ALTER TABLE connector_links ADD COLUMN request_origin TEXT;
+    CREATE INDEX runs_by_application ON runs(application_id);
+    PRAGMA user_version = 23;
+  `));
+}

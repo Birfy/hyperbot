@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { Application, AppScope, LocalUser } from "@hyperbot/contracts";
+import type { ApplicationCredential, ApplicationRegistration, AppScope, IssuedApplicationCredential, LocalUser } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
 export const localOwnerId = "local-owner";
@@ -8,9 +8,16 @@ export interface Principal {
   userId: string;
   appId: string | null;
   scopes: readonly AppScope[];
+  credentialId?: string | null;
+  requestOrigin?: string | null;
 }
 
 export const localAdmin: Principal = { userId: localOwnerId, appId: null, scopes: ["bots", "groups", "connections", "computers"] };
+type CredentialAccess = { id: string; userId: string; appId: string; scopes: string; allowedOrigins: string };
+type ApplicationRow = Omit<ApplicationRegistration, "enabled" | "scopes" | "allowedOrigins">
+  & { enabled: number; scopes: string; allowedOrigins: string };
+const applicationColumns = "id, name, scopes, enabled, allowed_origins AS allowedOrigins";
+const credentialColumns = "id, application_id AS applicationId, user_id AS userId, label, created_at AS createdAt, revoked_at AS revokedAt";
 
 export class AccessStore {
   constructor(private db: Sqlite) {}
@@ -25,35 +32,76 @@ export class AccessStore {
     return this.db.get("SELECT id, name FROM users WHERE id = ?", id);
   }
 
-  createApplication(name: string, scopes: AppScope[]): Application {
-    const app = { id: randomUUID(), name, scopes };
-    this.db.prepare("INSERT INTO applications (id, name, scopes) VALUES (?, ?, ?)").run(app.id, name, JSON.stringify(scopes));
+  createApplication(name: string, scopes: AppScope[], allowedOrigins: string[] = []): ApplicationRegistration {
+    const app = { id: randomUUID(), name, scopes, allowedOrigins, enabled: true };
+    this.db.prepare("INSERT INTO applications (id, name, scopes, allowed_origins) VALUES (?, ?, ?, ?)")
+      .run(app.id, name, JSON.stringify(scopes), JSON.stringify(allowedOrigins));
     return app;
   }
 
-  issueCredential(appId: string, userId: string): string | undefined {
-    if (!this.getUser(userId) || !this.activeScopes(appId)) return undefined;
+  listApplications(): ApplicationRegistration[] {
+    return this.db.all<ApplicationRow>(`SELECT ${applicationColumns} FROM applications ORDER BY rowid`).map(applicationView);
+  }
+
+  setOrigins(appId: string, origins: string[]): ApplicationRegistration | undefined {
+    const row = this.db.get<ApplicationRow>(`
+      UPDATE applications SET allowed_origins = ? WHERE id = ? RETURNING ${applicationColumns}
+    `, JSON.stringify(origins), appId);
+    return row && applicationView(row);
+  }
+
+  issueCredential(appId: string, userId: string, label: string | null = null): IssuedApplicationCredential | undefined {
     const token = `hb_${randomBytes(32).toString("base64url")}`;
-    this.db.prepare("INSERT INTO app_credentials VALUES (?, ?, ?)").run(this.digest(token), appId, userId);
-    return token;
+    const credential = { id: randomUUID(), applicationId: appId, userId, label, createdAt: new Date().toISOString(), revokedAt: null };
+    const result = this.db.prepare(`
+      INSERT INTO app_credentials (id, token_hash, application_id, user_id, label, created_at)
+      SELECT ?, ?, a.id, u.id, ?, ? FROM applications a JOIN users u ON u.id = ?
+      WHERE a.id = ? AND a.enabled = 1
+    `).run(credential.id, this.digest(token), label, credential.createdAt, userId, appId);
+    return result.changes ? { token, credential } : undefined;
+  }
+
+  listCredentials(appId: string): ApplicationCredential[] | undefined {
+    if (!this.db.get("SELECT 1 FROM applications WHERE id = ?", appId)) return undefined;
+    return this.db.all(`SELECT ${credentialColumns} FROM app_credentials WHERE application_id = ? ORDER BY rowid`, appId);
+  }
+
+  revokeCredential(appId: string, credentialId: string): boolean {
+    return this.db.prepare(`
+      UPDATE app_credentials SET revoked_at = COALESCE(revoked_at, ?) WHERE application_id = ? AND id = ?
+    `).run(new Date().toISOString(), appId, credentialId).changes === 1;
   }
 
   disableApplication(appId: string): boolean {
     return this.db.prepare("UPDATE applications SET enabled = 0 WHERE id = ?").run(appId).changes === 1;
   }
 
-  resolve(token: string): Principal | undefined {
+  resolve(token: string, origin?: string): Principal | "origin_not_allowed" | undefined {
     if (!/^hb_[\w-]{43}$/.test(token)) return undefined;
-    const entry = this.db.get<{ userId: string; appId: string }>(`
-      SELECT user_id AS userId, application_id AS appId FROM app_credentials WHERE token_hash = ?
-    `, this.digest(token));
+    const entry = this.credentialAccess("token_hash", this.digest(token));
     if (!entry) return undefined;
-    const scopes = this.activeScopes(entry.appId);
-    return scopes ? { ...entry, scopes } : undefined;
+    if (!permitsOrigin(entry.allowedOrigins, origin)) return "origin_not_allowed";
+    return { userId: entry.userId, appId: entry.appId, scopes: JSON.parse(entry.scopes) as AppScope[],
+      credentialId: entry.id, requestOrigin: origin };
   }
 
   canUse(appId: string | null, scope: AppScope): boolean {
     return appId === null || !!this.activeScopes(appId)?.includes(scope);
+  }
+
+  canUsePrincipal(principal: Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">, scope: AppScope): boolean {
+    if (!principal.credentialId) return this.canUse(principal.appId, scope);
+    const entry = this.credentialAccess("id", principal.credentialId);
+    return !!entry && entry.appId === principal.appId && entry.userId === principal.userId
+      && (JSON.parse(entry.scopes) as AppScope[]).includes(scope) && permitsOrigin(entry.allowedOrigins, principal.requestOrigin);
+  }
+
+  private credentialAccess(column: "id" | "token_hash", key: string): CredentialAccess | undefined {
+    return this.db.get(`
+      SELECT c.id, c.user_id AS userId, a.id AS appId, a.scopes, a.allowed_origins AS allowedOrigins
+      FROM app_credentials c JOIN applications a ON a.id = c.application_id
+      WHERE c.${column} = ? AND c.revoked_at IS NULL AND a.enabled = 1
+    `, key);
   }
 
   private activeScopes(id: string): AppScope[] | undefined {
@@ -64,4 +112,14 @@ export class AccessStore {
   private digest(token: string): string {
     return createHash("sha256").update(token).digest("hex");
   }
+}
+
+function applicationView(row: ApplicationRow): ApplicationRegistration {
+  return { ...row, enabled: row.enabled === 1, scopes: JSON.parse(row.scopes) as AppScope[],
+    allowedOrigins: JSON.parse(row.allowedOrigins) as string[] };
+}
+
+function permitsOrigin(serialized: string, origin: string | null | undefined): boolean {
+  const allowed = JSON.parse(serialized) as string[];
+  return !allowed.length || (typeof origin === "string" && allowed.includes(origin));
 }
