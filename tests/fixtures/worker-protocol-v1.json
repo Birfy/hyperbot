@@ -1,0 +1,614 @@
+[
+  {
+    "name": "minimal execution",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": []
+    },
+    "valid": true
+  },
+  {
+    "name": "group, automation, tools and binary input",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [
+        {
+          "input": "older question",
+          "output": "older answer"
+        }
+      ],
+      "memories": [
+        "Prefer short answers."
+      ],
+      "triggerSource": "schedule",
+      "historySummaries": [
+        "Previously investigated the ticket."
+      ],
+      "groupHistory": [
+        {
+          "authorKind": "bot",
+          "authorName": "Atlas",
+          "text": "A candidate was found."
+        }
+      ],
+      "handoff": {
+        "fromBotId": "bot-002",
+        "output": "Check the linked artifact."
+      },
+      "inputArtifacts": [
+        {
+          "id": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+          "name": "report.bin",
+          "mediaType": "application/octet-stream",
+          "size": 97
+        }
+      ],
+      "tools": [
+        {
+          "name": "system_ask_user",
+          "version": "1",
+          "description": "Request clarification",
+          "parameters": {
+            "type": "object"
+          },
+          "effect": "user_input"
+        }
+      ],
+      "agentHost": {
+        "url": "http://127.0.0.1:9000",
+        "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "executionId": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+        "principalId": "member-001",
+        "principalName": "Ada",
+        "groupId": "group-001",
+        "receivedAt": "2026-11-29T00:00:00.000Z"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "JSON number representing an integer",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "inputArtifacts": [
+        {
+          "id": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+          "name": "report.bin",
+          "mediaType": "application/octet-stream",
+          "size": 97.0
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "artifact size cannot be fractional",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "inputArtifacts": [
+        {
+          "id": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+          "name": "report.bin",
+          "mediaType": "application/octet-stream",
+          "size": 97.5
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown protocol",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 2,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": []
+    },
+    "valid": false
+  },
+  {
+    "name": "boolean is not protocol version",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": true,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": []
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown wrapper field",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "debug": true
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown group author",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "groupHistory": [
+        {
+          "authorKind": "service",
+          "authorName": "Ops",
+          "text": "Hello"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid host grant",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "agentHost": {
+        "url": "http://127.0.0.1:9000",
+        "token": "bad",
+        "executionId": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+        "principalId": "member-001",
+        "principalName": "Ada",
+        "groupId": "group-001",
+        "receivedAt": "2026-11-29T00:00:00.000Z"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "unset automation source",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "triggerSource": null
+    },
+    "valid": true
+  },
+  {
+    "name": "cancel",
+    "schema": "RunRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001"
+    },
+    "valid": true
+  },
+  {
+    "name": "traditional continuation",
+    "schema": "Continuation",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "valid": true
+  },
+  {
+    "name": "restorable continuation",
+    "schema": "Continuation",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "persistent": {
+        "request": {
+          "protocol": 1,
+          "runId": "run-001",
+          "input": "Summarize the handoff",
+          "bot": {
+            "id": "bot-001",
+            "name": "Scout",
+            "instructions": "Summarize findings."
+          },
+          "history": [],
+          "memories": []
+        },
+        "agentHost": {
+          "url": "http://127.0.0.1:9000",
+          "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "executionId": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+          "principalId": "member-001",
+          "principalName": "Ada",
+          "groupId": "group-001",
+          "receivedAt": "2026-11-29T00:00:00.000Z"
+        },
+        "previousExecutionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "resume with screenshot",
+    "schema": "ResumeRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": [
+        {
+          "interruptId": "event-1",
+          "ok": true,
+          "content": "Selected item",
+          "image": "iVBORw0KGgoAAA="
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "restorable resume",
+    "schema": "ResumeRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": [
+        {
+          "interruptId": "event-1",
+          "ok": true,
+          "content": "Selected item",
+          "image": "iVBORw0KGgoAAA="
+        }
+      ],
+      "persistent": {
+        "request": {
+          "protocol": 1,
+          "runId": "run-001",
+          "input": "Summarize the handoff",
+          "bot": {
+            "id": "bot-001",
+            "name": "Scout",
+            "instructions": "Summarize findings."
+          },
+          "history": [],
+          "memories": []
+        },
+        "agentHost": {
+          "url": "http://127.0.0.1:9000",
+          "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "executionId": "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee",
+          "principalId": "member-001",
+          "principalName": "Ada",
+          "groupId": "group-001",
+          "receivedAt": "2026-11-29T00:00:00.000Z"
+        },
+        "previousExecutionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "resume requires replies",
+    "schema": "ResumeRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": []
+    },
+    "valid": false
+  },
+  {
+    "name": "resume requires boolean tool status",
+    "schema": "ResumeRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": [
+        {
+          "interruptId": "event-1",
+          "ok": 1,
+          "content": "Selected item",
+          "image": "iVBORw0KGgoAAA="
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "resume requires PNG prefix",
+    "schema": "ResumeRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": [
+        {
+          "interruptId": "event-1",
+          "ok": true,
+          "content": "Selected item",
+          "image": "aGVsbG8="
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "health",
+    "schema": "HealthReply",
+    "value": {
+      "protocol": 1,
+      "workerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "valid": true
+  },
+  {
+    "name": "health requires a worker identifier",
+    "schema": "HealthReply",
+    "value": {
+      "protocol": 1,
+      "workerId": "worker"
+    },
+    "valid": false
+  },
+  {
+    "name": "completed result",
+    "schema": "WorkerAnswer",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "output": "Take the item \ud83e\uddea"
+    },
+    "valid": true
+  },
+  {
+    "name": "blank result with unicode whitespace",
+    "schema": "WorkerAnswer",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "output": " \t\u0085\ufeff"
+    },
+    "valid": false
+  },
+  {
+    "name": "pending tool calls",
+    "schema": "WorkerPause",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tools": [
+        {
+          "interruptId": "event-1",
+          "callId": "call-1",
+          "name": "system_ask_user",
+          "parameters": {
+            "question": "Which item?"
+          }
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "pause is never empty",
+    "schema": "WorkerPause",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tools": []
+    },
+    "valid": false
+  },
+  {
+    "name": "durability is assigned by host",
+    "schema": "WorkerPause",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tools": [
+        {
+          "interruptId": "event-1",
+          "callId": "call-1",
+          "name": "system_ask_user",
+          "parameters": {
+            "question": "Which item?"
+          }
+        }
+      ],
+      "durable": true
+    },
+    "valid": false
+  },
+  {
+    "name": "stream output",
+    "schema": "OutputFrame",
+    "value": {
+      "type": "output",
+      "text": "partial"
+    },
+    "valid": true
+  },
+  {
+    "name": "empty stream output",
+    "schema": "OutputFrame",
+    "value": {
+      "type": "output",
+      "text": ""
+    },
+    "valid": false
+  },
+  {
+    "name": "stream completion",
+    "schema": "AnswerFrame",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "output": "Take the item \ud83e\uddea",
+      "type": "result"
+    },
+    "valid": true
+  },
+  {
+    "name": "stream tool pause",
+    "schema": "PauseFrame",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tools": [
+        {
+          "interruptId": "event-1",
+          "callId": "call-1",
+          "name": "system_ask_user",
+          "parameters": {
+            "question": "Which item?"
+          }
+        }
+      ],
+      "type": "result"
+    },
+    "valid": true
+  },
+  {
+    "name": "stream cannot pause and complete",
+    "schema": "AnswerFrame",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "continuation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tools": [
+        {
+          "interruptId": "event-1",
+          "callId": "call-1",
+          "name": "system_ask_user",
+          "parameters": {
+            "question": "Which item?"
+          }
+        }
+      ],
+      "type": "result",
+      "output": "Done"
+    },
+    "valid": false
+  },
+  {
+    "name": "unauthorized HTTP error",
+    "schema": "WorkerError",
+    "value": {
+      "error": "unauthorized"
+    },
+    "valid": true
+  },
+  {
+    "name": "unknown HTTP error",
+    "schema": "WorkerError",
+    "value": {
+      "error": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "name": "stream timeout",
+    "schema": "ErrorFrame",
+    "value": {
+      "type": "error",
+      "status": 504,
+      "error": "worker_timeout"
+    },
+    "valid": true
+  },
+  {
+    "name": "stream status outside contract",
+    "schema": "ErrorFrame",
+    "value": {
+      "type": "error",
+      "status": 200,
+      "error": "worker_timeout"
+    },
+    "valid": false
+  }
+]

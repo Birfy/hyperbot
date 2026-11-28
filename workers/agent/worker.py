@@ -15,7 +15,6 @@ import re
 from threading import Thread
 from time import monotonic
 from urllib.parse import urlparse
-from typing import Annotated, Literal
 from uuid import uuid4
 
 from openjiuwen.core.common.constants.constant import INTERACTION
@@ -26,103 +25,14 @@ from openjiuwen.core.session.checkpointer import NoopCheckpointer
 from openjiuwen.core.session.stream.emitter import StreamEmitter
 from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
-from pydantic import BaseModel, ConfigDict, Field
+from worker_protocol import (
+    AnswerFrame, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
+    ResumeRequest, RunRequest, WorkerAnswer, WorkerError, WorkerPause,
+)
 
 LOGGER = logging.getLogger("hyperbot.worker")
 EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 STEP_STREAM = "application/x-ndjson"
-
-
-class ProtocolModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class Bot(ProtocolModel):
-    id: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=100)
-    instructions: str = Field(min_length=1, max_length=4000)
-
-
-class Turn(ProtocolModel):
-    input: str = Field(min_length=1, max_length=12000)
-    output: str = Field(min_length=1, max_length=64000)
-
-
-class GroupMessage(ProtocolModel):
-    authorKind: Literal["user", "bot"]
-    authorName: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=1, max_length=12000)
-
-
-class Handoff(ProtocolModel):
-    fromBotId: str = Field(min_length=1, max_length=64)
-    output: str = Field(min_length=1, max_length=12000)
-
-
-class ArtifactReference(ProtocolModel):
-    id: str = Field(pattern=r"^[a-f0-9-]{36}$")
-    name: str = Field(min_length=1, max_length=120)
-    mediaType: Literal["text/plain", "text/markdown", "application/octet-stream"]
-    size: int = Field(ge=0, le=8 * 1024 * 1024)
-
-
-class ToolDefinition(ProtocolModel):
-    name: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
-    version: str = Field(min_length=1, max_length=40)
-    description: str = Field(min_length=1, max_length=5000)
-    parameters: dict
-    effect: Literal["read", "write", "user_input", "desktop", "handoff"]
-
-
-class RunRequest(ProtocolModel):
-    protocol: Literal[1]
-    runId: str = Field(min_length=1, max_length=64)
-
-
-class AgentHostGrant(ProtocolModel):
-    url: str = Field(min_length=1, max_length=256)
-    token: str = Field(pattern=r"^[a-f0-9]{64}$")
-    executionId: str = Field(min_length=1, max_length=64)
-    principalId: str = Field(min_length=1, max_length=64)
-    principalName: str = Field(min_length=1, max_length=100)
-    receivedAt: str = Field(min_length=1, max_length=64)
-    groupId: str | None = Field(default=None, min_length=1, max_length=64)
-
-
-class ExecutionRequest(RunRequest):
-    bot: Bot
-    input: str = Field(min_length=1, max_length=12000)
-    triggerSource: Literal["schedule", "webhook", "composio"] | None = None
-    history: list[Turn] = Field(max_length=8)
-    historySummaries: list[Annotated[str, Field(min_length=1, max_length=4_000)]] = Field(default_factory=list, max_length=8)
-    memories: list[str] = Field(max_length=5)
-    groupHistory: list[GroupMessage] = Field(default_factory=list, max_length=8)
-    handoff: Handoff | None = None
-    inputArtifacts: list[ArtifactReference] = Field(default_factory=list, max_length=8)
-    tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
-    agentHost: AgentHostGrant | None = None
-
-
-class NativeToolResume(ProtocolModel):
-    request: ExecutionRequest
-    agentHost: AgentHostGrant
-    previousExecutionId: str = Field(min_length=1, max_length=64)
-
-
-class Continuation(RunRequest):
-    continuation: str = Field(pattern=r"^[a-f0-9]{32}$")
-    persistent: NativeToolResume | None = None
-
-
-class ToolReply(ProtocolModel):
-    interruptId: str = Field(min_length=1, max_length=128)
-    ok: bool
-    content: str = Field(max_length=8192)
-    image: str | None = Field(default=None, max_length=2_000_000, pattern=r"^iVBORw0KGgo[A-Za-z0-9+/=]+$")
-
-
-class ResumeRequest(Continuation):
-    replies: list[ToolReply] = Field(min_length=1, max_length=16)
 
 
 @dataclass
@@ -451,7 +361,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
     def authorized(self) -> bool:
         authorization = self.headers.get("Authorization", "").encode("latin-1")
         if not hmac.compare_digest(authorization, f"Bearer {self.token}".encode()):
-            self.send_json(401, {"error": "unauthorized"})
+            self.send_error_reply(401, "unauthorized")
             return False
         return True
 
@@ -459,25 +369,25 @@ class WorkerHandler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path != "/internal/v1/health":
-            self.send_json(404, {"error": "not_found"})
+            self.send_error_reply(404, "not_found")
             return
         pending = asyncio.run_coroutine_threadsafe(self.runtime.health(), self.loop)
         try:
-            self.send_json(200, pending.result(timeout=0.75))
+            self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump())
         except TimeoutError:
             pending.cancel()
-            self.send_json(503, {"error": "worker_unavailable"})
+            self.send_error_reply(503, "worker_unavailable")
 
     def do_POST(self):
         if not self.authorized():
             return
         worker_id = self.headers.get("X-Hyperbot-Worker-Id")
         if worker_id is not None and worker_id != self.runtime.worker_id:
-            self.send_json(503, {"error": "worker_instance_changed"})
+            self.send_error_reply(503, "worker_instance_changed")
             return
         execution_id = self.headers.get("X-Hyperbot-Execution-Id")
         if execution_id is not None and not EXECUTION_ID.fullmatch(execution_id):
-            self.send_json(400, {"error": "invalid_execution_id"})
+            self.send_error_reply(400, "invalid_execution_id")
             return
         routes = {
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
@@ -487,13 +397,13 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
         }
         if self.path not in routes:
-            self.send_json(404, {"error": "not_found"})
+            self.send_error_reply(404, "not_found")
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
             limit = 4_000_000 if self.path in {"/internal/v1/resume", "/internal/v1/continuation"} else 307200
             if not 0 < size <= limit:
-                self.send_json(413, {"error": "invalid_body_size"})
+                self.send_error_reply(413, "invalid_body_size")
                 return
             schema, handler = routes[self.path]
             raw = self.rfile.read(size)
@@ -506,7 +416,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                         or native.request.agentHost is not None or native.previousExecutionId.replace("-", "") != request.continuation):
                     raise ValueError("Invalid persistent continuation binding")
         except (ValueError, TimeoutError):
-            self.send_json(400, {"error": "invalid_request"})
+            self.send_error_reply(400, "invalid_request")
             return
         try:
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
@@ -518,14 +428,16 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     self.send_stream(receipt, request.runId)
                     return
                 result = self.await_worker(receipt.result(), 95)
+                response = self.step_reply(request.runId, result)
             else:
                 timeout = 7 if isinstance(request, Continuation) and request.persistent is not None else 5
                 result = self.await_worker(asyncio.wait_for(handler(request), timeout=timeout), timeout + 1)
+                response = RunRequest.model_validate({"protocol": 1, "runId": request.runId, **result})
         except Exception as error:
             status, code = self.execution_error(error)
-            self.send_json(status, {"error": code})
+            self.send_error_reply(status, code)
             return
-        self.send_json(200, {"protocol": 1, "runId": request.runId, **result})
+        self.send_json(200, response.model_dump())
 
     def await_worker(self, operation, timeout):
         pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
@@ -550,9 +462,18 @@ class WorkerHandler(BaseHTTPRequestHandler):
         LOGGER.warning("Agent execution failed (%s)", type(error).__name__)
         return 502, "execution_failed"
 
+    @staticmethod
+    def step_reply(run_id, result, streaming=False):
+        reply = {"protocol": 1, "runId": run_id, **result}
+        if streaming:
+            model = AnswerFrame if "output" in result else PauseFrame
+            return model.model_validate({"type": "result", **reply})
+        model = WorkerAnswer if "output" in result else WorkerPause
+        return model.model_validate(reply)
+
     def send_stream(self, receipt: ExecutionReceipt, run_id: str):
         def send(frame):
-            self.wfile.write((json.dumps(frame) + "\n").encode())
+            self.wfile.write((frame.model_dump_json() + "\n").encode())
 
         try:
             self.send_response(200)
@@ -564,19 +485,22 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 while True:
                     offset, text, done = self.await_worker(receipt.read(offset), 95)
                     if text:
-                        send({"type": "output", "text": text})
+                        send(OutputFrame(type="output", text=text))
                     if done:
                         break
-                result = self.await_worker(receipt.result(), 1)
+                result = self.step_reply(run_id, self.await_worker(receipt.result(), 1), streaming=True)
             except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception as error:
                 status, code = self.execution_error(error)
-                send({"type": "error", "status": status, "error": code})
+                send(ErrorFrame.model_validate({"type": "error", "status": status, "error": code}))
                 return
-            send({"type": "result", "protocol": 1, "runId": run_id, **result})
+            send(result)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+
+    def send_error_reply(self, status, code):
+        self.send_json(status, WorkerError.model_validate({"error": code}).model_dump())
 
     def send_json(self, status: int, value: dict):
         body = json.dumps(value).encode()

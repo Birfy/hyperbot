@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import test from "node:test";
+import { promisify } from "node:util";
+import { WorkerRuntime } from "../apps/server/dist/runtime.js";
+import { isWorkerMessage } from "../apps/server/dist/worker-protocol.js";
+
+const fixtures = JSON.parse(await readFile(new URL("./fixtures/worker-protocol-v1.json", import.meta.url), "utf8"));
+const sample = (name) => fixtures.find((entry) => entry.name === name).value;
+
+test("TypeScript and Python accept the same versioned Worker protocol fixtures", async () => {
+  for (const { name, schema, value, valid } of fixtures) {
+    assert.equal(isWorkerMessage(schema, value), valid, name);
+  }
+  await promisify(execFile)(process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", ["tests/support/check-worker-protocol.py"]);
+});
+
+test("WorkerRuntime validates wire messages before accepting or sending them", async (t) => {
+  const request = sample("minimal execution");
+  const answer = sample("completed result");
+  const requests = [];
+  const responses = [
+    () => [sample("stream output"), sample("stream tool pause")],
+    () => [sample("stream cannot pause and complete")],
+    () => [sample("stream status outside contract")],
+    () => [sample("stream timeout")],
+    () => ({ ...answer, runId: "another-run" }),
+    () => answer,
+    () => ({ ...answer, runId: request.runId }),
+  ];
+  const server = createServer(async (req, response) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    requests.push(JSON.parse(Buffer.concat(parts).toString("utf8")));
+    const result = responses.shift()();
+    if (Array.isArray(result)) {
+      response.writeHead(200, { "content-type": "application/x-ndjson" });
+      response.end(result.map((frame) => JSON.stringify(frame) + "\n").join(""));
+    } else {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(result));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const runtime = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), "fixture-token");
+  await assert.rejects(runtime.execute({ ...request, protocol: 2 }), /Invalid Worker execute request/);
+  assert.equal(requests.length, 0);
+
+  const output = [];
+  const target = { onOutput: (text) => output.push(text) };
+  assert.deepEqual(await runtime.execute(request, target), sample("pending tool calls"));
+  assert.deepEqual(output, ["partial"]);
+  await assert.rejects(runtime.execute(request, target), /Invalid Worker stream record/);
+  await assert.rejects(runtime.execute(request, target), /Invalid Worker stream record/);
+  await assert.rejects(runtime.execute(request, target), /worker_timeout/);
+  await assert.rejects(runtime.execute(request), /Invalid Worker result/);
+  assert.deepEqual(await runtime.execute(request), answer);
+  await assert.rejects(runtime.cancel(request.runId), /Invalid Worker control reply/);
+  assert.deepEqual(requests.slice(0, -1), Array(6).fill(request));
+});

@@ -257,6 +257,13 @@ pnpm test
 
 恢复测试还覆盖 Worker 进程崩溃和同端口重启、领取与接收之间的进程切换、已接受的模型请求超时，以及旧审批失效。
 
+Worker v1 的 HTTP 请求、响应和 NDJSON 帧使用 `packages/contracts/worker-protocol-v1.json` 校验。常规 PR 检查用同一份样本验证 TypeScript 与 Python，并检查契约是否与 Worker 模型同步。修改 Worker 协议模型后，用以下命令重新生成契约。
+
+```sh
+.venv/bin/python workers/agent/worker_protocol.py > packages/contracts/worker-protocol-v1.json
+```
+
+
 ```sh
 docker build -t hyperbot-desktop:test apps/computer-image
 pnpm test:desktops

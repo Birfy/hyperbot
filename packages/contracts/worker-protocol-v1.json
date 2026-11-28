@@ -1,0 +1,866 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hyperbot:worker:v1",
+  "$defs": {
+    "AgentHostGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "token": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Token",
+          "type": "string"
+        },
+        "executionId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Executionid",
+          "type": "string"
+        },
+        "principalId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Principalid",
+          "type": "string"
+        },
+        "principalName": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Principalname",
+          "type": "string"
+        },
+        "receivedAt": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Receivedat",
+          "type": "string"
+        },
+        "groupId": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Groupid"
+        }
+      },
+      "required": [
+        "url",
+        "token",
+        "executionId",
+        "principalId",
+        "principalName",
+        "receivedAt"
+      ],
+      "title": "AgentHostGrant",
+      "type": "object"
+    },
+    "AnswerFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "output": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "pattern": "[^\t-\r\u001c- \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+          "title": "Output",
+          "type": "string"
+        },
+        "type": {
+          "const": "result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "output",
+        "type"
+      ],
+      "title": "AnswerFrame",
+      "type": "object"
+    },
+    "ArtifactReference": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-f0-9-]{36}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "mediaType": {
+          "enum": [
+            "text/plain",
+            "text/markdown",
+            "application/octet-stream"
+          ],
+          "title": "Mediatype",
+          "type": "string"
+        },
+        "size": {
+          "maximum": 8388608,
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "mediaType",
+        "size"
+      ],
+      "title": "ArtifactReference",
+      "type": "object"
+    },
+    "Bot": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "instructions"
+      ],
+      "title": "Bot",
+      "type": "object"
+    },
+    "Continuation": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "continuation": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Continuation",
+          "type": "string"
+        },
+        "persistent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NativeToolResume"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "continuation"
+      ],
+      "title": "Continuation",
+      "type": "object"
+    },
+    "ErrorFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "unauthorized",
+            "not_found",
+            "worker_unavailable",
+            "worker_instance_changed",
+            "invalid_execution_id",
+            "invalid_body_size",
+            "invalid_request",
+            "execution_cancelled",
+            "continuation_unavailable",
+            "execution_id_conflict",
+            "worker_busy",
+            "worker_timeout",
+            "execution_failed"
+          ],
+          "title": "Error",
+          "type": "string"
+        },
+        "type": {
+          "const": "error",
+          "title": "Type",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            409,
+            410,
+            502,
+            503,
+            504
+          ],
+          "title": "Status",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "error",
+        "type",
+        "status"
+      ],
+      "title": "ErrorFrame",
+      "type": "object"
+    },
+    "ExecutionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "bot": {
+          "$ref": "#/$defs/Bot"
+        },
+        "input": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Input",
+          "type": "string"
+        },
+        "triggerSource": {
+          "anyOf": [
+            {
+              "enum": [
+                "schedule",
+                "webhook",
+                "composio"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Triggersource"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "maxItems": 8,
+          "title": "History",
+          "type": "array"
+        },
+        "historySummaries": {
+          "items": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Historysummaries",
+          "type": "array"
+        },
+        "memories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Memories",
+          "type": "array"
+        },
+        "groupHistory": {
+          "items": {
+            "$ref": "#/$defs/GroupMessage"
+          },
+          "maxItems": 8,
+          "title": "Grouphistory",
+          "type": "array"
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Handoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inputArtifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactReference"
+          },
+          "maxItems": 8,
+          "title": "Inputartifacts",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolDefinition"
+          },
+          "maxItems": 32,
+          "title": "Tools",
+          "type": "array"
+        },
+        "agentHost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentHostGrant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "bot",
+        "input",
+        "history",
+        "memories"
+      ],
+      "title": "ExecutionRequest",
+      "type": "object"
+    },
+    "GroupMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "authorKind": {
+          "enum": [
+            "user",
+            "bot"
+          ],
+          "title": "Authorkind",
+          "type": "string"
+        },
+        "authorName": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Authorname",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorKind",
+        "authorName",
+        "text"
+      ],
+      "title": "GroupMessage",
+      "type": "object"
+    },
+    "Handoff": {
+      "additionalProperties": false,
+      "properties": {
+        "fromBotId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Frombotid",
+          "type": "string"
+        },
+        "output": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromBotId",
+        "output"
+      ],
+      "title": "Handoff",
+      "type": "object"
+    },
+    "HealthReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "workerId": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Workerid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "workerId"
+      ],
+      "title": "HealthReply",
+      "type": "object"
+    },
+    "NativeToolResume": {
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/ExecutionRequest"
+        },
+        "agentHost": {
+          "$ref": "#/$defs/AgentHostGrant"
+        },
+        "previousExecutionId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Previousexecutionid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "agentHost",
+        "previousExecutionId"
+      ],
+      "title": "NativeToolResume",
+      "type": "object"
+    },
+    "OutputFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "output",
+          "title": "Type",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "OutputFrame",
+      "type": "object"
+    },
+    "PauseFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "continuation": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Continuation",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/WorkerToolCall"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        },
+        "type": {
+          "const": "result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "continuation",
+        "tools",
+        "type"
+      ],
+      "title": "PauseFrame",
+      "type": "object"
+    },
+    "ResumeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "continuation": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Continuation",
+          "type": "string"
+        },
+        "persistent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NativeToolResume"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "replies": {
+          "items": {
+            "$ref": "#/$defs/ToolReply"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Replies",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "continuation",
+        "replies"
+      ],
+      "title": "ResumeRequest",
+      "type": "object"
+    },
+    "RunRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId"
+      ],
+      "title": "RunRequest",
+      "type": "object"
+    },
+    "ToolDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 5000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "title": "Parameters",
+          "type": "object"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write",
+            "user_input",
+            "desktop",
+            "handoff"
+          ],
+          "title": "Effect",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "description",
+        "parameters",
+        "effect"
+      ],
+      "title": "ToolDefinition",
+      "type": "object"
+    },
+    "ToolReply": {
+      "additionalProperties": false,
+      "properties": {
+        "interruptId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Interruptid",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "content": {
+          "maxLength": 8192,
+          "title": "Content",
+          "type": "string"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "maxLength": 2000000,
+              "pattern": "^iVBORw0KGgo[A-Za-z0-9+/=]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image"
+        }
+      },
+      "required": [
+        "interruptId",
+        "ok",
+        "content"
+      ],
+      "title": "ToolReply",
+      "type": "object"
+    },
+    "Turn": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Input",
+          "type": "string"
+        },
+        "output": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "title": "Turn",
+      "type": "object"
+    },
+    "WorkerAnswer": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "output": {
+          "maxLength": 64000,
+          "minLength": 1,
+          "pattern": "[^\t-\r\u001c- \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "output"
+      ],
+      "title": "WorkerAnswer",
+      "type": "object"
+    },
+    "WorkerError": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "unauthorized",
+            "not_found",
+            "worker_unavailable",
+            "worker_instance_changed",
+            "invalid_execution_id",
+            "invalid_body_size",
+            "invalid_request",
+            "execution_cancelled",
+            "continuation_unavailable",
+            "execution_id_conflict",
+            "worker_busy",
+            "worker_timeout",
+            "execution_failed"
+          ],
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "WorkerError",
+      "type": "object"
+    },
+    "WorkerPause": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "continuation": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Continuation",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/WorkerToolCall"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "continuation",
+        "tools"
+      ],
+      "title": "WorkerPause",
+      "type": "object"
+    },
+    "WorkerToolCall": {
+      "additionalProperties": false,
+      "properties": {
+        "interruptId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Interruptid",
+          "type": "string"
+        },
+        "callId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Callid",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "title": "Parameters",
+          "type": "object"
+        }
+      },
+      "required": [
+        "interruptId",
+        "callId",
+        "name",
+        "parameters"
+      ],
+      "title": "WorkerToolCall",
+      "type": "object"
+    }
+  },
+  "title": "Hyperbot Worker protocol v1"
+}

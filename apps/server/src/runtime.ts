@@ -1,4 +1,4 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, Run, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
@@ -10,8 +10,19 @@ import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "./features.js";
+import { isWorkerMessage } from "./worker-protocol.js";
+import type { WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
+const REQUEST_SCHEMA = {
+  execute: "ExecutionRequest",
+  resume: "ResumeRequest",
+  continuation: "Continuation",
+  discard: "Continuation",
+  cancel: "RunRequest",
+} as const;
+
+type WorkerRoute = keyof typeof REQUEST_SCHEMA;
 
 class ContinuationUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
@@ -34,8 +45,8 @@ export class WorkerRuntime implements AgentRuntime {
         await response.body?.cancel();
         return null;
       }
-      const state = await response.json() as { protocol?: number; workerId?: unknown } | null;
-      return state?.protocol === 1 && typeof state.workerId === "string" && /^[a-f0-9]{32}$/.test(state.workerId) ? state.workerId : null;
+      const state: unknown = await response.json();
+      return isWorkerMessage("HealthReply", state) ? state.workerId : null;
     } catch {
       return null;
     }
@@ -51,21 +62,31 @@ export class WorkerRuntime implements AgentRuntime {
   }
 
   async validateContinuation(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void> {
-    const body = { protocol: 1, runId, continuation, ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) };
+    const body: WorkerMessages["Continuation"] = { protocol: 1, runId, continuation,
+      ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) };
     const response = await this.send("continuation", body, workerId, target?.executionId);
     await this.check(response);
-    await response.body?.cancel();
+    await this.checkRunReply(response, runId);
   }
 
   async discard(runId: string, continuation: string, workerId?: string): Promise<void> {
     const response = await this.send("discard", { protocol: 1, runId, continuation }, workerId);
-    await response.body?.cancel();
+    if (response.ok) await this.checkRunReply(response, runId);
+    else await response.body?.cancel();
   }
 
   async cancel(runId: string, workerId?: string): Promise<void> {
     const response = await this.send("cancel", { protocol: 1, runId }, workerId);
-    await response.body?.cancel();
-    if (!response.ok) throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
+    }
+    await this.checkRunReply(response, runId);
+  }
+
+  private async checkRunReply(response: Response, runId: string): Promise<void> {
+    const reply: unknown = await response.json();
+    if (!isWorkerMessage("RunRequest", reply) || reply.runId !== runId) throw new Error("Invalid Worker control reply");
   }
 
   private async check(response: Response): Promise<void> {
@@ -78,7 +99,8 @@ export class WorkerRuntime implements AgentRuntime {
     }
   }
 
-  private async step<T extends { runId: string }>(path: "execute" | "resume", request: T, target?: ExecutionTarget): Promise<ExecutionResult> {
+  private async step<Path extends "execute" | "resume">(path: Path, request: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
+    target?: ExecutionTarget): Promise<ExecutionResult> {
     const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput);
     await this.check(response);
     const result: unknown = response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
@@ -87,17 +109,9 @@ export class WorkerRuntime implements AgentRuntime {
         if (error instanceof SyntaxError) throw error;
         throw new WorkerInterrupted(transportCode(error), error);
       });
-    if (!result || typeof result !== "object" || !("protocol" in result) || result.protocol !== 1
-      || !("runId" in result) || result.runId !== request.runId) throw new Error("Invalid worker result");
-    if ("output" in result && typeof result.output === "string" && result.output.trim() && result.output.length <= 64_000) {
-      return { protocol: 1, runId: result.runId, output: result.output };
-    }
-    if ("continuation" in result && typeof result.continuation === "string" && /^[a-f0-9]{32}$/.test(result.continuation)
-      && "tools" in result && Array.isArray(result.tools) && result.tools.length >= 1 && result.tools.length <= 16
-      && result.tools.every(validWorkerCall)) {
-      return { protocol: 1, runId: result.runId, continuation: result.continuation, tools: result.tools };
-    }
-    throw new Error("Invalid worker result");
+    if ((isWorkerMessage("WorkerAnswer", result) || isWorkerMessage("WorkerPause", result))
+      && result.runId === request.runId) return result;
+    throw new Error("Invalid Worker result");
   }
 
   private async readStream(response: Response, onOutput?: ExecutionTarget["onOutput"]): Promise<unknown> {
@@ -115,15 +129,18 @@ export class WorkerRuntime implements AgentRuntime {
         if (pending.length > 2_100_000) throw new Error("Worker stream record too large");
         for (const line of lines) {
           if (line.length > 2_100_000) throw new Error("Worker stream record too large");
-          const frame = JSON.parse(line) as { type?: string; text?: unknown; status?: number } | null;
-          if (frame?.type === "result") return frame;
-          if (frame?.type === "error") {
+          const frame: unknown = JSON.parse(line);
+          if (isWorkerMessage("AnswerFrame", frame) || isWorkerMessage("PauseFrame", frame)) {
+            const { type: _, ...result } = frame;
+            return result;
+          }
+          if (isWorkerMessage("ErrorFrame", frame)) {
             if (frame.status === 410) throw new ContinuationUnavailable();
             if (frame.status === 504) throw new WorkerInterrupted("worker_timeout");
             throw new Error(`Accepted Worker execution failed with status ${frame.status}`);
           }
-          if (frame?.type !== "output" || typeof frame.text !== "string") throw new Error("Invalid Worker stream record");
-          if (frame.text) onOutput?.(frame.text);
+          if (!isWorkerMessage("OutputFrame", frame)) throw new Error("Invalid Worker stream record");
+          onOutput?.(frame.text);
         }
       }
     } finally {
@@ -132,7 +149,9 @@ export class WorkerRuntime implements AgentRuntime {
     }
   }
 
-  private async send(path: string, body: object, workerId?: string, executionId?: string, streaming = false): Promise<Response> {
+  private async send<Path extends WorkerRoute>(path: Path, body: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
+    workerId?: string, executionId?: string, streaming = false): Promise<Response> {
+    if (!isWorkerMessage(REQUEST_SCHEMA[path], body)) throw new Error(`Invalid Worker ${path} request`);
     const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
     if (streaming) headers.set("accept", WORKER_STREAM);
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
@@ -155,17 +174,6 @@ function transportCode(error: unknown): "worker_disconnected" | "worker_timeout"
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
     ? "worker_timeout" : "worker_disconnected";
 }
-function validWorkerCall(value: unknown): value is WorkerToolCall {
-  if (!value || typeof value !== "object") return false;
-  const text = (name: string, max: number) => {
-    const item: unknown = Reflect.get(value, name);
-    return typeof item === "string" && item.length > 0 && item.length <= max;
-  };
-  const params: unknown = Reflect.get(value, "parameters");
-  return text("name", 64) && text("callId", 128) && text("interruptId", 128)
-    && !!params && typeof params === "object" && !Array.isArray(params);
-}
-
 export class Queue {
   private scheduled?: Promise<void>;
   private wakeRequested = false;

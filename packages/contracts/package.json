@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "types": "./dist/index.d.ts",
-  "exports": "./dist/index.js",
-  "files": ["dist"]
+  "exports": {
+    ".": "./dist/index.js",
+    "./worker-protocol-v1.json": "./worker-protocol-v1.json"
+  },
+  "files": ["dist", "worker-protocol-v1.json"]
 }
