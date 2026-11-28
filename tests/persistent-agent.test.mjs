@@ -214,6 +214,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   const dbPath = join(directory, "group.sqlite");
   const requests = [];
   const before = "超出摘要前仍保留的历史 history-seed";
+  const quoteText = "需明确引用才能读取的早期群消息 older-quote";
   const late = "本轮触发后才写入的消息 late-marker";
   const foreign = "另一个群的历史 outside-secret";
   const handoff = "整理交接简报";
@@ -307,10 +308,14 @@ test("native group handoff keeps scoped context and resumes after both processes
   await client.setBotTool(scout.id, "save_text_artifact", true);
   await client.setBotTool(writerId, "ask_user", true);
   await client.postGroupMessage(foreignGroupId, { input: foreign, mentionedBotIds: [] }, randomUUID());
+  const { message: quote } = await feedClient.postGroupMessage(group.id, { input: quoteText }, randomUUID());
+  for (let index = 0; index < 33; index += 1) {
+    await client.postGroupMessage(group.id, { input: `群记录 ${index}` }, randomUUID());
+  }
   await feedClient.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
   const original = "先研究再交接这条群消息";
   const { runs: [parent] } = await feedClient.postGroupMessage(group.id, {
-    input: original, mentionedBotIds: [scout.id], handoffBotId: writerId,
+    input: original, mentionedBotIds: [scout.id], handoffBotId: writerId, replyToMessageId: quote.id,
   }, randomUUID());
   await client.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
 
@@ -367,11 +372,16 @@ test("native group handoff keeps scoped context and resumes after both processes
   const contents = ({ body }) => body.messages.map(({ content }) => content).join("\n");
   assert(contents(scoutCalls[0]).includes(before));
   assert(contents(scoutCalls[0]).includes("[Service] Briefing feed"));
+  const quotedInputs = scoutCalls[0].body.messages.filter(({ role, content }) => role === "user" && content.startsWith("{"))
+    .map(({ content }) => JSON.parse(content));
+  assert.deepEqual(quotedInputs.find(({ quoted_message }) => quoted_message)?.quoted_message,
+    { messageId: quote.id, authorName: "Briefing feed", text: quoteText });
   assert(scoutCalls.at(-1).results.get("current-group")?.includes(before));
   assert.match(scoutCalls.at(-1).results.get("foreign-group"), /forbidden|outside/i);
   assert(contents(writerCalls[0]).includes(handoff));
   assert(contents(writerCalls[0]).includes(summary));
   assert(!contents(judging[1]).includes(original));
+  assert([...writerCalls, judging[1]].every((call) => !contents(call).includes(quoteText)));
   for (const call of [...writerCalls, judging[1]]) assert(!contents(call).includes(before));
   for (const call of requests) {
     assert(!contents(call).includes(foreign));

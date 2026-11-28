@@ -236,6 +236,8 @@ const automation = new HyperbotClient(baseUrl, token);
 
 消息可以引用当前用户有权使用的文件。群聊引用该群已发布的文件。私聊可以引用自身产物、已获授权的群文件或显式共享给当前应用和账号的文件。执行时再次校验引用权限。
 
+用 `postMessage(conversationId, { input, replyToMessageId }, key)` 引用同一会话中的既有消息。历史和消息事件会附上作者及摘录，聊天插件可以从消息旁选择引用。Bot 会收到这条明确选中的历史消息，即使它已超出近期上下文。源消息附带的文件仍按文件引用流程授权。
+
 数据库升级保留原会话和群消息 ID、群事件游标及任务关联。已有私聊输入和回复从运行记录重建。原 SDK 的 `sendMessage`、`postGroupMessage` 和进度订阅继续可用，新应用可以按 `conversation-messages` 能力使用统一接口。
 
 PersistentAgent 为同一会话与 Bot 复用 Agent Core 会话 ID。运行仍有独立的请求 ID 和检查点，已保存的待审批运行沿用原会话 ID 恢复。每次新运行从已授权的历史构建上下文，群聊以触发消息为截止点。独立任务使用自己的运行 ID 作为会话 ID。

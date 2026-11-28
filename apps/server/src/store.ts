@@ -5,7 +5,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateMemorySettings, migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses,
   migrateAgentGroupContext, migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations,
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
-  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions } from "./database.js";
+  migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes } from "./database.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
 import { AgentState, InvalidAgentState } from "./agent-state.js";
@@ -70,7 +70,8 @@ function runSummary({ botName, groupName, createdAt, canManage, ownerId, ...run 
     ...(canManage && ownerId !== userId ? { delegated: true } : {}) };
 }
 
-function agentGroupMessage({ authorSubjectKind, authorName, ...message }: GroupMessage): Omit<GroupMessage, "authorSubjectKind"> {
+function agentGroupMessage({ authorSubjectKind, authorName, replyTo: _quote, ...message }: GroupMessage):
+  Omit<GroupMessage, "authorSubjectKind" | "replyTo"> {
   return { ...message, authorName: authorSubjectKind === "service" ? Array.from(`[Service] ${authorName}`).slice(0, 100).join("") : authorName };
 }
 const executionColumns = `owner_id AS ownerId, application_id AS appId, origin_message_id AS originMessageId,
@@ -80,9 +81,10 @@ type RunRecord = Run & {
   ownerId: string; appId: string | null; originMessageId: string | null; originConnectionId: string | null;
   handoffBotId: string | null; handoffText: string | null; handoffInstruction: string | null;
 };
+type MessageReferenceError = "artifact_not_found" | "quoted_message_not_found";
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
-  | { error: "idempotency_conflict" | "bot_not_in_group" | "artifact_not_found" | "group_routing_unavailable" | "handoff_policy_denied" };
+  | { error: "idempotency_conflict" | "bot_not_in_group" | MessageReferenceError | "group_routing_unavailable" | "handoff_policy_denied" };
 type StorePolicies = Pick<ServerExtensionV1, "authorization" | "messageRouter" | "handoffPolicy">;
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
@@ -125,7 +127,7 @@ export class Store implements MemoryStore {
       migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions];
+      migrateBotSessions, migrateMessageQuotes];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -307,7 +309,8 @@ export class Store implements MemoryStore {
   }
 
   enqueue(botId: string, conversationId: string | null, input: string, key: string, principal = localAdmin,
-          { messageScoped = false, artifactIds = [] }: { messageScoped?: boolean; artifactIds?: string[] } = {}) {
+          { messageScoped = false, artifactIds = [], replyToMessageId }:
+          { messageScoped?: boolean; artifactIds?: string[]; replyToMessageId?: string } = {}) {
     return this.db.transaction(() => {
       const namespace = this.ownsBot(botId, principal.userId) ? [principal.userId] : [principal.userId, principal.appId];
       const legacyKey = String.fromCharCode(1) + JSON.stringify([...namespace, key]);
@@ -324,20 +327,24 @@ export class Store implements MemoryStore {
       Number(!messageScoped), conversationId, scopedKey);
       if (existing) {
         if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) return undefined;
-        const attachments = conversationId ? this.messageForRun(conversationId, existing.id)?.artifacts : undefined;
-        if (JSON.stringify((attachments ?? []).map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
+        const message = conversationId ? this.messageForRun(conversationId, existing.id) : undefined;
+        if (message?.replyTo?.messageId !== replyToMessageId
+          || JSON.stringify((message?.artifacts ?? []).map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
         return { run: existing, created: false };
       }
       const artifacts = artifactIds.map((id) => this.tools.artifact(id)).filter((file): file is Artifact =>
         !!file && this.canReferencePrivateArtifact(file, principal));
       if (artifacts.length !== artifactIds.length) return "artifact_not_found" as const;
+      if (replyToMessageId && (!conversationId || !this.conversations.message(conversationId, replyToMessageId))) {
+        return "quoted_message_not_found" as const;
+      }
       return { run: this.insertRun({ botId, conversationId, input, key: scopedKey, messageKey: key,
-        artifactIds, attachments: artifacts.map(artifactReference), principal }), created: true };
+        artifactIds, attachments: artifacts.map(artifactReference), replyToMessageId, principal }), created: true };
     });
   }
 
   postGroup(groupId: string, input: string, mentionedBotIds: string[], handoffBotId: string | null,
-            key: string, principal: Principal, artifactIds: string[] = []): GroupSubmission {
+            key: string, principal: Principal, artifactIds: string[] = [], replyToMessageId?: string): GroupSubmission {
     return this.db.transaction(() => {
       const existing = this.groups.messageForKey(groupId, principal.userId, key);
       if (existing) {
@@ -348,6 +355,7 @@ export class Store implements MemoryStore {
         const existingArtifacts = (existing.artifacts ?? []).map(({ id }) => id);
         if (existing.text !== input || JSON.stringify(existing.mentionedBotIds) !== JSON.stringify(mentionedBotIds)
           || JSON.stringify(existingArtifacts) !== JSON.stringify(artifactIds)
+          || existing.replyTo?.messageId !== replyToMessageId
           || (handoff ?? null) !== handoffBotId) return { error: "idempotency_conflict" };
         return { dispatch: { message: existing, runs: rootRuns }, created: false };
       }
@@ -362,9 +370,10 @@ export class Store implements MemoryStore {
       const artifacts = artifactIds.map((id) => this.tools.artifact(id))
         .filter((artifact): artifact is Artifact => artifact?.groupId === groupId && artifact.published);
       if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
+      if (replyToMessageId && !this.groups.message(groupId, replyToMessageId)) return { error: "quoted_message_not_found" };
       const author = this.access.getUser(principal.userId)!;
       const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null,
-        "chat", artifacts.map(artifactReference));
+        "chat", artifacts.map(artifactReference), replyToMessageId);
       const runs = routed.map((botId) => this.insertRun({
         botId, input, key: `group:${message.id}:${botId}`, principal,
         groupId, originMessageId: message.id, handoffBotId, artifactIds,
@@ -535,7 +544,8 @@ export class Store implements MemoryStore {
     conversationId?: string | null; groupId?: string | null; originMessageId?: string | null; originConnectionId?: string | null;
     parentRunId?: string | null; handoffBotId?: string | null; handoffText?: string | null;
     handoffInstruction?: string; artifactIds?: string[];
-    triggerSource?: AutomationSource | null; triggerName?: string | null; messageKey?: string; attachments?: ArtifactReference[];
+    triggerSource?: AutomationSource | null; triggerName?: string | null; messageKey?: string;
+    attachments?: ArtifactReference[]; replyToMessageId?: string;
   }): Run {
     const id = randomUUID();
     let originMessageId = options.originMessageId ?? null;
@@ -543,7 +553,8 @@ export class Store implements MemoryStore {
       const author = this.access.getUser(options.principal.userId)!;
       originMessageId = this.conversations.insert({ conversationId: options.conversationId, authorKind: "user",
         authorId: author.id, authorName: author.name, text: options.input,
-        key: options.messageKey, artifacts: options.attachments, source: options.triggerSource ?? "chat" }).id;
+        key: options.messageKey, artifacts: options.attachments, source: options.triggerSource ?? "chat",
+        replyToMessageId: options.replyToMessageId }).id;
     }
     this.db.prepare(`
       INSERT INTO runs (id, bot_id, conversation_id, input, state, request_key, owner_id, application_id,
@@ -904,7 +915,7 @@ export class Store implements MemoryStore {
     this.addEvent(run.id, "waiting_child");
   }
 
-  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts"> & { delegatedInput?: string } {
+  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage"> & { delegatedInput?: string } {
     const run = this.runRecord(id);
     if (!run?.originMessageId) return {};
     const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
@@ -914,7 +925,9 @@ export class Store implements MemoryStore {
       return { ...inputs, handoff: { fromBotId: parent.botId, output: run.handoffText },
         ...(run.handoffInstruction ? { delegatedInput: run.handoffInstruction } : {}) };
     }
-    return inputs;
+    const conversationId = run.groupId ?? run.conversationId;
+    const quotedMessage = conversationId && this.conversations.quotedMessage(conversationId, run.originMessageId);
+    return quotedMessage ? { ...inputs, quotedMessage } : inputs;
   }
 
   finish(id: string, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,

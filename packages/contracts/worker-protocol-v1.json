@@ -378,6 +378,17 @@
           "title": "Inputartifacts",
           "type": "array"
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageQuote"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "tools": {
           "items": {
             "$ref": "#/$defs/ToolDefinition"
@@ -1728,6 +1739,35 @@
         "data"
       ],
       "title": "HostWindowWrite",
+      "type": "object"
+    },
+    "MessageQuote": {
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Messageid",
+          "type": "string"
+        },
+        "authorName": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Authorname",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 4000,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "authorName",
+        "text"
+      ],
+      "title": "MessageQuote",
       "type": "object"
     },
     "NativeToolResume": {

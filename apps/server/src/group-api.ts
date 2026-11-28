@@ -118,7 +118,9 @@ export function submitGroupMessage(store: Store, wake: () => void, id: string,
   if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
   const files = value(request.body, "artifactIds") ?? [];
   if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
-  const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort());
+  const quote = value(request.body, "replyToMessageId");
+  if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
+  const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, [...new Set(files)].sort(), quote);
   if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
   if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);
   if ("error" in result) return issue(reply, result.error === "idempotency_conflict" ? 409 : 404, result.error);

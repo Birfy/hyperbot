@@ -109,6 +109,17 @@ test("the same conversation API sends private and group messages, scopes keys an
   assert.deepEqual(page.messages.map(({ authorKind, text, runId }) => [authorKind, text, runId]),
     [["user", "Private request", null], ["bot", "Reply from First", direct.id]]);
   assert.deepEqual(page.runs.map(({ sourceMessageId, run }) => [sourceMessageId, run.id]), [[question.message.id, direct.id]]);
+  const [privateReply] = page.messages.filter(({ authorKind }) => authorKind === "bot");
+  await assert.rejects(owner.postMessage(otherChat.id, { input: "Cross-chat quote", replyToMessageId: privateReply.id },
+    "cross-chat-quote"), { status: 404, code: "quoted_message_not_found" });
+  await assert.rejects(owner.postMessage(privateChat.id, { input: "Invalid quote", replyToMessageId: {} },
+    "invalid-quote"), { status: 400, code: "invalid_message_reference" });
+  const privateFollowup = { input: "Follow up", replyToMessageId: privateReply.id };
+  const quotedPrivate = await owner.postMessage(privateChat.id, privateFollowup, "quoted-private");
+  assert.deepEqual(quotedPrivate.message.replyTo, { messageId: privateReply.id, authorName: first.name, text: privateReply.text });
+  assert.deepEqual((await owner.postMessage(privateChat.id, privateFollowup, "quoted-private")).message, quotedPrivate.message);
+  await assert.rejects(owner.postMessage(privateChat.id, { ...privateFollowup, replyToMessageId: question.message.id },
+    "quoted-private"), { status: 409, code: "idempotency_conflict" });
 
   const groupInput = { input: "Group request", mentionedBotIds: [first.id, second.id] };
   const dispatch = await member.postMessage(group.id, groupInput, key);
@@ -123,11 +134,16 @@ test("the same conversation API sends private and group messages, scopes keys an
     ["bot", "Reply from First"], ["bot", "Reply from Second"], ["user", "Group request"],
   ]);
   await assert.rejects(member.conversationChat(group.id, question.message.id), { status: 400 });
+  await assert.rejects(member.postGroupMessage(group.id, { input: "Cross-scope quote", replyToMessageId: question.message.id },
+    "cross-scope-quote"), { status: 404, code: "quoted_message_not_found" });
   const stream = member.messageEvents(group.id, groupPage.eventCursor, AbortSignal.timeout(5_000));
   try {
     const next = stream.next();
-    const message = await owner.postMessage(group.id, { input: "Only for people" }, "human-only");
+    const input = { input: "Only for people", replyToMessageId: dispatch.message.id };
+    const message = await owner.postMessage(group.id, input, "human-only");
     assert.deepEqual(message.runs, []);
+    assert.deepEqual(message.message.replyTo, { messageId: dispatch.message.id, authorName: user.name, text: groupInput.input });
+    assert.deepEqual((await owner.postGroupMessage(group.id, input, "human-only")).message.replyTo, message.message.replyTo);
     const { value: event } = await next;
     assert.equal(event.type, "conversation.message.created");
     assert.deepEqual(event.message, message.message);

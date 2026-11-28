@@ -28,6 +28,12 @@ class GroupMessage(ProtocolModel):
     text: str = Field(min_length=1, max_length=64000)
 
 
+class MessageQuote(ProtocolModel):
+    messageId: str = Field(min_length=1, max_length=64)
+    authorName: str = Field(min_length=1, max_length=100)
+    text: str = Field(max_length=4000)
+
+
 class Handoff(ProtocolModel):
     fromBotId: str = Field(min_length=1, max_length=64)
     output: str = Field(min_length=1, max_length=12000)
@@ -90,6 +96,7 @@ class ExecutionRequest(RunRequest):
     groupHistory: list[GroupMessage] = Field(default_factory=list, max_length=8)
     handoff: Handoff | None = None
     inputArtifacts: list[ArtifactReference] = Field(default_factory=list, max_length=8)
+    quotedMessage: MessageQuote | None = None
     tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
     agentHost: AgentHostGrant | None = None
 

@@ -1,24 +1,28 @@
 import { randomUUID } from "node:crypto";
 import type { ArtifactReference, Conversation, ConversationDetails, ConversationMember, Group, MemberKind,
-  Message, MessageEvent } from "@hyperbot/contracts";
+  Message, MessageEvent, MessageQuote } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
-type MessageRow = Omit<Message, "mentionedBotIds" | "artifacts" | "authorSubjectKind"> & {
-  mentionedBotIds: string; attachments: string; authorIsService: number;
+type MessageRow = Omit<Message, "mentionedBotIds" | "artifacts" | "authorSubjectKind" | "replyTo"> & {
+  mentionedBotIds: string; attachments: string; authorIsService: number; quote: string | null;
 };
 type MessageInput = Pick<Message, "conversationId" | "authorKind" | "authorId" | "authorName" | "text">
   & { mentionedBotIds?: string[]; key?: string | null; runId?: string | null;
-    source?: Message["source"]; artifacts?: ArtifactReference[] };
+    source?: Message["source"]; artifacts?: ArtifactReference[]; replyToMessageId?: string };
 
 const messageColumns = `id, conversation_id AS conversationId, author_kind AS authorKind, author_id AS authorId,
   author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId, attachments,
   author_kind = 'user' AND EXISTS (SELECT 1 FROM users
-    WHERE id = messages.author_id AND principal_kind = 'service') AS authorIsService`;
+    WHERE id = messages.author_id AND principal_kind = 'service') AS authorIsService,
+  (SELECT json_object('messageId', q.id, 'authorName', q.author_name, 'text', substr(q.text, 1, 480))
+    FROM messages q WHERE q.id = messages.reply_to_id AND q.conversation_id = messages.conversation_id
+      AND q.sequence < messages.sequence) AS quote`;
 
-function decode({ attachments, mentionedBotIds, authorIsService, ...row }: MessageRow): Message {
+function decode({ attachments, mentionedBotIds, authorIsService, quote, ...row }: MessageRow): Message {
   const artifacts = JSON.parse(attachments) as ArtifactReference[];
   return { ...row, mentionedBotIds: JSON.parse(mentionedBotIds) as string[],
-    ...(authorIsService ? { authorSubjectKind: "service" } : {}), ...(artifacts.length ? { artifacts } : {}) };
+    ...(authorIsService ? { authorSubjectKind: "service" } : {}), ...(artifacts.length ? { artifacts } : {}),
+    ...(quote ? { replyTo: JSON.parse(quote) as MessageQuote } : {}) };
 }
 
 export class ConversationStore {
@@ -111,12 +115,12 @@ export class ConversationStore {
   }
 
   insert({ conversationId, authorKind, authorId, authorName, text, mentionedBotIds = [], key = null, runId = null,
-    source = "chat", artifacts = [] }: MessageInput): Message {
+    source = "chat", artifacts = [], replyToMessageId }: MessageInput): Message {
     const row = this.db.get<MessageRow>(`
-      INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${messageColumns}
+      INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments, reply_to_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${messageColumns}
     `, randomUUID(), conversationId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), new Date().toISOString(),
-    key, runId, source, JSON.stringify(artifacts))!;
+    key, runId, source, JSON.stringify(artifacts), replyToMessageId ?? null)!;
     this.db.eventChanged(`messages:${conversationId}`);
     return decode(row);
   }
@@ -130,6 +134,12 @@ export class ConversationStore {
   message(conversationId: string, id: string): Message | undefined {
     const row = this.db.get<MessageRow>(`SELECT ${messageColumns} FROM messages WHERE conversation_id = ? AND id = ?`, conversationId, id);
     return row && decode(row);
+  }
+
+  quotedMessage(conversationId: string, sourceId: string): MessageQuote | undefined {
+    return this.db.get<MessageQuote>(`SELECT q.id AS messageId, q.author_name AS authorName, substr(q.text, 1, 4000) AS text
+      FROM messages m JOIN messages q ON q.id = m.reply_to_id AND q.conversation_id = m.conversation_id AND q.sequence < m.sequence
+      WHERE m.id = ? AND m.conversation_id = ?`, sourceId, conversationId);
   }
 
   messages(conversationId: string, after?: string): Message[] | undefined {

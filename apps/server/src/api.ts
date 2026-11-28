@@ -189,7 +189,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
-        ? ["conversation-messages"] : []),
+        ? ["conversation-messages", "message-quotes"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
@@ -273,12 +273,12 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
 
   function submit(reply: FastifyReply, botId: string, conversationId: string | null, input: unknown, key: unknown, principal: Principal,
-                  dispatch = false, artifactIds: string[] = []) {
+                  dispatch = false, artifactIds: string[] = [], replyToMessageId?: string) {
     if (!requestKey(key) || typeof input !== "string") {
       return issue(reply, 400, "invalid_run_or_idempotency_key");
     }
-    const accepted = store.enqueue(botId, conversationId, input, key, principal, { messageScoped: dispatch, artifactIds });
-    if (accepted === "artifact_not_found") return issue(reply, 404, accepted);
+    const accepted = store.enqueue(botId, conversationId, input, key, principal, { messageScoped: dispatch, artifactIds, replyToMessageId });
+    if (typeof accepted === "string") return issue(reply, 404, accepted);
     if (!accepted) return issue(reply, 409, "idempotency_conflict");
     queue.wake();
     if (dispatch && conversationId) {
@@ -314,13 +314,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const canonical = query.format === "dispatch";
     const files = canonical ? value(request.body, "artifactIds") ?? [] : [];
     if (!Array.isArray(files) || files.length > 8 || !files.every(isConversationResourceId)) return issue(reply, 400, "invalid_artifact_references");
+    const quote = value(request.body, "replyToMessageId");
+    if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
     if (canonical) {
       const mentions = value(request.body, "mentionedBotIds");
       if (mentions !== undefined && (!Array.isArray(mentions) || mentions.length)) return issue(reply, 400, "invalid_mentions");
       if (value(request.body, "handoffBotId") !== undefined) return issue(reply, 400, "invalid_handoff");
     }
     return submit(reply, conversation.botId, conversation.id,
-      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, [...new Set(files)].sort());
+      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, [...new Set(files)].sort(), quote);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");

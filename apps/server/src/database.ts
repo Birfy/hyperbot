@@ -657,3 +657,10 @@ export function migrateBotSessions(db: Sqlite): void {
     PRAGMA user_version = 28;
   `));
 }
+
+export function migrateMessageQuotes(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE messages ADD COLUMN reply_to_id TEXT REFERENCES messages(id);
+    PRAGMA user_version = 29;
+  `));
+}

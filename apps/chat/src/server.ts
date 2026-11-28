@@ -41,6 +41,11 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return reply.code(204).send();
   });
   app.get<Id>("/api/conversations/:id/runs", ({ params }) => client.listRuns(params.id));
+  app.get<Id & { Querystring: { before?: string } }>("/api/conversations/:id/chat",
+    ({ params, query }) => client.conversationChat(params.id, query.before));
+  app.post<WithBody<Key & GroupMessageInput>>("/api/conversations/:id/dispatch",
+    ({ params, body: { key, ...message } }, reply) => validKey(key) ? client.postMessage(params.id, message, key)
+      : reply.code(400).send({ error: "invalid_message_key" }));
   app.post<WithBody<Key & { input: string }>>("/api/conversations/:id/messages", (request, reply) =>
     validKey(request.body.key) ? client.sendMessage(request.params.id, request.body.input, request.body.key)
       : reply.code(400).send({ error: "invalid_message_key" }));

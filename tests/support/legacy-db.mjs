@@ -42,6 +42,7 @@ export function revertServicePrincipals(db) {
 
 export function revertBotSessions(db) {
   db.exec(`
+    ALTER TABLE messages DROP COLUMN reply_to_id;
     ALTER TABLE agent_requests DROP COLUMN session_id;
     DROP TABLE bot_sessions;
     PRAGMA user_version = 27;

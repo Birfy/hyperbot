@@ -194,6 +194,7 @@ export type ComputerInput =
   | { type: "key"; keys: string[] }
   | { type: "text"; text: string }
   | { type: "open_url"; url: string };
+export interface MessageQuote { messageId: string; authorName: string; text: string }
 export interface Message {
   id: string;
   conversationId: string;
@@ -204,6 +205,7 @@ export interface Message {
   source?: "chat" | "webhook" | "schedule" | "composio" | "artifact";
   text: string;
   mentionedBotIds: string[];
+  replyTo?: MessageQuote;
   artifacts?: ArtifactReference[];
   at: string;
   runId: string | null;
@@ -221,7 +223,13 @@ export interface MessageEvent {
   id: number; at: string; conversationId: string; type: "conversation.message.created"; message: Message;
 }
 export interface GroupDispatch { message: GroupMessage; runs: Run[] }
-export interface GroupMessageInput { input: string; mentionedBotIds?: string[]; handoffBotId?: string; artifactIds?: string[] }
+export interface GroupMessageInput {
+  input: string;
+  mentionedBotIds?: string[];
+  handoffBotId?: string;
+  artifactIds?: string[];
+  replyToMessageId?: string;
+}
 export interface GroupChatPage {
   messages: GroupMessage[];
   runs: { sourceMessageId: string; run: Run }[];
@@ -393,6 +401,7 @@ export interface ExecutionRequest extends ContextModelInput {
   memories: string[];
   handoff?: { fromBotId: string; output: string };
   inputArtifacts?: ArtifactReference[];
+  quotedMessage?: MessageQuote;
   tools?: ToolDefinition[];
   agentHost?: AgentHostGrant;
 }

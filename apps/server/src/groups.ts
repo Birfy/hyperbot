@@ -80,9 +80,9 @@ export class GroupStore {
 
   insert(groupId: string, authorKind: MemberKind, authorId: string, authorName: string, text: string,
          mentionedBotIds: string[], key: string | null, runId: string | null, source: GroupMessage["source"] = "chat",
-         artifacts: ArtifactReference[] = []): GroupMessage {
+         artifacts: ArtifactReference[] = [], replyToMessageId?: string): GroupMessage {
     const message = groupMessage(this.conversations.insert({ conversationId: groupId, authorKind, authorId, authorName,
-      text, mentionedBotIds, key, runId, source, artifacts }));
+      text, mentionedBotIds, key, runId, source, artifacts, replyToMessageId }));
     this.addEvent(groupId, { type: "group.message.created", message }, message.at);
     return message;
   }

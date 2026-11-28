@@ -374,6 +374,24 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     reconnectToVisibleFinalResultMs: reconnectMs,
   });
 
+  const priorReply = page.locator(".message-content").filter({ has: page.getByText("简报已交付。", { exact: true }) });
+  await priorReply.getByRole("button", { name: "引用消息", exact: true }).click();
+  const composer = page.locator("#composer");
+  await composer.getByText("简报已交付。", { exact: true }).waitFor();
+  await composer.getByRole("button", { name: "移除消息引用" }).click();
+  assert.equal(await composer.getByText("简报已交付。", { exact: true }).count(), 0);
+  await priorReply.getByRole("button", { name: "引用消息", exact: true }).click();
+  await message(page, "请记录这条回复");
+  await page.getByRole("button", { name: "跳到引用消息" }).click();
+  await page.waitForFunction(() => document.activeElement?.querySelector(".message-text")?.textContent === "简报已交付。");
+  await page.reload();
+  await page.getByRole("button", { name: "跳到引用消息" }).waitFor();
+  assert(model.requests.some((history) => history.some(({ content }) => {
+    if (typeof content !== "string" || !content.startsWith("{")) return false;
+    const input = JSON.parse(content);
+    return input.current_request === "请记录这条回复" && input.quoted_message?.text === "简报已交付。";
+  })));
+
   await addBot(page, "Quill", "You are Quill. Deliver the handoff.");
   await page.getByRole("button", { name: "新建群聊" }).click();
   const groupForm = page.getByRole("dialog", { name: "新建群聊" });
@@ -467,10 +485,13 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const files = page.getByRole("dialog", { name: "群文件" });
   await files.getByRole("button", { name: `引用 ${published.name}`, exact: true }).click();
   await page.getByRole("button", { name: `移除引用 ${published.name}` }).waitFor();
+  await serviceMessage.getByRole("button", { name: "引用消息", exact: true }).click();
+  await composer.getByText("测试服务身份的消息", { exact: true }).waitFor();
   await message(page, "请复查这份简报");
   await page.getByText("请复查这份简报", { exact: true }).waitFor();
   const referenced = (await peerClient.listGroupMessages(group.id)).find(({ text }) => text === "请复查这份简报");
   assert.deepEqual(referenced.artifacts.map(({ id }) => id), [published.id]);
+  assert.equal(referenced.replyTo.text, "测试服务身份的消息");
 
   const serviceBot = await serviceClient.createBot("Briefing service", "Generate reports.");
   await serviceClient.setBotTool(serviceBot.id, "ask_user", true);

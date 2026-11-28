@@ -44,6 +44,8 @@ const errors: Record<string, string> = {
   group_routing_unavailable: "群聊暂时无法分派任务，请稍后重试。",
   handoff_policy_denied: "当前接力规则不允许这两个 Bot 交接。",
   artifact_not_found: "这份文件当前不可访问，请重新选择群文件。",
+  quoted_message_not_found: "无法引用这条消息，请从当前会话重新选择。",
+  invalid_message_reference: "消息引用无效，请重新选择。",
   result_delivery_pending: "群投递未完成。文件已保存，可以重试。",
   delivery_destination_unavailable: "当前无法投递到原群，请检查群成员和应用权限。",
   handoff_retry_unavailable: "当前接手任务不可重试。请检查成员权限和已有的工具结果。",

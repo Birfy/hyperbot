@@ -1,5 +1,5 @@
-import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, Group, GroupChatPage, GroupDispatch, GroupEvent,
-  GroupMember, GroupMessage, LocalUser, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
+import type { ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
+  GroupEvent, GroupMember, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
@@ -12,9 +12,10 @@ type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Grou
 type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
-  messages: Map<string, GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
+  messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
   artifacts: Map<string, Artifact[]>; pendingReplies: Map<string, string>; refreshingRuns: Set<string>; before: string | null;
   references: Map<string, ArtifactReference>;
+  quote?: MessageQuote;
   events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
@@ -135,7 +136,10 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     thread.events?.close();
     clearTimeout(thread.reload);
     const field = document.querySelector<HTMLTextAreaElement>("#message-text");
-    if (field && (field.value || thread.references.size)) saveDraft(thread, field.value);
+    if (field && !field.disabled) {
+      if (field.value || thread.references.size || thread.quote) saveDraft(thread, field.value);
+      else drafts.delete(draftId(thread));
+    }
   }
   const target = (selection.kind === "bot" ? overview.bots : overview.groups).find(({ id }) => id === selection.id);
   if (!target) return emptyWorkspace();
@@ -161,6 +165,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       current.conversationId = conversation.id;
       applyHistory(current, history);
       $<HTMLTextAreaElement>("#message-text").value = draftText(current);
+      drawReferences(current);
       await refreshPrivate(current);
       if (thread === current) subscribe(current, `/api/conversations/${segment(conversation.id)}/events`);
     } else {
@@ -203,6 +208,7 @@ function drawWorkspace(current: Thread) {
     <div id="workspace-controls" class="actions"></div></header>
     <div id="chat-log" class="chat-log" aria-label="聊天记录"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
+      <div id="composer-quote" class="composer-quote" hidden></div>
       <textarea name="input" id="message-text" rows="2" required disabled maxlength="12000" aria-label="消息" placeholder="${current.kind === "bot" ? "发送消息给 " + h(current.name) : "向群聊发送消息"}"></textarea>
       <div id="composer-files" class="actions" hidden></div>
       <div class="composer-actions"><div id="mention-controls"></div>
@@ -247,8 +253,8 @@ function drawHeader(current: Thread) {
 
 function drawMentions(current: Thread) {
   const node = $("#mention-controls");
-  if (current.kind !== "group") return;
   drawReferences(current);
+  if (current.kind !== "group") return;
   const items = current.members.filter(({ kind }) => kind === "bot");
   if (!items.length) { node.innerHTML = ""; return; }
   const wasOpen = node.querySelector<HTMLDetailsElement>("details")?.open;
@@ -278,6 +284,10 @@ function drawMentions(current: Thread) {
 }
 
 function drawReferences(current: Thread) {
+  const preview = $("#composer-quote");
+  preview.hidden = !current.quote;
+  preview.innerHTML = current.quote ? `<div class="quote">${quoteText(current.quote)}</div>
+    <button class="icon-button" type="button" data-cmd="remove-quote" aria-label="移除消息引用">×</button>` : "";
   const list = $("#composer-files");
   list.hidden = !current.references.size;
   list.innerHTML = [...current.references.values()].map((file) => `<button type="button" data-cmd="remove-file-reference"
@@ -288,7 +298,7 @@ function saveDraft(current: Thread, input: string) {
   const id = draftId(current);
   const existing = drafts.get(id);
   const references = [...current.references.values()].sort((a, b) => a.id.localeCompare(b.id));
-  const signature = JSON.stringify([input, [...current.mentions].sort(), current.handoff, references]);
+  const signature = JSON.stringify([input, [...current.mentions].sort(), current.handoff, references, current.quote ?? null]);
   if (existing?.input === signature) return existing.key;
   const key = crypto.randomUUID();
   drafts.set(id, { input: signature, key });
@@ -298,10 +308,12 @@ function saveDraft(current: Thread, input: string) {
 function draftText(current: Thread) {
   const draft = drafts.get(draftId(current));
   if (!draft) return "";
-  const [text, mentions, handoff, references] = JSON.parse(draft.input) as [string, string[], string, ArtifactReference[]];
+  const [text, mentions, handoff, references, quote] = JSON.parse(draft.input) as
+    [string, string[], string, ArtifactReference[], MessageQuote | null];
   current.mentions = new Set(mentions);
   current.handoff = has("bot-handoff") ? handoff : "";
   current.references = new Map(references.map((file) => [file.id, file]));
+  current.quote = quote ?? undefined;
   return text;
 }
 
@@ -310,23 +322,27 @@ async function send(current: Thread) {
   const input = field.value.trim();
   if (!input || current !== thread) return;
   const key = saveDraft(current, input);
+  const replyToMessageId = current.quote?.messageId;
   if (current.kind === "bot" && current.conversationId) {
-    const run = await api<Run>(`/api/conversations/${segment(current.conversationId)}/messages`, { input, key });
-    if (!current.runs.has(run.id)) current.runs.set(run.id, run);
+    const path = `/api/conversations/${segment(current.conversationId)}`;
+    if (has("message-quotes")) {
+      const { message, runs } = await api<MessageDispatch>(`${path}/dispatch`, { input, key, replyToMessageId });
+      loadDispatch(current, message, runs);
+    } else {
+      const run = await api<Run>(`${path}/messages`, { input, key });
+      if (!current.runs.has(run.id)) current.runs.set(run.id, run);
+    }
   } else if (current.kind === "group") {
     const { message, runs } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
       input, key, mentionedBotIds: [...current.mentions], handoffBotId: current.handoff || undefined,
-      artifactIds: [...current.references.keys()],
+      artifactIds: [...current.references.keys()], replyToMessageId,
     });
-    current.messages.set(message.id, message);
-    for (const run of runs) {
-      if (!current.runs.has(run.id)) current.runs.set(run.id, run);
-      current.source.set(run.id, message.id);
-    }
+    loadDispatch(current, message, runs);
     current.mentions.clear();
     current.handoff = "";
     current.references.clear();
   }
+  if (current.quote?.messageId === replyToMessageId) current.quote = undefined;
   drafts.delete(draftId(current));
   if (current === thread) {
     if (field.value.trim() === input) field.value = "";
@@ -336,23 +352,37 @@ async function send(current: Thread) {
   }
 }
 
-function loadPage(current: Thread, page: GroupChatPage, prepend = false) {
+function loadDispatch(current: Thread, message: Message | GroupMessage, runs: Run[]) {
+  current.messages.set(message.id, message);
+  for (const run of runs) {
+    if (!current.runs.has(run.id)) current.runs.set(run.id, run);
+    current.source.set(run.id, message.id);
+  }
+}
+
+function loadPage(current: Thread, page: GroupChatPage | ConversationPage, prepend = false) {
+  const first = current.messages.keys().next().value;
   if (prepend) current.messages = new Map([...page.messages.map((message) => [message.id, message] as const), ...current.messages]);
   else for (const message of page.messages) current.messages.set(message.id, message);
   for (const { sourceMessageId, run } of page.runs) {
     if (!current.runs.has(run.id)) current.runs.set(run.id, run);
     current.source.set(run.id, sourceMessageId);
   }
-  current.before = page.before;
+  if (prepend || first === undefined || first === page.messages[0]?.id) current.before = page.before;
 }
 
 async function refreshPrivate(current: Thread) {
   if (!current.conversationId) return;
-  const runs = await api<Run[]>(`/api/conversations/${segment(current.conversationId)}/runs`);
+  const path = `/api/conversations/${segment(current.conversationId)}`;
+  const [runs, messages] = await Promise.all([
+    api<Run[]>(`${path}/runs`),
+    has("message-quotes") ? api<ConversationPage>(`${path}/chat`) : undefined,
+  ]);
   if (thread !== current) return;
   const existing = current.runs;
   current.runs = new Map(runs.map((run) => [run.id, mergeRunPreview(run, existing.get(run.id))]));
   for (const [id, run] of existing) if (!current.runs.has(id)) current.runs.set(id, run);
+  if (messages) loadPage(current, messages);
   drawHeader(current);
   drawLog(current);
   void refreshArtifacts(current, runs.filter(({ state }) => isDone(state) || state === "waiting_user").slice(-8).map(({ id }) => id));
@@ -497,15 +527,7 @@ function drawLog(current: Thread, forceScroll = false) {
   const focused = log.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   if (focused?.matches("input")) return;
   const focusKey = focused instanceof HTMLButtonElement ? { ...focused.dataset } : undefined;
-  const recent = current.kind === "bot" ? [...current.runs.values()].map((run) => `<article class="turn">
-    <div class="line own"><div class="message-content">
-      ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
-      <div class="message-text">${h(run.input)}</div></div></div>
-    <div class="line answer">${threadAvatar(current)}<div class="message-content">
-      ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>` :
-    run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
-      ${runCard(current, run, true)}
-    </div></div></article>`).join("") : renderGroup(current);
+  const recent = current.kind === "bot" ? renderPrivate(current) : renderGroup(current);
   log.innerHTML = `<div class="log-inner">${current.before ? '<button class="older" type="button" data-cmd="older">加载更早的消息</button>' : ""}
     ${recent || `<div class="empty">${threadAvatar(current)}<h2>${h(current.name)}</h2>
       <p>${current.kind === "group" ? "发送消息，或点名群里的 Bot。" : "发一条消息开始对话。"}</p></div>`}</div>`;
@@ -513,6 +535,52 @@ function drawLog(current: Thread, forceScroll = false) {
   else log.scrollTop = oldTop;
   if (focusKey?.cmd) [...log.querySelectorAll<HTMLButtonElement>("button[data-cmd]")]
     .find((button) => Object.entries(focusKey).every(([key, value]) => button.dataset[key] === value))?.focus({ preventScroll: true });
+  else if (focused?.dataset.messageId) messageElement(focused.dataset.messageId)?.focus({ preventScroll: true });
+}
+
+function quoteText({ authorName, text }: MessageQuote) {
+  const excerpt = text.replace(/\s+/g, " ").trim().slice(0, 160).toWellFormed();
+  return `<strong>${h(authorName)}</strong><span>${h(excerpt || "文件消息")}${text.length > 160 ? "…" : ""}</span>`;
+}
+
+function renderQuote(current: Thread, quote?: MessageQuote) {
+  if (!quote) return "";
+  const content = quoteText(quote);
+  return current.messages.has(quote.messageId)
+    ? `<button class="quote" type="button" data-cmd="jump-to-quote" data-id="${h(quote.messageId)}"
+      aria-label="跳到引用消息">${content}</button>`
+    : `<blockquote class="quote">${content}</blockquote>`;
+}
+
+function quoteAction(message?: Message | GroupMessage) {
+  return message && has("message-quotes") ? `<button class="quote-action" type="button" data-cmd="quote-message"
+    data-id="${h(message.id)}">引用消息</button>` : "";
+}
+
+function messageAnchor(message?: Message | GroupMessage) {
+  return message ? `data-message-id="${h(message.id)}" tabindex="-1"` : "";
+}
+
+function messageElement(id: string) {
+  return $("#chat-log").querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+}
+
+function renderPrivate(current: Thread) {
+  const replies = new Map([...current.messages.values()].filter(({ runId }) => runId).map((message) => [message.runId, message]));
+  return [...current.runs.values()].map((run) => {
+    const source = current.messages.get(current.source.get(run.id) ?? "");
+    const reply = replies.get(run.id);
+    return `<article class="turn">
+      <div class="line own"><div class="message-content" ${messageAnchor(source)}>
+        ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
+        ${renderQuote(current, source?.replyTo)}
+        <div class="message-text">${h(run.input)}</div>${quoteAction(source)}</div></div>
+      <div class="line answer">${threadAvatar(current)}<div class="message-content" ${messageAnchor(reply)}>
+        ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>${quoteAction(reply)}` :
+      run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
+        ${runCard(current, run, true)}
+      </div></div></article>`;
+  }).join("");
 }
 
 function renderGroup(current: Thread) {
@@ -527,11 +595,13 @@ function renderGroup(current: Thread) {
     const runs = byMessage.get(message.id) ?? [];
     return `<article class="turn"><div class="line ${mine ? "own" : "answer"}">
       ${mine ? "" : avatar(message.authorName, message.authorKind, memberAvatarUrl(current, message.authorId))}
-      <div class="message-content"><div class="byline"><strong>${h(message.authorName)}</strong>
+      <div class="message-content" ${messageAnchor(message)}><div class="byline"><strong>${h(message.authorName)}</strong>
         ${message.authorKind === "bot" ? "<span>Bot</span>" : message.authorSubjectKind ? "<span>服务主体</span>" : ""}
         <time datetime="${h(message.at)}">${time(message.at)}</time></div>
+        ${renderQuote(current, message.replyTo)}
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
         ${message.artifacts?.map(fileLink).join("") ?? ""}
+        ${quoteAction(message)}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
   }).join("");
 }
@@ -719,6 +789,29 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), profileChanged); break;
     case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
+    case "quote-message": {
+      const message = current?.messages.get(id);
+      if (current && message) {
+        const { authorName, text } = message;
+        current.quote = { messageId: id, authorName, text: text.slice(0, 480).toWellFormed() };
+        drawReferences(current);
+        $("#message-text").focus();
+      }
+      break;
+    }
+    case "remove-quote":
+      if (current) {
+        current.quote = undefined;
+        drawReferences(current);
+        $("#message-text").focus();
+      }
+      break;
+    case "jump-to-quote": {
+      const target = messageElement(id);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+      break;
+    }
     case "remove-file-reference":
       if (current?.kind === "group") {
         current.references.delete(id);
@@ -775,7 +868,9 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "older":
       if (current?.before) {
-        const page = await api<GroupChatPage>(`/api/groups/${segment(current.id)}/chat?before=${segment(current.before)}`);
+        const conversation = current.kind === "group" ? `groups/${segment(current.id)}`
+          : `conversations/${segment(current.conversationId!)}`;
+        const page = await api<GroupChatPage | ConversationPage>(`/api/${conversation}/chat?before=${segment(current.before)}`);
         if (thread !== current) return;
         const log = $("#chat-log");
         const oldHeight = log.scrollHeight;

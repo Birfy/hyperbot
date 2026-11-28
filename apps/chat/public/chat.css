@@ -101,6 +101,11 @@ a { color: var(--accent-hover); text-underline-offset: 3px; }
 .line.own .message-text { margin-left: auto; max-width: min(100%, 650px); background: var(--accent-light); border-color: #ded9ff; border-radius: 13px 4px 13px 13px; }
 .byline { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: .74rem; margin: 1px 0 4px; }
 .line.own .byline { justify-content: flex-end; }
+.quote { display: grid; align-content: center; gap: 2px; min-width: 0; max-width: 100%; margin: 3px 0 6px; padding: 5px 9px;
+  border: 0; border-left: 3px solid #b0a5ef; border-radius: 3px 7px 7px 3px; background: #f1effb;
+  color: #454265; font-size: .79rem; text-align: left; overflow-wrap: anywhere; }
+.quote-action { display: block; margin: 4px 0 0; padding: 3px 6px; border-color: transparent; color: var(--muted); font-size: .77rem; }
+.line.own :is(.quote, .quote-action) { margin-left: auto; }
 .mentioned { color: #4233aa; font-weight: 700; margin-right: 8px; }
 .older { margin: 0 auto 20px; display: block; }
 .empty { min-height: min(40vh, 350px); display: flex; padding: 28px; align-items: center; justify-content: center; flex-direction: column; gap: 10px; color: var(--muted); text-align: center; }
@@ -132,6 +137,8 @@ a { color: var(--accent-hover); text-underline-offset: 3px; }
   padding: 10px 11px; background: #fff; box-shadow: 0 3px 12px #282e5311;
 }
 .composer:focus-within { border-color: #9e96e8; }
+.composer-quote:not([hidden]) { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+.composer-quote .quote { flex: 1; margin: 0; }
 .composer textarea { width: 100%; background: transparent; resize: vertical; min-height: 53px; max-height: 35vh; padding: 5px; border: 0; color: inherit; }
 .composer textarea:focus-visible { outline-offset: 0; }
 .composer-actions { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; }
