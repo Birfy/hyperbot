@@ -166,9 +166,20 @@ pnpm chat
 
 插件默认使用 `HYPERBOT_API_URL=http://127.0.0.1:8701`，只在 `127.0.0.1` 监听。它通过公开 SDK 调用基座，私聊历史、群消息和任务状态随基座持久化。
 
+多人共用一个聊天插件时，为每名真人签发应用凭据，给每人生成独立的访问密钥。将账号数组保存到服务端的 `.env.chat-accounts.json`，并将文件的绝对路径填入 `HYPERBOT_CHAT_ACCOUNTS_FILE`。使用该配置时，登录页仍填写各自的访问密钥。每个浏览器会话用所属用户的凭据访问基座，群消息、待办和私聊均按该身份授权。在浏览器退出时，该会话的事件流会立即关闭。
+
+```json
+[
+  { "credential": "<Alice 的应用凭据>", "accessKey": "<Alice 的独立访问密钥>" },
+  { "credential": "<Bob 的应用凭据>", "accessKey": "<Bob 的独立访问密钥>" }
+]
+```
+
+会话只在当前插件进程中保存，重启后重新登录。用户账号和群成员关系由基座保存。单用户部署可用原有的 `HYPERBOT_CHAT_CREDENTIAL` 和 `HYPERBOT_CHAT_ACCESS_KEY`。
+
 ## 启动任务工作台
 
-为工作台注册应用并签发用户凭据，在 `.env` 设置 `HYPERBOT_TASK_CREDENTIAL`。用独立随机值设置 `HYPERBOT_TASK_ACCESS_KEY`。使用 `bots` 范围创建独立任务和关联私聊会话，添加 `groups` 可查看有访问权限的群任务，添加 `computers` 可在任务里打开自己的 Bot 电脑。
+为工作台注册应用并签发用户凭据，在 `.env` 设置 `HYPERBOT_TASK_CREDENTIAL`。用独立随机值设置 `HYPERBOT_TASK_ACCESS_KEY`。多人共用工作台时，使用同一账号文件格式并设置 `HYPERBOT_TASK_ACCOUNTS_FILE`。使用 `bots` 范围创建独立任务和关联私聊会话，添加 `groups` 可查看有访问权限的群任务，添加 `computers` 可在任务里打开自己的 Bot 电脑。
 
 ```sh
 pnpm build:task
@@ -471,6 +482,8 @@ pnpm test:task
 
 通过环境变量或仓库根目录的 `.env` 配置 `HYPERBOT_MODEL_KEY`、已开通的 `HYPERBOT_MODEL` 和 `HYPERBOT_MODEL_URL`。贵阳和香港使用各自控制台列出的 OpenAI 兼容基地址。`.env` 在 Git 忽略列表中。[华为云 MaaS OpenAI 兼容接口](https://support.huaweicloud.com/model-call-maas/model-call-021.html)
 
+使用贵阳一的 DeepSeek-V4.1-Flash-1017 时，将模型 ID 设为 `deepseek-v4.1-flash-1017`，基地址设为 `https://api.modelarts-maas.com/openai/v1`。该版本支持图片输入，如需通过截图操作电脑，可将 `HYPERBOT_MODEL_ACCEPTS_IMAGES` 设为 `1`。[华为云 MaaS 对话接口](https://support.huaweicloud.com/model-call-maas/model-call-021.html)
+
 贵阳一的 MaaS 预置版 `deepseek-v4-flash` 已下线。需要调用这个确切版本时，可使用已部署的 ModelArts 在线服务，将 `HYPERBOT_MODEL` 设为 `deepseek-v4-flash`，`HYPERBOT_MODEL_URL` 设为控制台的公网调用 URL 加 `/v1`，并使用绑定到该服务的 API Key。[MaaS 下线公告](https://support.huaweicloud.com/bulletin-maas/bulletin-maas-0002.html) [ModelArts 部署与调用指南](https://support.huaweicloud.com/qs-modelarts/modelarts_ds4_001.html)
 
 ```sh
@@ -478,7 +491,7 @@ pnpm build
 pnpm test:modelarts
 ```
 
-真实测试单独启动基座和 Worker，通过 SDK 请求模型返回随机校验标记。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
+真实测试单独启动基座和 Worker，通过 SDK 校验流式回复中的随机标记，并等待一次真实工具调用，把用户答案提交给原任务以验证续跑。GitHub Actions 可在 `main` 手动触发同一测试。为 `modelarts` 环境配置模型 ID 和地址变量，以及同名 API Key secret。
 
 ### 真实依赖的群聊发布验收
 

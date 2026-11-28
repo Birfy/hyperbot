@@ -184,7 +184,7 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
   const newWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: modelName, HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
-    HYPERBOT_MODEL_ACCEPTS_IMAGES: undefined,
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
   }, "Hyperbot worker listening at ");
   async function newHost(worker, computerBackend = backend, revision = "desktop-v1") {
     const store = new Store(database);
@@ -388,6 +388,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ");
   const { backend, client, address } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken), { persistentAgent: true });
   assert((await client.capabilities()).features.includes("persistent-agent"));

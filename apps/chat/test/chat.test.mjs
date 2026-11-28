@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { modelReply } from "../../../tests/support/openai.mjs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
@@ -272,6 +273,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "chat-fixture", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:", undefined, {
     id: "chat-publisher", version: "1",
@@ -295,15 +297,24 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const appEntry = await admin.createApplication("Reference chat", ["bots", "groups", "computers"]);
   const credential = await admin.issueAppCredential(appEntry.id, user.id);
   const userClient = new HyperbotClient(baseUrl, credential);
+  const peerRegistration = await admin.createAppCredential(appEntry.id, other.id, "Browser session fixture");
+  const peerCredential = peerRegistration.token;
   const peerClient = new HyperbotClient(baseUrl, await admin.issueAppCredential(appEntry.id, other.id));
+  const peerKey = "hyperbot-browser-peer-access-fixture";
   const serviceCredential = await admin.issueAppCredential(appEntry.id, service.id);
   const serviceClient = new HyperbotClient(baseUrl, serviceCredential);
   const serviceChat = createChatApp({ baseUrl, accessKey, credential: serviceCredential });
   t.after(() => serviceChat.close());
   const serviceWebsite = await serviceChat.listen({ host: "127.0.0.1", port: 0 });
-  const chat = createChatApp({ baseUrl, accessKey, credential });
-  t.after(() => chat.close());
-  const website = await chat.listen({ host: "127.0.0.1", port: 0 });
+  const accountDirectory = await mkdtemp(join(tmpdir(), "hyperbot-chat-accounts-"));
+  t.after(() => rm(accountDirectory, { recursive: true, force: true }));
+  const accountFile = join(accountDirectory, "accounts.json");
+  await writeFile(accountFile, JSON.stringify([{ credential, accessKey }, { credential: peerCredential, accessKey: peerKey }]), { mode: 0o600 });
+  const chat = await start(t, process.execPath, "apps/chat/dist/main.js", {
+    HYPERBOT_CHAT_PORT: "0", HYPERBOT_API_URL: baseUrl, HYPERBOT_CHAT_ACCOUNTS_FILE: accountFile,
+    HYPERBOT_CHAT_CREDENTIAL: "", HYPERBOT_CHAT_ACCESS_KEY: "", HYPERBOT_CHAT_ORIGIN: "",
+  }, "Hyperbot Chat listening at ");
+  const website = chat.address;
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -431,6 +442,47 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await serviceClient.postGroupMessage(serviceGroup.id, { input: "测试服务身份的消息" }, "service-source");
   const serviceMessage = page.locator("article").filter({ hasText: "测试服务身份的消息" });
   await serviceMessage.getByText("服务主体", { exact: true }).waitFor();
+
+  const peerBrowser = await browser.newContext();
+  try {
+    const peerPage = await peerBrowser.newPage();
+    await peerPage.goto(website);
+    await peerPage.getByLabel("访问密钥").fill(peerKey);
+    await peerPage.getByRole("button", { name: "继续" }).click();
+    await peerPage.getByRole("heading", { name: "简报小组", exact: true, level: 1 }).waitFor();
+    const overview = await (await peerPage.request.get(`${website}/api/overview`)).json();
+    assert.deepEqual([overview.user.id, overview.bots], [other.id, []]);
+    assert.equal((await peerPage.request.get(`${website}/api/bots/${atlas.id}/conversations`)).status(), 404);
+    await message(peerPage, "Bob 从同一个聊天插件发来的消息");
+    const bobMessage = page.locator("article").filter({ hasText: "Bob 从同一个聊天插件发来的消息" });
+    await bobMessage.getByText("Bob", { exact: true }).waitFor();
+    const sent = (await peerClient.listGroupMessages(serviceGroup.id)).find(({ text }) => text === "Bob 从同一个聊天插件发来的消息");
+    assert.equal(sent.authorId, other.id);
+    assert(!String(await peerPage.content()).includes(peerCredential));
+
+    const [cookie] = (await peerBrowser.cookies(website)).filter(({ name }) => name === "hyperbot_chat_session");
+    assert(cookie.httpOnly);
+    const headers = { cookie: `${cookie.name}=${cookie.value}` };
+    const { eventCursor } = await peerClient.groupChat(serviceGroup.id);
+    const feed = await fetch(`${website}/api/groups/${serviceGroup.id}/events?cursor=${eventCursor}`, { headers, signal: AbortSignal.timeout(6_000) });
+    assert.equal(feed.status, 200);
+    const reader = feed.body.getReader();
+    assert.equal((await reader.read()).done, false);
+    await peerPage.getByRole("button", { name: "退出登录" }).click();
+    await peerPage.getByRole("heading", { name: "登录聊天" }).waitFor();
+    assert.equal((await reader.read()).done, true);
+    assert.equal((await fetch(`${website}/api/overview`, { headers })).status, 401);
+
+    await peerPage.getByLabel("访问密钥").fill(peerKey);
+    await peerPage.getByRole("button", { name: "继续" }).click();
+    await peerPage.getByRole("heading", { name: "简报小组", exact: true, level: 1 }).waitFor();
+    await admin.revokeAppCredential(appEntry.id, peerRegistration.credential.id);
+    const revoked = await peerPage.request.get(`${website}/api/overview`);
+    assert.equal(revoked.status(), 401);
+    assert.deepEqual(await revoked.json(), { error: "sign_in_required" });
+    assert.equal((await (await page.request.get(`${website}/api/overview`)).json()).user.id, user.id);
+  } finally { await peerBrowser.close(); }
+
   await page.getByRole("button", { name: "自动化" }).click();
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByText("新建定时任务", { exact: true }).click();

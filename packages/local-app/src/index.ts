@@ -1,11 +1,14 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { ActionResolution, ComputerInput, MemberKind } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
-export type LocalAppOptions = { baseUrl: string; credential: string; accessKey: string; applicationOrigin?: string };
+type LocalAppAccount = { credential: string; accessKey: string };
+export type LocalAppOptions = { baseUrl: string; applicationOrigin?: string } & (
+  LocalAppAccount | { accounts: readonly LocalAppAccount[] }
+);
 export type LocalApp = FastifyInstance;
 export type Id = { Params: { id: string } };
 export type WithBody<Body> = Id & { Body: Body };
@@ -16,29 +19,57 @@ export const resourceId = (value: unknown): value is string => typeof value === 
 export const memberKind = (value: unknown): value is MemberKind => value === "user" || value === "bot";
 
 const maxAge = 12 * 60 * 60;
-const digest = (value: string) => createHash("sha256").update(value).digest();
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const imports = JSON.stringify({ imports: {
   "@hyperbot/local-app/view": "/shared/view.js", "@hyperbot/local-app/desktop": "/shared/desktop.js",
   "@hyperbot/local-app/actions": "/shared/actions.js",
 } });
 const importsHash = createHash("sha256").update(imports).digest("base64");
 
-export function openLocalApp({ baseUrl, credential, accessKey, applicationOrigin }: LocalAppOptions, cookie: string) {
-  const app = Fastify({ bodyLimit: 65_536, forceCloseConnections: true });
-  const client = new HyperbotClient(baseUrl, credential, { origin: applicationOrigin });
-  const signingKey = randomBytes(32);
-  const expectedAccess = digest(accessKey);
-  const sign = (value: string) => createHmac("sha256", signingKey).update(value).digest("base64url");
-
-  function session(request: FastifyRequest): boolean {
-    const raw = request.headers.cookie?.split(/;\s*/).find((entry) => entry.startsWith(cookie + "="))?.slice(cookie.length + 1);
-    const [expires, signature] = raw?.split(".") ?? [];
-    if (!expires || !signature || !/^\d+$/.test(expires) || Number(expires) <= Date.now()) return false;
-    return timingSafeEqual(digest(sign(expires)), digest(signature));
+declare module "fastify" {
+  interface FastifyRequest {
+    localClient: HyperbotClient;
+    localSessionSignal: AbortSignal;
   }
+}
 
-  app.setErrorHandler((error, _request, reply) => {
-    if (error instanceof HyperbotHttpError) return reply.code(error.status).send({ error: error.code, feature: error.feature });
+export function openLocalApp(options: LocalAppOptions, cookie: string) {
+  const { baseUrl, applicationOrigin } = options;
+  const app = Fastify({ bodyLimit: 65_536, forceCloseConnections: true });
+  const accounts = new Map<string, HyperbotClient>();
+  for (const { credential, accessKey } of "accounts" in options ? options.accounts : [options]) {
+    const key = digest(accessKey);
+    if (accounts.has(key)) throw new Error("Each local app account requires a distinct access key");
+    accounts.set(key, new HyperbotClient(baseUrl, credential, { origin: applicationOrigin }));
+  }
+  if (!accounts.size) throw new Error("Configure at least one local app account");
+
+  type Session = { client: HyperbotClient; controller: AbortController; timer: ReturnType<typeof setTimeout>; expiresAt: number };
+  const sessions = new Map<string, Session>();
+  function sessionId(request: FastifyRequest): string | undefined {
+    return request.headers.cookie?.split(/;\s*/).find((entry) => entry.startsWith(cookie + "="))?.slice(cookie.length + 1);
+  }
+  function endSession(id?: string) {
+    if (!id) return;
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    clearTimeout(session.timer);
+    session.controller.abort();
+  }
+  const clearCookie = `${cookie}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+  app.decorateRequest("localClient");
+  app.decorateRequest("localSessionSignal");
+  app.addHook("preClose", async () => { for (const id of sessions.keys()) endSession(id); });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof HyperbotHttpError) {
+      if (error.status === 401 && request.localClient) {
+        endSession(sessionId(request));
+        return reply.header("Set-Cookie", clearCookie).code(401).send({ error: "sign_in_required" });
+      }
+      return reply.code(error.status).send({ error: error.code, feature: error.feature });
+    }
     const status: unknown = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
     if (typeof status === "number" && status >= 400 && status < 500) return reply.code(status).send({ error: "invalid_request" });
     return reply.code(502).send({ error: "hyperbot_unavailable" });
@@ -54,8 +85,15 @@ export function openLocalApp({ baseUrl, credential, accessKey, applicationOrigin
     if (request.method !== "GET" && request.method !== "HEAD" && request.headers.origin !== `http://${expected}`) {
       return reply.code(403).send({ error: "same_origin_required" });
     }
-    if (request.url.startsWith("/api/") && request.url !== "/api/sign-in" && !session(request)) {
-      return reply.code(401).send({ error: "sign_in_required" });
+    if (request.url.startsWith("/api/") && request.url !== "/api/sign-in") {
+      const id = sessionId(request);
+      const session = id && sessions.get(id);
+      if (!session || session.expiresAt <= Date.now()) {
+        endSession(id);
+        return reply.code(401).send({ error: "sign_in_required" });
+      }
+      request.localClient = session.client;
+      request.localSessionSignal = session.controller.signal;
     }
   });
   app.addHook("preHandler", async ({ params }, reply) => {
@@ -64,20 +102,25 @@ export function openLocalApp({ baseUrl, credential, accessKey, applicationOrigin
       return reply.code(400).send({ error: "invalid_request" });
     }
   });
-  app.post<{ Body: { key?: string } }>("/api/sign-in", async ({ body }, reply) => {
-    if (typeof body?.key !== "string" || !timingSafeEqual(digest(body.key), expectedAccess)) {
-      return reply.code(401).send({ error: "invalid_access_key" });
-    }
+  app.post<{ Body: { key?: string } }>("/api/sign-in", async (request, reply) => {
+    const key = request.body?.key;
+    const client = typeof key === "string" && accounts.get(digest(key));
+    if (!client) return reply.code(401).send({ error: "invalid_access_key" });
     if ((await client.currentUser()).kind === "service") {
       return reply.code(403).send({ error: "human_session_required" });
     }
-    const expires = String(Date.now() + maxAge * 1000);
-    return reply.header("Set-Cookie", `${cookie}=${expires}.${sign(expires)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`)
+    endSession(sessionId(request));
+    const id = randomBytes(32).toString("base64url");
+    sessions.set(id, { client, controller: new AbortController(), expiresAt: Date.now() + maxAge * 1000,
+      timer: setTimeout(() => endSession(id), maxAge * 1000).unref() });
+    return reply.header("Set-Cookie", `${cookie}=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`)
       .code(204).send();
   });
-  app.post("/api/sign-out", async (_request, reply) => reply
-    .header("Set-Cookie", `${cookie}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`).code(204).send());
-  return { app, client };
+  app.post("/api/sign-out", async (request, reply) => {
+    endSession(sessionId(request));
+    return reply.header("Set-Cookie", clearCookie).code(204).send();
+  });
+  return { app };
 }
 
 export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, string]>) {
@@ -94,50 +137,51 @@ export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, s
   }
 }
 
-export function mountActions(app: FastifyInstance, client: HyperbotClient) {
-  app.get<Id>("/api/runs/:id", ({ params }) => client.getRun(params.id));
-  app.get<Id>("/api/runs/:id/summary", ({ params }) => client.runSummary(params.id));
+export function mountActions(app: FastifyInstance) {
+  app.get<Id>("/api/runs/:id", ({ params, localClient }) => localClient.getRun(params.id));
+  app.get<Id>("/api/runs/:id/summary", ({ params, localClient }) => localClient.runSummary(params.id));
   app.get<Cursor>("/api/runs/:id/events", (request, reply) =>
-    stream(request, reply, (cursor, signal) => client.events(request.params.id, cursor, signal)));
-  app.post<Id>("/api/runs/:id/cancel", ({ params }) => client.cancelRun(params.id));
-  app.post<WithBody<Key>>("/api/runs/:id/retry-handoff", ({ params, body }, reply) =>
-    validKey(body?.key) ? client.retryHandoff(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
-  app.post<WithBody<Key>>("/api/runs/:id/retry-automation", ({ params, body }, reply) =>
-    validKey(body?.key) ? client.retryAutomation(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
-  app.get<Id>("/api/runs/:id/input-artifacts", ({ params }) => client.listInputArtifacts(params.id));
-  app.get<Id>("/api/runs/:id/artifacts", ({ params }) => client.listArtifacts(params.id));
-  app.get<Id>("/api/runs/:id/deliveries", ({ params }) => client.listResultDeliveries(params.id));
+    stream(request, reply, (cursor, signal) => request.localClient.events(request.params.id, cursor, signal)));
+  app.post<Id>("/api/runs/:id/cancel", ({ params, localClient }) => localClient.cancelRun(params.id));
+  app.post<WithBody<Key>>("/api/runs/:id/retry-handoff", ({ params, body, localClient }, reply) =>
+    validKey(body?.key) ? localClient.retryHandoff(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
+  app.post<WithBody<Key>>("/api/runs/:id/retry-automation", ({ params, body, localClient }, reply) =>
+    validKey(body?.key) ? localClient.retryAutomation(params.id, body.key) : reply.code(400).send({ error: "invalid_request" }));
+  app.get<Id>("/api/runs/:id/input-artifacts", ({ params, localClient }) => localClient.listInputArtifacts(params.id));
+  app.get<Id>("/api/runs/:id/artifacts", ({ params, localClient }) => localClient.listArtifacts(params.id));
+  app.get<Id>("/api/runs/:id/deliveries", ({ params, localClient }) => localClient.listResultDeliveries(params.id));
   app.post<{ Params: { id: string; deliveryId: string } }>("/api/runs/:id/deliveries/:deliveryId/retry",
-    ({ params }) => client.retryResultDelivery(params.id, params.deliveryId));
-  app.get<{ Querystring: { runId?: string } }>("/api/actions", ({ query }) => client.listActions(query.runId));
-  app.get("/api/actions/inbox", () => client.actionInbox());
+    ({ params, localClient }) => localClient.retryResultDelivery(params.id, params.deliveryId));
+  app.get<{ Querystring: { runId?: string } }>("/api/actions", ({ query, localClient }) => localClient.listActions(query.runId));
+  app.get("/api/actions/inbox", ({ localClient }) => localClient.actionInbox());
   app.get<Cursor>("/api/actions/events", (request, reply) =>
-    stream(request, reply, (cursor, signal) => client.actionEvents(cursor, signal)));
-  app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body }) => client.resolveAction(params.id, body));
-  app.post<Id>("/api/artifacts/:id/publish", ({ params }) => client.publishArtifact(params.id));
-  app.get<Id>("/api/artifacts/:id/download", async ({ params }, reply) => bytes(reply, await client.downloadArtifact(params.id)));
+    stream(request, reply, (cursor, signal) => request.localClient.actionEvents(cursor, signal)));
+  app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body, localClient }) => localClient.resolveAction(params.id, body));
+  app.post<Id>("/api/artifacts/:id/publish", ({ params, localClient }) => localClient.publishArtifact(params.id));
+  app.get<Id>("/api/artifacts/:id/download", async ({ params, localClient }, reply) => bytes(reply, await localClient.downloadArtifact(params.id)));
 }
 
-export function mountDesktop(app: FastifyInstance, client: HyperbotClient) {
+export function mountDesktop(app: FastifyInstance) {
   type DesktopQuery = Id & { Querystring: { runId?: string } };
-  app.get<DesktopQuery>("/api/bots/:id/computer", ({ params, query }) => client.botComputer(params.id, query.runId));
+  app.get<DesktopQuery>("/api/bots/:id/computer", ({ params, query, localClient }) => localClient.botComputer(params.id, query.runId));
   app.get<DesktopQuery>("/api/bots/:id/computer/frame", async (request, reply) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     reply.raw.once("close", abort);
-    try { return await bytes(reply, await client.computerFrame(request.params.id, controller.signal, request.query.runId)); }
+    const signal = AbortSignal.any([controller.signal, request.localSessionSignal]);
+    try { return await bytes(reply, await request.localClient.computerFrame(request.params.id, signal, request.query.runId)); }
     finally { reply.raw.off("close", abort); }
   });
-  app.post<Id>("/api/bots/:id/computer/wake", ({ params }) => client.wakeComputer(params.id));
-  app.post<Id>("/api/bots/:id/computer/sleep", ({ params }) => client.sleepComputer(params.id));
-  app.post<WithBody<{ runId?: string; actionId?: string }>>("/api/bots/:id/computer/lease", ({ params, body }) =>
-    client.takeOverComputer(params.id, body));
-  app.post<WithBody<{ token: string; input: ComputerInput }>>("/api/bots/:id/computer/input", async ({ params, body }, reply) => {
-    await client.sendComputerInput(params.id, body.token, body.input);
+  app.post<Id>("/api/bots/:id/computer/wake", ({ params, localClient }) => localClient.wakeComputer(params.id));
+  app.post<Id>("/api/bots/:id/computer/sleep", ({ params, localClient }) => localClient.sleepComputer(params.id));
+  app.post<WithBody<{ runId?: string; actionId?: string }>>("/api/bots/:id/computer/lease", ({ params, body, localClient }) =>
+    localClient.takeOverComputer(params.id, body));
+  app.post<WithBody<{ token: string; input: ComputerInput }>>("/api/bots/:id/computer/input", async ({ params, body, localClient }, reply) => {
+    await localClient.sendComputerInput(params.id, body.token, body.input);
     return reply.code(204).send();
   });
-  app.delete<WithBody<{ token: string }>>("/api/bots/:id/computer/lease", async ({ params, body }, reply) => {
-    await client.returnComputer(params.id, body.token);
+  app.delete<WithBody<{ token: string }>>("/api/bots/:id/computer/lease", async ({ params, body, localClient }, reply) => {
+    await localClient.returnComputer(params.id, body.token);
     return reply.code(204).send();
   });
 }
@@ -158,12 +202,16 @@ export function stream(request: FastifyRequest<Cursor>, reply: FastifyReply,
   }
   const controller = new AbortController();
   reply.raw.once("close", () => controller.abort());
+  const signal = AbortSignal.any([controller.signal, request.localSessionSignal]);
   async function* frames() {
     yield `retry: 900\n\n`;
     try {
-      for await (const event of events(cursor, controller.signal)) yield `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
+      for await (const event of events(cursor, signal)) {
+        if (signal.aborted) return;
+        yield `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
+      }
     } catch (error) {
-      if (!controller.signal.aborted && error instanceof HyperbotHttpError && [401, 403, 404].includes(error.status)) {
+      if (!signal.aborted && error instanceof HyperbotHttpError && [401, 403, 404].includes(error.status)) {
         yield "event: unavailable\ndata: {}\n\n";
       }
     }
@@ -171,19 +219,40 @@ export function stream(request: FastifyRequest<Cursor>, reply: FastifyReply,
   return reply.type("text/event-stream; charset=utf-8").header("X-Accel-Buffering", "no").send(Readable.from(frames()));
 }
 
+async function configuredAccounts(path: string, variable: string): Promise<LocalAppAccount[]> {
+  let data: unknown;
+  try { data = JSON.parse(await readFile(path, "utf8")); }
+  catch { throw new Error(`Could not read the JSON account file from ${variable}`); }
+  if (!Array.isArray(data) || !data.length) throw new Error(`${variable} must contain a nonempty account array`);
+  return data.map((item: unknown) => {
+    const account = item !== null && typeof item === "object" ? item as Partial<LocalAppAccount> : undefined;
+    if (typeof account?.credential !== "string" || !account.credential || typeof account.accessKey !== "string" || account.accessKey.length < 24) {
+      throw new Error(`Each entry in ${variable} needs a credential and an access key of at least 24 characters`);
+    }
+    return { credential: account.credential, accessKey: account.accessKey };
+  });
+}
+
 export async function startLocalApp(name: string, prefix: "HYPERBOT_CHAT" | "HYPERBOT_TASK", defaultPort: number,
                                     createApp: (options: LocalAppOptions) => FastifyInstance) {
+  const accountVariable = `${prefix}_ACCOUNTS_FILE`;
+  const file = process.env[accountVariable];
   const credential = process.env[`${prefix}_CREDENTIAL`];
   const accessKey = process.env[`${prefix}_ACCESS_KEY`];
-  if (!credential || !accessKey || accessKey.length < 24) {
-    throw new Error(`Set ${prefix}_CREDENTIAL and a 24-character ${prefix}_ACCESS_KEY`);
-  }
   const base = new URL(process.env.HYPERBOT_API_URL ?? "http://127.0.0.1:8701");
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname);
   if (base.username || base.password || !(base.protocol === "https:" || (loopback && base.protocol === "http:"))) {
     throw new Error("Use HTTPS for a remote Hyperbot API");
   }
-  const app = createApp({ baseUrl: base.href, credential, accessKey, applicationOrigin: process.env[`${prefix}_ORIGIN`] || undefined });
+  let accounts: LocalAppAccount[];
+  if (file) accounts = await configuredAccounts(file, accountVariable);
+  else {
+    if (!credential || !accessKey || accessKey.length < 24) {
+      throw new Error(`Set ${accountVariable} or configure ${prefix}_CREDENTIAL and a 24-character ${prefix}_ACCESS_KEY`);
+    }
+    accounts = [{ credential, accessKey }];
+  }
+  const app = createApp({ baseUrl: base.href, accounts, applicationOrigin: process.env[`${prefix}_ORIGIN`] || undefined });
   const address = await app.listen({ host: "127.0.0.1", port: Number(process.env[`${prefix}_PORT`] ?? defaultPort) });
   console.log(`${name} listening at ${address}`);
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => { void app.close(); });

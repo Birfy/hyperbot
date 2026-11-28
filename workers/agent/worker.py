@@ -548,6 +548,10 @@ def main():
     accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "0" if model_name == "deepseek-v4-flash" else "1")
     if accepts_images not in {"0", "1"}:
         raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
+    if os.environ.get("HYPERBOT_PERSISTENT_AGENT", "1") == "1":
+        # Load the harness before accepting requests so a cold import cannot delay execution receipts.
+        import persistent
+
     runtime = JiuwenRuntime(model_name, api_base, api_key, accepts_images=accepts_images == "1")
     # Agent Core can reuse model clients. Keep their event loop alive across requests.
     with asyncio.Runner() as runner, ThreadingHTTPServer(
