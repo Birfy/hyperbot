@@ -364,6 +364,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const approval = page.getByRole("region", { name: "请求确认" });
   await approval.getByRole("button", { name: "允许这一次" }).waitFor();
   await page.screenshot({ path: join(output, "desktop-approval.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await approval.getByRole("button", { name: "允许这一次" }).evaluate((button) => button.scrollIntoView({ block: "nearest" }));
+  await page.screenshot({ path: join(output, "mobile-approval.png") });
+  await page.setViewportSize({ width: 1320, height: 900 });
 
   // Resolve from a second SDK client while the UI stream is offline.
   await context.setOffline(true);
@@ -456,6 +460,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByRole("button", { name: "重试投递", exact: true }).click();
   await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
   assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText("Quill 已接手并完成发布。", { exact: true }).evaluate((reply) => reply.scrollIntoView({ block: "nearest" }));
+  await page.screenshot({ path: join(output, "mobile-handoff.png") });
+  await page.setViewportSize({ width: 1320, height: 900 });
   await page.screenshot({ path: join(output, "desktop-handoff.png") });
   await page.reload();
   await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
@@ -476,9 +484,42 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   while (inputs.length === 0) await sleep(80, undefined, { signal: deadline });
   assert.deepEqual(inputs[0].event, { type: "text", text: "浏览器验收" });
   await page.screenshot({ path: join(output, "desktop-computer.png") });
+  await desktop.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "Atlas", exact: true }).click();
+  await page.getByRole("button", { name: "电脑", exact: true }).click();
+  await desktop.getByText("电脑在另一处接管中。", { exact: false }).waitFor();
+  assert.equal(await desktop.getByRole("button", { name: "接管电脑", exact: true }).isDisabled(), true);
+  assert.equal(await desktop.getByRole("button", { name: "归还电脑" }).count(), 0);
+  assert.equal(await desktop.getByRole("textbox", { name: "输入到电脑" }).count(), 0);
+  await desktop.getByRole("button", { name: "关闭" }).click();
+
+  await page.getByRole("button", { name: "简报小组", exact: true }).click();
+  const pendingTakeover = (await userClient.listActions()).find(({ kind }) => kind === "takeover");
+  assert(pendingTakeover);
+  await takeover.getByRole("button", { name: "打开电脑并接管" }).click();
+  await desktop.getByRole("button", { name: "归还电脑" }).waitFor();
+
+  // A second open tab can request a fresh lease for the same pending action.
+  const secondTab = await context.newPage();
+  await secondTab.goto(page.url());
+  await secondTab.getByRole("region", { name: "需要接管电脑" }).getByRole("button", { name: "打开电脑并接管" }).click();
+  await secondTab.getByRole("dialog", { name: "Atlas的电脑" }).getByRole("button", { name: "接管电脑", exact: true }).click();
+  await secondTab.getByRole("button", { name: "归还电脑" }).waitFor();
+  await desktop.getByRole("button", { name: "接管电脑", exact: true }).waitFor();
+  assert.equal(await desktop.getByRole("textbox", { name: "输入到电脑" }).count(), 0);
+  await secondTab.close();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await desktop.getByRole("button", { name: "接管电脑", exact: true }).click();
+  await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
+  await desktop.getByRole("button", { name: "归还电脑" }).waitFor();
+  await page.screenshot({ path: join(output, "mobile-computer.png") });
   await desktop.getByRole("button", { name: "归还电脑" }).click();
   await desktop.getByRole("button", { name: "关闭" }).click();
+  await page.setViewportSize({ width: 1320, height: 900 });
   await page.getByText("电脑已归还，任务继续完成。", { exact: true }).waitFor();
+  assert.equal((await userClient.getRun(pendingTakeover.runId)).state, "succeeded");
+  assert.equal(inputs.length, 1);
   assert(model.requests.some((history) => JSON.stringify(history).includes("data:image/png;base64,")));
 
   await page.locator("#mentions > summary").click();

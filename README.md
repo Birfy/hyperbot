@@ -377,6 +377,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 所有者可用 `botComputer`、`wakeComputer`、`computerFrame` 和 `sleepComputer` 实现电脑面板。画面接口返回当前 PNG。应用通过自己的服务端调用 SDK，并将按需刷新的画面提供给当前用户。启用 `computer_view`、`computer_input` 和 `computer_request_takeover` 后，Agent Core 可读取截图、使用鼠标键盘和提出接管请求。自动读图需要配置接收图像和工具调用的模型。
 
+参考应用从待处理卡进入电脑面板时，控制权绑定原任务。Bot 所有者可以从其他入口预览同一台电脑，并可回到原任务继续操作或归还。在另一标签页重新接管同一动作时，旧标签页会退出操作状态。
+
 为 Bot 启用 `computer_read_window` 后，可把前台应用的辅助功能树作为文本读入 Agent Core。浏览器优先返回网页内容。用 `application` 可指定一个正在运行的应用。窗口控件和网页文本的可读范围取决于应用提供的辅助功能数据。给纯文本模型配置 `HYPERBOT_MODEL_ACCEPTS_IMAGES=0`，Worker 会省略截图工具和接管回执里的图像。真人仍可从电脑面板查看画面。
 
 桌面镜像在各 Bot 容器内用 Playwright 启动可见的 Chromium，并沿用该 Bot 的浏览器档案。启用 `computer_browser_read` 可列出标签页和读取页面结构。启用 `computer_browser_input` 可打开网页、按控件名称点击、按表单标签填写。点击或填写前须提供标签页 ID 和观察到的 URL，页面跳转后可重新读取。浏览器控制走容器内 Unix socket 和 Chromium 调试管道。人工接管和 Bot 恢复沿用同一浏览器。其他桌面后端可通过可选的 `ComputerBackend.browser` 提供对应实现。 [Playwright 定位器](https://playwright.dev/python/docs/locators)

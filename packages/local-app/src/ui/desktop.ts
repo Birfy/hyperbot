@@ -1,15 +1,21 @@
 import type { BotComputer, ComputerInput, ComputerLease } from "@hyperbot/contracts";
-import { $, api, controls, h, notice, request, segment, submitted } from "./view.js";
+import { $, api, ChatError, controls, h, notice, request, segment, submitted } from "./view.js";
 
 type Target = { botId: string; name: string; runId?: string; actionId?: string };
+type ActiveLease = ComputerLease & Pick<Target, "runId" | "actionId">;
 const statusLabels: Record<BotComputer["state"], string> = {
   disabled: "桌面未启用", sleeping: "休眠中", starting: "正在启动", ready: "已就绪",
   agent: "Bot 正在使用", takeover: "人工接管中", fault: "桌面暂时不可用",
 };
-const leases = new Map<string, ComputerLease>();
+const leases = new Map<string, ActiveLease>();
 const keyNames = new Set(["Enter", "Escape", "BackSpace", "Tab", "Space", "Delete", "Home", "End", "PageUp",
   "PageDown", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 let closePrevious: (() => void) | undefined;
+
+function leaseUnavailable(error: unknown): boolean {
+  return error instanceof ChatError && (error.status === 401 || error.status === 403 || error.code === "computer_not_found"
+    || error.code === "computer_lease_required" || error.code === "computer_lease_invalid");
+}
 
 export function openDesktop(target: Target, returned: () => void) {
   closePrevious?.();
@@ -27,8 +33,16 @@ export function openDesktop(target: Target, returned: () => void) {
       placeholder="https://"><button type="submit">打开网页</button></form></div>`, $("#desktop") as HTMLDialogElement);
   const path = `/api/bots/${segment(target.botId)}/computer`;
   const query = target.runId ? `?runId=${segment(target.runId)}` : "";
-  const screen = $<HTMLImageElement>("#desktop-frame");
-  const state = $("#desktop-status");
+  const screen = $<HTMLImageElement>("#desktop-frame", dialog);
+  const state = $("#desktop-status", dialog);
+  const empty = $("#desktop-empty", dialog);
+  const owner = $("#desktop-owner", dialog);
+  const wake = $<HTMLButtonElement>("#wake-desktop", dialog);
+  const sleep = $<HTMLButtonElement>("#sleep-desktop", dialog);
+  const take = $<HTMLButtonElement>("#take-desktop", dialog);
+  const release = $<HTMLButtonElement>("#return-desktop", dialog);
+  const paste = $<HTMLFormElement>("#desktop-paste", dialog);
+  const openUrl = $<HTMLFormElement>("#desktop-url", dialog);
   const controller = new AbortController();
   let computer: BotComputer | undefined;
   let objectUrl: string | undefined;
@@ -36,70 +50,89 @@ export function openDesktop(target: Target, returned: () => void) {
   let lastWheel = 0;
   let busy = false;
 
-  function localLease() {
+  function heldLease() {
     const lease = leases.get(target.botId);
     if (lease && Date.parse(lease.expiresAt) > Date.now()) return lease;
     leases.delete(target.botId);
   }
 
+  function localLease(lease = heldLease()) {
+    if (lease && lease.runId === target.runId && (!target.actionId || lease.actionId === target.actionId)) return lease;
+  }
+
+  function forget(lease: ActiveLease) {
+    if (leases.get(target.botId) === lease) leases.delete(target.botId);
+  }
+
+  function hideFrame(message: string) {
+    screen.hidden = true;
+    screen.removeAttribute("src");
+    empty.textContent = message;
+    empty.hidden = false;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = undefined;
+  }
+
   function render() {
-    const active = localLease();
-    state.textContent = computer ? statusLabels[computer.state] : "读取状态";
+    const held = heldLease();
+    const active = localLease(held);
+    const heldForAnotherTask = !!held && !active;
+    const label = computer ? statusLabels[computer.state] : "读取状态";
+    if (state.textContent !== label) state.textContent = label;
     const canWake = computer && ["sleeping", "fault"].includes(computer.state);
-    const wake = $<HTMLButtonElement>("#wake-desktop");
-    const sleep = $<HTMLButtonElement>("#sleep-desktop");
     wake.hidden = sleep.hidden = !!computer?.requiresLeaseForFrame;
     wake.disabled = busy || !canWake;
     sleep.disabled = busy || computer?.state !== "ready";
-    const take = $<HTMLButtonElement>("#take-desktop");
     take.hidden = !!active;
-    take.disabled = busy || !computer || computer.state === "disabled" || computer.state === "starting";
-    const release = $<HTMLButtonElement>("#return-desktop");
+    take.disabled = busy || heldForAnotherTask || !computer || computer.state === "disabled" || computer.state === "starting";
     release.hidden = !active;
     release.disabled = busy;
-    $("#desktop-paste").hidden = !active;
-    $("#desktop-url").hidden = !active;
+    paste.hidden = !active;
+    openUrl.hidden = !active;
     screen.classList.toggle("interactive", !!active);
-    $("#desktop-owner").textContent = active ? "你正在操作。点击画面可输入鼠标和键盘操作。" : "";
+    const inputStatus = active ? "你正在操作。点击画面可输入鼠标和键盘操作。"
+      : heldForAnotherTask ? "电脑在另一处接管中。请回到发起接管的任务或 Bot 页面继续操作。" : "";
+    if (owner.textContent !== inputStatus) owner.textContent = inputStatus;
     if (computer?.requiresLeaseForFrame && !active) {
-      screen.hidden = true;
-      $("#desktop-empty").hidden = false;
-      $("#desktop-empty").textContent = "接管后可查看桌面画面。";
+      hideFrame("接管后可查看桌面画面。");
     } else if (computer && ["disabled", "sleeping", "starting", "fault"].includes(computer.state)) {
-      screen.hidden = true;
-      $("#desktop-empty").hidden = false;
-      $("#desktop-empty").textContent = statusLabels[computer.state];
+      hideFrame(statusLabels[computer.state]);
     }
   }
 
   async function poll() {
     if (reading || controller.signal.aborted) return;
     reading = true;
+    const observedLease = heldLease();
     try {
-      computer = await api<BotComputer>(path + query);
+      const status = await request(path + query, { signal: controller.signal });
+      computer = await status.json() as BotComputer;
       if (controller.signal.aborted) return;
-      if (computer.state !== "takeover" && !busy) leases.delete(target.botId);
+      if (observedLease && !busy) {
+        const canSeeLease = !computer.requiresLeaseForFrame || computer.runId === observedLease.runId;
+        if (computer.state !== "takeover" || observedLease.computerId !== computer.id
+          || (canSeeLease && computer.leaseExpiresAt !== observedLease.expiresAt)) forget(observedLease);
+      }
       render();
-      if (["ready", "agent", "takeover"].includes(computer.state) && (!computer.requiresLeaseForFrame || localLease())) {
+      const viewingLease = localLease();
+      if (["ready", "agent", "takeover"].includes(computer.state) && (!computer.requiresLeaseForFrame || viewingLease)) {
         const frame = await request(`${path}/frame${query}`, { signal: controller.signal });
         const blob = await frame.blob();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || (computer.requiresLeaseForFrame && localLease() !== viewingLease)) return;
         const next = URL.createObjectURL(blob);
         screen.src = next;
         screen.hidden = false;
-        $("#desktop-empty").hidden = true;
+        empty.hidden = true;
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         objectUrl = next;
       }
     } catch (error) {
-      if (computer?.requiresLeaseForFrame) {
-        screen.hidden = true;
-        screen.removeAttribute("src");
-        $("#desktop-empty").hidden = false;
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        objectUrl = undefined;
-      }
-      if (!controller.signal.aborted) state.textContent = error instanceof Error ? error.message : String(error);
+      if (controller.signal.aborted) return;
+      const denied = leaseUnavailable(error);
+      if (observedLease && localLease(observedLease) && denied) forget(observedLease);
+      render();
+      if (denied || computer?.requiresLeaseForFrame) hideFrame("当前无法查看桌面画面。");
+      state.textContent = error instanceof Error ? error.message : String(error);
     } finally {
       reading = false;
     }
@@ -109,29 +142,38 @@ export function openDesktop(target: Target, returned: () => void) {
     if (busy) return;
     busy = true;
     render();
-    try { await action(); } catch (error) { notice(error); }
+    try { await action(); } catch (error) { if (!controller.signal.aborted) notice(error); }
     finally { busy = false; if (!controller.signal.aborted) { render(); void poll(); } }
   }
 
   async function input(data: ComputerInput) {
     const lease = localLease();
-    if (!lease) return;
-    try { await api(`${path}/input`, { token: lease.token, input: data }); }
-    catch (error) { notice(error); }
-    finally { void poll(); }
+    if (!lease || busy) return false;
+    try {
+      await api(`${path}/input`, { token: lease.token, input: data });
+      return true;
+    } catch (error) {
+      if (leaseUnavailable(error)) forget(lease);
+      if (!controller.signal.aborted) { render(); notice(error); }
+      return false;
+    } finally { void poll(); }
   }
 
-  $<HTMLButtonElement>("#wake-desktop").onclick = () => void command(async () => { computer = await api(`${path}/wake`, {}); });
-  $<HTMLButtonElement>("#sleep-desktop").onclick = () => void command(async () => { computer = await api(`${path}/sleep`, {}); });
-  $<HTMLButtonElement>("#take-desktop").onclick = () => void command(async () => {
+  wake.onclick = () => void command(async () => { computer = await api(`${path}/wake`, {}); });
+  sleep.onclick = () => void command(async () => { computer = await api(`${path}/sleep`, {}); });
+  take.onclick = () => void command(async () => {
     const lease = await api<ComputerLease>(`${path}/lease`, { runId: target.runId, actionId: target.actionId });
-    leases.set(target.botId, lease);
+    leases.set(target.botId, { ...lease, runId: target.runId, actionId: target.actionId });
   });
-  $<HTMLButtonElement>("#return-desktop").onclick = () => void command(async () => {
+  release.onclick = () => void command(async () => {
     const lease = localLease();
     if (!lease) return;
-    await api(`${path}/lease`, { token: lease.token }, "DELETE");
-    leases.delete(target.botId);
+    try { await api(`${path}/lease`, { token: lease.token }, "DELETE"); }
+    catch (error) {
+      if (leaseUnavailable(error)) forget(lease);
+      throw error;
+    }
+    forget(lease);
     returned();
   });
   screen.onclick = (event) => {
@@ -158,24 +200,27 @@ export function openDesktop(target: Target, returned: () => void) {
       ...(event.altKey ? ["Alt"] : []), ...(event.shiftKey ? ["Shift"] : []), key];
     void input({ type: "key", keys });
   };
-  for (const name of ["text", "url"] as const) {
-    const form = $<HTMLFormElement>(name === "text" ? "#desktop-paste" : "#desktop-url");
+  for (const [name, form] of [["text", paste], ["url", openUrl]] as const) {
     form.onsubmit = (event) => {
       event.preventDefault();
       const value = String(new FormData(form).get(name) ?? "");
       if (value) void submitted(form, async () => {
-        await input(name === "text" ? { type: "text", text: value } : { type: "open_url", url: value });
-        form.reset();
+        if (await input(name === "text" ? { type: "text", text: value } : { type: "open_url", url: value })) form.reset();
       });
     };
   }
   const timer = setInterval(() => void poll(), 1150);
-  closePrevious = () => {
+  function close() {
     controller.abort();
     clearInterval(timer);
+    dialog.removeEventListener("close", onDialogClose);
     if (objectUrl) URL.revokeObjectURL(objectUrl);
-  };
-  dialog.addEventListener("close", closePrevious, { once: true });
+    if (closePrevious === close) closePrevious = undefined;
+  }
+  function onDialogClose() { if (!dialog.open) close(); }
+  closePrevious = close;
+  dialog.addEventListener("close", onDialogClose);
+  render();
   void poll();
 }
 
