@@ -857,6 +857,8 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
       await eventually("Playwright did not submit the reviewed browser form after handback", async () =>
         (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n")
           .includes(`/review-confirmation?note=${reviewNote} fixture_review=granted`), stageTimeout);
+      await owner.returnComputer(reviewer.id, ownerLease.token);
+      await assert.rejects(other.returnComputer(reviewer.id, ownerLease.token), { status: 404 });
     }
 
     await eventually(`Reviewer browser did not use its authorized profile for ${reviewId}`,
