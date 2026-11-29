@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { localAdmin } from "../apps/server/dist/access.js";
+import { restoreMarkerName } from "../apps/server/dist/data-directory.js";
 import { Store } from "../apps/server/dist/store.js";
 import { FileArtifactStore } from "../apps/server/dist/tools.js";
 import { payloadDigest } from "../apps/server/dist/webhooks.js";
@@ -82,6 +83,20 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
 
   assert.deepEqual(JSON.parse((await cli(target, "restore")).stdout), { command: "restore", artifacts: 1, desktopProfiles: null });
   await assert.rejects(cli(target, "restore"), { stderr: /new database path/ });
+  const marker = join(dirname(target), restoreMarkerName);
+  const restoredContent = join(dirname(target), "artifacts", artifactId);
+  const backup = createHash("sha256").update(await readFile(join(bundle, "manifest.json"))).digest("hex");
+  const interruptedRestore = JSON.stringify({ operation: randomUUID(), backup, databasePath: target });
+  await writeFile(marker, interruptedRestore, { flag: "wx" });
+  const corruptContent = Buffer.alloc(bytes.length);
+  await writeFile(restoredContent, corruptContent);
+  await assert.rejects(cli(target, "restore"), { stderr: /checksum mismatch/ });
+  assert.equal(await readFile(marker, "utf8"), interruptedRestore);
+  assert.deepEqual(await readFile(restoredContent), corruptContent);
+  await assert.rejects(main(target), /restore is unfinished/);
+  await writeFile(restoredContent, bytes);
+  assert.equal(JSON.parse((await cli(target, "restore")).stdout).artifacts, 1);
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
   host = await main(target);
   const restored = new HyperbotClient(host.address, ownerKey);
   assert.equal((await restored.getBot(bot.id)).name, "Archive version from WAL");

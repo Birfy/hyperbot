@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { localAdmin } from "../apps/server/dist/access.js";
+import { restoreMarkerName } from "../apps/server/dist/data-directory.js";
 import { Store } from "../apps/server/dist/store.js";
 import { FileArtifactStore } from "../apps/server/dist/tools.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
@@ -129,7 +130,19 @@ test("move a live data set from native storage to extensions and restore it back
     await assert.rejects(cli(target, "restore", first, extension), { stderr: /Target memory storage already holds different records/ });
     assert.deepEqual(JSON.parse(await readFile(memoryFile, "utf8")), otherRecords);
     await writeFile(memoryFile, priorImport);
+    const marker = join(dirname(target), restoreMarkerName);
+    const interruptedRestore = JSON.parse(await readFile(marker, "utf8"));
     assert.equal(JSON.parse((await cli(target, "restore", first, extension)).stdout).artifacts, 1);
+    interruptedRestore.databaseSha256 = createHash("sha256").update(await readFile(target)).digest("hex");
+    await writeFile(marker, JSON.stringify(interruptedRestore), { flag: "wx" });
+    const storedContent = join(dirname(target), "encoded-files", `${fileId}.b64`);
+    const storedBytes = await readFile(storedContent);
+    await writeFile(storedContent, Buffer.alloc(oldBytes.length).toString("base64"));
+    await assert.rejects(cli(target, "restore", first, extension), { stderr: /Restored artifact checksum mismatch/ });
+    await assert.rejects(launch(target, extension), /restore is unfinished/);
+    await writeFile(storedContent, storedBytes);
+    assert.equal(JSON.parse((await cli(target, "restore", first, extension)).stdout).artifacts, 1);
+    await assert.rejects(readFile(marker), { code: "ENOENT" });
     await assert.rejects(launch(target), /does not match the database/);
     const db = new DatabaseSync(target, { readOnly: true });
     try {

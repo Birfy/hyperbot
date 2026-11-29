@@ -4,7 +4,7 @@ import { chmod, copyFile, link, lstat, mkdir, readFile, rename, rm, writeFile } 
 import { basename, dirname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { desktopHomeArchiveFormat, type DesktopArchives } from "@hyperbot/core";
+import { desktopHomeArchiveFormat, type ArtifactStore, type DesktopArchives } from "@hyperbot/core";
 import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerName } from "./data-directory.js";
 import { dockerDesktopArchivesId } from "./desktop-archives.js";
 import { assertStorage, bindStorage, configuredStorage, openStorage, storedStorage, type OpenStorage, type StorageSelection } from "./data-storage.js";
@@ -228,6 +228,13 @@ async function writeRestore(marker: string, attempt: Restore, create: boolean): 
   } finally { await rm(pending, { force: true }); }
 }
 
+function verifyStoredArtifact(storage: ArtifactStore, { id, sha256 }: Entry): void {
+  const bytes = storage.read(id);
+  if (!(bytes instanceof Uint8Array) || createHash("sha256").update(bytes).digest("hex") !== sha256) {
+    throw new Error(`Restored artifact checksum mismatch: ${id}`);
+  }
+}
+
 async function restoreStorage(input: string, pendingDatabase: string, directory: string, manifest: Manifest,
                               selection?: StorageSelection): Promise<void> {
   // Upgrade the staging copy before giving records to a plug-in, including older backup formats.
@@ -249,14 +256,12 @@ async function restoreStorage(input: string, pendingDatabase: string, directory:
       }
     }
     if (storage.artifacts) {
-      for (const { id, sha256 } of manifest.artifacts) {
+      for (const entry of manifest.artifacts) {
+        const { id, sha256 } = entry;
         const bytes = await readFile(join(input, "artifacts", id));
         if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error(`Backup checksum mismatch: ${id}`);
         storage.artifacts.importArtifact(id, bytes);
-        const restored = storage.artifacts.read(id);
-        if (!(restored instanceof Uint8Array) || createHash("sha256").update(restored).digest("hex") !== sha256) {
-          throw new Error(`Restored artifact checksum mismatch: ${id}`);
-        }
+        verifyStoredArtifact(storage.artifacts, entry);
       }
     }
     bindStorage(db, configuredStorage(selection), !!storage.memories);
@@ -299,9 +304,17 @@ export async function restoreBackup(source: string, database: string, desktops?:
     }
     const stage = join(directory, `.hyperbot-restore-${attempt.operation}`);
     if (await fileExists(output)) {
-      // SQLite is published last. A crash after publication only needs to finish cleanup.
+      // Keep the instance offline until the published database and its files agree.
       if (await fileDigest(output) !== (attempt.databaseSha256 ?? manifest.databaseSha256)) {
         throw new Error("The restore destination database has changed");
+      }
+      if (selection?.artifactStore) {
+        const storage = openStorage(directory, { artifactStore: selection.artifactStore });
+        try {
+          for (const entry of manifest.artifacts) verifyStoredArtifact(storage.artifacts!, entry);
+        } finally { storage.close(); }
+      } else {
+        await checkEntries(artifacts, manifest.artifacts);
       }
     } else {
       if (profiles.length) {
