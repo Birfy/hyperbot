@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { modelReply } from "../../../tests/support/openai.mjs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -420,11 +420,15 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await settings.getByText("先列出关键结论", { exact: true }).waitFor();
   await settings.getByText("Bot 所在群可用 · 摘要 · 写作", { exact: true }).waitFor();
   const [note] = await userClient.listMemories(atlas.id);
+  await assert.rejects(peerClient.memoryHistory(atlas.id, note.id), { status: 404 });
   const revised = await userClient.updateMemory(atlas.id, note.id, { text: "先给出结论和来源", expectedVersion: note.version });
   await settings.getByRole("button", { name: "删除", exact: true }).click();
   await settings.getByText(revised.text, { exact: true }).waitFor();
   await settings.getByText("这条记忆已在别处更新。请核对最新内容后再试。", { exact: true }).waitFor();
   assert.equal((await userClient.listMemories(atlas.id))[0]?.version, revised.version);
+  await settings.getByRole("button", { name: "修改记录", exact: true }).click();
+  await settings.getByText("创建 · 手动管理", { exact: true }).waitFor();
+  assert.equal(await settings.getByText("修改 · 手动管理", { exact: true }).count(), 2);
   await settings.getByRole("button", { name: "删除", exact: true }).click();
   await settings.getByText("还没有保存的记忆。", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "关闭" }).click();
@@ -498,6 +502,18 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const file = await download;
   assert.equal(file.suggestedFilename(), "团队简报.md");
   assert.equal(await readFile(await file.path(), "utf8"), "# 团队简报\n已完成。\n");
+  const recalled = await userClient.sendMessage(conversation.id, "记住：交付前核对来源", randomUUID());
+  assert.equal((await userClient.waitForRun(recalled.id, undefined, AbortSignal.timeout(8_000))).output, "已存为我的私有记忆。");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await settings.getByRole("button", { name: "修改记录", exact: true }).click();
+  await settings.getByText("创建 · 私聊指令", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "打开来源任务", exact: true }).click();
+  const sourceTurn = page.locator(`[data-run-anchor="${recalled.id}"]`);
+  await settings.waitFor({ state: "hidden" });
+  await sourceTurn.getByText("记住：交付前核对来源", { exact: true }).waitFor();
+  await sourceTurn.and(page.locator(":focus")).waitFor();
+  const [traced] = await userClient.listMemories(atlas.id);
+  await userClient.deleteMemory(atlas.id, traced.id, traced.version);
   await writePerformanceReport(join(output, "performance.json"), {
     browser: browser.version(), persistedQuestionToVisibleMs: questionVisibleAt - questionPersistedAt,
     gatewayRecoveryToVisibleFinalResultMs: reconnectMs,

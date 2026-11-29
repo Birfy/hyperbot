@@ -1,4 +1,5 @@
-import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, Memory } from "@hyperbot/contracts";
+import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, LocalUser, Memory,
+  MemoryRevision } from "@hyperbot/contracts";
 import { $, ChatError, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
 export function botAvatarUrl(bot?: Pick<Bot, "id" | "hasAvatar" | "profileVersion">) {
@@ -19,12 +20,12 @@ async function encodeAvatar(file: File) {
   } finally { image.close(); }
 }
 
-export async function botSettings(botId: string, memoryEnabled: boolean, onSaved: (bot: Bot) => void, editingId?: string) {
+export async function botSettings(botId: string, memoryEnabled: boolean, user: LocalUser, onSaved: (bot: Bot) => void, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
   const [bot, tools, memories] = await Promise.all([
     api<Bot>(path), api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : [],
   ]);
-  const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, onSaved, memoryId);
+  const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, user, onSaved, memoryId);
   const editing = memories.find(({ id }) => id === editingId);
   const visibility = (item: Memory) => item.visibility === "shared" ? "Bot 所在群可用" : "仅自己可用";
   const dialog = controls(`${bot.name}的设置`, `<div class="sheet-body">
@@ -42,7 +43,10 @@ export async function botSettings(botId: string, memoryEnabled: boolean, onSaved
     ${memoryEnabled ? `<section class="settings-section"><h3>Bot 记忆</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
       `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["常用偏好"] : []), ...item.tags].join(" · "))}</small>
         <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">编辑</button>
-        <button type="button" data-delete-memory="${h(item.id)}">删除</button></div></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
+        <button type="button" data-delete-memory="${h(item.id)}">删除</button>
+        <button type="button" data-memory-history="${h(item.id)}" aria-expanded="false"
+          aria-controls="memory-history-${h(item.id)}">修改记录</button></div>
+        <div id="memory-history-${h(item.id)}" data-memory-revisions hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
     <form id="memory-form">
       <label>${editing ? "编辑记忆" : "新记忆"}<textarea name="text" rows="2" required maxlength="1000">${h(editing?.text)}</textarea></label>
       <div class="form-row"><label>可见范围<select name="visibility"><option value="private">仅自己可用</option>
@@ -95,6 +99,20 @@ export async function botSettings(botId: string, memoryEnabled: boolean, onSaved
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
     void reopen(button.dataset.editMemory).catch(notice);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-memory-history]")) button.onclick = async () => {
+    const panel = $<HTMLElement>("[data-memory-revisions]", button.closest("li")!);
+    panel.hidden = !panel.hidden;
+    button.setAttribute("aria-expanded", String(!panel.hidden));
+    if (panel.hidden) return;
+    panel.innerHTML = '<p role="status">正在读取修改记录…</p>';
+    button.disabled = true;
+    try {
+      const revisions = await api<MemoryRevision[]>(`${path}/memories/${segment(button.dataset.memoryHistory!)}/history`);
+      if (dialog.open && panel.isConnected) panel.innerHTML = memoryHistory(revisions, user);
+    } catch (error) {
+      if (dialog.open && panel.isConnected) panel.textContent = error instanceof Error ? error.message : String(error);
+    } finally { button.disabled = false; }
+  };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = async () => {
     const item = memories.find(({ id }) => id === button.dataset.deleteMemory);
     if (!item) return;
@@ -110,6 +128,18 @@ export async function botSettings(botId: string, memoryEnabled: boolean, onSaved
   };
   dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void reopen().catch(notice));
   if (editing) form.querySelector("textarea")?.focus();
+}
+
+function memoryHistory(revisions: MemoryRevision[], user: LocalUser) {
+  const kinds = { legacy: "历史导入", manual: "手动管理", conversation: "私聊指令", agent: "Bot 建议" };
+  const operations = { created: "创建", updated: "修改", deleted: "删除" };
+  const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+  return `<ul class="settings-list">${revisions.toReversed().map(({ at, operation, source, version }) => {
+    const actor = source.userId === user.id ? user.name : source.userId;
+    return `<li class="stacked"><strong>${h(operations[operation])} · ${h(kinds[source.kind])}</strong>
+      <small>版本 ${h(version)}${actor ? ` · ${h(actor)}` : ""}${at ? ` · <time datetime="${h(at)}">${h(dateTime.format(new Date(at)))}</time>` : ""}</small>
+      ${source.runId ? `<button type="button" data-cmd="open-action" data-id="${h(source.runId)}">打开来源任务</button>` : ""}</li>`;
+  }).join("")}</ul>`;
 }
 
 function toolTitle(tool: string) {

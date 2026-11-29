@@ -369,6 +369,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 `addMemory`、`updateMemory`、`deleteMemory` 和 `memoryHistory` 供 Bot 所有者管理条目。编辑和删除可携带 `expectedVersion`，避免旧界面修改或删除更新后的内容。多个进程共用自定义记忆存储时，适配器可实现 `deleteMemoryIfVersion`，在一次存储事务内核对版本并删除。`sourceRunId` 可关联该 Bot 的一条授权私聊记录。历史保留修改人、来源和时间。删除会清除记忆正文和标签，并立即停止召回。旧库迁移后的记忆默认为私有。
 
+聊天插件的 Bot 设置可展开「修改记录」，查看版本、操作人、时间和来源。有来源任务的记录可通过「打开来源任务」回到原私聊，访问仍按基座权限校验。
+
 暂停的任务恢复前会重新核对已经召回的记忆。原条目被删除、改写或失去可见权限时，任务以 `memory_context_unavailable` 中断，原运行和已交付的文件仍可查询。新任务按当前权限重新召回。
 
 默认检索器按条目 ID 召回。自定义检索器可以增加 `retrieveIds(input, candidates)` 来选择同文条目中的具体一条，并继续提供 `retrieve` 以兼容原接口。仅返回正文的检索器遇到同文条目时，基座采用候选中的第一条。模型只接收去重的正文，基座保存选中的条目 ID 供续跑时核对。

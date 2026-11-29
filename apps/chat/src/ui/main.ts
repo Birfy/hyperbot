@@ -670,6 +670,7 @@ function drawLog(current: Thread, forceScroll = false) {
   if (focusKey?.cmd) [...log.querySelectorAll<HTMLButtonElement>("button[data-cmd]")]
     .find((button) => Object.entries(focusKey).every(([key, value]) => button.dataset[key] === value))?.focus({ preventScroll: true });
   else if (focused?.dataset.messageId) messageElement(focused.dataset.messageId)?.focus({ preventScroll: true });
+  else if (focused?.dataset.runAnchor) runAnchor(focused.dataset.runAnchor)?.focus({ preventScroll: true });
 }
 
 function quoteText({ authorName, text }: MessageQuote) {
@@ -699,13 +700,17 @@ function messageElement(id: string) {
   return $("#chat-log").querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
 }
 
+function runAnchor(id: string) {
+  return $("#chat-log").querySelector<HTMLElement>(`[data-run-anchor="${CSS.escape(id)}"]`);
+}
+
 function renderPrivate(current: Thread) {
   const replies = new Map([...current.messages.values()].filter(({ runId }) => runId).map((message) => [message.runId, message]));
   return [...current.runs.values()].map((run) => {
     const source = current.messages.get(current.source.get(run.id) ?? "");
     const reply = replies.get(run.id);
     const replyFiles = reply?.artifacts ?? [];
-    return `<article class="turn">
+    return `<article class="turn" data-run-anchor="${h(run.id)}" tabindex="-1">
       <div class="line own"><div class="message-content" ${messageAnchor(source)}>
         ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
         ${renderQuote(current, source?.replyTo)}
@@ -866,8 +871,13 @@ async function openAction(id: string) {
     const group = run.groupId;
     ($("#sheet") as HTMLDialogElement).close();
     await select({ kind: group ? "group" : "bot", id: group ?? run.botId, conversationId: run.conversationId ?? undefined }, "push");
-    const item = [...document.querySelectorAll<HTMLElement>("[data-run-id]")].find(({ dataset }) => dataset.runId === id);
-    if (item) { item.scrollIntoView({ block: "center" }); return; }
+    const item = runAnchor(id) ?? $("#chat-log").querySelector<HTMLElement>(`[data-run-id="${CSS.escape(id)}"]`);
+    if (item) {
+      const anchor = item.hasAttribute("data-run-anchor") ? item : item.closest<HTMLElement>("[data-message-id]");
+      anchor?.focus({ preventScroll: true });
+      item.scrollIntoView({ block: "center" });
+      return;
+    }
   }
   const artifacts = await api<Artifact[]>(path + "/artifacts");
   const dialog = controls(botName, '<div id="detached-run" class="sheet-body"></div>');
@@ -960,7 +970,7 @@ async function perform(button: HTMLButtonElement) {
         if (thread === current) { pruneMentions(current); drawHeader(current); drawMentions(current); showMembers(current); }
       }
       break;
-    case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), profileChanged); break;
+    case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), overview.user, profileChanged); break;
     case "group-files": if (current?.kind === "group") return showGroupFiles(current); break;
     case "preview-artifact": return openArtifactPreview(id);
     case "quote-message": {

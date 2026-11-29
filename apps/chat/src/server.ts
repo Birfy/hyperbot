@@ -31,6 +31,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return reply.code(204).send();
   });
   app.get<Id>("/api/bots/:id/memories", ({ params, localClient: client }) => client.listMemories(params.id));
+  app.get<{ Params: { id: string; memoryId: string } }>("/api/bots/:id/memories/:memoryId/history",
+    ({ params, localClient: client }) => client.memoryHistory(params.id, params.memoryId));
   app.post<WithBody<MemorySettings & { text: string }>>("/api/bots/:id/memories", ({ params, body, localClient: client }) =>
     client.addMemory(params.id, body.text, body));
   app.patch<{ Params: { id: string; memoryId: string }; Body: MemoryEdit }>("/api/bots/:id/memories/:memoryId",
