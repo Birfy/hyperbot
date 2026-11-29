@@ -10,7 +10,7 @@ import { localAdmin } from "../apps/server/dist/access.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { WorkerRuntime } from "../apps/server/dist/runtime.js";
 import { Store } from "../apps/server/dist/store.js";
-import { KeywordMemories, RecentTurns, estimateContextTokens } from "../packages/core/dist/index.js";
+import { KeywordMemories, RecentTurns, RollingSummary, estimateContextTokens } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
@@ -226,4 +226,61 @@ test("a saved context keeps its original sources when an earlier automation succ
   assert.equal(recent[0].id, priorId);
   assert(!recent.some(({ id }) => id === first.id));
   assert.deepEqual(await client.runContext(current.id, 0), saved);
+});
+
+test("rolling summaries carry validated private sources beyond the raw window and across restarts", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-rolling-context-"));
+  const database = join(directory, "rolling.sqlite");
+  const token = "rolling-summary-test-owner-token";
+  const received = [];
+  let store, api, client;
+  t.after(async () => {
+    await api?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  async function open() {
+    store = new Store(database);
+    api = createApi({ store, token, memories: store, retriever: new KeywordMemories(), logger: false,
+      compressor: new RollingSummary(({ previous, sources }) => {
+        received.push({ previous, sources });
+        return previous?.text ?? sources[0].value.input;
+      }), contextTokenBudget: 850,
+      runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "Acknowledged." }; } },
+    });
+    client = new HyperbotClient(await api.listen({ port: 0, host: "127.0.0.1" }), token);
+  }
+  function complete(botId, conversationId, input) {
+    const { run } = store.enqueue(botId, conversationId, input, randomUUID(), localAdmin);
+    const lease = store.claim();
+    assert.equal(lease.id, run.id);
+    store.finish(run.id, "succeeded", "Acknowledged.", null);
+    store.releaseRunLease(lease);
+    return run;
+  }
+  async function ask(conversationId) {
+    const run = await client.sendMessage(conversationId, "Continue", randomUUID());
+    assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+    return client.runContext(run.id);
+  }
+  const anchor = "The oldest agreed code is ASPEN-8249.";
+  await open();
+  const bot = await client.createBot("Guide", "Use the history.");
+  const conversation = await client.createConversation(bot.id);
+  const isolated = await client.createConversation(bot.id);
+  const earliest = complete(bot.id, conversation.id, anchor);
+  for (let i = 0; i < 10; i++) complete(bot.id, conversation.id, `Progress note ${i}`);
+  const first = await ask(conversation.id);
+  assert.equal(first.fragments[0].sourceIds[0], earliest.id);
+  assert.deepEqual(first.modelHistory.historySummaries, [anchor]);
+  await api.close();
+  await open();
+  for (let i = 0; i < 31; i++) complete(bot.id, conversation.id, `Additional progress ${i}`);
+  const next = await ask(conversation.id);
+  assert.equal(received.at(-1).previous.text, anchor);
+  assert.equal(next.fragments[0].sourceIds[0], earliest.id);
+  assert.deepEqual(next.modelHistory.historySummaries, [anchor]);
+  assert(next.estimatedTokens <= 850);
+  assert.deepEqual(await client.runContext(first.runId), first);
+  complete(bot.id, isolated.id, "Isolated chat");
+  assert.equal((await ask(isolated.id)).modelHistory.historySummaries, undefined);
 });

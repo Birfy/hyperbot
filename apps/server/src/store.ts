@@ -15,7 +15,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerRebinding, migrateArtifactUploads } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { uploadMediaType } from "./artifact-media.js";
-import type { ArtifactStore } from "@hyperbot/core";
+import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
 import { AgentState, AgentStateConflict, InvalidAgentState } from "./agent-state.js";
@@ -32,7 +32,7 @@ import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules
 import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
-  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage, type ConversationRunSnapshot,
+  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type ContextStrategy, type Conversation, type ConversationPage, type ConversationRunSnapshot,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
@@ -1549,6 +1549,28 @@ export class Store implements MemoryStore {
       }));
     }
     return this.privateHistoryBefore(run);
+  }
+
+  rollingHistoryBefore(run: Run, strategy: ContextStrategy): { history: ContextSource[]; previous?: ContextSummary } {
+    const recent = this.historyBefore(run);
+    if (!run.conversationId || run.groupId) return { history: recent };
+    const row = this.db.get<{ snapshot: string }>(`
+      SELECT c.snapshot FROM runs current JOIN runs r ON r.conversation_id = current.conversation_id
+      JOIN context_snapshots c ON c.run_id = r.id
+      WHERE current.id = ? AND r.bot_id = current.bot_id AND r.owner_id = current.owner_id
+      AND r.application_id IS current.application_id AND r.rowid < current.rowid AND r.state = 'succeeded'
+      AND c.attempt = r.execution_attempt
+      AND json_extract(c.snapshot, '$.strategy.id') = ? AND json_extract(c.snapshot, '$.strategy.version') = ?
+      AND json_extract(c.snapshot, '$.fragments[0].kind') = 'summary'
+      ORDER BY r.rowid DESC, c.rowid DESC LIMIT 1
+    `, run.id, strategy.id, strategy.version);
+    if (!row) return { history: recent };
+    const previous = (JSON.parse(row.snapshot) as ContextSnapshot).fragments[0] as ContextSummary;
+    if (!previous.sourceIds.length || previous.sourceIds.length > maxRollingSummarySources) return { history: recent };
+    const history = this.privateHistoryBefore(run, [...new Set([...previous.sourceIds, ...recent.map(({ id }) => id)])]);
+    // A carry is usable only while every original source belongs to the authorized slice.
+    if (!previous.sourceIds.every((id, index) => history[index]?.id === id)) return { history };
+    return { history, previous };
   }
 
   private privateHistoryBefore(run: Run, sourceIds?: readonly string[]): ContextSource[] {

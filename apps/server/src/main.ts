@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { KeywordMemories, RecentTurns, type ComputerBackend } from "@hyperbot/core";
+import { KeywordMemories, RecentTurns, RollingSummary, type ComputerBackend } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
@@ -33,6 +33,10 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
+const contextCompression = process.env.HYPERBOT_CONTEXT_COMPRESSION ?? "recent";
+if (contextCompression !== "recent" && contextCompression !== "rolling") {
+  throw new Error("HYPERBOT_CONTEXT_COMPRESSION must be recent or rolling");
+}
 const { components: extension, modules, computerBackendRevision, toolProviderBindings } = await loadServerExtensions();
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
@@ -83,7 +87,8 @@ if (features.enabled("app-connections") && (composioKey || policy || extension.c
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
-  compressor: extension?.contextCompressor ?? new RecentTurns(), retriever: extension?.memoryRetriever ?? new KeywordMemories(),
+  compressor: extension?.contextCompressor ?? (contextCompression === "rolling" ? new RollingSummary() : new RecentTurns()),
+  retriever: extension?.memoryRetriever ?? new KeywordMemories(),
   artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
   localTools: extension?.localTools, toolProviders: extension?.toolProviders, toolProviderBindings,
   scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,

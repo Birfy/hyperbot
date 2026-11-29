@@ -8,12 +8,61 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
+import { Store } from "../../apps/server/dist/store.js";
+import { localAdmin } from "../../apps/server/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
 import { modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
+
+test("Huawei Cloud recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));
+  const database = join(folder, "history.sqlite");
+  const answer = `BOX-${randomInt(100000, 999999)}`;
+  const store = new Store(database);
+  let conversation, oldRunId;
+  try {
+    const bot = store.createBot("Live context Bot", "Answer from the available conversation data. Output only the requested value.");
+    conversation = store.createConversation(bot.id, localAdmin.userId);
+    for (const input of [`Reference code: ${answer}`, ...Array.from({ length: 13 }, (_, i) => `Unrelated update ${i + 1}`)]) {
+      const { run } = store.enqueue(bot.id, conversation.id, input, randomUUID(), localAdmin);
+      oldRunId ??= run.id;
+      const lease = store.claim();
+      assert.equal(lease.id, run.id);
+      store.finish(run.id, "succeeded", "Acknowledged.", null);
+      store.releaseRunLease(lease);
+    }
+  } finally { store.close(); }
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  let worker, server;
+  t.after(async () => {
+    if (server) await stop(server.child);
+    if (worker) await stop(worker.child);
+    await rm(folder, { recursive: true, force: true });
+  });
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
+    HYPERBOT_CONTEXT_COMPRESSION: "rolling", HYPERBOT_CONTEXT_TOKEN_BUDGET: "1800",
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const run = await client.sendMessage(conversation.id, "What reference code did I give earlier? Reply with only the code.", randomUUID());
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(95_000));
+  assert.equal(result.state, "succeeded", result.error);
+  const context = await client.runContext(run.id);
+  assert.equal(context.strategy.id, "rolling-summary");
+  assert(context.fragments[0].sourceIds.includes(oldRunId));
+  assert(context.modelHistory.historySummaries[0].includes(answer));
+  assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));
+  assert.equal(result.output?.trim(), answer);
+});
 
 async function requestClarification(client, conversationId, states) {
   const signal = AbortSignal.timeout(130_000);

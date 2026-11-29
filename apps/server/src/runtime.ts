@@ -523,9 +523,12 @@ export class Queue {
   }
 
   private async prepareRequest(run: ClaimedRun, signal: AbortSignal): Promise<{ request: ExecutionRequest; principalId: string }> {
-    const history = this.store.features.enabled("context-history") ? this.store.historyBefore(run) : [];
+    const rolling = this.contexts.rollingStrategy;
+    const { history, previous } = this.store.features.enabled("context-history")
+      ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
+      : { history: [] };
     const { modelHistory, snapshot } = await this.contexts.build(history, signal,
-      (error) => this.report(error, run.id, "context_compressor_fallback"));
+      (error) => this.report(error, run.id, "context_compressor_fallback"), previous);
     signal.throwIfAborted();
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);

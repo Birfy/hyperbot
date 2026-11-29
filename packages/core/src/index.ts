@@ -1,7 +1,8 @@
 import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
-export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
+export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
+  type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
 export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
   PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
   VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
