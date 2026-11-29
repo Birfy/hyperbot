@@ -83,6 +83,8 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   const owner = new HyperbotClient(first.baseUrl, first.token);
   assert.deepEqual((await owner.listWorkspaceMembers()).map(({ id }) => id), ["local-owner"]);
   assert.deepEqual((await owner.listBots()).map(({ id }) => id), [first.botId]);
+  assert.deepEqual((await owner.listBotTools(first.botId)).filter(({ enabled }) => enabled).map(({ name }) => name).sort(),
+    ["ask_user", "propose_bot_memory", "save_text_artifact"]);
   assert.equal((await owner.conversation(first.conversationId)).kind, "private");
   assert.equal((await owner.health()).queue.limit, 1);
   assert(!(await owner.capabilities()).features.includes("group-chat"));

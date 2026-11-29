@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
@@ -39,13 +40,32 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
   let worker = await openWorker();
+  const database = join(folder, "hyperbot.sqlite");
   const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
-    HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_DB: database, HYPERBOT_PERSISTENT_AGENT: "1",
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let client = new HyperbotClient(host.address, token);
-  const bot = await client.createBot("Scout", "Original instruction.");
+  const { botTools } = await client.capabilities();
+  assert(botTools.includes("ask_user"));
+  await assert.rejects(client.createBot("Invalid preset", "Do not create.", { enabledTools: ["ask_user", "missing"] }),
+    { status: 400, code: "invalid_bot_tools" });
+  const fault = new DatabaseSync(database);
+  try {
+    fault.exec(`CREATE TRIGGER fail_initial_tool BEFORE INSERT ON bot_tools WHEN NEW.name = 'save_text_artifact'
+      BEGIN SELECT RAISE(ABORT, 'fixture storage failure'); END`);
+    await assert.rejects(client.createBot("Interrupted preset", "Roll back this Bot.", { enabledTools: ["ask_user", "save_text_artifact"] }),
+      { status: 500 });
+    assert.deepEqual(await client.listBots(), []);
+    for (const table of ["bot_tools", "bot_computers", "bot_profile_revisions"]) {
+      assert.equal(fault.prepare(`SELECT count(*) AS total FROM ${table}`).get().total, 0, table);
+    }
+  } finally {
+    fault.exec("DROP TRIGGER IF EXISTS fail_initial_tool");
+    fault.close();
+  }
+  const bot = await client.createBot("Scout", "Original instruction.", { enabledTools: ["ask_user"] });
   assert.equal(bot.profileVersion, 1);
   const computer = await client.botComputer(bot.id);
   const conversation = await client.createConversation(bot.id);
@@ -57,7 +77,6 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
   const outsiderCredential = await client.issueAppCredential(application.id, outsider.id);
   await client.addGroupMember(group.id, "bot", bot.id);
   await client.addGroupMember(group.id, "user", member.id);
-  await client.setBotTool(bot.id, "ask_user", true);
   const send = (text) => client.sendMessage(conversation.id, text, randomUUID());
   const paused = await send("Pause this profile task");
   const deadline = AbortSignal.timeout(10_000);
@@ -92,6 +111,7 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
   const outside = new HyperbotClient(host.address, outsiderCredential);
   assert.deepEqual(await client.getBot(bot.id), edited);
   assert.equal((await client.botComputer(bot.id)).id, computer.id);
+  assert.deepEqual((await client.listBotTools(bot.id)).filter(({ enabled }) => enabled).map(({ name }) => name), ["ask_user"]);
   assert.deepEqual(await client.listConversations(bot.id), [conversation]);
   await assert.rejects(peer.getBot(bot.id), { status: 404 });
   await assert.rejects(peer.updateBot(bot.id, { name: "Another owner" }), { status: 404 });

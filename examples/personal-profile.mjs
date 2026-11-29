@@ -6,6 +6,8 @@ export const personalBotInstructions = `你是用户的个人助手。使用用�
 
 根据工具的实际结果汇报。只有工具确认完成后，才能说已保存、已发送或已修改。需要审批时，让用户通过审批完成决定。遇到拒绝或结果不明的写操作，说明当前状态，避免自动重做。普通工单号可以按用户要求使用。用户需要登录时，请他们在原页面完成必要步骤。聊天中不要索要密码、验证码或支付资料。`;
 
+const initialTools = ["ask_user", "save_text_artifact", "propose_bot_memory"];
+
 export async function openPersonalBot(client, botId) {
   const bots = await client.listBots();
   if (botId) {
@@ -15,10 +17,14 @@ export async function openPersonalBot(client, botId) {
   }
   if (bots.length === 1) return bots[0];
   if (bots.length > 1) throw new Error("当前有多个 Bot，请用 HYPERBOT_BOT_ID 指定要使用的一个。");
+  const { botTools } = await client.capabilities();
+  if (botTools) {
+    return client.createBot("助手", personalBotInstructions, { enabledTools: initialTools.filter((name) => botTools.includes(name)) });
+  }
   const bot = await client.createBot("助手", personalBotInstructions);
   const tools = await client.listBotTools(bot.id);
   for (const { name } of tools) {
-    if (["ask_user", "save_text_artifact", "propose_bot_memory"].includes(name)) await client.setBotTool(bot.id, name, true);
+    if (initialTools.includes(name)) await client.setBotTool(bot.id, name, true);
   }
   return bot;
 }

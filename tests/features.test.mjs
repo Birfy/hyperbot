@@ -89,7 +89,11 @@ test("deployment switches isolate optional capabilities and preserve persisted r
     connector: { get webhookSecret() { assert.fail("Disabled connector was initialized"); } },
   });
   client = reduced.client;
-  const features = new Set((await client.capabilities()).features);
+  const reducedCapabilities = await client.capabilities();
+  const features = new Set(reducedCapabilities.features);
+  assert(!reducedCapabilities.botTools.includes("ask_user"));
+  await assert.rejects(client.createBot("Unavailable preset", "This Bot must not exist.", { enabledTools: ["ask_user"] }),
+    { status: 400, code: "invalid_bot_tools" });
   for (const feature of ["group-chat", "bot-handoff", "handoff-retry", "webhooks", "bot-memory", "desktop-cua",
     "context-history", "local-tools", "app-connections", "connector-triggers"]) {
     assert(!features.has(feature), feature);

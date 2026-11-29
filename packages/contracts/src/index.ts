@@ -9,6 +9,10 @@ export interface Bot {
 export interface BotShare {
   id: string; botId: string; applicationId: string; userId: string; grantedAt: string;
 }
+export interface BotCreateOptions {
+  avatar?: string | null;
+  enabledTools?: readonly string[];
+}
 export interface BotEdit {
   name?: string;
   instructions?: string;

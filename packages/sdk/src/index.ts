@@ -2,7 +2,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type MemorySettings, type Run, type RunEvent, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
-  Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotShare, BotTool,
+  Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
@@ -25,7 +25,7 @@ export class HyperbotClient {
     if (options?.origin !== undefined && !this.origin) throw new Error("Invalid Hyperbot application origin");
   }
 
-  async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[] }> {
+  async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[]; botTools?: string[] }> {
     return this.request("/v1/capabilities");
   }
 
@@ -263,7 +263,7 @@ export class HyperbotClient {
     return this.request("/v1/bots");
   }
 
-  createBot(name: string, instructions: string, options?: Pick<BotEdit, "avatar">): Promise<Bot> {
+  createBot(name: string, instructions: string, options?: BotCreateOptions): Promise<Bot> {
     return this.request("/v1/bots", { name, instructions, ...options });
   }
 

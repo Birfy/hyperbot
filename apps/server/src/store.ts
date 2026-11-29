@@ -158,13 +158,15 @@ export class Store implements MemoryStore {
 
   get eventUpdates() { return this.db.eventUpdates; }
 
-  createBot(name: string, instructions: string, ownerId = localOwnerId, avatar: Uint8Array | null = null): Bot {
+  createBot(name: string, instructions: string, ownerId = localOwnerId, avatar: Uint8Array | null = null,
+            enabledTools: readonly string[] = []): Bot {
     return this.db.transaction(() => {
       const id = randomUUID();
       this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id, avatar) VALUES (?, ?, ?, ?, ?)")
         .run(id, name, instructions, ownerId, avatar);
       this.saveBotRevision(id);
       this.db.prepare("INSERT INTO bot_computers (id, bot_id) VALUES (?, ?)").run(randomUUID(), id);
+      for (const tool of enabledTools) this.tools.setEnabled(id, tool, true);
       return this.getBot(id)!;
     });
   }

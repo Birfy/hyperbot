@@ -4,6 +4,7 @@ import { validComputerFrame } from "./computer-frame.js";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import type { ToolPause } from "./tool-store.js";
+import type { ToolRegistry } from "./tools.js";
 
 const maxAvatarBytes = 40 * 1024;
 const editFields = new Set(["name", "instructions", "avatar", "expectedVersion"]);
@@ -37,7 +38,7 @@ export function sendBotAvatar(reply: FastifyReply, bytes: Uint8Array | undefined
   return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(bytes));
 }
 
-export function registerBotApi(app: FastifyInstance, store: Store, stop: (id: string, pause?: ToolPause) => void) {
+export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRegistry, stop: (id: string, pause?: ToolPause) => void) {
   type BotParams = { Params: { id: string } };
 
   app.get("/v1/bots", async ({ principal }, reply) => principal.scopes.includes("bots")
@@ -49,7 +50,12 @@ export function registerBotApi(app: FastifyInstance, store: Store, stop: (id: st
     const avatarInput = value(body, "avatar");
     const avatar = readAvatar(avatarInput);
     if (!name || !instructions || (avatarInput !== undefined && avatar === undefined)) return issue(reply, 400, "invalid_bot");
-    return reply.code(201).send(store.createBot(name, instructions, principal.userId, avatar));
+    const enabledTools = value(body, "enabledTools");
+    if (enabledTools !== undefined && (!Array.isArray(enabledTools)
+      || !enabledTools.every((tool) => typeof tool === "string" && tools.has(tool)))) {
+      return issue(reply, 400, "invalid_bot_tools");
+    }
+    return reply.code(201).send(store.createBot(name, instructions, principal.userId, avatar, enabledTools));
   });
   app.get<BotParams>("/v1/bots/:id", async ({ principal, params }, reply) => {
     return store.visibleBot(params.id, principal) ?? issue(reply, 404, "bot_not_found");

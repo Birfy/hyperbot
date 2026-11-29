@@ -57,6 +57,8 @@ pnpm bot "帮我把今天要做的事排个优先级"
 
 首次启动会创建一个助手和一个私聊。重启后会沿用 Bot、私聊记录和 Bot 记忆。交互终端会显示澄清问题和待审批内容。任务需要稍后处理时，可用 `pnpm bot --resume <任务 ID>` 查回原任务。
 
+自定义应用也可以通过 `createBot` 的 `enabledTools` 选项在创建时启用工具。具备 Bot 权限的客户端可从 `GET /v1/capabilities` 的 `botTools` 字段获取当前部署可启用的工具名称。基座在同一事务保存 Bot、固定电脑身份与初始工具配置。
+
 个人提示词借鉴 OpenMausBot 对常驻角色、对话习惯和任务数据的区分。助手先给结果，用现有资料消除小疑问，在缺少关键决定时才发起澄清。只在工具确认后汇报已完成的操作。自动化按已配置的格式交付，事件字段只提供任务数据。用 `pnpm test:modelarts` 通过真实模型回归这些行为。[OpenMausBot 提示词装配](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/system-prompt.ts) [OpenMausBot 对话习惯](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/reply-habits.ts)
 
 ### 独立部署基座

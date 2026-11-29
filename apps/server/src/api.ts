@@ -211,6 +211,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get("/v1/health", async ({ principal }, reply) =>
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
   app.get("/v1/capabilities", async ({ principal }) => ({
+    ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
@@ -239,7 +240,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ],
   }));
   app.get("/v1/me", async ({ principal }) => store.access.getUser(principal.userId)!);
-  registerBotApi(app, store, (id, pause) => queue.cancel(id, pause));
+  registerBotApi(app, store, tools, (id, pause) => queue.cancel(id, pause));
   function usableConversation(id: string, principal?: Principal) {
     if (!principal?.scopes.includes("bots")) return undefined;
     const conversation = store.getConversation(id, principal.userId, principal.appId);
