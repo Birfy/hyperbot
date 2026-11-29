@@ -98,8 +98,9 @@ export class ComposioSdkTransport implements ConnectorTransport {
     try {
       signal.throwIfAborted();
       if (!stillAuthorized()) throw new Error("Connection permission was removed");
+      // The session already pins one account. The execution selector requires Composio's multi-account feature.
       const result = await sessions.execute(session.sessionId, {
-        tool_slug: tool, arguments: input, account: account.remoteId,
+        tool_slug: tool, arguments: input,
       }, { signal, maxRetries: 0 });
       if (result.result_type !== "completed") throw new Error("Composio tool did not complete");
       return result.data;

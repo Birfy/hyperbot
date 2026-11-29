@@ -14,6 +14,27 @@ const commit = "GITHUB_COMMIT_EVENT";
 const secret = "test-signing-key-for-project-events";
 const ownerToken = "connector-owner-token-only-for-tests";
 
+test("Composio executes through the pinned account on single-account projects", async (t) => {
+  const transport = new ComposioSdkTransport("test-project-key");
+  const account = { userId: "test-user", toolkit: "github", remoteId: "ca_granted" };
+  const args = { owner: "octocat", repo: "Hello-World" };
+  const signal = AbortSignal.timeout(5_000);
+  const providerSession = {
+    execute: t.mock.fn(async (_id, body) => {
+      assert.deepEqual(body, { tool_slug: read, arguments: args });
+      return { result_type: "completed", data: { full_name: "octocat/Hello-World" } };
+    }),
+    delete: t.mock.fn(async () => {}),
+  };
+  const create = t.mock.method(transport.client.sessions, "create", async () => ({ sessionId: "trs_test" }));
+  t.mock.method(transport.client, "getClient", () => ({ toolRouter: { session: providerSession } }));
+
+  assert.deepEqual(await transport.execute(account, read, args, signal, () => true), { full_name: "octocat/Hello-World" });
+  assert.deepEqual(create.mock.calls[0].arguments[1].connectedAccounts, { github: [account.remoteId] });
+  assert.equal(providerSession.execute.mock.calls[0].arguments[0], "trs_test");
+  assert.equal(providerSession.delete.mock.callCount(), 1);
+});
+
 test("Composio links, fixed-account tools, approval binding, signed triggers, and revocation", async (t) => {
   const store = new Store(":memory:");
   const links = [];
