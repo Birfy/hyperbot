@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ test("profiles replace memory, attachment, and desktop tools independently while
     const input = context.current_request;
     const call = input.startsWith("Propose") ? ["propose_bot_memory", { text: input.slice(8) }]
       : input.startsWith("Inspect") ? ["read_artifact", { artifact_id: context.input_artifacts?.[0]?.id }]
-      : ["computer_read_window", {}];
+      : input.startsWith("Export") ? ["computer_export_file", { path: "Downloads/test.txt" }] : ["computer_read_window", {}];
     const offered = body.tools?.some(({ function: tool }) => tool.name === call[0]);
     const response = offered && !reply ? { role: "assistant", content: null, tool_calls: [{ id: randomUUID(), type: "function",
       function: { name: call[0], arguments: JSON.stringify(call[1]) } }] } : { role: "assistant", content: reply?.content ?? "Unavailable" };
@@ -91,6 +91,7 @@ test("profiles replace memory, attachment, and desktop tools independently while
   await writeFile(path, `
     import { toolServices, platformServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
     import { executionToolServices } from ${JSON.stringify(new URL("../packages/execution/dist/index.js", import.meta.url).href)};
+    import { ComputerManager, computerServices } from ${JSON.stringify(new URL("../packages/execution/dist/computers.js", import.meta.url).href)};
     import { DesktopTools } from ${JSON.stringify(new URL("../packages/execution/dist/computer-tools.js", import.meta.url).href)};
     import { MemoryTools } from ${JSON.stringify(new URL("../packages/execution/dist/memory-tools.js", import.meta.url).href)};
     import { AttachmentTools } from ${JSON.stringify(new URL("../packages/execution/dist/task-materials.js", import.meta.url).href)};
@@ -115,14 +116,21 @@ test("profiles replace memory, attachment, and desktop tools independently while
         const running = new Set();
         host.provide(platformServices.computerBackend, { backend: { width: 1024, height: 768,
           async running() { return [...running]; }, async start(id) { running.add(id); }, async stop(id) { running.delete(id); },
-          async input() {}, async clearClipboard() {}, async readWindow() { return "Window content"; } } });
+          async input() {}, async clearClipboard() {}, async readWindow() { return "Window content"; },
+          async exportFile() { return Buffer.from("Fixture desktop export"); } } });
       } },
       { id: "fixture-desktop-tools", version: "1", provides: [executionToolServices.desktop], activate(host) {
         class OperatorDesktop extends DesktopTools {
-          async execute(...args) { const result = await super.execute(...args); return { content: "Read by the desktop plugin: " + result.content }; }
+          async execute(...args) { const result = await super.execute(...args); return { ...result, content: "Read by the desktop plugin: " + result.content }; }
         }
         host.provide(executionToolServices.desktop, (db, computer, files) => new OperatorDesktop(db, computer, files));
       } },
+      { id: "fixture-computer-manager", version: "1", requires: [store, platformServices.computerBackend],
+        provides: [computerServices.manager], activate(host) {
+          const { backend } = host.require(platformServices.computerBackend);
+          host.provide(computerServices.manager, new ComputerManager(host.require(store), backend, 1, 600000, Date.now, "external-fixture"));
+        },
+      },
     ] };
   `);
   await launch(await writeProfile(folder, [path]));
@@ -143,4 +151,16 @@ test("profiles replace memory, attachment, and desktop tools independently while
   await client.setBotTool(bot.id, "computer_read_window", true);
   const desktop = await client.createRun(bot.id, "Read the desktop window", randomUUID());
   assert.match((await done(desktop)).output, /Read by the desktop plugin: .*Window content/);
+
+  await client.setBotTool(bot.id, "computer_export_file", true);
+  const exportRun = await client.createRun(bot.id, "Export the desktop attachment", randomUUID());
+  const exportAction = await approval(exportRun);
+  await stop(server.child);
+  const updated = join(folder, "tools-revised.mjs");
+  const source = await readFile(path, "utf8");
+  await writeFile(updated, source.replace('id: "fixture-computer-manager", version: "1"', 'id: "fixture-computer-manager", version: "2"'));
+  await launch(await writeProfile(folder, [updated]));
+  assert.equal((await done(exportRun)).error, "continuation_unavailable");
+  await assert.rejects(client.resolveAction(exportAction.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await client.listArtifacts(exportRun.id), []);
 });

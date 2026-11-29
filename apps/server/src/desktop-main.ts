@@ -8,7 +8,7 @@ import { desktopSocketOwner, desktopSocketPath, desktopToken } from "@hyperbot/c
 import { lockFile } from "@hyperbot/persistence/data-directory";
 import { computerBackendPlugin } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
-import { desktopProviderRevision } from "./server-integrations.js";
+import { computerBackendRevision } from "@hyperbot/execution/computers";
 import { loadServerExtensions } from "./server-extension.js";
 
 process.umask(0o077);
@@ -47,7 +47,7 @@ let app: ReturnType<typeof createDesktopHost> | undefined;
 try {
   const binding = host.require(platformServices.computerBackend);
   if (!binding) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computer backend plugin");
-  app = createDesktopHost(binding.backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), desktopProviderRevision(host, plugins));
+  app = createDesktopHost(binding.backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), computerBackendRevision(host, new Set(plugins.keys())));
   app.addHook("onClose", () => host.close());
   await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
   desktopSocketOwner(socket);

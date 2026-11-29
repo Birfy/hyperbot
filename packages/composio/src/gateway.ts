@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { Ajv } from "ajv";
 import type { ConnectorToolkit, ToolDefinition } from "@hyperbot/contracts";
-import type { BoundTool, ConnectorTransport, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
+import { platformServices, type BoundTool, type ConnectorTransport, type ScopedToolProvider, type ToolContext, type ToolResult, type ToolScope } from "@hyperbot/core";
+import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { persistenceServices } from "@hyperbot/persistence";
 import type { AccountRecord, GrantRecord } from "@hyperbot/persistence/connections";
 import type { Store } from "@hyperbot/persistence/store";
 
@@ -16,6 +18,32 @@ interface ToolkitPolicy {
 }
 export type ConnectorPolicy = ReadonlyMap<string, ToolkitPolicy>;
 export type { VerifiedTriggerEvent } from "@hyperbot/core";
+
+export type ConnectorGateway = Pick<ComposioProvider, keyof ComposioProvider>;
+export const connectorServices = Object.freeze({ gateway: pluginService<ConnectorGateway | null>("connector-gateway") });
+
+export function composioGatewayPlugin({ policy, publicUrl, webhookSecret, configured, external }: {
+  policy?: string; publicUrl?: string; webhookSecret?: string; configured: boolean; external: ReadonlySet<string>;
+}): HyperbotPlugin {
+  const { gateway } = connectorServices;
+  const { store } = persistenceServices;
+  const { connectorTransport } = platformServices;
+  return { id: gateway.id, version: "1", provides: [gateway], requires: [store], optional: [connectorTransport], activate(host) {
+    const transport = host.get(connectorTransport);
+    if (!transport && !policy && !configured) return host.provide(gateway, null);
+    if (!policy || !publicUrl || !transport) {
+      throw new Error("Configure the toolkit policy, Hyperbot public URL and either a connector transport or the Composio API key");
+    }
+    const url = new URL(publicUrl);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) || url.username || url.password) {
+      throw new Error("Hyperbot public URL for Composio must use HTTPS outside loopback");
+    }
+    const owner = host.provider(connectorTransport);
+    const revision = owner && external.has(owner.id) ? [owner.id, owner.version] : undefined;
+    host.provide(gateway, new ComposioProvider(host.require(store), transport, readConnectorPolicy(policy), url, webhookSecret, revision));
+  } };
+}
 
 const slugPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
 

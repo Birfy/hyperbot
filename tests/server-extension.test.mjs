@@ -41,6 +41,8 @@ test("plugin services honor dependencies, roll back failed startup, and dispose 
     host.onDispose(() => events.push("source closed"));
   } };
   const consumer = { id: "view", version: "1", provides: [view], requires: [source], activate(host) {
+    assert.deepEqual(host.provider(source), { id: "source", version: "1" });
+    assert.throws(() => host.provider(view), /did not declare view as a dependency/);
     host.provide(view, `value: ${host.require(source)}`);
     host.onDispose(() => events.push(`view closed with ${host.require(source)}`));
   } };

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { ComputerError, type ComputerManager } from "@hyperbot/execution/computers";
+import { ComputerError, type ComputerService } from "@hyperbot/execution/computers";
 import { parseComputerInput } from "@hyperbot/computer";
 import { validComputerFrame } from "@hyperbot/computer";
 import { field, issue, validExpectedAttempt, value } from "./http.js";
@@ -8,7 +8,7 @@ import type { Store } from "@hyperbot/persistence/store";
 
 type BotRoute = { Params: { id: string }; Querystring: { runId?: string } };
 
-export function registerComputerApi(app: FastifyInstance, store: Store, computers: ComputerManager | undefined, wake: () => void) {
+export function registerComputerApi(app: FastifyInstance, store: Store, computers: ComputerService | undefined, wake: () => void) {
   function owned(request: FastifyRequest<BotRoute>) {
     const { principal, params } = request;
     if (!principal.scopes.includes("computers") || !store.ownsBot(params.id, principal.userId)) return undefined;

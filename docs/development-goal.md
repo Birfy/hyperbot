@@ -28,3 +28,5 @@ The optional `@hyperbot/skills` package grants individual Bots read access to op
 The optional native attachment reader in `@hyperbot/agent-core` extracts PDF, DOCX, and XLSX text through the versioned attachment reader port and the authorized `read_artifact` tool.
 
 The runtime profile selects independent providers for local tools, Bot memory proposals, attachment reading, group handoff, and desktop tools. `@hyperbot/execution` assembles those providers for the run queue and preserves the bundled tools' durable bindings across upgrades.
+
+Computer management and the connector gateway activate as independent services in the profile. Each resolves its selected backend or transport and retains its provider identity for durable work.

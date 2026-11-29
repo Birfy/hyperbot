@@ -3,11 +3,13 @@ import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
 import { builtinToolPlugins, executionPlugin, executionToolServices, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
+import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
+import type { ConnectorGateway } from "@hyperbot/composio/gateway";
+import type { PluginService } from "@hyperbot/runtime";
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
 import { loadServerExtensions } from "./server-extension.js";
 import { platformPlugins } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
-import { openIntegrations } from "./server-integrations.js";
 
 process.umask(0o077);
 
@@ -31,10 +33,23 @@ const { modules, plugins } = await loadServerExtensions(extensions);
 const migrateOnly = process.argv.includes("--migrate-only");
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const builtins = [...sqliteStatePlugins, sqlitePlugin(configuredPath, features)];
-const nativeTools = migrateOnly ? [] : builtinToolPlugins(features);
+const replaceable = migrateOnly ? [] : builtinToolPlugins(features);
+const external = new Set(plugins.keys());
+const connectorGatewayId = "connector-gateway";
+let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
 if (!migrateOnly) {
   builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
-    ...nativeTools, ...platformPlugins(process.env, features, [apiToken, workerToken]));
+    ...platformPlugins(process.env, features, [apiToken, workerToken]));
+  if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
+    maxActive: Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
+  if (features.enabled("app-connections") && (process.env.HYPERBOT_COMPOSIO_TOOLKITS || process.env.HYPERBOT_COMPOSIO_API_KEY
+    || [...plugins.values()].some(({ provides }) => provides?.some(({ id }) => id === platformServices.connectorTransport.id || id === connectorGatewayId)))) {
+    const { connectorServices, composioGatewayPlugin } = await import("@hyperbot/composio/gateway");
+    connectorGateway = connectorServices.gateway;
+    replaceable.push(composioGatewayPlugin({ policy: process.env.HYPERBOT_COMPOSIO_TOOLKITS, publicUrl: process.env.HYPERBOT_PUBLIC_URL,
+      webhookSecret: process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, configured: !!process.env.HYPERBOT_COMPOSIO_API_KEY, external }));
+  }
+  builtins.push(...replaceable);
   const schedules = features.enabled("schedules");
   const webhooks = features.enabled("webhooks");
   if (schedules || webhooks) {
@@ -49,9 +64,9 @@ const disabledServices = new Set([
   ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id] : []),
   ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
   ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id, toolServices.handoff.id] : []),
-  ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id] : []),
+  ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id, computerServices.manager.id] : []),
   ...(!features.enabled("desktop-cua") || process.env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
-  ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
+  ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id, connectorGatewayId] : []),
   ...(!features.enabled("schedules")
     ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.conversationSchedules.id] : []),
   ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
@@ -60,7 +75,7 @@ for (const plugin of plugins.values()) {
   if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
   if (!features.enabled("local-tools") && plugin.contributes?.some(({ id }) =>
     id === toolServices.registered.id || id === toolServices.scoped.id)) continue;
-  for (const provider of nativeTools) {
+  for (const provider of replaceable) {
     if (composition.get(provider.id) === provider && plugin.provides?.some(({ id }) => id === provider.provides?.[0]?.id)) {
       composition.delete(provider.id);
     }
@@ -84,7 +99,12 @@ try {
   const store = host.require(persistenceServices.store);
   const memories = host.require(persistenceServices.memories);
   const artifacts = host.require(persistenceServices.artifacts);
-  const { computers, connector } = await openIntegrations(store, host, plugins, process.env);
+  const computers = host.get(computerServices.manager) ?? undefined;
+  const connector = connectorGateway ? host.get(connectorGateway) ?? undefined : undefined;
+  function externalBinding(service: PluginService<unknown> | undefined): string | undefined {
+    const owner = service && host.provider(service);
+    return owner && external.has(owner.id) ? JSON.stringify([service.id, owner.id, owner.version]) : undefined;
+  }
   app = host.require(httpServices.api)({
     store, closeStoreOnClose: false, memories, token: apiToken, runtime: host.require(agentServices.runtime),
     modelCatalog: host.require(agentServices.models),
@@ -93,6 +113,7 @@ try {
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
     ...toolsFromPlugins(host, { profile: true }),
+    connectorToolBinding: externalBinding(connectorGateway), desktopManagerBinding: externalBinding(computerServices.manager),
     resolveRunHooks: runHooksFromPlugins(host),
     steeringPolicy: host.get(steeringServices.policy),
     scheduleSource: host.get(automationServices.schedulePoller),

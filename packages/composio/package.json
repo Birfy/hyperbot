@@ -16,6 +16,7 @@
     "@hyperbot/core": "workspace:*",
     "ajv": "8.20.0",
     "@hyperbot/contracts": "workspace:*",
-    "@hyperbot/persistence": "workspace:*"
+    "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/runtime": "workspace:*"
   }
 }

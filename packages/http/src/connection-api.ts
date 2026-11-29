@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ComposioProvider } from "@hyperbot/composio/gateway";
+import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import { field, isObject, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { Store } from "@hyperbot/persistence/store";
@@ -10,7 +10,7 @@ declare module "fastify" {
   interface FastifyContextConfig { connectorCallback?: boolean }
 }
 
-export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ComposioProvider,
+export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ConnectorGateway,
                                       stop: (runId: string, pause?: ToolPause) => void) {
   const { connections } = store;
   const remoteRevocations = new Map<string, Promise<void>>();

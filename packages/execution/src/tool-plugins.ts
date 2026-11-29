@@ -3,7 +3,7 @@ import { pluginService, type activatePlugins, type HyperbotPlugin, type PluginSe
 import { persistenceServices } from "@hyperbot/persistence";
 import type { FeatureSwitches } from "@hyperbot/persistence/features";
 import type { Store } from "@hyperbot/persistence/store";
-import type { ComputerManager } from "./computers.js";
+import type { ComputerService } from "./computers.js";
 import { DesktopTools, type DesktopToolProvider } from "./computer-tools.js";
 import { MemoryTools } from "./memory-tools.js";
 import { AttachmentTools, HandoffTools } from "./task-materials.js";
@@ -25,7 +25,7 @@ function validateAttachmentReader(reader?: AttachmentTextReader) {
   return reader;
 }
 
-export type DesktopToolFactory = (store: Store, computers: ComputerManager, artifacts: ArtifactStore) => DesktopToolProvider;
+export type DesktopToolFactory = (store: Store, computers: ComputerService, artifacts: ArtifactStore) => DesktopToolProvider;
 export const executionToolServices = Object.freeze({ desktop: pluginService<DesktopToolFactory>("desktop-tools") });
 
 const createDesktopTools: DesktopToolFactory = (store, computers, artifacts) => builtIn(new DesktopTools(store, computers, artifacts));
@@ -75,6 +75,8 @@ export interface RunToolOptions {
   toolProviders?: readonly ToolProvider[];
   scopedToolProviders?: readonly ScopedToolProvider[];
   toolProviderBindings?: ReadonlyMap<ToolProvider | ScopedToolProvider, string>;
+  connectorToolBinding?: string;
+  desktopManagerBinding?: string;
   attachmentTextReader?: AttachmentTextReader;
   tools?: ToolRegistry;
 }
@@ -132,9 +134,9 @@ export function toolsFromPlugins(host: Awaited<ReturnType<typeof activatePlugins
 }
 
 export function createRunTools({ store, memories, artifacts, computers, connector }: {
-  store: Store; memories: MemoryStore; artifacts: ArtifactStore; computers?: ComputerManager; connector?: ScopedToolProvider;
+  store: Store; memories: MemoryStore; artifacts: ArtifactStore; computers?: ComputerService; connector?: ScopedToolProvider;
 }, { profileToolProviders, localTools, toolProviders = [], scopedToolProviders = [], toolProviderBindings,
-  attachmentTextReader, tools }: RunToolOptions) {
+  attachmentTextReader, connectorToolBinding, desktopManagerBinding, tools }: RunToolOptions) {
   if (tools) return { registry: tools, desktopTools: undefined, desktopBinding: null };
   const { features } = store;
   const selected = profileToolProviders ?? {
@@ -145,6 +147,11 @@ export function createRunTools({ store, memories, artifacts, computers, connecto
     desktop: createDesktopTools,
   };
   const desktopTools = computers && selected.desktop?.(store, computers, artifacts);
+  const bindings = new Map(toolProviderBindings);
+  if (connector && connectorToolBinding) bindings.set(connector, connectorToolBinding);
+  if (desktopTools && desktopManagerBinding) {
+    bindings.set(desktopTools, JSON.stringify([desktopManagerBinding, bindings.get(desktopTools) ?? null]));
+  }
   const enabledLocal = features.enabled("local-tools");
   const registry = new ToolRegistry([
     ...(enabledLocal ? [selected.local, ...toolProviders] : []),
@@ -152,6 +159,6 @@ export function createRunTools({ store, memories, artifacts, computers, connecto
   ].filter((provider) => provider !== undefined), [
     features.enabled("bot-handoff") ? selected.handoff : undefined, selected.attachments, connector,
     ...(enabledLocal ? scopedToolProviders : []),
-  ].filter((provider) => provider !== undefined), toolProviderBindings);
-  return { registry, desktopTools, desktopBinding: (desktopTools && toolProviderBindings?.get(desktopTools)) ?? null };
+  ].filter((provider) => provider !== undefined), bindings);
+  return { registry, desktopTools, desktopBinding: (desktopTools && bindings.get(desktopTools)) ?? null };
 }

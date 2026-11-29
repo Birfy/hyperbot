@@ -26,6 +26,7 @@ type Dispose = () => void | Promise<void>;
 export interface PluginContext {
   require<T>(service: PluginService<T>): T;
   get<T>(service: PluginService<T>): T | undefined;
+  provider(service: PluginService<unknown>): PluginOwner | undefined;
   provide<T>(service: PluginService<T>, value: NoInfer<T>): void;
   contribute<T>(collection: PluginCollection<T>, value: NoInfer<T>): void;
   onDispose(dispose: Dispose): void;
@@ -95,6 +96,10 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
     if (!services.has(service.id)) throw new Error(`Inactive service: ${service.id}`);
     return services.get(service.id) as T;
   }
+  function findProvider(service: PluginService<unknown>): PluginOwner | undefined {
+    const plugin = services.has(service.id) ? owners.get(service.id) : undefined;
+    return plugin && { id: plugin.id, version: plugin.version };
+  }
   function close(): Promise<void> {
     return closing ??= Promise.resolve().then(async () => {
       const errors: unknown[] = [];
@@ -112,6 +117,11 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
       const exports = new Set(plugin.provides?.map(({ id }) => id));
       const contributions = new Set(plugin.contributes?.map(({ id }) => id));
       let activating = true;
+      function requireDeclared(service: PluginService<unknown>) {
+        if (!imports.has(service.id) && !optional.has(service.id)) {
+          throw new Error(`Plugin ${plugin.id} did not declare ${service.id} as a dependency`);
+        }
+      }
       cleanup.push(() => {
         for (const id of exports) services.delete(id);
         for (const id of contributions) collections.get(id)?.delete(plugin);
@@ -123,10 +133,12 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
             return require(service);
           },
           get(service) {
-            if (!imports.has(service.id) && !optional.has(service.id)) {
-              throw new Error(`Plugin ${plugin.id} did not declare ${service.id} as a dependency`);
-            }
+            requireDeclared(service);
             return services.has(service.id) ? require(service) : undefined;
+          },
+          provider(service) {
+            requireDeclared(service);
+            return findProvider(service);
           },
           provide(service, value) {
             if (!activating || !exports.has(service.id) || services.has(service.id) || value === undefined) {
@@ -166,10 +178,7 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
     collect<T>(collection: PluginCollection<T>): readonly Readonly<{ owner: PluginOwner; value: T }>[] {
       return Array.from(collections.get(collection.id) ?? [], ([{ id, version }, value]) => ({ owner: { id, version }, value: value as T }));
     },
-    provider(service: PluginService<unknown>): PluginOwner | undefined {
-      const plugin = services.has(service.id) ? owners.get(service.id) : undefined;
-      return plugin && { id: plugin.id, version: plugin.version };
-    },
+    provider: findProvider,
     close,
   };
 }

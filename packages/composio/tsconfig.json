@@ -16,6 +16,9 @@
     },
     {
       "path": "../persistence"
+    },
+    {
+      "path": "../runtime"
     }
   ]
 }

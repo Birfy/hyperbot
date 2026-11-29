@@ -18,8 +18,8 @@ import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
 import { MemoryCaptureQueue } from "@hyperbot/execution/memory-capture";
 import type { ResolveRunHooks, SteeringPolicy } from "@hyperbot/core";
-import type { ComputerManager } from "@hyperbot/execution/computers";
-import type { ComposioProvider } from "@hyperbot/composio/gateway";
+import type { ComputerService } from "@hyperbot/execution/computers";
+import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import { sameToolContract } from "@hyperbot/execution/tools";
 import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { serveEvents } from "./events.js";
@@ -62,8 +62,8 @@ interface Options extends RunToolOptions {
   contextTokenBudget?: number;
   artifacts?: ArtifactStore;
   modelCatalog?: ModelCatalog;
-  connector?: ComposioProvider;
-  computers?: ComputerManager;
+  connector?: ConnectorGateway;
+  computers?: ComputerService;
   logger?: FastifyServerOptions["logger"];
 }
 

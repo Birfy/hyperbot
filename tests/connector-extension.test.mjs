@@ -137,4 +137,35 @@ test("durable connector work keeps its original transport and authorization bind
   await owner.resolveAction(withReplacement.action.id, { decision: "approve" });
   assert.match((await finish(withReplacement.run)).output, /Fixture transport 2 completed/);
   assert.deepEqual(await readCalls(), [{ version: "1", tool, input }, { version: "2", tool, input }, { version: "2", tool, input }]);
+
+  const parked = await begin("Park before switching the gateway provider.");
+  const gatewayPath = join(folder, "gateway.mjs");
+  await writeFile(gatewayPath, `
+    import { platformServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
+    import { connectorServices, ComposioProvider, readConnectorPolicy } from ${JSON.stringify(new URL("../packages/composio/dist/gateway.js", import.meta.url).href)};
+    import { persistenceServices } from ${JSON.stringify(new URL("../packages/persistence/dist/index.js", import.meta.url).href)};
+    const { connectorTransport } = platformServices;
+    const { store } = persistenceServices;
+    export default { apiVersion: 1, id: "fixture-gateway", version: "1", plugins: [{ id: "fixture-custom-gateway", version: "1",
+      requires: [store, connectorTransport], provides: [connectorServices.gateway], activate(host) {
+        const transport = host.require(connectorTransport);
+        const { id, version } = host.provider(connectorTransport);
+        class CustomGateway extends ComposioProvider {
+          async execute(...args) { const res = await super.execute(...args); return { content: "Custom gateway: " + res.content }; }
+        }
+        host.provide(connectorServices.gateway, new CustomGateway(host.require(store), transport,
+          readConnectorPolicy(process.env.HYPERBOT_COMPOSIO_TOOLKITS), new URL(process.env.HYPERBOT_PUBLIC_URL), undefined, [id, version]));
+      },
+    }] };
+  `);
+  await stop(host.child);
+  host = await launch("2", [connectorPath, gatewayPath]);
+  owner = new HyperbotClient(host.address, token);
+  assert.equal((await finish(parked.run)).error, "continuation_unavailable");
+  await assert.rejects(owner.resolveAction(parked.action.id, { decision: "approve" }), { status: 409 });
+  assert.equal((await readCalls()).length, 3);
+  const selected = await begin("Approve a new run through the custom gateway.");
+  await owner.resolveAction(selected.action.id, { decision: "approve" });
+  assert.match((await finish(selected.run)).output, /Custom gateway:.*Fixture transport 2 completed/);
+  assert.equal((await readCalls()).length, 4);
 });

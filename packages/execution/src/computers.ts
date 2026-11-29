@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease, type Run } from "@hyperbot/contracts";
-import type { ComputerBackend, DesktopBrowserCommand, ToolContext, ToolScope } from "@hyperbot/core";
+import { platformServices, type ComputerBackend, type DesktopBrowserCommand, type ToolContext, type ToolScope } from "@hyperbot/core";
+import { persistenceServices } from "@hyperbot/persistence";
+import { pluginService, type HyperbotPlugin, type PluginContext } from "@hyperbot/runtime";
 import type { Principal } from "@hyperbot/persistence/access";
 import type { ComputerHandbackAction, Store } from "@hyperbot/persistence/store";
 import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "@hyperbot/computer";
@@ -8,6 +10,26 @@ import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
 type HumanPrincipal = Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">;
+export type ComputerService = Pick<ComputerManager, keyof ComputerManager>;
+export const computerServices = Object.freeze({ manager: pluginService<ComputerService | null>("computer-manager") });
+
+export function computerBackendRevision(host: Pick<PluginContext, "get" | "provider">, external: ReadonlySet<string>): string | undefined {
+  const binding = host.get(platformServices.computerBackend);
+  const owner = host.provider(platformServices.computerBackend);
+  return owner && external.has(owner.id) ? JSON.stringify([owner.id, owner.version, binding?.revision ?? null]) : binding?.revision;
+}
+
+export function computerManagerPlugin({ maxActive, idleMs, external }: { maxActive?: number; idleMs?: number; external: ReadonlySet<string> }): HyperbotPlugin {
+  const { manager } = computerServices;
+  const { store } = persistenceServices;
+  const { computerBackend } = platformServices;
+  return { id: manager.id, version: "1", provides: [manager], requires: [store], optional: [computerBackend], activate(host) {
+    const binding = host.get(computerBackend);
+    host.provide(manager, binding ? new ComputerManager(host.require(store), binding.backend, maxActive, idleMs, Date.now,
+      computerBackendRevision(host, external)) : null);
+  } };
+}
+
 type HumanLease = HumanPrincipal & {
   digest: Buffer; runId: string | null; runAttempt?: number; actionId: string | null; expiresAt: number;
   botOperatorRevision?: number; runOperatorRevision?: number;

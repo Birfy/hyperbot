@@ -1,6 +1,6 @@
 import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
-import { ComputerBackendChanged, ComputerError, type ComputerManager } from "./computers.js";
+import { ComputerBackendChanged, ComputerError, type ComputerService } from "./computers.js";
 import { computerInputSchema, parseComputerInput } from "@hyperbot/computer";
 import { browserInput, browserRead, parseBrowserCommand } from "@hyperbot/computer";
 import { DesktopTransportUnavailable, safeDesktopAppName } from "@hyperbot/computer";
@@ -63,7 +63,7 @@ function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
 }
 
 export class DesktopTools implements ToolProvider {
-  constructor(private store: Store, private computers: ComputerManager, private artifacts: ArtifactStore) {}
+  constructor(private store: Store, private computers: ComputerService, private artifacts: ArtifactStore) {}
 
   bindRun(runId: string): void { this.computers.bindRun(runId); }
 
