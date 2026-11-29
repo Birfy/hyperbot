@@ -47,6 +47,12 @@ test("an incompatible extension prevents the normal server entry point from acce
       toolProviders: [{ ...provider, implementation: { id: "same-provider", version: "2" } }] };
   `);
   await assert.rejects(loadServerExtension(duplicateProviders), /Duplicate tool provider ID in extension duplicate: same-provider/);
+  const incompleteRetriever = join(directory, "incomplete-retriever.mjs");
+  await writeFile(incompleteRetriever, `
+    export default { apiVersion: 1, id: "memory", version: "1",
+      memoryRetriever: { implementation: { id: "fixture" }, retrieve: () => [] } };
+  `);
+  await assert.rejects(loadServerExtension(incompleteRetriever), /Invalid server extension component: memoryRetriever/);
   const first = join(directory, "one .mjs");
   const next = join(directory, "two.mjs");
   await writeFile(first, 'export default { apiVersion: 1, id: "one", version: "1", identity: { resolve() {} } };');
@@ -174,7 +180,9 @@ test("switching components preserves grants and idempotency and binds approvals 
   await client.setBotTool(bot.id, "read_fixture", true);
   const custom = await client.sendMessage(conversation.id, "Use custom tool", randomUUID());
   assert.match((await finish(client, custom.id)).output, /output from extension tool/);
-  assert.deepEqual((await client.runContext(custom.id)).strategy, { id: "custom-summary", version: "2" });
+  const customContext = await client.runContext(custom.id);
+  assert.deepEqual(customContext.strategy, { id: "custom-summary", version: "2" });
+  assert.deepEqual(customContext.memoryRecall, { strategy: { id: "integration-fixture", version: "2" }, selectedCount: 1 });
   const customRequest = requests.find(({ context }) => context.current_request === "Use custom tool");
   assert.deepEqual(customRequest.context.history_summaries, ["History selected by the extension."]);
   assert.deepEqual(customRequest.context.bot_notes, ["Quarterly briefing format."]);
@@ -214,7 +222,7 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal(replayed.runs[0].id, routed.runs[0].id);
   assert.equal((await restored.getRun(runId)).state, "succeeded");
   assert.equal((await restored.listResultDeliveries(runId))[0].publisher.version, "2");
-  assert.equal((await restored.runContext(custom.id)).strategy.id, "custom-summary");
+  assert.deepEqual(await restored.runContext(custom.id), customContext);
   assert(!(await restored.listBotTools(bot.id)).some(({ name }) => name === "read_fixture"));
 
   async function writeExtension(version, revisedSchema = false, providerVersions) {

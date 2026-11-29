@@ -128,7 +128,8 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   const computer = await client.botComputer("legacy-bot");
   await client.setBotTool("legacy-bot", "save_text_artifact", true);
   const key = randomUUID();
-  const submitted = await client.sendMessage("legacy-private", "Save a headless candidate notes file", key);
+  const candidateTask = "Save a headless candidate file using the old note";
+  const submitted = await client.sendMessage("legacy-private", candidateTask, key);
   let approval;
   const deadline = AbortSignal.timeout(10_000);
   while (!(approval = (await client.listActions(submitted.id))[0])) await sleep(30, undefined, { signal: deadline });
@@ -136,6 +137,8 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   await client.resolveAction(approval.id, { decision: "approve" });
   const final = await client.waitForRun(submitted.id, undefined, AbortSignal.timeout(10_000));
   assert.equal(final.output, "Headless result delivered.", worker.diagnostics());
+  const memoryRecall = { strategy: { id: "keyword", version: "1" }, selectedCount: 1 };
+  assert.deepEqual((await client.runContext(final.id)).memoryRecall, memoryRecall);
   const events = await Array.fromAsync(client.events(final.id));
   assert.equal(events.at(-1).state, "succeeded");
   assert.deepEqual(await Array.fromAsync(client.events(final.id, events.at(-2).id)), [events.at(-1)]);
@@ -146,7 +149,7 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   host = await startHost();
   client = new HyperbotClient(host.address, token);
   assert.deepEqual(await client.botComputer("legacy-bot"), computer);
-  assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
+  assert.equal((await client.sendMessage("legacy-private", candidateTask, key)).id, final.id);
   assert.deepEqual(await client.listArtifacts(final.id), [artifact]);
   assert.equal(modelCalls, 2);
 
@@ -166,10 +169,11 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert.deepEqual(await client.botComputer("legacy-bot"), computer);
   assert.equal((await client.getRun(final.id)).output, final.output);
   assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
-  assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
+  assert.equal((await client.sendMessage("legacy-private", candidateTask, key)).id, final.id);
   installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
   assert.equal((await installed.getRun(final.id)).output, final.output);
+  assert.deepEqual((await installed.runContext(final.id)).memoryRecall, memoryRecall);
   assert.equal(await (await installed.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
   assert.deepEqual(await installed.createConversation("legacy-bot", creationKey), created);
   assert.equal((await installed.listConversations("legacy-bot")).length, 4);

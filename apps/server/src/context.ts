@@ -5,14 +5,19 @@ import { withDeadline } from "./async.js";
 export type ContextSnapshot = Omit<RunContext, "runId" | "attempt" | "createdAt" | "modelHistory">;
 
 const fallback = new RecentTurns();
+const strategyPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export function isContextStrategy(value: unknown): value is ContextStrategy {
+  if (!value || typeof value !== "object") return false;
+  const { id, version } = value as Partial<ContextStrategy>;
+  return typeof id === "string" && typeof version === "string" && strategyPart.test(id) && strategyPart.test(version);
+}
 
 export class ContextBuilder {
   private readonly strategy: ContextStrategy;
 
   constructor(private compressor: ContextCompressor, private tokenBudget: number) {
-    const identity = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-    if (typeof compressor.id !== "string" || typeof compressor.version !== "string" || typeof compressor.compact !== "function"
-      || !identity.test(compressor.id) || !identity.test(compressor.version)) {
+    if (!isContextStrategy(compressor) || typeof compressor.compact !== "function") {
       throw new Error("Context compressor requires a stable ID, version and compact implementation");
     }
     if (!Number.isSafeInteger(tokenBudget) || tokenBudget < 0 || tokenBudget > 32_000) {

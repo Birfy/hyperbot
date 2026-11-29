@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import type { ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { ContextStrategy, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
-import type { ContextBuilder } from "./context.js";
+import { isContextStrategy, type ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "./store.js";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "./tool-store.js";
@@ -249,6 +249,7 @@ export class Queue {
   private readonly offered = new Map<string, PreparedContext>();
   private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
   private readonly controls = new Set<Promise<void>>();
+  private readonly memoryStrategy?: ContextStrategy;
 
   constructor(
     private store: Store,
@@ -265,6 +266,11 @@ export class Queue {
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
+    }
+    const implementation = retriever.implementation;
+    if (implementation !== undefined) {
+      if (!isContextStrategy(implementation)) throw new Error("Memory retriever requires a stable implementation ID and version");
+      this.memoryStrategy = { id: implementation.id, version: implementation.version };
     }
   }
 
@@ -503,10 +509,13 @@ export class Queue {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
       try {
         notes = await withDeadline(recallMemories(this.retriever, input, candidates, deadline), deadline);
+        snapshot.memoryRecall = { strategy: this.memoryStrategy, selectedCount: notes.size };
       } catch (error) {
         signal.throwIfAborted();
         this.report(error, run.id, "memory_retriever_fallback");
         notes = await recallMemories(fallbackMemories, input, candidates, signal);
+        snapshot.memoryRecall = { strategy: fallbackMemories.implementation, selectedCount: notes.size,
+          fallback: { from: this.memoryStrategy } };
       }
     }
     signal.throwIfAborted();

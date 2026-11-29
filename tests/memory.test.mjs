@@ -211,6 +211,10 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   }, randomUUID());
   const groupAction = await actionFor(reader, groupRun);
   assert.equal(requests.at(-1).filter((text) => text === shared.text).length, 1);
+  assert.deepEqual((await reader.runContext(groupRun.id)).memoryRecall,
+    { strategy: { id: "keyword", version: "1" }, selectedCount: 1 });
+  assert.equal((await admin.getRun(groupRun.id)).id, groupRun.id);
+  await assert.rejects(admin.runContext(groupRun.id), { status: 404 });
   await admin.updateMemory(bot.id, shared.id, { visibility: "private" });
   const beforeRestart = requests.length;
   await app.close();
@@ -269,6 +273,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   const unrelated = await admin.addMemory(unrelatedBot.id, "This note belongs to another Bot.", { pinned: true });
   await app.close();
   ({ admin } = await open(true, {
+    implementation: { id: "review-ranking", version: "1" },
     retrieve() { assert.fail("Use the exact ID selector"); },
     async retrieveIds(_input, _candidates, signal) {
       await sleep(5, undefined, { signal });
@@ -278,9 +283,12 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   const selected = await admin.sendMessage(chat.id, "Pause with recalled memory chosen by ID", randomUUID());
   const selectedAction = await actionFor(admin, selected);
   assert.deepEqual(requests.at(-1), [preferredText]);
+  const originalRecall = (await admin.runContext(selected.id)).memoryRecall;
+  assert.deepEqual(originalRecall, { strategy: { id: "review-ranking", version: "1" }, selectedCount: 1 });
   await admin.deleteMemory(bot.id, otherCopy.id);
   await app.close();
   ({ admin } = await open(true, {
+    implementation: { id: "review-ranking", version: "2" },
     retrieve() { return []; },
     async retrieveIds() { return [shared.id]; },
   }));
@@ -291,6 +299,9 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   const afterRankingChange = await admin.sendMessage(chat.id, "Use the new ranking", randomUUID());
   assert.equal((await admin.waitForRun(afterRankingChange.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
   assert.deepEqual(requests.at(-1), ["Revised note"]);
+  assert.deepEqual((await admin.runContext(selected.id)).memoryRecall, originalRecall);
+  assert.deepEqual((await admin.runContext(afterRankingChange.id)).memoryRecall,
+    { strategy: { id: "review-ranking", version: "2" }, selectedCount: 1 });
 
   await app.close();
   const pendingSearches = new Map();
@@ -334,6 +345,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
 
   await app.close();
   const brokenRetriever = {
+    implementation: { id: "unavailable-ranking", version: "2" },
     retrieve(_input, candidates) {
       candidates[0].text = "A plugin attempted to change the original note.";
       throw new Error("Fixture ranking is unavailable");
@@ -347,6 +359,12 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   }, randomUUID());
   const fallbackAction = await actionFor(reader, fallback);
   assert.deepEqual(requests.at(-1), [permitted.text]);
+  const fallbackRecall = {
+    strategy: { id: "keyword", version: "1" },
+    fallback: { from: { id: "unavailable-ranking", version: "2" } },
+    selectedCount: 1,
+  };
+  assert.deepEqual((await reader.runContext(fallback.id)).memoryRecall, fallbackRecall);
   const beforeLookupFailure = requests.length;
   await app.close();
   ({ base, admin } = await open(true, brokenRetriever, true));
@@ -355,7 +373,9 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   assert.deepEqual([unavailable.state, unavailable.error], ["interrupted", "memory_context_unavailable"]);
   await assert.rejects(reader.resolveAction(fallbackAction.id, { decision: "answer", text: "Continue" }), { status: 409 });
   assert.equal(requests.length, beforeLookupFailure);
+  assert.deepEqual((await reader.runContext(fallback.id)).memoryRecall, fallbackRecall);
   const independent = await admin.createBot("Unaffected Bot", "Complete independent tasks.");
   const next = await admin.createRun(independent.id, "Continue the conversation", randomUUID());
   assert.equal((await admin.waitForRun(next.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
+  assert.equal((await admin.runContext(next.id)).memoryRecall, undefined);
 });

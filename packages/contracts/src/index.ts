@@ -424,6 +424,11 @@ export interface ContextModelInput {
   historySummaries?: string[];
 }
 export interface ContextStrategy { id: string; version: string }
+export interface MemoryRecall {
+  strategy?: ContextStrategy;
+  selectedCount: number;
+  fallback?: { from?: ContextStrategy };
+}
 export interface RunContext {
   runId: string;
   attempt: number;
@@ -434,6 +439,7 @@ export interface RunContext {
   fragments: ContextFragment[];
   createdAt: string;
   modelHistory: ContextModelInput;
+  memoryRecall?: MemoryRecall;
 }
 
 export interface AgentHostGrant {

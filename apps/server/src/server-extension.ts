@@ -89,7 +89,9 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   if (loaded.webhookIngress?.verifyBearer !== undefined && typeof loaded.webhookIngress.verifyBearer !== "function") {
     throw new Error("Invalid server extension component: webhookIngress");
   }
-  if (loaded.memoryRetriever?.retrieveIds !== undefined && typeof loaded.memoryRetriever.retrieveIds !== "function") {
+  const retriever = loaded.memoryRetriever;
+  if ((retriever?.retrieveIds !== undefined && typeof retriever.retrieveIds !== "function")
+    || (retriever?.implementation !== undefined && !hasIdentity(retriever.implementation))) {
     throw new Error("Invalid server extension component: memoryRetriever");
   }
   return loaded;
@@ -134,6 +136,16 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
     }
   }
   if (toolProviders.length) Object.assign(components, { toolProviders });
+  const retriever = components.memoryRetriever;
+  const retrieverOwner = owners.get("memoryRetriever");
+  const retrieverVersion = retrieverOwner && modules.get(retrieverOwner);
+  if (retriever && !retriever.implementation && retrieverOwner && retrieverVersion) {
+    Object.assign(components, { memoryRetriever: {
+      implementation: { id: retrieverOwner, version: retrieverVersion },
+      retrieve: retriever.retrieve.bind(retriever),
+      retrieveIds: retriever.retrieveIds?.bind(retriever),
+    } });
+  }
   const backendOwner = owners.get("computerBackend");
   const computerBackendRevision = backendOwner ? `${backendOwner}@${modules.get(backendOwner)}` : undefined;
   return { components, modules, computerBackendRevision, toolProviderBindings };

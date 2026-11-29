@@ -1,4 +1,4 @@
-import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
+import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, type ContextCompressor } from "./context.js";
@@ -120,12 +120,15 @@ export interface MemoryStore {
 }
 
 export interface MemoryRetriever {
+  readonly implementation?: Readonly<ContextStrategy>;
   retrieve(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
   /** Select the original entries when several candidates have the same text. */
   retrieveIds?(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 }
 
 export class KeywordMemories implements MemoryRetriever {
+  readonly implementation = { id: "keyword", version: "1" };
+
   retrieve(input: string, candidates: readonly Memory[]): string[] {
     return this.rank(input, candidates).slice(0, 5).map(({ text }) => text);
   }
