@@ -5,6 +5,7 @@ import { computerInputSchema, parseComputerInput } from "./computer-input.js";
 import { browserInput, browserRead, parseBrowserCommand } from "./computer-browser.js";
 import { DesktopTransportUnavailable, safeDesktopAppName } from "./desktop-wire.js";
 import type { Store } from "./store.js";
+import { imageMediaType } from "./artifact-media.js";
 
 const definitions = [
   {
@@ -48,6 +49,8 @@ const stageArtifact = {
 export class WaitingForComputer extends Error {}
 
 function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
+  const image = imageMediaType(bytes);
+  if (image) return image;
   if (bytes.byteLength <= 100_000 && /\.(txt|md|csv|json|log)$/i.test(name)) {
     try {
       new TextDecoder("utf-8", { fatal: true }).decode(bytes);

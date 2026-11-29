@@ -26,8 +26,35 @@ export function artifactPreviewButton(file: ArtifactReference, canPreview: boole
     ? `<button type="button" data-cmd="preview-artifact" data-id="${h(file.id)}" aria-label="${h(`Preview ${file.name}`)}">Preview</button>` : "";
 }
 
+export function artifactThumbnail(file: ArtifactReference) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.mediaType)) return "";
+  const url = `/api/artifacts/${segment(file.id)}/image`;
+  return `<a class="artifact-image" href="${url}" target="_blank" rel="noopener" aria-label="${h(`Open image ${file.name}`)}">
+    <img src="${url}" alt="${h(file.name)}" loading="lazy" decoding="async"></a>`;
+}
+
+export async function uploadAttachments(files: File[], count: number, add: (file: Artifact) => void,
+                                        { groupId, signal }: { groupId?: string; signal?: AbortSignal } = {}) {
+  if (files.length + count > 8) throw new Error("You can attach up to 8 files.");
+  const query = groupId ? `?groupId=${segment(groupId)}` : "";
+  for (const file of files) {
+    if (file.size > 8 * 1024 * 1024) throw new Error(`${file.name} exceeds 8 MB.`);
+  }
+  for (const file of files) {
+    const headers = { "Idempotency-Key": crypto.randomUUID(), "X-Hyperbot-File-Name": encodeURIComponent(file.name) };
+    const upload = () => request(`/api/artifacts/uploads${query}`, { method: "POST", body: file, headers, signal });
+    const response = await upload().catch((error: unknown) => {
+      if (!signal?.aborted && error instanceof ChatError && [0, 502, 503, 504].includes(error.status)) return upload();
+      throw error;
+    });
+    const uploaded = await response.json() as Artifact;
+    signal?.throwIfAborted();
+    add(uploaded);
+  }
+}
+
 export function artifactLink(artifact: Artifact, { canPublish = false, canStartTask = false, canPreview = false } = {}) {
-  return `<div class="artifact"><a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
+  return `<div class="artifact">${artifactThumbnail(artifact)}<a href="/api/artifacts/${segment(artifact.id)}/download" download><span aria-hidden="true">↓</span> ${h(artifact.name)}</a>
     ${artifactPreviewButton(artifact, canPreview)}
     ${artifact.published ? '<span class="muted">Shared</span>' : canPublish ? `<button type="button" data-cmd="publish" data-id="${h(artifact.id)}" data-run="${h(artifact.runId)}">Share with the group</button>` : ""}
     ${canStartTask ? `<button type="button" data-cmd="task-from-artifact" data-id="${h(artifact.id)}"

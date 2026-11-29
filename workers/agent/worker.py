@@ -266,7 +266,10 @@ class JiuwenRuntime:
             content = reply.content
             if reply.image and reply.ok:
                 if self.accepts_images:
-                    content = [{"type": "text", "text": content}, {"type": "image", "data_url": "data:image/png;base64," + reply.image}]
+                    mime = "image/jpeg" if reply.image.startswith("/9j/") else (
+                        "image/webp" if reply.image.startswith("UklGR") else "image/png")
+                    content = [{"type": "text", "text": content},
+                               {"type": "image", "data_url": f"data:{mime};base64,{reply.image}"}]
                 else:
                     content += " Read the current window with computer_read_window if it is available."
             answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})

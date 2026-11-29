@@ -937,3 +937,35 @@ export function migrateConnectorTriggerRebinding(db: Sqlite): void {
     PRAGMA user_version = 53;
   `));
 }
+
+export function migrateArtifactUploads(db: Sqlite): void {
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE artifacts_next (
+          id TEXT PRIMARY KEY NOT NULL, run_id TEXT REFERENCES runs(id), name TEXT NOT NULL,
+          media_type TEXT NOT NULL CHECK (media_type IN (
+            'text/plain', 'text/markdown', 'application/octet-stream', 'image/png', 'image/jpeg', 'image/webp'
+          )),
+          size INTEGER NOT NULL, created_at TEXT NOT NULL, published INTEGER NOT NULL CHECK (published IN (0, 1)) DEFAULT 0
+        ) STRICT;
+        INSERT INTO artifacts_next (rowid, id, run_id, name, media_type, size, created_at, published)
+        SELECT rowid, id, run_id, name, media_type, size, created_at, published FROM artifacts ORDER BY rowid;
+        DROP TABLE artifacts;
+        ALTER TABLE artifacts_next RENAME TO artifacts;
+        CREATE INDEX artifacts_by_run ON artifacts(run_id);
+        CREATE TABLE IF NOT EXISTS artifact_uploads (
+          artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+          owner_id TEXT NOT NULL, application_id TEXT NOT NULL, request_key TEXT NOT NULL,
+          group_id TEXT REFERENCES groups(id),
+          UNIQUE (owner_id, application_id, request_key)
+        ) STRICT;
+        PRAGMA user_version = 54;
+      `);
+      if (db.get("PRAGMA foreign_key_check")) throw new Error("Artifact upload migration failed foreign key validation");
+    });
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}

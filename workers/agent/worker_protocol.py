@@ -48,7 +48,7 @@ def normalize_json_integer(value: object) -> object:
 class ArtifactReference(ProtocolModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}$")
     name: str = Field(min_length=1, max_length=120)
-    mediaType: Literal["text/plain", "text/markdown", "application/octet-stream"]
+    mediaType: Literal["text/plain", "text/markdown", "application/octet-stream", "image/png", "image/jpeg", "image/webp"]
     size: Annotated[int, BeforeValidator(normalize_json_integer)] = Field(ge=0, le=8 * 1024 * 1024)
 
 
@@ -116,7 +116,7 @@ class ToolReply(ProtocolModel):
     interruptId: str = Field(min_length=1, max_length=128)
     ok: bool
     content: str = Field(max_length=8192)
-    image: str | None = Field(default=None, max_length=2_000_000, pattern=r"^iVBORw0KGgo[A-Za-z0-9+/=]+$")
+    image: str | None = Field(default=None, max_length=2_000_000, pattern=r"^(iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")
 
 
 class ResumeRequest(Continuation):

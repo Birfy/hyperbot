@@ -1,13 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { isArtifactImage, maxUploadBytes } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Artifact, ArtifactPreview } from "@hyperbot/contracts";
 import type { ArtifactStore } from "@hyperbot/core";
-import { field, issue, value } from "./http.js";
+import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import type { ToolPause } from "./tool-store.js";
 import type { ToolRegistry } from "./tools.js";
 import { featureUnavailable } from "./features.js";
 import { serveEvents } from "./events.js";
 import type { Principal } from "./access.js";
+import { imageMediaType } from "./artifact-media.js";
 
 const previewByteLimit = 64 * 1024;
 type ArtifactRoute = { Params: { id: string } };
@@ -32,8 +34,13 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     !!principal && store.access.isHuman(principal.userId);
   const sharedApp = ({ principal }: FastifyRequest) => principal.appId
     && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? principal.appId : undefined;
-  const canDownload = (request: FastifyRequest, { id, runId, published }: Artifact) => {
+  const canDownload = (request: FastifyRequest, { id, runId, groupId, published }: Artifact) => {
     const { principal } = request;
+    if (!runId) {
+      if (groupId) return principal.scopes.includes("groups") && store.groups.hasMember(groupId, "user", principal.userId)
+        && (published || store.ownsUpload(id, principal));
+      return principal.scopes.includes("bots") && store.ownsUpload(id, principal);
+    }
     const appId = sharedApp(request);
     return (!!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId)))
       || !!(appId && store.workspaces.canReadSharedArtifact(id, appId, principal.userId));
@@ -45,9 +52,31 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
   const readArtifact = (file: Artifact) => tools.readContent(artifacts, file);
   const ownedArtifact = (request: FastifyRequest, id: string) => {
     const artifact = tools.artifact(id);
-    return artifact && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)
+    return artifact?.runId && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)
       ? artifact : undefined;
   };
+
+  app.register(async (uploads) => {
+    uploads.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+    uploads.post<{ Querystring: { groupId?: string }; Body: Buffer }>("/v1/artifacts/uploads", { bodyLimit: maxUploadBytes },
+      async ({ query, body, headers, principal }, reply) => {
+        const groupId = query.groupId ?? null;
+        if (!principal.scopes.includes(groupId === null ? "bots" : "groups")) return issue(reply, 403, "scope_required");
+        if (!human(principal)) return issue(reply, 403, "human_action_required");
+        if (groupId !== null && !store.groups.hasMember(groupId, "user", principal.userId)) return issue(reply, 404, "group_not_found");
+        if (groupId !== null && !store.features.enabled("group-chat")) return featureUnavailable(reply, "group-chat");
+        const key = headers["idempotency-key"];
+        if (!requestKey(key) || !Buffer.isBuffer(body)) return issue(reply, 400, "invalid_artifact_upload");
+        const header = headers["x-hyperbot-file-name"];
+        let name = "";
+        try { if (typeof header === "string") name = decodeURIComponent(header).trim(); }
+        catch { return issue(reply, 400, "invalid_artifact_upload"); }
+        if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name)) return issue(reply, 400, "invalid_artifact_upload");
+        const result = store.saveUpload(artifacts, principal, key, groupId, name, body);
+        if (!result) return issue(reply, 409, "idempotency_conflict");
+        return reply.code(result.created ? 201 : 200).send(result.file);
+      });
+  });
 
   app.get<{ Params: { id: string } }>("/v1/bots/:id/tools", async ({ params, principal }, reply) => {
     if (!principal.scopes.includes("bots") || !store.ownsBot(params.id, principal.userId)) return issue(reply, 404, "bot_not_found");
@@ -187,5 +216,13 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const filename = encodeURIComponent(artifact.name).replace(/['()*]/g, (part) => `%${part.charCodeAt(0).toString(16)}`);
     return reply.type(artifact.mediaType).header("X-Content-Type-Options", "nosniff")
       .header("Content-Disposition", `attachment; filename*=UTF-8''${filename}`).send(Buffer.from(content));
+  });
+  app.get<ArtifactRoute>("/v1/artifacts/:id/image", async (request, reply) => {
+    const artifact = readableArtifact(request);
+    if (!artifact) return issue(reply, 404, "artifact_not_found");
+    if (!isArtifactImage(artifact.mediaType)) return issue(reply, 415, "artifact_preview_unavailable");
+    const content = readArtifact(artifact);
+    if (!content || imageMediaType(content) !== artifact.mediaType) return issue(reply, 404, "artifact_content_unavailable");
+    return reply.type(artifact.mediaType).header("X-Content-Type-Options", "nosniff").send(Buffer.from(content));
   });
 }

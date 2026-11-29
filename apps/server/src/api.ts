@@ -5,7 +5,7 @@ import { nativeIdentity, type Principal } from "./access.js";
 import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
-import { isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
+import { attachmentMessageInput, isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
 import { registerWebhookApi } from "./webhook-api.js";
 import { nativeWebhookIngress } from "./webhooks.js";
 import { registerScheduleApi } from "./schedule-api.js";
@@ -265,6 +265,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")) ? ["run-event-feed"] : []),
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares", "artifact-preview"] : []),
+      ...(store.access.isHuman(principal.userId)
+        && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
+        ? ["artifact-uploads"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
@@ -394,7 +397,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     }
     const files = readArtifactIds(value(request.body, "artifactIds"));
     if (!files) return issue(reply, 400, "invalid_artifact_references");
-    return submit(reply, botId, conversationId ?? null, field(request.body, "input", 12_000),
+    return submit(reply, botId, conversationId ?? null, attachmentMessageInput(request.body, files),
       request.headers["idempotency-key"], principal, false, files);
   });
   app.post<{ Params: { id: string }; Querystring: { format?: unknown } }>("/v1/conversations/:id/messages", async (request, reply) => {
@@ -417,7 +420,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       if (value(request.body, "handoffBotId") !== undefined) return issue(reply, 400, "invalid_handoff");
     }
     return submit(reply, conversation.botId, conversation.id,
-      field(request.body, "input", 12_000), request.headers["idempotency-key"], principal, canonical, files, quote);
+      attachmentMessageInput(request.body, files), request.headers["idempotency-key"], principal, canonical, files, quote);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");

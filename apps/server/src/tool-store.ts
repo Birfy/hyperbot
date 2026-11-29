@@ -4,6 +4,7 @@ import type { ArtifactStore } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
 export type SavedArtifact = Artifact & { sha256: string };
+type ArtifactUpload = { id: string; userId: string; appId: string; groupId: string | null };
 
 export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
 export interface ToolCallRecord {
@@ -26,7 +27,8 @@ export interface PreparedCall extends WorkerToolCall {
 }
 
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
-  a.created_at AS createdAt, r.group_id AS groupId, a.published FROM artifacts a JOIN runs r ON r.id = a.run_id`;
+  a.created_at AS createdAt, COALESCE(r.group_id, u.group_id) AS groupId, a.published
+  FROM artifacts a LEFT JOIN runs r ON r.id = a.run_id LEFT JOIN artifact_uploads u ON u.artifact_id = a.id`;
 const pauseSelect = `SELECT run_id AS runId, continuation, expires_at AS expiresAt, worker_id AS workerId,
   native_execution_id AS nativeExecutionId FROM tool_pauses`;
 const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)";
@@ -142,6 +144,22 @@ export class ToolStore {
     if (sha256) this.db.prepare("INSERT INTO artifact_digests VALUES (?, ?)").run(artifact.id, sha256);
   }
 
+  recordUpload(artifact: SavedArtifact, userId: string, appId: string | null, key: string): void {
+    this.registerArtifact(artifact, artifact.sha256);
+    this.db.prepare("INSERT INTO artifact_uploads VALUES (?, ?, ?, ?, ?)").run(artifact.id, userId, appId ?? "", key, artifact.groupId);
+  }
+
+  uploadOwner(id: string): ArtifactUpload | undefined {
+    return this.db.get<ArtifactUpload>(`SELECT artifact_id AS id, owner_id AS userId, application_id AS appId, group_id AS groupId
+      FROM artifact_uploads WHERE artifact_id = ?`, id);
+  }
+
+  uploadReceipt(userId: string, appId: string | null, key: string) {
+    return this.db.get<{ id: string; sha256: string }>(`SELECT u.artifact_id AS id, d.sha256
+      FROM artifact_uploads u JOIN artifact_digests d ON d.artifact_id = u.artifact_id
+      WHERE u.owner_id = ? AND u.application_id = ? AND u.request_key = ?`, userId, appId ?? "", key);
+  }
+
   readContent(storage: ArtifactStore, { id, size }: Pick<Artifact, "id" | "size">): Uint8Array | undefined {
     try {
       const bytes = storage.read(id);
@@ -168,7 +186,7 @@ export class ToolStore {
   }
 
   groupArtifacts(groupId: string): Artifact[] {
-    return this.db.all<Artifact>(`${artifactSelect} WHERE r.group_id = ? AND a.published = 1 ORDER BY a.rowid DESC LIMIT 100`, groupId)
+    return this.db.all<Artifact>(`${artifactSelect} WHERE COALESCE(r.group_id, u.group_id) = ? AND a.published = 1 ORDER BY a.rowid DESC LIMIT 100`, groupId)
       .map((item) => ({ ...item, published: true }));
   }
 

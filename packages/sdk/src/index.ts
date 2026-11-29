@@ -427,6 +427,18 @@ export class HyperbotClient {
     return this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/download`, {});
   }
 
+  async uploadArtifact(name: string, body: Blob | ArrayBuffer, key: string, groupId?: string): Promise<Artifact> {
+    const query = groupId === undefined ? "" : `?groupId=${encodeURIComponent(groupId)}`;
+    const response = await this.fetch(`/v1/artifacts/uploads${query}`, { method: "POST", body, headers: {
+      "content-type": "application/octet-stream", "idempotency-key": key, "x-hyperbot-file-name": encodeURIComponent(name),
+    } });
+    return await response.json() as Artifact;
+  }
+
+  artifactImage(id: string): Promise<Response> {
+    return this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/image`, {});
+  }
+
   previewArtifact(id: string): Promise<ArtifactPreview> {
     return this.request(`/v1/artifacts/${encodeURIComponent(id)}/preview`);
   }

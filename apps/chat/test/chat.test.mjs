@@ -83,6 +83,44 @@ async function message(page, text) {
   await page.getByRole("button", { name: "Send", exact: false }).click();
 }
 
+test("the chat composer uploads files and shows images in the sent message", { timeout: 25_000 }, async (t) => {
+  const store = new Store(":memory:");
+  const base = createApi({ store, token: adminToken, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "Received the files." }; } } });
+  t.after(() => base.close());
+  const address = await base.listen({ port: 0, host: "127.0.0.1" });
+  const admin = new HyperbotClient(address, adminToken);
+  const chat = createChatApp({ baseUrl: address, credential: adminToken, accessKey });
+  t.after(() => chat.close());
+  const website = await chat.listen({ port: 0, host: "127.0.0.1" });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(website);
+  await page.getByLabel("Access key").fill(accessKey);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await addBot(page, "Reader", "Review attached files.");
+  const choose = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await (await choose).setFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Review this note.") },
+    { name: "sample.png", mimeType: "image/png", buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKz0AAAAASUVORK5CYII=", "base64") },
+  ]);
+  await page.getByRole("button", { name: "Remove reference sample.png" }).waitFor();
+  await page.getByRole("button", { name: "Send", exact: false }).click();
+  await page.getByText("Received the files.", { exact: true }).waitFor();
+  const thumbnail = page.getByRole("img", { name: "sample.png" });
+  await thumbnail.waitFor();
+  await thumbnail.evaluate((img) => img.decode());
+  await page.getByRole("button", { name: "Preview notes.txt" }).click();
+  await page.getByText("Review this note.", { exact: true }).waitFor();
+  const [bot] = await admin.listBots();
+  const [conversation] = await admin.listConversations(bot.id);
+  const [userMessage] = await admin.conversationMessages(conversation.id);
+  assert.deepEqual(new Set(userMessage.artifacts.map(({ name }) => name)), new Set(["sample.png", "notes.txt"]));
+});
+
 test("the chat preview updates in place and catches up while PersistentAgent is still answering", { timeout: 38_000 }, async (t) => {
   const sendSecond = Promise.withResolvers();
   const sendOffline = Promise.withResolvers();

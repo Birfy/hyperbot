@@ -49,6 +49,8 @@ const errors: Record<string, string> = {
   group_routing_unavailable: "The group could not dispatch tasks. Try again shortly.",
   handoff_policy_denied: "The current policy does not allow a handoff between these bots.",
   artifact_not_found: "This file is currently unavailable. Select another file.",
+  invalid_artifact_upload: "Select a file with a valid name up to 120 characters.",
+  upload_too_large: "A file can be up to 8 MB.",
   artifact_content_unavailable: "File content is temporarily unavailable.",
   artifact_preview_unavailable: "This file cannot be previewed. Download it to open it.",
   invalid_artifact_references: "Invalid file references. You can reference up to 8 files.",
@@ -95,8 +97,10 @@ export class ChatError extends Error {
 export async function request(path: string, { method = "GET", body, signal, headers }: {
   method?: string; body?: object; signal?: AbortSignal; headers?: Record<string, string>;
 } = {}) {
-  const response = await fetch(path, { method, signal, headers: body ? { ...headers, "content-type": "application/json" } : headers,
-    ...(body ? { body: JSON.stringify(body) } : {}),
+  const data = body instanceof Blob ? body : body ? JSON.stringify(body) : undefined;
+  const contentType = body instanceof Blob ? "application/octet-stream" : "application/json";
+  const response = await fetch(path, { method, signal, headers: body ? { ...headers, "content-type": contentType } : headers,
+    body: data,
   }).catch((error: unknown) => {
     if (error instanceof TypeError) throw new ChatError(0, "network_offline");
     throw error;

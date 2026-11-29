@@ -12,8 +12,10 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
+import { uploadMediaType } from "./artifact-media.js";
+import type { ArtifactStore } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
 import { AgentState, AgentStateConflict, InvalidAgentState } from "./agent-state.js";
@@ -189,7 +191,7 @@ export class Store implements MemoryStore {
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
       migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
       migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-      migrateConnectorTriggerRebinding];
+      migrateConnectorTriggerRebinding, migrateArtifactUploads];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -538,9 +540,10 @@ export class Store implements MemoryStore {
       const routed = handoffBotId ? mentionedBotIds : this.routeGroupMessage(principal, groupId, input, mentionedBotIds);
       if (!routed) return { error: "group_routing_unavailable" };
       const artifacts = artifactIds.map((id) => this.tools.artifact(id))
-        .filter((artifact): artifact is Artifact => artifact?.groupId === groupId && artifact.published);
+        .filter((file): file is Artifact => file?.groupId === groupId && (file.published || this.ownsUpload(file.id, principal)));
       if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
       if (replyToMessageId && !this.groups.message(groupId, replyToMessageId)) return { error: "quoted_message_not_found" };
+      for (const file of artifacts) if (!file.published) this.tools.publishArtifact(file.id);
       const author = this.access.getUser(principal.userId)!;
       const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null,
         "chat", artifacts.map(artifactReference), replyToMessageId);
@@ -994,7 +997,8 @@ export class Store implements MemoryStore {
   publishArtifact(id: string, principal: Principal): Artifact | "pending" | undefined {
     return this.db.transaction(() => {
       const artifact = this.tools.artifact(id);
-      if (!artifact?.groupId || !this.features.enabled("group-chat") || !this.deliveryOwner(artifact.runId, principal)) return undefined;
+      if (!artifact?.groupId || !artifact.runId || !this.features.enabled("group-chat")
+        || !this.deliveryOwner(artifact.runId, principal)) return undefined;
       if (artifact.published) return artifact;
       const delivery = this.deliveries.prepare(artifact.runId, artifact.groupId, artifact.id);
       const result = this.deliverArtifact(delivery, artifact, principal.userId);
@@ -1232,7 +1236,7 @@ export class Store implements MemoryStore {
 
   private filterInputArtifacts(run: RunRecord, files: Artifact[]): Artifact[] {
     if (!files.length || !this.authorized(run)) return [];
-    return run.groupId ? files.filter((file) => file.groupId === run.groupId && (file.published || file.runId === run.parentRunId))
+    return run.groupId ? files.filter((file) => file.groupId === run.groupId && (file.published || (!!file.runId && file.runId === run.parentRunId)))
       : files.filter((file) => this.canReferencePrivateArtifact(file, { userId: run.ownerId, appId: run.appId }));
   }
 
@@ -1246,10 +1250,34 @@ export class Store implements MemoryStore {
     const { userId, appId } = subject;
     if (appId && this.workspaces.canReadSharedArtifact(file.id, appId, userId)) return true;
     if (file.groupId) return this.access.canUse(subject, "groups") && this.groups.hasMember(file.groupId, "user", userId)
-      && (file.published || this.isRunOwner(file.runId, userId));
+      && (file.published || (!!file.runId && this.isRunOwner(file.runId, userId)));
+    if (!file.runId) return this.access.canUse(subject, "bots") && this.ownsUpload(file.id, subject);
     const origin = this.runRecord(file.runId);
     return !!origin && origin.ownerId === userId && (this.ownsBot(origin.botId, userId)
       || (appId === origin.appId && this.hasBotGrant(origin.botId, subject)));
+  }
+
+  ownsUpload(id: string, { userId, appId }: ApplicationSubject): boolean {
+    const upload = this.tools.uploadOwner(id);
+    return !!upload && upload.userId === userId && upload.appId === (appId ?? "");
+  }
+
+  saveUpload(storage: ArtifactStore, principal: Principal, key: string, groupId: string | null, name: string, bytes: Uint8Array) {
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    return this.db.transaction(() => {
+      const existing = this.tools.uploadReceipt(principal.userId, principal.appId, key);
+      if (existing) {
+        const file = this.tools.artifact(existing.id);
+        if (!file || name !== file.name || groupId !== file.groupId || sha256 !== existing.sha256) return undefined;
+        if (!this.tools.readContent(storage, file)) storage.put(file.id, bytes);
+        return { file, created: false };
+      }
+      const file: Artifact = { id: randomUUID(), runId: null, groupId, name, mediaType: uploadMediaType(name, bytes),
+        size: bytes.byteLength, createdAt: new Date().toISOString(), published: false };
+      storage.put(file.id, bytes);
+      this.tools.recordUpload({ ...file, sha256 }, principal.userId, principal.appId, key);
+      return { file, created: true };
+    });
   }
 
   handoffTarget(id: string): Bot | undefined {

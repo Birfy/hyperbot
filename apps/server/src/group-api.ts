@@ -19,6 +19,14 @@ export function readArtifactIds(input: unknown): string[] | undefined {
   return [...new Set(ids)].sort();
 }
 
+export function attachmentMessageInput(body: unknown, files: readonly string[]): string | undefined {
+  const input = value(body, "input");
+  if (files.length && typeof input === "string" && input.length <= 12_000 && !input.trim()) {
+    return "Please review the attached files.";
+  }
+  return field(body, "input", 12_000);
+}
+
 function isKind(kind: string): kind is MemberKind {
   return kind === "user" || kind === "bot";
 }
@@ -122,9 +130,12 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
 
 export function submitGroupMessage(store: Store, wake: () => void, id: string,
                                    request: FastifyRequest, reply: FastifyReply, canonical = false) {
-  const input = field(request.body, "input", 12_000);
   const key = request.headers["idempotency-key"];
-  if (!input || !requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
+  if (!requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
+  const files = readArtifactIds(value(request.body, "artifactIds"));
+  if (!files) return issue(reply, 400, "invalid_artifact_references");
+  const input = attachmentMessageInput(request.body, files);
+  if (!input) return issue(reply, 400, "invalid_message_or_idempotency_key");
   const mentions = value(request.body, "mentionedBotIds") ?? [];
   if (!Array.isArray(mentions) || mentions.length > 8 || !mentions.every(isConversationResourceId)) {
     return issue(reply, 400, "invalid_mentions");
@@ -135,8 +146,6 @@ export function submitGroupMessage(store: Store, wake: () => void, id: string,
     return issue(reply, 400, "invalid_handoff");
   }
   if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
-  const files = readArtifactIds(value(request.body, "artifactIds"));
-  if (!files) return issue(reply, 400, "invalid_artifact_references");
   const quote = value(request.body, "replyToMessageId");
   if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
   const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, files, quote);

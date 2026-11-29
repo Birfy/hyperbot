@@ -387,10 +387,15 @@ export type ActionInboxEvent = {
   [Kind in ActionInboxEventKind]: { type: Kind; id: number; runId: string; actionId: string; at: string };
 }[ActionInboxEventKind];
 
-export type ArtifactMediaType = "text/plain" | "text/markdown" | "application/octet-stream";
+export const artifactImageTypes = ["image/png", "image/jpeg", "image/webp"] as const;
+export const maxUploadBytes = 8 * 1024 * 1024;
+export type ArtifactMediaType = "text/plain" | "text/markdown" | "application/octet-stream" | typeof artifactImageTypes[number];
+export function isArtifactImage(value: string): value is typeof artifactImageTypes[number] {
+  return artifactImageTypes.some((type) => type === value);
+}
 export interface Artifact {
   id: string;
-  runId: string;
+  runId: string | null;
   name: string;
   mediaType: ArtifactMediaType;
   size: number;

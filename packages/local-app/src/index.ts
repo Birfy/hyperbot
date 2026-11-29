@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { ActionResolution, ComputerInput, ComputerTakeoverTarget, MemberKind } from "@hyperbot/contracts";
+import { maxUploadBytes } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
 type LocalAppAccount = { credential: string; accessKey: string };
@@ -71,7 +72,9 @@ export function openLocalApp(options: LocalAppOptions, cookie: string) {
       return reply.code(error.status).send({ error: error.code, feature: error.feature });
     }
     const status: unknown = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
-    if (typeof status === "number" && status >= 400 && status < 500) return reply.code(status).send({ error: "invalid_request" });
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      return reply.code(status).send({ error: status === 413 ? "upload_too_large" : "invalid_request" });
+    }
     return reply.code(502).send({ error: "hyperbot_unavailable" });
   });
   app.addHook("onRequest", async (request, reply) => {
@@ -174,7 +177,24 @@ export function mountActions(app: FastifyInstance) {
   app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body, localClient }) => localClient.resolveAction(params.id, body));
   app.post<Id>("/api/artifacts/:id/publish", ({ params, localClient }) => localClient.publishArtifact(params.id));
   app.get<Id>("/api/artifacts/:id/preview", ({ params, localClient }) => localClient.previewArtifact(params.id));
+  app.get<Id>("/api/artifacts/:id/image", async ({ params, localClient }, reply) => bytes(reply, await localClient.artifactImage(params.id)));
   app.get<Id>("/api/artifacts/:id/download", async ({ params, localClient }, reply) => bytes(reply, await localClient.downloadArtifact(params.id)));
+  app.register(async (uploads) => {
+    uploads.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+    uploads.post<{ Querystring: { groupId?: string }; Body: Buffer }>("/api/artifacts/uploads", { bodyLimit: maxUploadBytes },
+      async ({ query, body, headers, localClient }, reply) => {
+        const filename = headers["x-hyperbot-file-name"];
+        const key = headers["idempotency-key"];
+        if (!validKey(key) || typeof filename !== "string" || !Buffer.isBuffer(body)) {
+          return reply.code(400).send({ error: "invalid_artifact_upload" });
+        }
+        let name: string;
+        try { name = decodeURIComponent(filename); }
+        catch { return reply.code(400).send({ error: "invalid_artifact_upload" }); }
+        const file = await localClient.uploadArtifact(name, new Blob([Uint8Array.from(body)]), key, query.groupId);
+        return reply.code(201).send(file);
+      });
+  });
 }
 
 export function mountDesktop(app: FastifyInstance) {

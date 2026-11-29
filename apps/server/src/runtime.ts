@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ContextStrategy, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
+  type Run, type RunFailureStage, type WorkerToolCall, type WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
@@ -8,7 +9,8 @@ import type { AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "./store.js";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "./tool-store.js";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
-import { validComputerFrame } from "./computer-frame.js";
+import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
+import { imageMediaType } from "./artifact-media.js";
 import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
 import { ComputerBackendChanged } from "./computers.js";
 import { runMemoryCommand } from "./memory-tools.js";
@@ -576,7 +578,8 @@ export class Queue {
     signal.throwIfAborted();
     this.requirePreparedContext(run);
     const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
-    if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
+    const hasImage = request.inputArtifacts?.some(({ mediaType }) => isArtifactImage(mediaType));
+    if (!this.agentState || ((desktopTools || hasImage) && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       this.store.beginRunDispatch(run);
       return withDeadline(this.runtime.execute(request, target), signal);
     }
@@ -739,8 +742,13 @@ export class Queue {
         return this.store.completeDelegation(run.id, call.id, result.delegation);
       }
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
-      const content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
-      const image = result.image && validComputerFrame(result.image)
+      let content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
+      const attachmentImage = call.name === "read_artifact" && result.image;
+      const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
+      if (attachmentImage && textOnly) content = "This model cannot read image pixels. Use computer_stage_artifact if available or ask for a text description.";
+      const image = result.image && (attachmentImage
+        ? !textOnly && result.image.byteLength <= maxComputerFrameBytes && imageMediaType(result.image)
+        : validComputerFrame(result.image))
         ? { runId: run.id, data: Buffer.from(result.image).toString("base64") } : undefined;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
     } catch (error) {
@@ -768,11 +776,12 @@ export class Queue {
 
   private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): SavedArtifact {
     const name = value.name.trim();
-    if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name)
-      || !["text/plain", "text/markdown", "application/octet-stream"].includes(value.mediaType)) {
+    const bytes = value.bytes ?? Buffer.from(value.text, "utf8");
+    const validType = isArtifactImage(value.mediaType) ? imageMediaType(bytes) === value.mediaType
+      : ["text/plain", "text/markdown", "application/octet-stream"].includes(value.mediaType);
+    if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name) || !validType) {
       throw new Error("Invalid artifact metadata");
     }
-    const bytes = value.bytes ?? Buffer.from(value.text, "utf8");
     if (bytes.byteLength > (value.bytes ? maxDesktopArtifactBytes : 100_000)) throw new Error("Artifact is too large");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     this.artifacts.put(id, bytes);

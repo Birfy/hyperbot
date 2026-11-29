@@ -1,6 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
-import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview, uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
   mergeRunPreview, notice, observeEvents, PendingSubmissions, request, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
@@ -441,21 +441,44 @@ function newTask(botId = "", initialFile?: Artifact) {
   const activeWorkspace = workspace;
   const dialog = controls("New task", `<form id="new-task" class="sheet-body">
     <label>Run Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
-    <label>Task description<textarea name="input" rows="5" required maxlength="12000" placeholder="Describe what the bot should deliver"></textarea></label>
+    <label>Task description<textarea name="input" rows="5" maxlength="12000" placeholder="Describe what the bot should deliver"></textarea></label>
     <label>Linked conversation<select name="conversationId"><option value="">None (run as a standalone task)</option></select></label>
-    ${initialFile ? `<div class="artifact" id="task-attachment"><span>Input files · ${h(initialFile.name)}</span>
-      <button type="button" id="remove-task-attachment" aria-label="${h(`Remove file ${initialFile.name}`)}">Remove</button></div>` : ""}
+    ${supports("artifact-uploads") ? '<label>Attach files<input name="files" type="file" multiple></label>' : ""}
+    <div id="task-attachments"></div>
     <button class="primary" type="submit">Submit task</button></form>`);
   const form = $<HTMLFormElement>("#new-task");
   const bots = $<HTMLSelectElement>('[name="botId"]', form);
   const conversations = $<HTMLSelectElement>('[name="conversationId"]', form);
   const without = '<option value="">None (run as a standalone task)</option>';
-  let file = initialFile;
-  const remove = form.querySelector<HTMLButtonElement>("#remove-task-attachment");
-  if (remove) remove.onclick = () => {
-    file = undefined;
-    form.querySelector("#task-attachment")?.remove();
-    form.querySelector("textarea")?.focus();
+  const files = new Map(initialFile ? [[initialFile.id, initialFile]] : []);
+  const fileList = $("#task-attachments", form);
+  function drawFiles() {
+    fileList.hidden = !files.size;
+    fileList.innerHTML = [...files.values()].map(({ id, name }) =>
+      `<div class="artifact"><span>Input files · ${h(name)}</span>
+        <button type="button" data-file="${h(id)}" aria-label="${h(`Remove file ${name}`)}">Remove</button></div>`).join("");
+  }
+  drawFiles();
+  fileList.onclick = (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-file]");
+    if (button?.dataset.file) {
+      files.delete(button.dataset.file);
+      drawFiles();
+      form.querySelector("textarea")?.focus();
+    }
+  };
+  const picker = form.querySelector<HTMLInputElement>('input[type="file"]');
+  const uploads = new AbortController();
+  dialog.addEventListener("close", () => uploads.abort(), { once: true });
+  if (picker) picker.onchange = () => {
+    const selected = Array.from(picker.files ?? []);
+    picker.value = "";
+    void submitted(form, async () => {
+      picker.disabled = true;
+      try { await uploadAttachments(selected, files.size, (file) => { files.set(file.id, file); drawFiles(); }, { signal: uploads.signal }); }
+      catch (error) { if (!uploads.signal.aborted) throw error; }
+      finally { picker.disabled = false; }
+    });
   };
   let lookup = 0;
   if (botId) bots.value = botId;
@@ -480,8 +503,9 @@ function newTask(botId = "", initialFile?: Artifact) {
       const get = formValues(form);
       const bot = get("botId");
       const input = get("input");
+      if (!input && !files.size) return notice("Describe the task or attach a file.");
       const target = get("conversationId");
-      const artifactIds = file ? [file.id] : undefined;
+      const artifactIds = files.size ? [...files.keys()] : undefined;
       const pending = await pendingTasks.prepare([activeWorkspace.user.id, bot, input, target, artifactIds]);
       if (workspace !== activeWorkspace || !form.isConnected || !dialog.open) return;
       if (target === "new" && !pending.conversationId) {

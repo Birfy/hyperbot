@@ -1,7 +1,8 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, ConversationRunSnapshot, Group, GroupChatPage, GroupDispatch,
   GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
   RunSummary, ScheduleOccurrence, WebhookCreation } from "@hyperbot/contracts";
-import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
+import { actionCard, artifactLink, artifactPreviewButton, artifactThumbnail, failure, failureStageName, openArtifactPreview,
+  uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
@@ -20,6 +21,7 @@ type Thread = Selection & {
   retryableHandoffs: Set<string>;
   located?: GroupRunContext;
   references: Map<string, ArtifactReference>;
+  upload?: AbortController;
   quote?: MessageQuote;
   events?: EventFeed; reload?: ReturnType<typeof setTimeout>; privateRefresh: number;
 };
@@ -145,6 +147,7 @@ function emptyWorkspace() {
 async function select(selection: Selection, history: "push" | "replace" = "replace") {
   const epoch = ++generation;
   if (thread) {
+    thread.upload?.abort();
     thread.events?.close();
     clearTimeout(thread.reload);
     const field = document.querySelector<HTMLTextAreaElement>("#message-text");
@@ -205,6 +208,8 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     if (thread === current) {
       $<HTMLTextAreaElement>("#message-text").disabled = false;
       $<HTMLButtonElement>("#send-message").disabled = false;
+      const attach = document.querySelector<HTMLButtonElement>("#attach-files");
+      if (attach) attach.disabled = false;
     }
   } catch (error) {
     if (thread === current) {
@@ -229,15 +234,58 @@ function drawWorkspace(current: Thread) {
     <div id="chat-log" class="chat-log" aria-label="Chat history"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
       <div id="composer-quote" class="composer-quote" hidden></div>
-      <textarea name="input" id="message-text" rows="2" required disabled maxlength="12000" aria-label="Message" placeholder="${current.kind === "bot" ? "Message " + h(current.name) : "Message the group"}"></textarea>
+      <textarea name="input" id="message-text" rows="2" disabled maxlength="12000" aria-label="Message" placeholder="${current.kind === "bot" ? "Message " + h(current.name) : "Message the group"}"></textarea>
       <div id="composer-files" class="actions" hidden></div>
-      <div class="composer-actions"><div id="mention-controls"></div>
+      <div class="composer-actions"><div class="actions"><div id="mention-controls"></div>
+        ${has("artifact-uploads") ? `<input id="attachment-picker" type="file" multiple hidden>
+          <button id="attach-files" type="button" disabled>Attach files</button>` : ""}</div>
         <button class="primary" id="send-message" type="submit" disabled>Send <span aria-hidden="true">↑</span></button>
       </div></form></footer>`;
   drawHeader(current);
   const composer = $<HTMLFormElement>("#composer");
   composer.onsubmit = (event) => { event.preventDefault(); void submitted(composer, () => send(current)); };
   const input = $<HTMLTextAreaElement>("#message-text");
+  const picker = composer.querySelector<HTMLInputElement>("#attachment-picker");
+  if (picker) {
+    const button = $<HTMLButtonElement>("#attach-files", composer);
+    const addFiles = (files: File[]) => {
+      if (!files.length || button.disabled) return;
+      void submitted(composer, async () => {
+        const upload = current.upload = new AbortController();
+        button.disabled = true;
+        button.textContent = "Uploading…";
+        try {
+          await uploadAttachments(files, current.references.size, (file) => {
+            current.references.set(file.id, file);
+            if (thread === current) drawReferences(current);
+            saveDraft(current, input.value);
+          }, { groupId: current.kind === "group" ? current.id : undefined, signal: upload.signal });
+        } catch (error) {
+          if (!upload.signal.aborted) throw error;
+        } finally {
+          current.upload = undefined;
+          button.disabled = false;
+          button.textContent = "Attach files";
+        }
+      });
+    };
+    button.onclick = () => picker.click();
+    picker.onchange = () => {
+      const files = Array.from(picker.files ?? []);
+      picker.value = "";
+      addFiles(files);
+    };
+    composer.ondragover = (event) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    composer.ondrop = (event) => {
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      addFiles(files);
+    };
+    input.onpaste = (event) => addFiles(Array.from(event.clipboardData?.files ?? []));
+  }
   input.onkeydown = (event) => {
     if (event.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey && !$<HTMLButtonElement>("#send-message").disabled) {
@@ -333,7 +381,7 @@ function draftText(current: Thread) {
 async function send(current: Thread) {
   const field = $<HTMLTextAreaElement>("#message-text");
   const input = field.value.trim();
-  if (!input || current !== thread) return;
+  if ((!input && !current.references.size) || current !== thread) return;
   saveDraft(current, input);
   const replyToMessageId = current.quote?.messageId;
   const artifactIds = [...current.references.keys()];
@@ -545,9 +593,11 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
     if (event.message.runId) removePendingDelivery(current, event.message.runId, null);
   }
   else if (event.type === "group.artifact.published") {
-    const artifacts = current.artifacts.get(event.artifact.runId) ?? [];
-    current.artifacts.set(event.artifact.runId, [...artifacts.filter(({ id }) => id !== event.artifact.id), event.artifact]);
-    removePendingDelivery(current, event.artifact.runId, event.artifact.id);
+    const { runId, id } = event.artifact;
+    if (!runId) return;
+    const artifacts = current.artifacts.get(runId) ?? [];
+    current.artifacts.set(runId, [...artifacts.filter((file) => file.id !== id), event.artifact]);
+    removePendingDelivery(current, runId, id);
   } else {
     const { run } = event;
     const old = current.runs.get(run.id);
@@ -826,7 +876,7 @@ function renderGroup(current: Thread, messages: Iterable<Message | GroupMessage>
 }
 
 function fileLink(file: ArtifactReference, reference = false) {
-  return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a>
+  return `<div class="artifact">${artifactThumbnail(file)}<a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a>
     ${artifactPreviewButton(file, has("artifact-preview"))}
     ${reference ? `<button type="button" data-cmd="reference-artifact" data-id="${h(file.id)}"
       aria-label="${h(`Reference ${file.name}`)}">Reference</button>` : ""}</div>`;
@@ -1048,6 +1098,7 @@ async function perform(button: HTMLButtonElement) {
     case "reload": return start();
     case "navigation": return root.querySelector(".layout")?.classList.toggle("nav-open");
     case "sign-out":
+      current?.upload?.abort();
       await api("/api/sign-out", {});
       current?.events?.close();
       inboxFeed?.close();
