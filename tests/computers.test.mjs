@@ -526,18 +526,26 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   await assert.rejects(newOperator.takeOverComputer(serviceBot.id, target), { status: 404 });
   const oldLease = await firstOperator.takeOverComputer(serviceBot.id, target);
   await assert.rejects(service.computerFrame(serviceBot.id), { status: 409, code: "computer_taken_over" });
-  const frame = await firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id);
+  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id),
+    { status: 409, code: "computer_lease_required" });
+  const frame = await firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, oldLease.token);
   assert.equal(Buffer.from(await frame.arrayBuffer()).toString("base64"), png);
+  const refreshed = await firstOperator.takeOverComputer(serviceBot.id, target);
+  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, oldLease.token),
+    { status: 409, code: "computer_lease_invalid" });
+  assert.equal((await firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, refreshed.token)).status, 200);
   await client.setServiceOperator(subject.id, null);
   await client.setServiceOperator(subject.id, operator.id);
-  await assert.rejects(firstOperator.sendComputerInput(serviceBot.id, oldLease.token, input),
+  await assert.rejects(firstOperator.sendComputerInput(serviceBot.id, refreshed.token, input),
     { status: 409, code: "computer_lease_invalid" });
   const renewed = await firstOperator.takeOverComputer(serviceBot.id, target);
+  assert.equal((await firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, renewed.token)).status, 200);
   await client.setServiceOperator(subject.id, relief.id);
   await assert.rejects(firstOperator.sendComputerInput(serviceBot.id, renewed.token, input), { status: 404 });
-  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id), { status: 404 });
+  await assert.rejects(firstOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, renewed.token), { status: 404 });
   await assert.rejects(firstOperator.returnComputer(serviceBot.id, renewed.token), { status: 404 });
   const nextLease = await newOperator.takeOverComputer(serviceBot.id, target);
+  assert.equal((await newOperator.computerFrame(serviceBot.id, undefined, serviceRun.id, nextLease.token)).status, 200);
   await newOperator.sendComputerInput(serviceBot.id, nextLease.token, input);
   await newOperator.returnComputer(serviceBot.id, nextLease.token);
   assert.equal((await service.waitForRun(serviceRun.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");

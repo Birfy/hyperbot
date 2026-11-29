@@ -135,16 +135,18 @@ export class ComputerManager {
     });
   }
 
-  async view(identity: Identity, principal: Principal, delegatedRun?: string): Promise<Uint8Array> {
+  async view(identity: Identity, principal: Principal, delegated?: { runId: string; token?: string }): Promise<Uint8Array> {
     return this.use(identity, async (desktop) => {
       await this.ensureInitialized();
       const assertAccess = () => {
-        this.prune(desktop);
-        const lease = desktop.human;
-        if (delegatedRun && (!lease || lease.runId !== delegatedRun || !sameHolder(lease, principal))) {
-          throw new ComputerError("computer_lease_required", 409);
+        if (delegated) {
+          if (!delegated.token) throw new ComputerError("computer_lease_required");
+          const held = this.requireLease(desktop, principal, delegated.token);
+          if (held.runId !== delegated.runId) throw new ComputerError("computer_lease_invalid");
+        } else {
+          this.prune(desktop);
+          if (desktop.human && !this.store.access.isHuman(principal.userId)) throw new ComputerError("computer_taken_over");
         }
-        if (lease && !this.store.access.isHuman(principal.userId)) throw new ComputerError("computer_taken_over");
       };
       assertAccess();
       const frame = await this.readFrame(desktop);

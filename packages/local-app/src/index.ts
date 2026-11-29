@@ -165,9 +165,12 @@ export function mountActions(app: FastifyInstance) {
 export function mountDesktop(app: FastifyInstance) {
   type DesktopQuery = Id & { Querystring: { runId?: string } };
   app.get<DesktopQuery>("/api/bots/:id/computer", ({ params, query, localClient }) => localClient.botComputer(params.id, query.runId));
-  app.get<DesktopQuery>("/api/bots/:id/computer/frame", (request, reply) =>
-    withDesktopRequest(request.localSessionSignal, reply, async (signal) =>
-      bytes(reply, await request.localClient.computerFrame(request.params.id, signal, request.query.runId))));
+  app.get<DesktopQuery>("/api/bots/:id/computer/frame", (request, reply) => {
+    const lease = request.headers["x-hyperbot-computer-lease"];
+    return withDesktopRequest(request.localSessionSignal, reply, async (signal) =>
+      bytes(reply, await request.localClient.computerFrame(request.params.id, signal, request.query.runId,
+        typeof lease === "string" ? lease : undefined)));
+  });
   app.post<Id>("/api/bots/:id/computer/wake", ({ params, localClient }) => localClient.wakeComputer(params.id));
   app.post<Id>("/api/bots/:id/computer/sleep", ({ params, localClient }) => localClient.sleepComputer(params.id));
   app.post<WithBody<{ runId?: string; actionId?: string }>>("/api/bots/:id/computer/lease", ({ params, body, localClient }) =>

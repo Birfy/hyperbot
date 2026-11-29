@@ -334,8 +334,10 @@ export class HyperbotClient {
     return this.request(`${this.computerPath(botId)}/sleep`, {});
   }
 
-  computerFrame(botId: string, signal?: AbortSignal, runId?: string): Promise<Response> {
-    return this.fetch(`${this.computerPath(botId)}/frame` + (runId ? `?runId=${encodeURIComponent(runId)}` : ""), { signal });
+  computerFrame(botId: string, signal?: AbortSignal, runId?: string, leaseToken?: string): Promise<Response> {
+    return this.fetch(`${this.computerPath(botId)}/frame` + (runId ? `?runId=${encodeURIComponent(runId)}` : ""), {
+      signal, headers: leaseToken ? { "x-hyperbot-computer-lease": leaseToken } : undefined,
+    });
   }
 
   takeOverComputer(botId: string, target: { runId?: string; actionId?: string } = {}): Promise<ComputerLease> {

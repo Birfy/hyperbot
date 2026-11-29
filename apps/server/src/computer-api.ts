@@ -81,7 +81,8 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     const target = viewTarget(request);
     if (!target) return issue(reply, 404, "computer_not_found");
     return perform(reply, async () => {
-      const frame = await computers.view(target.id, request.principal, target.runId);
+      const delegated = target.runId ? { runId: target.runId, token: token(request) } : undefined;
+      const frame = await computers.view(target.id, request.principal, delegated);
       if (!viewTarget(request) || !store.access.canUsePrincipal(request.principal, "computers")) return issue(reply, 404, "computer_not_found");
       if (!validComputerFrame(frame)) return issue(reply, 503, "computer_frame_unavailable");
       return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(frame));

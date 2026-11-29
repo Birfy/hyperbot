@@ -81,10 +81,12 @@ export class ChatError extends Error {
   }
 }
 
-export async function request(path: string, { method = "GET", body, signal }: { method?: string; body?: object; signal?: AbortSignal } = {}) {
-  const response = await fetch(path, { method, signal, ...(body ? {
-    headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-  } : {}) }).catch((error: unknown) => {
+export async function request(path: string, { method = "GET", body, signal, headers }: {
+  method?: string; body?: object; signal?: AbortSignal; headers?: Record<string, string>;
+} = {}) {
+  const response = await fetch(path, { method, signal, headers: body ? { ...headers, "content-type": "application/json" } : headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }).catch((error: unknown) => {
     if (error instanceof TypeError) throw new ChatError(0, "network_offline");
     throw error;
   });

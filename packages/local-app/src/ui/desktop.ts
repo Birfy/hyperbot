@@ -116,7 +116,8 @@ export function openDesktop(target: Target, returned: () => void) {
       render();
       const viewingLease = localLease();
       if (["ready", "agent", "takeover"].includes(computer.state) && (!computer.requiresLeaseForFrame || viewingLease)) {
-        const frame = await request(`${path}/frame${query}`, { signal: controller.signal });
+        const frame = await request(`${path}/frame${query}`, { signal: controller.signal,
+          headers: viewingLease ? { "x-hyperbot-computer-lease": viewingLease.token } : undefined });
         const blob = await frame.blob();
         if (controller.signal.aborted || (computer.requiresLeaseForFrame && localLease() !== viewingLease)) return;
         const next = URL.createObjectURL(blob);

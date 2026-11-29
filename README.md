@@ -476,6 +476,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 收到 `action.required` 后，应用可以用 `takeOverComputer(botId, { actionId })` 取得五分钟输入租约。租约有效时，Bot 会暂停该任务，用户可以用 `sendComputerInput` 操作桌面。归还电脑时，基座清理剪贴板并继续原任务。支持图像的模型会收到当前截图，纯文本模型可以重新读取窗口。租约与电脑、授权用户和应用绑定，取消任务会撤销关联租约。任务截图只保留在执行内存中。 [OpenMausBot Computers](https://docs.openmausbot.com/docs/computers)
 
+委派操作者通过 `computerFrame(botId, signal, runId, lease.token)` 读取该任务的画面。直接调用 HTTP 时，在 `X-Hyperbot-Computer-Lease` 请求头中传当前租约，并指定 `runId`。所有者预览 Bot 电脑时仍可直接读取画面。
+
 SDK 的 `sendComputerInput` 接受可选的 `AbortSignal`。参考应用在退出登录或输入请求断开时取消对应请求。输入执行期间，基座持续检查租约。本地 Docker 后端会等已发出的容器命令结束，再释放输入控制权。
 
 ## 接入 Composio

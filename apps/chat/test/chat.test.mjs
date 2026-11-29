@@ -696,6 +696,23 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await serviceTask.getByRole("button", { name: "关闭" }).click();
   await inboxBadge.waitFor({ state: "hidden" });
 
+  await serviceClient.setBotTool(serviceBot.id, "computer_request_takeover", true);
+  const delegatedDesktopRun = await serviceClient.createRun(serviceBot.id, "打开电脑处理", "service-desktop");
+  await inboxBadge.click();
+  await page.getByRole("dialog", { name: "待我处理" }).getByRole("button", { name: "打开任务" }).click();
+  await serviceTask.getByRole("button", { name: "打开电脑并接管" }).click();
+  const delegatedDesktop = page.getByRole("dialog", { name: "Briefing service的电脑" });
+  await delegatedDesktop.getByText("接管后可查看桌面画面。", { exact: true }).waitFor();
+  await delegatedDesktop.getByRole("button", { name: "接管电脑", exact: true }).click();
+  await delegatedDesktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
+  const withoutLease = await page.request.get(`${website}/api/bots/${serviceBot.id}/computer/frame?runId=${delegatedDesktopRun.id}`);
+  assert.equal(withoutLease.status(), 409);
+  assert.equal((await withoutLease.json()).error, "computer_lease_required");
+  await delegatedDesktop.getByRole("button", { name: "归还电脑", exact: true }).click();
+  assert.equal((await serviceClient.waitForRun(delegatedDesktopRun.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  await delegatedDesktop.getByRole("button", { name: "关闭" }).click();
+  await serviceTask.getByRole("button", { name: "关闭" }).click();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "展开导航" }).waitFor();
   await page.getByRole("button", { name: /成员/ }).click();
