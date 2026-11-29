@@ -499,13 +499,13 @@ export class Store implements MemoryStore {
       ? "SELECT rowid AS ordinal, external_id AS eventId, at AS acceptedAt, run_id AS runId FROM webhook_deliveries WHERE webhook_id = ?"
       : "SELECT rowid AS ordinal, event_id AS eventId, accepted_at AS acceptedAt, run_id AS runId FROM connector_trigger_deliveries WHERE trigger_id = ?";
     return this.db.all<AutomationDelivery>(`
-      SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError
+      SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError, runs.execution_attempt AS runAttempt
       FROM (${deliveries}) d JOIN runs ON runs.id = d.runId WHERE ${visibleRunFilter}
       ORDER BY d.ordinal DESC LIMIT 100
-    `, ruleId, ...visibility(principal)).map((entry) => {
+    `, ruleId, ...visibility(principal)).map(({ runAttempt, ...entry }) => {
       const stage = this.latestFailureStage(entry.runId, entry.runState, entry.runError);
       const canRetry = this.mayRetryAutomation({ id: entry.runId, state: entry.runState, triggerSource: source }, principal);
-      return { ...entry, ...(stage ? { failureStage: stage } : {}), ...(canRetry ? { canRetry: true } : {}) };
+      return { ...entry, ...(stage ? { failureStage: stage } : {}), ...(canRetry ? { canRetry: true, runAttempt } : {}) };
     });
   }
 
@@ -513,8 +513,8 @@ export class Store implements MemoryStore {
     const entries = this.schedules.history(id);
     const runIds = entries.flatMap(({ runId }) => runId ? [runId] : []);
     if (!runIds.length) return entries;
-    const outcomes = this.db.all<Pick<Run, "id" | "state" | "error">>(`
-      SELECT id, ${projectedState} AS state, error FROM runs
+    const outcomes = this.db.all<Pick<Run, "id" | "state" | "error" | "attempt">>(`
+      SELECT id, ${projectedState} AS state, error, execution_attempt AS attempt FROM runs
       WHERE id IN (${runIds.map(() => "?").join(", ")}) AND ${visibleRunFilter}
     `, ...runIds, ...visibility(principal));
     const byId = new Map(outcomes.map((outcome) => [outcome.id, outcome]));
@@ -525,7 +525,7 @@ export class Store implements MemoryStore {
       const canRetry = this.mayRetryAutomation({ ...run, triggerSource: "schedule" }, principal);
       const stage = this.latestFailureStage(run.id, run.state, run.error);
       return { ...entry, runState: run.state, runError: run.error, ...(stage ? { failureStage: stage } : {}),
-        ...(canRetry ? { canRetry: true } : {}) };
+        ...(canRetry ? { canRetry: true, runAttempt: run.attempt } : {}) };
     });
   }
 
@@ -1079,12 +1079,16 @@ export class Store implements MemoryStore {
     });
   }
 
-  retryHandoff(runId: string, key: string, principal: Principal): { run: Run; created: boolean } | "unavailable" | undefined {
+  retryHandoff(runId: string, key: string, principal: Principal, expectedAttempt?: number): { run: Run; created: boolean } | "unavailable" | undefined {
     return this.db.transaction(() => {
       const child = this.runRecord(runId);
       if (!child || child.ownerId !== principal.userId || !this.visibleRun(runId, principal)) return undefined;
       if (this.db.get("SELECT 1 FROM handoff_retries WHERE run_id = ? AND request_key = ?", runId, key)) {
         return { run: this.getRun(runId)!, created: false };
+      }
+      const attempt = child.attempt ?? 0;
+      if (expectedAttempt !== undefined && expectedAttempt !== attempt) {
+        return expectedAttempt < attempt ? { run: this.getRun(runId)!, created: false } : "unavailable";
       }
       const parent = this.handoffRetryParent(child);
       if (!parent) return "unavailable";
@@ -1140,13 +1144,17 @@ export class Store implements MemoryStore {
       && (run.error === "execution_failed" || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ?", run.id));
   }
 
-  retryAutomation(runId: string, key: string, principal: Principal): { run: Run; created: boolean } | "unavailable" | undefined {
+  retryAutomation(runId: string, key: string, principal: Principal, expectedAttempt?: number): { run: Run; created: boolean } | "unavailable" | undefined {
     return this.db.transaction(() => {
       const run = this.runRecord(runId);
       if (!run?.triggerSource || !this.automationRecoveryScope(run.triggerSource, principal)
         || !this.canManageRun(runId, principal.userId) || !this.visibleRun(runId, principal)) return undefined;
       if (this.db.get("SELECT 1 FROM automation_retries WHERE run_id = ? AND request_key = ?", runId, key)) {
         return { run: this.getRun(runId)!, created: false };
+      }
+      const attempt = run.attempt ?? 0;
+      if (expectedAttempt !== undefined && expectedAttempt !== attempt) {
+        return expectedAttempt < attempt ? { run: this.getRun(runId)!, created: false } : "unavailable";
       }
       if (!this.automationRetryAvailable(run)) return "unavailable";
       this.db.prepare("INSERT INTO automation_retries VALUES (?, ?)").run(runId, key);

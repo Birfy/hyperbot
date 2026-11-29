@@ -196,13 +196,15 @@ test("scheduled and signed events return to the selected private conversation th
   await discarding.promise;
   assert.equal((await owner.runSummary(failed.id)).canRetryAutomation, true);
   assert.equal((await owner.scheduleHistory(retrySchedule.id))[0].canRetry, true);
+  assert.equal((await owner.scheduleHistory(retrySchedule.id))[0].runAttempt, 0);
+  await assert.rejects(owner.retryAutomation(failed.id, "negative-attempt", -1), { status: 400 });
   await assert.rejects(otherUser.retryAutomation(failed.id, "foreign"), { status: 404 });
   const endOfFirstAttempt = (await Array.fromAsync(owner.events(failed.id))).at(-1);
   assert.equal(endOfFirstAttempt.error, "execution_failed");
   restoreReadWorkflow = true;
   await Promise.all([
-    owner.retryAutomation(failed.id, "saved-retry"),
-    sameUser.retryAutomation(failed.id, "saved-retry"),
+    owner.retryAutomation(failed.id, "saved-retry", 0),
+    sameUser.retryAutomation(failed.id, "second-tab-retry", 0),
   ]).then((result) => assert.deepEqual(result.map(({ id, attempt }) => [id, attempt]), [[failed.id, 1], [failed.id, 1]]));
   assert.equal((await owner.getRun(failed.id)).state, "queued");
   assert.equal(store.claim(), undefined, "Cleanup still holds the old execution lease");

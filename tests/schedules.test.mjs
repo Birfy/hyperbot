@@ -109,7 +109,8 @@ test("automation retry enters behind existing turns and blocks completed or unce
     assert.equal(store.retryAutomation(claim.id, "too-early", localAdmin), "unavailable");
     store.releaseRunLease(claim);
     const queued = store.enqueue(bot.id, conversation.id, "Already queued", "queued-first").run;
-    const retry = store.retryAutomation(claim.id, "retry", localAdmin);
+    assert.equal(store.retryAutomation(claim.id, "ahead-of-current", localAdmin, 1), "unavailable");
+    const retry = store.retryAutomation(claim.id, "retry", localAdmin, 0);
     assert.equal(retry.run.attempt, 1);
     const olderQueueEntry = store.claim();
     assert.equal(olderQueueEntry.id, queued.id);
@@ -118,8 +119,16 @@ test("automation retry enters behind existing turns and blocks completed or unce
     store.releaseRunLease(olderQueueEntry);
     const retryClaim = store.claim();
     assert.deepEqual([retryClaim.id, retryClaim.attempt], [claim.id, 1]);
-    store.finish(retryClaim.id, "succeeded", "Retry succeeded", null);
+    store.finish(retryClaim.id, "failed", null, "execution_failed");
     store.releaseRunLease(retryClaim);
+    const stale = store.retryAutomation(claim.id, "lost-receipt", localAdmin, 0);
+    assert.deepEqual([stale.created, stale.run.state, stale.run.attempt], [false, "failed", 1]);
+    assert.equal(store.claim(), undefined);
+    const second = store.retryAutomation(claim.id, "observed-new-failure", localAdmin, 1);
+    assert.deepEqual([second.created, second.run.attempt], [true, 2]);
+    const secondClaim = store.claim();
+    store.finish(secondClaim.id, "succeeded", "Retry succeeded", null);
+    store.releaseRunLease(secondClaim);
     assert.equal(store.retryAutomation(claim.id, "retry", localAdmin).created, false);
     assert.equal(store.retryAutomation(claim.id, "after-success", localAdmin), "unavailable");
 

@@ -155,6 +155,7 @@ export interface AutomationDelivery {
   acceptedAt: string;
   runId: string;
   runState: RunState;
+  runAttempt?: number;
   runError: string | null;
   failureStage?: RunFailureStage;
   canRetry?: true;
@@ -180,6 +181,7 @@ export interface ScheduleOccurrence {
   status: "enqueued" | "missed" | "busy" | "authorization_revoked" | "capability_unavailable";
   runId: string | null;
   runState?: RunState;
+  runAttempt?: number;
   runError?: string | null;
   failureStage?: RunFailureStage;
   canRetry?: true;

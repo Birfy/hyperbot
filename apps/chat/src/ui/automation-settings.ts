@@ -204,7 +204,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         if (button.dataset.mode === "run") await api(`${path}/run`, { key: crypto.randomUUID() });
         await showAutomationHistory(button, async () => (await api<ScheduleOccurrence[]>(`${path}/history`)).map((item) => ({
           at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
-          runId: item.runId, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
+          runId: item.runId, runAttempt: item.runAttempt, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
         })));
       }
     } catch (error) { notice(error); }
@@ -225,7 +225,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         } else {
           await showAutomationHistory(button, async () => (await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`)).map((item) => ({
             at: item.acceptedAt, eventId: item.eventId, label: labels[item.runState], runId: item.runId, error: item.runError,
-            canRetry: item.canRetry, failureStage: item.failureStage,
+            runAttempt: item.runAttempt, canRetry: item.canRetry, failureStage: item.failureStage,
           })));
         }
       } catch (error) { notice(error); }
@@ -242,7 +242,7 @@ function jsonObject(source: string, message: string): Record<string, unknown> {
 }
 
 type HistoryRow = {
-  at: string; eventId?: string; label: string; runId: string | null; error?: string | null; canRetry?: true;
+  at: string; eventId?: string; label: string; runId: string | null; runAttempt?: number; error?: string | null; canRetry?: true;
   failureStage?: RunFailureStage;
 };
 
@@ -254,17 +254,18 @@ async function showAutomationHistory(button: HTMLButtonElement, load: () => Prom
   slot.innerHTML = rows.length ? rows.slice(0, 10).map((row) => `<p>${h(new Date(row.at).toLocaleString())} · ${h(row.label)}
     ${row.eventId ? `<code>${h(row.eventId)}</code>` : ""}
     ${row.runId ? `<button type="button" data-cmd="open-action" data-id="${h(row.runId)}">打开任务</button>` : ""}
-    ${row.canRetry && row.runId ? `<button type="button" data-retry-run="${h(row.runId)}">重试任务</button>` : ""}
+    ${row.canRetry && row.runId ? `<button type="button" data-retry-run="${h(row.runId)}" data-attempt="${h(row.runAttempt)}">重试任务</button>` : ""}
     ${row.failureStage ? `<small>${h(failureStageName[row.failureStage])}</small>` : ""}
     ${row.error && row.error !== "cancelled" ? `<small>${h(failure(row.error))}</small>` : ""}</p>`).join("")
     : "<p>还没有运行记录。</p>";
   for (const retry of slot.querySelectorAll<HTMLButtonElement>("button[data-retry-run]")) {
     const runId = retry.dataset.retryRun!;
+    const expectedAttempt = retry.dataset.attempt ? Number(retry.dataset.attempt) : undefined;
     const key = crypto.randomUUID();
     retry.onclick = async () => {
       retry.disabled = true;
       try {
-        await api(`/api/runs/${segment(runId)}/retry-automation`, { key });
+        await api(`/api/runs/${segment(runId)}/retry-automation`, { key, expectedAttempt });
         await showAutomationHistory(button, load);
         slot.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(runId)}"]`)?.focus();
       } catch (error) { notice(error); }

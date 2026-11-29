@@ -607,7 +607,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
-        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
@@ -990,8 +990,13 @@ async function perform(button: HTMLButtonElement) {
       break;
     }
     case "retry-handoff": {
-      const run = await api<Run>(`/api/runs/${segment(id)}/retry-handoff`, { key: crypto.randomUUID() });
-      if (current === thread && current) { current.runs.set(run.id, run); drawLog(current); }
+      const previous = current?.runs.get(id);
+      const run = await api<Run>(`/api/runs/${segment(id)}/retry-handoff`,
+        { key: crypto.randomUUID(), expectedAttempt: Number(button.dataset.attempt) });
+      if (current && current === thread && current.runs.get(id) === previous) {
+        current.runs.set(run.id, run);
+        drawLog(current);
+      }
       break;
     }
     case "retry-delivery": {

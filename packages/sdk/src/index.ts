@@ -492,12 +492,12 @@ export class HyperbotClient {
     return await response.json() as Run;
   }
 
-  retryHandoff(runId: string, idempotencyKey: string): Promise<Run> {
-    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-handoff`, {}, idempotencyKey);
+  retryHandoff(runId: string, idempotencyKey: string, expectedAttempt?: number): Promise<Run> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-handoff`, { expectedAttempt }, idempotencyKey);
   }
 
-  retryAutomation(runId: string, idempotencyKey: string): Promise<Run> {
-    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-automation`, {}, idempotencyKey);
+  retryAutomation(runId: string, idempotencyKey: string, expectedAttempt?: number): Promise<Run> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-automation`, { expectedAttempt }, idempotencyKey);
   }
 
   listMemories(botId: string): Promise<Memory[]> {

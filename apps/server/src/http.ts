@@ -21,3 +21,7 @@ export function issue(reply: FastifyReply, status: number, code: string) {
 export function requestKey(key: unknown): key is string {
   return typeof key === "string" && /^[\x21-\x7e]{1,128}$/.test(key);
 }
+
+export function validExpectedAttempt(attempt: unknown): attempt is number | undefined {
+  return attempt === undefined || (typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 0);
+}

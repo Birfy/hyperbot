@@ -358,6 +358,16 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "failed");
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await queue.getByRole("button", { name: /补跑自动化任务/ }).click();
+  await page.getByText("归档完成", { exact: true }).waitFor();
+  await page.route(`**/api/runs/${occurrence.runId}/retry-automation`, async (route) => {
+    const accepted = await route.fetch();
+    assert(accepted.ok());
+    assert.equal((await accepted.json()).attempt, 1);
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "重试自动化" }).click();
+  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
   await page.getByRole("button", { name: "重试自动化" }).click();
   await page.getByText("自动化已补跑。", { exact: true }).waitFor();
   await page.locator("#timeline").getByText(/执行器返回失败/).waitFor();

@@ -285,14 +285,23 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert.equal(failedChild.id, reversible.childRunId);
   store.finish(failedChild.id, "failed", null, "execution_failed");
   assert.equal(store.visibleRunSummary(failedChild.id, localAdmin).canRetryHandoff, true);
-  const retry = store.retryHandoff(failedChild.id, "safe-retry", localAdmin);
+  const retry = store.retryHandoff(failedChild.id, "safe-retry", localAdmin, 0);
   assert.deepEqual([retry.run.id, retry.run.state, retry.run.attempt], [failedChild.id, "queued", 1]);
   assert.equal(store.claim(), undefined);
   store.releaseRunLease(failedChild);
   const nextAttempt = store.claim();
   assert.deepEqual([nextAttempt.id, nextAttempt.attempt], [failedChild.id, 1]);
-  store.finish(nextAttempt.id, "succeeded", "recovered", null);
+  store.finish(nextAttempt.id, "failed", null, "execution_failed");
   store.releaseRunLease(nextAttempt);
+  const stale = store.retryHandoff(failedChild.id, "lost-receipt", localAdmin, 0);
+  assert.deepEqual([stale.created, stale.run.state, stale.run.attempt], [false, "failed", 1]);
+  assert.equal(store.getRun(reversible.id).attempt, 1);
+  assert.equal(store.claim(), undefined);
+  const secondRetry = store.retryHandoff(failedChild.id, "observed-new-failure", localAdmin, 1);
+  assert.deepEqual([secondRetry.created, secondRetry.run.attempt], [true, 2]);
+  const secondClaim = store.claim();
+  store.finish(secondClaim.id, "succeeded", "recovered", null);
+  store.releaseRunLease(secondClaim);
   assert.equal(store.getRun(reversible.id).output, "recovered");
 });
 

@@ -24,7 +24,7 @@ import type { ComposioProvider } from "./composio.js";
 import { LocalTextTools, MemoryArtifactStore, sameToolContract, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
-import { field, issue, requestKey, value } from "./http.js";
+import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
   ScheduleSource, ToolProvider, WebhookIngress } from "@hyperbot/core";
@@ -398,7 +398,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     for (const stopped of result.stopped) queue.cancel(stopped.runId, stopped.pause);
     return result.run;
   });
-  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-handoff", async ({ params, principal, headers }, reply) => {
+  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-handoff", async ({ params, principal, headers, body }, reply) => {
     if (!features.enabled("bot-handoff")) {
       const run = store.visibleRun(params.id, principal);
       if (!run || !store.isRunOwner(run.id, principal.userId)) return issue(reply, 404, "run_not_found");
@@ -406,16 +406,20 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     }
     const key = headers["idempotency-key"];
     if (!requestKey(key)) return issue(reply, 400, "invalid_run_or_idempotency_key");
-    const result = store.retryHandoff(params.id, key, principal);
+    const expectedAttempt = value(body, "expectedAttempt");
+    if (!validExpectedAttempt(expectedAttempt)) return issue(reply, 400, "invalid_request");
+    const result = store.retryHandoff(params.id, key, principal, expectedAttempt);
     if (!result) return issue(reply, 404, "run_not_found");
     if (result === "unavailable") return issue(reply, 409, "handoff_retry_unavailable");
     queue.wake();
     return reply.code(result.created ? 202 : 200).send(result.run);
   });
-  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-automation", async ({ params, principal, headers }, reply) => {
+  app.post<{ Params: { id: string } }>("/v1/runs/:id/retry-automation", async ({ params, principal, headers, body }, reply) => {
     const key = headers["idempotency-key"];
     if (!requestKey(key)) return issue(reply, 400, "invalid_run_or_idempotency_key");
-    const result = store.retryAutomation(params.id, key, principal);
+    const expectedAttempt = value(body, "expectedAttempt");
+    if (!validExpectedAttempt(expectedAttempt)) return issue(reply, 400, "invalid_request");
+    const result = store.retryAutomation(params.id, key, principal, expectedAttempt);
     if (!result) return issue(reply, 404, "run_not_found");
     if (result === "unavailable") return issue(reply, 409, "automation_retry_unavailable");
     queue.wake();

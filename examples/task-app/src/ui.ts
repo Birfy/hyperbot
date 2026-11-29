@@ -248,8 +248,8 @@ function drawDetail(current: Selection) {
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
       ${supports("handoff-retry") && (canRetryHandoff ?? (canPublish && run.parentRunId && run.state === "failed"))
-        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
-      ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}">重试自动化</button>` : ""}
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
+      ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试自动化</button>` : ""}
       ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
       ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
     </header>`);
@@ -444,7 +444,7 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "retry-handoff":
     case "retry-automation":
-      await api(`${pathOf(id)}/${cmd}`, { key: crypto.randomUUID() });
+      await api(`${pathOf(id)}/${cmd}`, { key: crypto.randomUUID(), expectedAttempt: Number(button.dataset.attempt) });
       if (current?.id === id && selection === current) {
         current.stream?.close();
         current.stream = undefined;
