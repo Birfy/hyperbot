@@ -52,6 +52,8 @@ function fixtureModel(t) {
       else text = "简报已交付。";
     } else if (prompt === "发起群聊接力") {
       text = system.includes("Quill") ? "Quill 已接手并完成发布。" : "Atlas 已完成第一阶段。";
+    } else if (prompt === "写一份晨报") {
+      text = system.includes("Quill") ? "工作日晨报已投递。" : "Atlas 已整理晨报资料。";
     } else if (prompt === "打开电脑处理") {
       if (!used.has("takeover")) result = tool("takeover", "computer_request_takeover", { reason: "请在同一个窗口登录测试站点。" });
       else text = "电脑已归还，任务继续完成。";
@@ -448,7 +450,8 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const store = new Store(":memory:", undefined, {
     id: "chat-publisher", version: "1",
     publish(publication, commit) {
-      if (publication.kind === "message" && publication.text === "Quill 已接手并完成发布。" && publication.delivery.attempts === 0) {
+      if (publication.kind === "message" && publication.delivery.attempts === 0
+        && ["Quill 已接手并完成发布。", "工作日晨报已投递。"].includes(publication.text)) {
         throw new Error("First handoff delivery unavailable");
       }
       if (publication.kind === "artifact" && publication.delivery.attempts === 0) {
@@ -995,8 +998,21 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(history.length, 2);
   assert.equal(history[1].id, firstReceipt.id);
   assert.notEqual(history[0].runId, firstReceipt.runId);
-  await userClient.waitForRun(history[0].runId, undefined, AbortSignal.timeout(10_000));
+  const scheduled = await userClient.waitForRun(history[0].runId, undefined, AbortSignal.timeout(10_000));
+  assert.equal(scheduled.state, "succeeded");
+  assert.equal((await scheduleHistory())[0].replyDeliveryStatus, "pending");
   await automations.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await scheduleRow.getByText(/^最近结果 · 回复待投递 ·/).waitFor();
+  await scheduleRow.getByRole("button", { name: "运行记录" }).click();
+  const pendingRow = scheduleRow.locator("[data-history-rows] > p").first();
+  await pendingRow.getByText(/回复待投递/).waitFor();
+  assert.equal(await pendingRow.getByRole("button", { name: "重试任务", exact: true }).count(), 0);
+  await pendingRow.getByRole("button", { name: "打开任务" }).click();
+  const scheduledChild = page.locator(`[data-run-id="${scheduled.childRunId}"]`);
+  await scheduledChild.getByRole("button", { name: "重试投递", exact: true }).click();
+  await page.getByText("工作日晨报已投递。", { exact: true }).waitFor();
+  assert.equal((await scheduleHistory())[0].replyDeliveryStatus, "published");
   await page.getByRole("button", { name: "自动化" }).click();
   await scheduleRow.getByText(/^最近结果 · 完成 ·/).waitFor();
 

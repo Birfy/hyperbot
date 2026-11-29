@@ -897,7 +897,6 @@ async function openAction(id: string) {
           current.source.set(related.id, context.source.id);
         }
         drawLog(current);
-        void refreshArtifacts(current, [id]);
         item = findItem();
       } catch (error) {
         if (thread !== current) return;
@@ -905,6 +904,7 @@ async function openAction(id: string) {
       }
     }
     if (item) {
+      if (group && current?.kind === "group") void refreshArtifacts(current, run.childRunId ? [id, run.childRunId] : [id]);
       const anchor = item.hasAttribute("data-run-anchor") ? item : item.closest<HTMLElement>("[data-message-id]");
       anchor?.focus({ preventScroll: true });
       item.scrollIntoView({ block: "center" });

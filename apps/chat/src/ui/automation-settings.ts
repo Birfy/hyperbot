@@ -1,5 +1,5 @@
 import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
-  Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
+  Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
@@ -258,7 +258,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
             return [receipt];
           });
           return history.map((item) => ({
-            at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
+            at: item.scheduledAt, label: item.runState ? runOutcome(item.runState, item.replyDeliveryStatus) : occurrence(item.status),
             runId: item.runId, runAttempt: item.runAttempt, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
           }));
         });
@@ -286,8 +286,8 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
           await reload();
         } else {
           await showAutomationHistory(button, async () => (await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`)).map((item) => ({
-            at: item.acceptedAt, eventId: item.eventId, label: labels[item.runState], runId: item.runId, error: item.runError,
-            runAttempt: item.runAttempt, canRetry: item.canRetry, failureStage: item.failureStage,
+            at: item.acceptedAt, eventId: item.eventId, label: runOutcome(item.runState, item.replyDeliveryStatus),
+            runId: item.runId, error: item.runError, runAttempt: item.runAttempt, canRetry: item.canRetry, failureStage: item.failureStage,
           })));
         }
       } catch (error) { notice(error); }
@@ -314,9 +314,13 @@ function recentResult(at: string, label: string): string {
   return `最近结果 · ${label} · ${new Date(at).toLocaleString()}`;
 }
 
+function runOutcome(state: RunState, replyDeliveryStatus?: ResultDelivery["status"]): string {
+  return replyDeliveryStatus === "pending" ? "回复待投递" : labels[state];
+}
+
 function latestSummary(result: AutomationLatestResult | null | undefined): string {
-  const summary = result ? recentResult(result.at, "runState" in result ? labels[result.runState] : occurrence(result.occurrenceStatus))
-    : result === null ? "暂无运行记录" : "";
+  const summary = result ? recentResult(result.at, "runState" in result
+    ? runOutcome(result.runState, result.replyDeliveryStatus) : occurrence(result.occurrenceStatus)) : result === null ? "暂无运行记录" : "";
   return `<small data-latest-result ${summary ? "" : "hidden"}>${h(summary)}</small>`;
 }
 

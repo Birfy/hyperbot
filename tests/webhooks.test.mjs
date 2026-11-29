@@ -28,7 +28,15 @@ function delivery(origin, registration, eventId, body, options = {}) {
 
 test("signed webhook enqueues exactly once and delivers through the original group handoff", async (t) => {
   const token = "local-webhooks-test-token1";
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", undefined, {
+    id: "delayed-webhook-publisher", version: "1",
+    publish(publication, commit) {
+      if (publication.kind === "message" && publication.text === "answer-2" && publication.delivery.attempts === 0) {
+        throw new Error("The group publisher is temporarily unavailable");
+      }
+      return commit();
+    },
+  });
   const requests = [];
   let firstRetryFixture = true;
   const app = createApi({
@@ -90,13 +98,28 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.equal(requests.length, 2);
   assert.deepEqual(JSON.parse(requests[0].input), { instruction: "Generate the report.", webhook_data: { summary: "Three deployments" } });
   assert.equal(requests[1].handoff.output, "answer-1");
+  assert.equal((await current.listGroupMessages(group.id)).length, 1);
+  const [pendingHistory] = await current.webhookHistory(registration.rule.id);
+  assert.equal(pendingHistory.runState, "succeeded");
+  assert.equal(pendingHistory.replyDeliveryStatus, "pending");
+  assert.equal(pendingHistory.canRetry, undefined);
+  const [pendingRule] = await current.listWebhooks({ includeLatest: true });
+  assert.deepEqual(pendingRule.latestResult, {
+    at: pendingHistory.acceptedAt, runId: run.id, runState: "succeeded", replyDeliveryStatus: "pending",
+  });
+  const [pending] = await current.listResultDeliveries(run.childRunId);
+  assert.equal(pending.status, "pending");
+  assert.equal((await current.retryResultDelivery(run.childRunId, pending.id)).status, "published");
+  assert.equal((await current.listWebhooks({ includeLatest: true }))[0].latestResult.replyDeliveryStatus, "published");
+  assert.equal(requests.length, 2);
   const messages = await current.listGroupMessages(group.id);
   assert.deepEqual(messages.map(({ source, authorName, text }) => [source, authorName, text]),
     [["webhook", "Automation tester", "Webhook · Reporting event"], ["chat", "Edit", "answer-2"]]);
   const history = await current.webhookHistory(registration.rule.id);
   assert.equal(history.length, 1);
   assert.ok(Number.isFinite(Date.parse(history[0].acceptedAt)));
-  assert.deepEqual(history[0], { acceptedAt: history[0].acceptedAt, eventId: "evt-01", runId: run.id, runState: "succeeded", runError: null });
+  assert.deepEqual(history[0], { acceptedAt: history[0].acceptedAt, eventId: "evt-01", runId: run.id, runState: "succeeded", runError: null,
+    replyDeliveryStatus: "published" });
   const rotated = { ...registration, secret: await current.rotateWebhookSecret(registration.rule.id) };
   assert.equal((await delivery(origin, registration, "evt-01", body)).status, 401);
   const afterRotation = await delivery(origin, rotated, "evt-01", body);

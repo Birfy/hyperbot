@@ -118,7 +118,7 @@ interface SavedAutomationDestination {
 }
 export type AutomationSource = "schedule" | "webhook" | "composio";
 export type AutomationLatestResult =
-  | { at: string; runId: string; runState: RunState }
+  | { at: string; runId: string; runState: RunState; replyDeliveryStatus?: ResultDelivery["status"] }
   | { at: string; occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> };
 export interface ConnectorTriggerSpec extends AutomationDestination {
   connectionId: string;
@@ -168,6 +168,7 @@ export interface AutomationDelivery {
   runState: RunState;
   runAttempt?: number;
   runError: string | null;
+  replyDeliveryStatus?: ResultDelivery["status"];
   failureStage?: RunFailureStage;
   canRetry?: true;
 }
@@ -195,6 +196,7 @@ export interface ScheduleOccurrence {
   runState?: RunState;
   runAttempt?: number;
   runError?: string | null;
+  replyDeliveryStatus?: ResultDelivery["status"];
   failureStage?: RunFailureStage;
   canRetry?: true;
 }

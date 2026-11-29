@@ -266,9 +266,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   const [entry] = await owner.connectorTriggerHistory(rule.id);
   assert.deepEqual((await owner.listConnectorTriggers({ includeLatest: true }))[0].latestResult,
-    { at: entry.acceptedAt, runId: run.id, runState: "succeeded" });
+    { at: entry.acceptedAt, runId: run.id, runState: "succeeded", replyDeliveryStatus: "published" });
   await assert.rejects(observer.listConnectorTriggers({ includeLatest: true }), { status: 403, code: "scope_required" });
-  assert.deepEqual([entry.eventId, entry.runId, entry.runState], ["msg_execution", run.id, "succeeded"]);
+  assert.deepEqual([entry.eventId, entry.runId, entry.runState, entry.replyDeliveryStatus],
+    ["msg_execution", run.id, "succeeded", "published"]);
   assert.deepEqual(JSON.parse(run.input), { instruction: "Review the event", webhook_data: { message: "Ship" } });
   assert.deepEqual([run.triggerSource, run.triggerName], ["composio", "Commit"]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);

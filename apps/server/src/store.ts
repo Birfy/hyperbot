@@ -49,8 +49,9 @@ const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' 
   THEN 'waiting_computer'
   WHEN state = 'running' AND ${hasHandoffChild}
   THEN 'waiting_child' ELSE state END`;
+const childRunId = "(SELECT id FROM runs child WHERE child.parent_run_id = runs.id)";
 const runColumns = `id, bot_id AS botId, CASE WHEN group_id IS NULL THEN conversation_id END AS conversationId, group_id AS groupId,
-  parent_run_id AS parentRunId, (SELECT id FROM runs child WHERE child.parent_run_id = runs.id) AS childRunId,
+  parent_run_id AS parentRunId, ${childRunId} AS childRunId,
   trigger_source AS triggerSource, trigger_name AS triggerName, bot_profile_version AS botProfileVersion,
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
@@ -64,6 +65,11 @@ const visibleRunFilter = `(
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_members
     WHERE conversation_id = runs.group_id AND kind = 'user' AND member_id = ? AND left_at IS NULL))
 )`;
+type ReplyDeliveryStatus = ResultDelivery["status"];
+// After a handoff, the receiving Bot owns publication of the final reply.
+const automationReplyStatus = `(SELECT CASE WHEN result.message_id IS NULL THEN 'pending' ELSE 'published' END
+  FROM group_result_deliveries result WHERE result.run_id = COALESCE(${childRunId}, runs.id)
+    AND result.artifact_id IS NULL)`;
 const automationHistory = {
   schedule: { table: "schedule_occurrences", rule: "schedule_id", time: "scheduled_at" },
   webhook: { table: "webhook_deliveries", rule: "webhook_id", time: "at" },
@@ -521,9 +527,9 @@ export class Store implements MemoryStore {
     const occurrenceStatus = source === "schedule" ? "d.status" : "NULL";
     const noRun = source === "schedule" ? "candidate.run_id IS NULL OR" : "";
     const rows = this.db.all<{ ruleId: string; at: string; runId: string | null; runState: RunState | null;
-      occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> | null }>(`
+      occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> | null; replyDeliveryStatus: ReplyDeliveryStatus | null }>(`
       SELECT d.${rule} AS ruleId, d.${time} AS at, d.run_id AS runId,
-        ${projectedState} AS runState, ${occurrenceStatus} AS occurrenceStatus
+        ${projectedState} AS runState, ${occurrenceStatus} AS occurrenceStatus, ${automationReplyStatus} AS replyDeliveryStatus
       FROM json_each(?) ids JOIN ${table} d ON d.rowid = (
         SELECT candidate.rowid FROM ${table} candidate LEFT JOIN runs ON runs.id = candidate.run_id
         WHERE candidate.${rule} = ids.value AND (${noRun} (runs.id IS NOT NULL AND ${visibleRunFilter}))
@@ -531,8 +537,8 @@ export class Store implements MemoryStore {
       ) LEFT JOIN runs ON runs.id = d.run_id
     `, JSON.stringify(rules.map(({ id }) => id)), ...visibility(principal));
     const latest = new Map<string, AutomationLatestResult>();
-    for (const { ruleId, at, runId, runState, occurrenceStatus: status } of rows) {
-      if (runId && runState) latest.set(ruleId, { at, runId, runState });
+    for (const { ruleId, at, runId, runState, occurrenceStatus: status, replyDeliveryStatus } of rows) {
+      if (runId && runState) latest.set(ruleId, { at, runId, runState, ...(replyDeliveryStatus ? { replyDeliveryStatus } : {}) });
       else if (status) latest.set(ruleId, { at, occurrenceStatus: status });
     }
     const previews = this.conversations.privatePreviews(rules.flatMap(({ conversationId }) => conversationId ? [conversationId] : []),
@@ -547,14 +553,16 @@ export class Store implements MemoryStore {
     const deliveries = source === "webhook"
       ? "SELECT rowid AS ordinal, external_id AS eventId, at AS acceptedAt, run_id AS runId FROM webhook_deliveries WHERE webhook_id = ?"
       : "SELECT rowid AS ordinal, event_id AS eventId, accepted_at AS acceptedAt, run_id AS runId FROM connector_trigger_deliveries WHERE trigger_id = ?";
-    return this.db.all<AutomationDelivery>(`
-      SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError, runs.execution_attempt AS runAttempt
+    return this.db.all<Omit<AutomationDelivery, "replyDeliveryStatus"> & { replyDeliveryStatus: ReplyDeliveryStatus | null }>(`
+      SELECT eventId, acceptedAt, runId, ${projectedState} AS runState, runs.error AS runError, runs.execution_attempt AS runAttempt,
+        ${automationReplyStatus} AS replyDeliveryStatus
       FROM (${deliveries}) d JOIN runs ON runs.id = d.runId WHERE ${visibleRunFilter}
       ORDER BY d.ordinal DESC LIMIT 100
-    `, ruleId, ...visibility(principal)).map(({ runAttempt, ...entry }) => {
+    `, ruleId, ...visibility(principal)).map(({ runAttempt, replyDeliveryStatus, ...entry }) => {
       const stage = this.latestFailureStage(entry.runId, entry.runState, entry.runError);
       const canRetry = this.mayRetryAutomation({ id: entry.runId, state: entry.runState, triggerSource: source }, principal);
-      return { ...entry, ...(stage ? { failureStage: stage } : {}), ...(canRetry ? { canRetry: true, runAttempt } : {}) };
+      return { ...entry, ...(replyDeliveryStatus ? { replyDeliveryStatus } : {}),
+        ...(stage ? { failureStage: stage } : {}), ...(canRetry ? { canRetry: true, runAttempt } : {}) };
     });
   }
 
@@ -562,8 +570,9 @@ export class Store implements MemoryStore {
     const entries = this.schedules.history(id);
     const runIds = entries.flatMap(({ runId }) => runId ? [runId] : []);
     if (!runIds.length) return entries;
-    const outcomes = this.db.all<Pick<Run, "id" | "state" | "error" | "attempt">>(`
-      SELECT id, ${projectedState} AS state, error, execution_attempt AS attempt FROM runs
+    const outcomes = this.db.all<Pick<Run, "id" | "state" | "error" | "attempt"> & { replyDeliveryStatus: ReplyDeliveryStatus | null }>(`
+      SELECT id, ${projectedState} AS state, error, execution_attempt AS attempt, ${automationReplyStatus} AS replyDeliveryStatus
+      FROM runs
       WHERE id IN (${runIds.map(() => "?").join(", ")}) AND ${visibleRunFilter}
     `, ...runIds, ...visibility(principal));
     const byId = new Map(outcomes.map((outcome) => [outcome.id, outcome]));
@@ -573,7 +582,8 @@ export class Store implements MemoryStore {
       if (!run) return { ...entry, runId: null };
       const canRetry = this.mayRetryAutomation({ ...run, triggerSource: "schedule" }, principal);
       const stage = this.latestFailureStage(run.id, run.state, run.error);
-      return { ...entry, runState: run.state, runError: run.error, ...(stage ? { failureStage: stage } : {}),
+      return { ...entry, runState: run.state, runError: run.error,
+        ...(run.replyDeliveryStatus ? { replyDeliveryStatus: run.replyDeliveryStatus } : {}), ...(stage ? { failureStage: stage } : {}),
         ...(canRetry ? { canRetry: true, runAttempt: run.attempt } : {}) };
     });
   }
