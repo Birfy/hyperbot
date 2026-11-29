@@ -12,6 +12,7 @@ const columns = `id, owner_id AS userId, application_id AS appId, name, bot_id A
   conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, start_at_local AS startAtLocal,
   time_zone AS timeZone, cadence, enabled, next_due AS nextDue`;
 const occurrenceColumns = "id, scheduled_at AS scheduledAt, mode, status, run_id AS runId";
+const historyLimit = 100;
 
 type WallClock = Pick<ScheduleSpec, "startAtLocal" | "timeZone" | "cadence">;
 
@@ -54,6 +55,33 @@ export function nextScheduledAt(spec: WallClock, after: number): number | null {
     }
     date = date.add({ days: spec.cadence === "weekly" ? 7 : 1 });
   }
+}
+
+function recentMissedOccurrences(spec: WallClock, firstDue: number, before: number): number[] {
+  if (spec.cadence === "once") return [firstDue];
+  const start = Temporal.PlainDateTime.from(spec.startAtLocal);
+  const startDate = start.toPlainDate();
+  const time = start.toPlainTime();
+  const weekly = spec.cadence === "weekly";
+  let date = Temporal.Instant.fromEpochMilliseconds(before).toZonedDateTimeISO(spec.timeZone).toPlainDate();
+  if (weekly) date = date.subtract({ days: (date.dayOfWeek - startDate.dayOfWeek + 7) % 7 });
+
+  // Walk backward so recovery work is bounded by the history clients can read.
+  const missed: number[] = [];
+  let cutoff = before;
+  while (missed.length < historyLimit && Temporal.PlainDate.compare(date, startDate) >= 0) {
+    if (spec.cadence !== "weekdays" || date.dayOfWeek <= 5) {
+      const due = resolveWallTime(date.toPlainDateTime(time), spec.timeZone);
+      if (due < firstDue) break;
+      if (due < cutoff) {
+        missed.push(due);
+        cutoff = due;
+      }
+    }
+    date = date.subtract({ days: weekly ? 7 : 1 });
+  }
+  if (missed.length < historyLimit && missed.at(-1) !== firstDue) missed.push(firstDue);
+  return missed;
 }
 
 export class ScheduleStore implements ScheduleSource {
@@ -112,9 +140,18 @@ export class ScheduleStore implements ScheduleSource {
     return entry;
   }
 
+  recordMissed(rule: ScheduleRecord, firstDue: number, before: number): ScheduleOccurrence {
+    const missed = recentMissedOccurrences(rule, firstDue, before);
+    let newest: ScheduleOccurrence | undefined;
+    for (const due of missed.reverse()) {
+      newest = this.recordOccurrence(rule.id, `automatic:${due}`, due, "automatic", "missed", null);
+    }
+    return newest!;
+  }
+
   history(id: string): ScheduleOccurrence[] {
     return this.db.all(`
-      SELECT ${occurrenceColumns} FROM schedule_occurrences WHERE schedule_id = ? ORDER BY rowid DESC LIMIT 100
+      SELECT ${occurrenceColumns} FROM schedule_occurrences WHERE schedule_id = ? ORDER BY rowid DESC LIMIT ${historyLimit}
     `, id);
   }
 

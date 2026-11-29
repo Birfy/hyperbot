@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
@@ -55,7 +56,7 @@ test("automatic occurrences advance atomically across busy, missed and replayed 
   }
 });
 
-test("a restart records an offline miss and still accepts the occurrence due since startup", async (t) => {
+test("a restart records each recent offline miss and still accepts the occurrence due since startup", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-schedule-restart-"));
   const path = join(folder, "base.sqlite");
   t.after(() => rm(folder, { recursive: true, force: true }));
@@ -82,6 +83,7 @@ test("a restart records an offline miss and still accepts the occurrence due sin
     assert.deepEqual(afterRestart.schedules.history(schedule.id).map(({ status, scheduledAt, runId }) =>
       [status, scheduledAt, runId]), [
       ["enqueued", iso(startup), occurrence.runId],
+      ["missed", "2026-11-29T01:00:00.000Z", null],
       ["missed", iso(firstDue), null],
     ]);
     assert.equal(iso(afterRestart.schedules.get(schedule.id).nextDue), "2026-12-01T01:00:00.000Z");
@@ -90,6 +92,47 @@ test("a restart records an offline miss and still accepts the occurrence due sin
   } finally {
     afterRestart.close();
   }
+});
+
+test("resuming long pauses records only the recent calendar occurrences without enqueueing old runs", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-paused-calendar-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "base.sqlite");
+  const store = new Store(path);
+  let weekdays;
+  try {
+    const bot = store.createBot("Scheduler", "Run this task");
+    const common = { botId: bot.id, instruction: "Publish the report", timeZone: "America/New_York" };
+    const start = ms("2025-01-01T14:00Z");
+    const resumed = ms("2027-03-15T13:01Z");
+    weekdays = store.schedules.create({ ...common, name: "Workdays", startAtLocal: "2025-01-01T09:00",
+      cadence: "weekdays" }, localAdmin, start);
+    store.setScheduleEnabled(weekdays.id, false, start - 1);
+    assert.equal(store.processScheduledRun(weekdays.id, resumed, start - 1), undefined);
+    const next = store.setScheduleEnabled(weekdays.id, true, resumed);
+    assert.equal(next.nextRunAt, "2027-03-16T13:00:00.000Z");
+    const history = store.schedules.history(weekdays.id);
+    assert.equal(history.length, 100);
+    assert(history.every(({ status, runId }) => status === "missed" && runId === null));
+    assert.deepEqual(history.slice(0, 3).map(({ scheduledAt }) => scheduledAt), [
+      "2027-03-15T13:00:00.000Z", "2027-03-12T14:00:00.000Z", "2027-03-11T14:00:00.000Z",
+    ]);
+
+    const earlier = ms("2026-10-25T05:30Z");
+    const weekly = store.schedules.create({ ...common, name: "Weekly", startAtLocal: "2026-10-25T01:30",
+      cadence: "weekly" }, localAdmin, earlier);
+    store.setScheduleEnabled(weekly.id, false, earlier - 1);
+    assert.equal(store.setScheduleEnabled(weekly.id, true, ms("2026-11-09T08:00Z")).nextRunAt, "2026-11-15T06:30:00.000Z");
+    assert.deepEqual(store.schedules.history(weekly.id).map(({ scheduledAt }) => scheduledAt), [
+      "2026-11-08T06:30:00.000Z", "2026-11-01T05:30:00.000Z", "2026-10-25T05:30:00.000Z",
+    ]);
+    assert.equal(store.claim(), undefined);
+  } finally { store.close(); }
+
+  const persisted = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(persisted.prepare("SELECT count(*) AS total FROM schedule_occurrences WHERE schedule_id = ?").get(weekdays.id).total, 100);
+  } finally { persisted.close(); }
 });
 
 test("automation retry enters behind existing turns and blocks completed or uncertain writes", () => {

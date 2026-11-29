@@ -575,7 +575,7 @@ export class Store implements MemoryStore {
       let due = rule.nextDue;
       const earliestEligible = Math.max(activeSince, now - 60_000);
       if (due < earliestEligible) {
-        const missed = this.schedules.recordOccurrence(id, `automatic:${due}`, due, "automatic", "missed", null);
+        const missed = this.schedules.recordMissed(rule, due, earliestEligible);
         const next = nextScheduledAt(rule, earliestEligible - 1);
         if (next === null || next > now) {
           this.schedules.advance(id, next);
@@ -618,7 +618,7 @@ export class Store implements MemoryStore {
       if (!!rule.enabled === enabled) return this.schedules.view(rule);
       if (enabled && rule.nextDue !== null && rule.nextDue < now) {
         const due = rule.nextDue;
-        this.schedules.recordOccurrence(id, `automatic:${due}`, due, "automatic", "missed", null);
+        this.schedules.recordMissed(rule, due, now);
         this.schedules.advance(id, nextScheduledAt(rule, now - 1));
       }
       this.schedules.setEnabled(id, enabled);
