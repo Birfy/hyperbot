@@ -74,8 +74,7 @@ async function main() {
   } else {
     let conversationId = session?.conversationId;
     if (!conversationId) {
-      const [recent] = await client.listConversations(botId);
-      conversationId = (recent ?? await client.createConversation(botId)).id;
+      conversationId = (await client.createConversation(botId, undefined, { reuseExisting: true })).id;
     }
     run = await client.sendMessage(conversationId, args.join(" "), randomUUID());
   }

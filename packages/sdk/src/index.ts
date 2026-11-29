@@ -418,8 +418,8 @@ export class HyperbotClient {
     await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
   }
 
-  createConversation(botId: string, key?: string): Promise<Conversation> {
-    return this.request("/v1/conversations", { botId }, key);
+  createConversation(botId: string, key?: string, options: { reuseExisting?: boolean } = {}): Promise<Conversation> {
+    return this.request("/v1/conversations", { botId, reuseExisting: options.reuseExisting }, key);
   }
 
   listConversations(botId: string): Promise<Conversation[]> {

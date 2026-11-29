@@ -293,8 +293,8 @@ export class Store implements MemoryStore {
       ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version WHERE r.id = ?`, runId);
   }
 
-  createConversation(botId: string, ownerId: string, applicationId: string | null = null, key?: string): Conversation {
-    return this.conversations.createPrivate(botId, ownerId, applicationId, key);
+  createConversation(botId: string, ownerId: string, applicationId: string | null = null, key?: string, reuseExisting = false): Conversation {
+    return this.conversations.createPrivate(botId, ownerId, applicationId, key, reuseExisting);
   }
 
   getConversation(id: string, ownerId: string, applicationId: string | null = null): Conversation | undefined {

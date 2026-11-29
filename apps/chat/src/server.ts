@@ -1,5 +1,5 @@
 import type { BotEdit, ConnectionGrantSpec, ConnectorTriggerSpec, GroupMessageInput, MemberKind, MemoryEdit, MemorySettings, ScheduleSpec, WebhookSpec } from "@hyperbot/contracts";
-import { bytes, mountActions, mountAssets, mountDesktop, memberKind, openLocalApp, resourceId, stream, validKey,
+import { bytes, mountActions, mountAssets, mountDesktop, mountPrivateConversations, memberKind, openLocalApp, resourceId, stream, validKey,
   type Cursor, type Id, type Key, type LocalApp, type LocalAppOptions, type WithBody } from "@hyperbot/local-app";
 
 export function createChatApp(options: LocalAppOptions): LocalApp {
@@ -24,8 +24,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   app.get<Id>("/api/bots/:id", ({ params, localClient: client }) => client.getBot(params.id));
   app.patch<WithBody<BotEdit>>("/api/bots/:id", { bodyLimit: 90_000 }, ({ params, body, localClient: client }) => client.updateBot(params.id, body));
   app.get<Id>("/api/bots/:id/avatar", async ({ params, localClient: client }, reply) => bytes(reply, await client.botAvatar(params.id)));
-  app.get<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.listConversations(params.id));
-  app.post<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.createConversation(params.id));
+  mountPrivateConversations(app);
   app.get<Id>("/api/bots/:id/tools", ({ params, localClient: client }) => client.listBotTools(params.id));
   app.put<WithBody<{ name: string; enabled: boolean }>>("/api/bots/:id/tools", async ({ params, body, localClient: client }, reply) => {
     await client.setBotTool(params.id, body.name, body.enabled);

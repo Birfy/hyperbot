@@ -93,16 +93,24 @@ test("private conversation creation keys survive concurrent requests and restart
   t.after(() => service.app.close());
   const bot = await service.client.createBot("Writer", "Reply");
   const anotherBot = await service.client.createBot("Reader", "Reply");
+  const recentOptions = { reuseExisting: true };
+  const firstChats = await Promise.all(Array.from({ length: 3 }, () =>
+    service.client.createConversation(anotherBot.id, undefined, recentOptions)));
+  assert.deepEqual(firstChats, [firstChats[0], firstChats[0], firstChats[0]]);
+  assert.deepEqual(await service.client.listConversations(anotherBot.id), [firstChats[0]]);
   const key = "create-task-conversation";
   const created = await Promise.all(Array.from({ length: 3 }, () => service.client.createConversation(bot.id, key)));
   assert.deepEqual(created, [created[0], created[0], created[0]]);
   assert.notEqual((await service.client.createConversation(anotherBot.id, key)).id, created[0].id);
-  assert.notEqual((await service.client.createConversation(bot.id)).id, created[0].id);
+  const newChat = await service.client.createConversation(bot.id);
+  assert.notEqual(newChat.id, created[0].id);
+  assert.deepEqual(await service.client.createConversation(bot.id, undefined, recentOptions), newChat);
   await assert.rejects(service.client.createConversation(bot.id, ""), { status: 400, code: "invalid_idempotency_key" });
   await service.app.close();
 
   service = await start();
   assert.deepEqual(await service.client.createConversation(bot.id, key), created[0]);
+  assert.deepEqual(await service.client.createConversation(bot.id, undefined, recentOptions), newChat);
   assert.equal((await service.client.listConversations(bot.id)).length, 2);
 });
 

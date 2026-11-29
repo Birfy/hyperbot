@@ -87,8 +87,7 @@ async function serve() {
     const baseUrl = await ready(server, "Hyperbot API", shutdown.signal);
     const client = new HyperbotClient(baseUrl, token);
     const bot = await openPersonalBot(client, process.env.HYPERBOT_BOT_ID || undefined);
-    const [existing] = await client.listConversations(bot.id);
-    const conversation = existing ?? await client.createConversation(bot.id);
+    const conversation = await client.createConversation(bot.id, undefined, { reuseExisting: true });
     shutdown.signal.throwIfAborted();
     publishPersonalSession({ baseUrl, token, botId: bot.id, conversationId: conversation.id });
     console.log(`Hyperbot personal Bot ready at ${baseUrl}`);

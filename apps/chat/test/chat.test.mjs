@@ -845,5 +845,53 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(history.length, 2);
   assert.equal(history[1].id, firstReceipt.id);
   assert.notEqual(history[0].runId, firstReceipt.runId);
+
+  const concurrentBot = await userClient.createBot("Parallel chat", "Reply.");
+  const chats = await Promise.all([context.newPage(), context.newPage()]);
+  const bothListed = Promise.withResolvers();
+  const privatePath = `**/api/bots/${concurrentBot.id}/conversations`;
+  let firstLists = 0;
+  try {
+    for (const tab of chats) {
+      await tab.route(privatePath, async (route) => {
+        if (route.request().method() !== "GET" || firstLists >= 2) return route.continue();
+        const list = await route.fetch();
+        assert.deepEqual(await list.json(), []);
+        if (++firstLists === 2) bothListed.resolve();
+        await bothListed.promise;
+        await route.fulfill({ response: list });
+      });
+    }
+    await Promise.all(chats.map((tab) => tab.goto(`${website}/#bot/${concurrentBot.id}`)));
+    await Promise.all(chats.map((tab) => tab.getByRole("textbox", { name: "消息", exact: true }).fill("本地草稿")));
+    const [initial, ...duplicates] = await userClient.listConversations(concurrentBot.id);
+    assert.equal(duplicates.length, 0);
+    assert(chats.every((tab) => tab.url().endsWith(`/${initial.id}`)));
+
+    const [tab] = chats;
+    await tab.unroute(privatePath);
+    let opened;
+    await tab.route(privatePath, async (route) => {
+      if (route.request().method() !== "POST" || opened) return route.continue();
+      const receipt = await route.fetch();
+      assert(receipt.ok());
+      opened = await receipt.json();
+      await route.abort();
+    });
+    const newChat = tab.getByRole("button", { name: "新会话", exact: true });
+    await newChat.click();
+    await tab.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+    assert(opened?.id);
+    await tab.reload();
+    await newChat.click();
+    await tab.waitForURL(`**/#bot/${concurrentBot.id}/${opened.id}`);
+    assert.deepEqual((await userClient.listConversations(concurrentBot.id)).map(({ id }) => id), [opened.id, initial.id]);
+    await newChat.click();
+    await tab.waitForURL((url) => url.hash.startsWith(`#bot/${concurrentBot.id}/`) && !url.hash.endsWith(`/${opened.id}`));
+    assert.equal((await userClient.listConversations(concurrentBot.id)).length, 3);
+  } finally {
+    bothListed.resolve();
+    await Promise.all(chats.map((tab) => tab.close()));
+  }
   assert.deepEqual(errors, [], worker.diagnostics());
 });

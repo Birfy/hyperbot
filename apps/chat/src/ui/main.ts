@@ -168,7 +168,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       current.conversations = await api(path);
       if (epoch !== generation) return;
       const existing = current.conversations.find(({ id }) => id === current.conversationId) ?? current.conversations[0];
-      const conversation = existing ?? await api<Conversation>(path, {});
+      const conversation = existing ?? await api<Conversation>(path, { reuseExisting: true });
       if (epoch !== generation) return;
       if (!existing) current.conversations = [conversation];
       current.conversationId = conversation.id;
@@ -259,7 +259,7 @@ function drawHeader(current: Thread) {
   node.innerHTML = `
     ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="私聊历史">${current.conversations.map(({ id }, index) =>
       `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>会话 ${current.conversations.length - index}</option>`).join("")}</select>` : ""}
-    <button type="button" data-cmd="new-conversation">新会话</button>
+    <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>新会话</button>
     ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
     ${shared ? '<span class="status">共享 Bot</span>' : '<button type="button" data-cmd="bot-settings">设置</button>'}`;
   const picker = node.querySelector<HTMLSelectElement>("#conversation-picker");
@@ -1014,12 +1014,17 @@ async function perform(button: HTMLButtonElement) {
       $<HTMLDetailsElement>("#mentions").open = false;
       $("#message-text").focus();
       break;
-    case "new-conversation":
-      if (current) {
-        const conversation = await api<Conversation>(`/api/bots/${segment(current.id)}/conversations`, {});
+    case "new-conversation": {
+      if (current?.kind === "bot" && current.conversationId) {
+        const pending = await pendingDispatches.prepare([overview.user.id, "new-private-conversation", current.id]);
+        if (current !== thread) break;
+        const conversation = await api<Conversation>(`/api/bots/${segment(current.id)}/conversations`, { key: pending.key });
+        pendingDispatches.complete(pending);
+        if (current !== thread) break;
         return select({ kind: "bot", id: current.id, conversationId: conversation.id }, "push");
       }
       break;
+    }
     case "desktop": return openDesktop({
       botId: id, name: button.dataset.name ?? nameOf(id), runId: button.dataset.run || undefined, actionId: button.dataset.action || undefined,
     }, () => void refreshInbox());

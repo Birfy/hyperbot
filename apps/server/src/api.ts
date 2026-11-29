@@ -273,7 +273,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const applicationId = store.ownsBot(botId, principal.userId) ? null : principal.appId;
     const key = request.headers["idempotency-key"];
     if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
-    return reply.code(201).send(store.createConversation(botId, principal.userId, applicationId, key));
+    const reuseExisting = value(request.body, "reuseExisting");
+    if (reuseExisting !== undefined && typeof reuseExisting !== "boolean") return issue(reply, 400, "invalid_request");
+    return reply.code(201).send(store.createConversation(botId, principal.userId, applicationId, key, reuseExisting));
   });
   app.get<{ Querystring: { botId?: unknown } }>("/v1/conversations", async (request, reply) => {
     const { principal, query } = request;

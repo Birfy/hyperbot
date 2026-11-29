@@ -137,6 +137,18 @@ export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, s
   }
 }
 
+export function mountPrivateConversations(app: FastifyInstance) {
+  app.get<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.listConversations(params.id));
+  app.post<WithBody<Partial<Key> & { reuseExisting?: boolean }>>("/api/bots/:id/conversations",
+    ({ body, params, localClient: client }, reply) => {
+      const { key, reuseExisting } = body ?? {};
+      if ((key !== undefined && !validKey(key)) || (reuseExisting !== undefined && typeof reuseExisting !== "boolean")) {
+        return reply.code(400).send({ error: "invalid_request" });
+      }
+      return client.createConversation(params.id, key, { reuseExisting });
+    });
+}
+
 export function mountActions(app: FastifyInstance) {
   type Retry = WithBody<Key & { expectedAttempt?: number }>;
   app.get<Id>("/api/runs/:id", ({ params, localClient }) => localClient.getRun(params.id));
