@@ -137,8 +137,9 @@ test("task workbench and chat continue the same authorized Agent Core run across
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:", undefined, {
     id: "workbench-publisher", version: "1",
-    publish({ delivery }, commit) {
-      if (delivery.attempts === 0) throw new Error("First local delivery unavailable");
+    publish(publication, commit) {
+      const failures = publication.kind === "message" && publication.text === "接手任务已完成。" ? 2 : 1;
+      if (publication.delivery.attempts < failures) throw new Error("Local delivery unavailable");
       return commit();
     },
   });
@@ -446,10 +447,27 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal((await sdk.getRun(childId)).attempt, 2);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
   await page.getByRole("button", { name: "重试投递 群聊回复" }).waitFor();
+  await page.getByRole("button", { name: "查看上游任务" }).click();
+  await page.waitForURL(`**/#run/${handoff.id}`);
+  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
+  await page.locator("#event-status").getByText("等待投递", { exact: true }).waitFor();
+  const handoffDelivery = page.getByRole("button", { name: "重试投递 接手 Bot 的群聊回复", exact: true });
+  await handoffDelivery.waitFor();
+  const pendingEvents = page.locator("#timeline").getByText("群聊投递待重试", { exact: true });
+  await pendingEvents.first().waitFor();
+  assert.equal(await pendingEvents.count(), 1);
   await childCard.getByRole("button", { name: "重试投递", exact: true }).click();
+  await pendingEvents.nth(1).waitFor();
+  await handoffDelivery.click();
   await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
   await page.locator("#timeline").getByText("群聊投递完成", { exact: true }).waitFor();
+  await page.getByText("归档完成", { exact: true }).waitFor();
   await chatPage.getByText("接手任务已完成。", { exact: true }).waitFor();
+  assert.deepEqual((await sdk.listResultDeliveries(childId)).map(({ attempts, status }) => [attempts, status]), [[3, "published"]]);
+  assert.equal((await sdk.getRun(childId)).attempt, 2);
+  await page.reload();
+  await page.locator("#timeline").getByText("群聊投递完成", { exact: true }).waitFor();
+  assert.equal(await handoffDelivery.count(), 0);
   assert.deepEqual((await sdk.listGroupMessages(group.id)).filter(({ runId }) => runId === childId)
     .map(({ authorId }) => authorId), [editor.id]);
 

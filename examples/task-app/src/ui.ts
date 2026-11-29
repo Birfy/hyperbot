@@ -12,7 +12,7 @@ type Selection = {
   id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[];
   deliveries: ResultDelivery[]; events: Map<number, RunEvent>;
   cursor: number; terminalAttempt?: number; sequence: number; connection: keyof typeof connectionLabels;
-  stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+  stream?: EventFeed; handoffDelivery?: { runId: string; feed: EventFeed }; reload?: ReturnType<typeof setTimeout>;
 };
 
 const root = $("#app");
@@ -163,6 +163,7 @@ function selectedFromHash() {
 
 function clearSelection() {
   selection?.stream?.close();
+  selection?.handoffDelivery?.feed.close();
   clearTimeout(selection?.reload);
   selection = undefined;
 }
@@ -210,8 +211,14 @@ async function refreshDetail(current: Selection) {
   const [summary, actions, artifacts, inputs, deliveries] = await Promise.all([
     summaryResult, api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
     api<Artifact[]>(`${path}/artifacts`), supports("group-artifacts") ? api<Artifact[]>(`${path}/input-artifacts`) : [],
-    summaryResult.then(({ canManage, delegated, run }) => canManage && !delegated && run.groupId && supports("result-delivery")
-      ? api<ResultDelivery[]>(`${path}/deliveries`) : []),
+    summaryResult.then(async ({ canManage, delegated, run }) => {
+      if (!canManage || delegated || !run.groupId || !supports("result-delivery")) return [];
+      const [own, handoff] = await Promise.all([
+        api<ResultDelivery[]>(`${path}/deliveries`),
+        run.childRunId && run.state === "succeeded" ? api<ResultDelivery[]>(`${pathOf(run.childRunId)}/deliveries`) : [],
+      ]);
+      return [...own, ...handoff.filter(({ artifactId }) => artifactId === null)];
+    }),
   ]);
   if (selection !== current || generation !== current.sequence) return;
   current.summary = { ...summary, run: mergeRunPreview(summary.run, current.summary?.run) };
@@ -225,6 +232,7 @@ async function refreshDetail(current: Selection) {
   }
   drawDetail(current);
   drawTimeline(current);
+  followHandoffDelivery(current, deliveries.find(({ runId }) => runId !== current.id)?.runId);
 }
 
 function drawDetail(current: Selection) {
@@ -262,7 +270,8 @@ function drawDetail(current: Selection) {
       ${current.artifacts.map((item) => artifactLink(item, { ...fileActions,
         canPublish: canPublish && !!run.groupId && !pending.some(({ artifactId }) => artifactId === item.id) })).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
-      const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
+      const title = item.runId !== run.id ? "接手 Bot 的群聊回复"
+        : item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"
         aria-label="${h(`重试投递 ${title}`)}">重试投递</button></p>`;
     }).join("")}</section>` : ""}`);
@@ -271,8 +280,11 @@ function drawDetail(current: Selection) {
 function drawTimeline(current: Selection) {
   const run = current.summary?.run;
   const archived = run && isDone(run.state) && current.terminalAttempt === (run.attempt ?? 0);
-  $("#event-status").textContent = current.connection === "connected" && archived ? "归档完成" : connectionLabels[current.connection];
-  markup($("#timeline"), current.events.size ? [...current.events.values()].map((event) => {
+  const waitingForDelivery = current.deliveries.some(({ status }) => status === "pending");
+  $("#event-status").textContent = current.connection === "connected" && archived
+    ? (waitingForDelivery ? "等待投递" : "归档完成") : connectionLabels[current.connection];
+  const events = [...current.events.values()].sort((left, right) => left.id - right.id);
+  markup($("#timeline"), events.length ? events.map((event) => {
     const label = event.type === "run.state_changed" ? labels[event.state]
       : event.type === "action.required" ? "请求用户处理"
       : event.type === "action.resolved" ? "用户已处理"
@@ -286,23 +298,41 @@ function drawTimeline(current: Selection) {
   }).join("") : "<li class=\"muted\">正在读取记录。</li>");
 }
 
+function scheduleDetailRefresh(current: Selection) {
+  if (current.reload) return;
+  current.reload = setTimeout(() => {
+    current.reload = undefined;
+    void refreshDetail(current).catch((error: unknown) => {
+      if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
+    });
+  }, 55);
+}
+
+function followHandoffDelivery(current: Selection, runId: string | undefined) {
+  if (current.handoffDelivery?.runId === runId) return;
+  current.handoffDelivery?.feed.close();
+  current.handoffDelivery = undefined;
+  if (!runId) return;
+  const feed = observeEvents<RunEvent>(`${pathOf(runId)}/events?follow=1`, 0, (event) => {
+    if (selection !== current || event.type !== "run.delivery_changed" || event.delivery.artifactId !== null) return;
+    current.events.set(event.id, event);
+    if (event.delivery.status === "published") current.handoffDelivery?.feed.close();
+    drawTimeline(current);
+    scheduleDetailRefresh(current);
+  }, (_status, reconnected) => {
+    if (selection === current && reconnected) scheduleDetailRefresh(current);
+  });
+  current.handoffDelivery = { runId, feed };
+}
+
 function subscribe(current: Selection) {
-  function reload() {
-    if (current.reload) return;
-    current.reload = setTimeout(() => {
-      current.reload = undefined;
-      void refreshDetail(current).catch((error: unknown) => {
-        if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
-      });
-    }, 55);
-  }
   current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events?follow=1`, current.cursor, (event) => {
     if (selection !== current) return;
     current.cursor = event.id;
     if (event.type === "run.output_changed") {
       const summary = current.summary;
       const run = summary && applyOutputChange(summary.run, event.change);
-      if (!run) reload();
+      if (!run) scheduleDetailRefresh(current);
       else if (run !== summary.run) {
         current.summary = { ...summary, run };
         drawDetail(current);
@@ -312,12 +342,12 @@ function subscribe(current: Selection) {
     current.events.set(event.id, event);
     if (event.type === "run.state_changed") current.terminalAttempt = isDone(event.state) ? (event.attempt ?? 0) : undefined;
     drawTimeline(current);
-    reload();
+    scheduleDetailRefresh(current);
   }, (state, reconnected) => {
     if (selection !== current) return;
     current.connection = state;
     drawTimeline(current);
-    if (reconnected) reload();
+    if (reconnected) scheduleDetailRefresh(current);
   });
 }
 
@@ -450,13 +480,15 @@ async function perform(button: HTMLButtonElement) {
       if (current?.id === id && selection === current) await refreshDetail(current);
       break;
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
-    case "retry-delivery":
-      if (current) {
-        const delivery = await api<ResultDelivery>(`${pathOf(current.id)}/deliveries/${segment(id)}/retry`, {});
+    case "retry-delivery": {
+      const pending = current?.deliveries.find((delivery) => delivery.id === id && delivery.status === "pending");
+      if (current && pending) {
+        const delivery = await api<ResultDelivery>(`${pathOf(pending.runId)}/deliveries/${segment(id)}/retry`, {});
         if (selection === current) await refreshDetail(current);
         if (delivery.status === "pending") notice("投递暂未完成。已保存的结果仍可查看。");
       }
       break;
+    }
     case "publish":
       try { await api(`/api/artifacts/${segment(id)}/publish`, {}); }
       finally { if (current && selection === current) await refreshDetail(current); }
