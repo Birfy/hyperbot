@@ -1,0 +1,171 @@
+import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
+import type { ConnectorGateway } from "@hyperbot/composio/gateway";
+import { accessServices, agentServices, automationServices, groupServices, platformServices,
+  steeringServices, storageServices, toolServices } from "@hyperbot/core";
+import { localEventTransportPlugin } from "@hyperbot/events";
+import { agentStateChannelPlugin, builtinToolPlugins, createExecutionSession, executionPlugin, executionServices,
+  executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins,
+  type ExecutionReports, type ExecutionSessionOptions } from "@hyperbot/execution";
+import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
+import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates,
+  sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
+import { activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
+import { platformPlugins } from "./platform-plugins.js";
+import { loadProfile } from "./profile.js";
+import { loadServerExtensions } from "./server-extension.js";
+
+export { computerBackendPlugin } from "./platform-plugins.js";
+export { loadProfile } from "./profile.js";
+export { loadServerExtension, loadServerExtensions } from "./server-extension.js";
+
+interface ProfileConfiguration {
+  database: string;
+  profile?: string;
+  env?: NodeJS.ProcessEnv;
+  plugins?: readonly HyperbotPlugin[];
+}
+
+export interface HyperbotProfileOptions extends ProfileConfiguration {
+  worker: { url: URL | string; token: string };
+  reservedCredentials?: readonly string[];
+  adapterPlugins?: readonly HyperbotPlugin[];
+  maxActiveRuns?: number;
+  shutdownDrainMs?: number;
+}
+
+async function assemble({ database, profile, env = {}, plugins: additional = [] }: ProfileConfiguration, run?: HyperbotProfileOptions) {
+  const { features, extensions } = await loadProfile({ HYPERBOT_PROFILE: profile ?? env.HYPERBOT_PROFILE ?? "personal" });
+  const { modules, plugins } = await loadServerExtensions(extensions);
+  for (const plugin of additional) {
+    if (plugins.has(plugin.id)) throw new Error(`Duplicate profile plugin: ${plugin.id}`);
+    plugins.set(plugin.id, plugin);
+  }
+  const builtins = [...sqliteStatePlugins, sqlitePlugin(database, features)];
+  const replaceable = run ? builtinToolPlugins(features) : [];
+  const external = new Set(plugins.keys());
+  const connectorGatewayId = "connector-gateway";
+  let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
+  if (run) {
+    const workerUrl = new URL(run.worker.url);
+    if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl.hostname)
+      || workerUrl.username || workerUrl.password) throw new Error("Worker URL must be a loopback HTTP URL without credentials");
+    builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
+    replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])]),
+      localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
+    if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
+      maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
+    if (features.enabled("app-connections") && (env.HYPERBOT_COMPOSIO_TOOLKITS || env.HYPERBOT_COMPOSIO_API_KEY
+      || [...plugins.values()].some(({ provides }) => provides?.some(({ id }) => id === platformServices.connectorTransport.id || id === connectorGatewayId)))) {
+      const { connectorServices, composioGatewayPlugin } = await import("@hyperbot/composio/gateway");
+      connectorGateway = connectorServices.gateway;
+      replaceable.push(composioGatewayPlugin({ policy: env.HYPERBOT_COMPOSIO_TOOLKITS, publicUrl: env.HYPERBOT_PUBLIC_URL,
+        webhookSecret: env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, configured: !!env.HYPERBOT_COMPOSIO_API_KEY, external }));
+    }
+    if (features.enabled("bot-memory")) replaceable.push(memoryCaptureRunnerPlugin);
+    const schedules = features.enabled("schedules");
+    const webhooks = features.enabled("webhooks");
+    if (schedules || webhooks) {
+      const { automationPlugins, scheduleRunnerPlugin } = await import("@hyperbot/automation");
+      builtins.push(...automationPlugins({ schedules, webhooks }));
+      if (schedules) replaceable.push(scheduleRunnerPlugin, sqliteScheduleDispatch);
+    }
+    if (schedules) builtins.push(sqliteScheduleCandidates, sqliteConversationSchedules);
+    builtins.push(...replaceable);
+  }
+  const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
+  const disabledServices = new Set([
+    ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),
+    ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id, executionServices.memoryCaptureRunner.id] : []),
+    ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
+    ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id, toolServices.handoff.id] : []),
+    ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id, computerServices.manager.id] : []),
+    ...(!features.enabled("desktop-cua") || env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
+    ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id, connectorGatewayId] : []),
+    ...(!features.enabled("schedules")
+      ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.scheduleDispatch.id,
+        automationServices.scheduleRunner.id, automationServices.conversationSchedules.id] : []),
+    ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
+  ]);
+  for (const plugin of plugins.values()) {
+    if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
+    if (!features.enabled("local-tools") && plugin.contributes?.some(({ id }) =>
+      id === toolServices.registered.id || id === toolServices.scoped.id)) continue;
+    for (const provider of replaceable) {
+      if (composition.get(provider.id) === provider && plugin.provides?.some(({ id }) => id === provider.provides?.[0]?.id)) {
+        composition.delete(provider.id);
+      }
+    }
+    composition.set(plugin.id, plugin);
+  }
+  const required = [
+    ...Object.values(persistenceServices),
+    ...(run ? [executionServices.queue, executionServices.agentStateChannel, ...Object.values(agentServices),
+      ...(features.enabled("schedules") ? [automationServices.scheduleRunner] : []),
+      ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : [])] : []),
+  ];
+  const host = await activatePlugins([...composition.values()], required, run ? "all" : "required");
+  return { host, connectorGateway, external, modules };
+}
+
+export async function migrateHyperbotProfile(options: ProfileConfiguration): Promise<void> {
+  const { host } = await assemble(options);
+  await host.close();
+}
+
+/** Resolve the shared profile services before attaching an application transport. */
+export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
+  const { host, connectorGateway, external, modules } = await assemble(options, options);
+  try {
+    const store = host.require(persistenceServices.store);
+    const memories = host.require(persistenceServices.memories);
+    const artifacts = host.require(persistenceServices.artifacts);
+    const computers = host.get(computerServices.manager) ?? undefined;
+    const connector = connectorGateway ? host.get(connectorGateway) ?? undefined : undefined;
+    function externalBinding(service: PluginService<unknown>): string | undefined {
+      const owner = host.provider(service);
+      return owner && external.has(owner.id) ? JSON.stringify([service.id, owner.id, owner.version]) : undefined;
+    }
+    const execution = {
+      store, memories, artifacts, runtime: host.require(agentServices.runtime),
+      queueFactory: host.require(executionServices.queue),
+      agentStateChannel: host.require(executionServices.agentStateChannel),
+      memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
+      compressor: host.require(agentServices.context),
+      retriever: host.require(agentServices.memoryRecall),
+      computers, connector,
+      ...toolsFromPlugins(host, { profile: true }),
+      connectorToolBinding: connectorGateway && externalBinding(connectorGateway),
+      desktopManagerBinding: externalBinding(computerServices.manager),
+      resolveRunHooks: runHooksFromPlugins(host),
+      steeringPolicy: host.get(steeringServices.policy),
+      scheduleRunner: host.get(automationServices.scheduleRunner),
+      maxActiveRuns: options.maxActiveRuns,
+      shutdownDrainMs: options.shutdownDrainMs,
+    } satisfies ExecutionSessionOptions;
+    return { host, execution, modules, identity: host.get(accessServices.identity), webhooks: host.get(automationServices.webhookIngress),
+      modelCatalog: host.require(agentServices.models) };
+  } catch (error) {
+    await host.close();
+    throw error;
+  }
+}
+
+/** Start the standard execution services without loading the public API or an application UI. */
+export async function openHyperbot(options: HyperbotProfileOptions, reports?: ExecutionReports) {
+  const { host, execution, modelCatalog } = await activateHyperbotProfile(options);
+  let session: ReturnType<typeof createExecutionSession> | undefined;
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= (async () => {
+    try { await session?.close(); }
+    finally { await host.close(); }
+  })();
+  try {
+    session = createExecutionSession(execution, reports);
+    await session.prepare();
+    session.startBackground();
+    return { store: execution.store, artifacts: session.artifacts, queue: session.queue, modelCatalog, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

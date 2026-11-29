@@ -1,12 +1,11 @@
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence";
-import { Queue } from "./run-queue.js";
+import { createQueue, type QueueFactory } from "./session.js";
 import { memoryCaptureRunnerService } from "./memory-capture.js";
 import { agentStateChannelService } from "./agent-channel.js";
 import { computerServices } from "./computers.js";
 
-export type QueueFactory = (...args: ConstructorParameters<typeof Queue>) => Pick<Queue, keyof Queue>;
-export const createQueue: QueueFactory = (...args) => new Queue(...args);
+export { createExecutionSession, createQueue, type ExecutionReports, type ExecutionSessionOptions, type QueueFactory } from "./session.js";
 
 export const executionServices = Object.freeze({ queue: pluginService<QueueFactory>("execution-queue"),
   memoryCaptureRunner: memoryCaptureRunnerService, agentStateChannel: agentStateChannelService });

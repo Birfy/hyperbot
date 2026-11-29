@@ -44,7 +44,7 @@ registerHooks({ resolve(url, context, next) {
     }] };`);
   await writeFile(join(folder, "desktop.mjs"), `const computerBackend = { id: "computer-backend" };
 export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
-  id: "bot-computer", version: "1", provides: [computerBackend], activate(host) {
+  id: "profile-computer-backend", version: "1", provides: [computerBackend], activate(host) {
     const running = new Set();
     host.provide(computerBackend, { backend: {
       width: 900, height: 600, async running() { return [...running]; },

@@ -3,8 +3,7 @@ import { storageSelection } from "@hyperbot/persistence";
 import { platformServices, storageServices } from "@hyperbot/core";
 import { activatePlugins } from "@hyperbot/runtime";
 import { DockerDesktopArchives } from "@hyperbot/computer/archives";
-import { loadServerExtensions } from "./server-extension.js";
-import { loadProfile } from "./profile.js";
+import { loadProfile, loadServerExtensions } from "@hyperbot/platform";
 
 process.umask(0o077);
 

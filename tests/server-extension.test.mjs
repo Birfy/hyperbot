@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { writeProfile } from "./support/profiles.mjs";
-import { loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
+import { loadServerExtension, loadServerExtensions } from "../packages/platform/dist/index.js";
 import { agentPlugins } from "../packages/agent-core/dist/index.js";
 import { createApi } from "../packages/http/dist/api.js";
 import { toolsFromPlugins } from "../packages/execution/dist/index.js";

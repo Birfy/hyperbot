@@ -284,6 +284,8 @@ The reader handles files up to 8 MiB and exposes up to 100,000 Unicode character
 
 A Computer manager plugin initializes its backend and registers its shutdown with the profile before publishing `computerServices.manager`. A replacement built with `ComputerManager` calls `start()` during activation and registers `close()` with `host.onDispose`. The execution queue drains before the manager closes. The bundled manager retries an unavailable backend and preserves running desktops across profile restarts.
 
+An application can call `openHyperbot` from `@hyperbot/platform` with a profile name or JSON path and the Worker address and token. It can supply trusted in-process plugins using the `plugins` option. The profile activates the same providers as the API launcher and starts the enabled execution services directly.
+
 See [the extension contract](../packages/core/src/server-extension.ts), [tool interfaces](../packages/core/src/index.ts), and [context policy types](../packages/core/src/context.ts). Run the [headless release test](../tests/release/headless.test.mjs) for an example of a downstream TypeScript project that compiles and loads a separate tool and memory retriever.
 
 The bundled worker uses Agent Core's `ContextEngine` and `FullCompactProcessor` when history needs compaction. It uses the configured model and requires no separate feature setting. The host keeps exact recent turns and can reuse a summary from the same private conversation, Bot, operator and application on the same strategy version. Reused summaries have up to 256 source IDs. Group runs compact the authorized history before the triggering message.

@@ -6,10 +6,8 @@ import { platformServices } from "@hyperbot/core";
 import { createDesktopHost } from "@hyperbot/computer/host";
 import { desktopSocketOwner, desktopSocketPath, desktopToken } from "@hyperbot/computer";
 import { lockFile } from "@hyperbot/persistence/data-directory";
-import { computerBackendPlugin } from "./platform-plugins.js";
-import { loadProfile } from "./profile.js";
+import { computerBackendPlugin, loadProfile, loadServerExtensions } from "@hyperbot/platform";
 import { computerBackendRevision } from "@hyperbot/execution/computers";
-import { loadServerExtensions } from "./server-extension.js";
 
 process.umask(0o077);
 
@@ -41,7 +39,8 @@ const { features, extensions } = await loadProfile();
 if (!features.enabled("desktop-cua")) throw new Error("Desktop CUA is disabled by the Hyperbot profile");
 const { plugins } = await loadServerExtensions(extensions);
 const builtin = computerBackendPlugin(process.env);
-const composition = new Map([[builtin.id, builtin], ...plugins]);
+const replacements = [...plugins.values()].some(({ provides }) => provides?.some(({ id }) => id === platformServices.computerBackend.id));
+const composition = new Map(replacements ? plugins : [[builtin.id, builtin], ...plugins]);
 const host = await activatePlugins([...composition.values()], [platformServices.computerBackend], "required");
 let app: ReturnType<typeof createDesktopHost> | undefined;
 try {

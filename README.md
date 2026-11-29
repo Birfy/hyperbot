@@ -69,6 +69,7 @@ flowchart LR
 | `@hyperbot/execution` | Run queue and recovery, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/events` | Typed event notifications and bounded subscription waits for application streams and background runners. |
+| `@hyperbot/platform` | Standard profile assembly and a TypeScript entry point for hosting Hyperbot inside an application. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
 | `@hyperbot/mcp` | Optional Agent Core MCP tools with explicit grants and write approvals. |
 | `@hyperbot/usage` | Optional caps on model calls and reported tokens across Bots and execution attempts. |
@@ -80,6 +81,27 @@ flowchart LR
 | `@hyperbot/core`, `@hyperbot/contracts`, `@hyperbot/sdk` | Plugin contracts, public data and protocol types, and the client SDK. |
 
 Chat and Workbench consume the public API as separate applications. An embedding can also start the execution queue with the private Agent Core state channel and omit the public API. The headless build, runtime, and plugin packages can be installed without either UI.
+
+### Embed the standard runtime
+
+Start the Python Worker, then open the profile in your TypeScript application. The embedded entry point defaults to the single-user `personal` profile and accepts the same named profiles and local JSON profile files as the server.
+
+```ts
+import { openHyperbot } from "@hyperbot/platform";
+
+const platform = await openHyperbot({
+  database: "./data/hyperbot.sqlite",
+  worker: { url: "http://127.0.0.1:8702", token: workerToken },
+});
+
+try {
+  await runApplication(platform);
+} finally {
+  await platform.close();
+}
+```
+
+The profile starts execution, scheduled work, and Bot memory capture where enabled. The embedding is trusted code and owns the authorization boundary for its users. Use the HTTP adapter and SDK for clients outside the host process.
 
 ## Plugins
 

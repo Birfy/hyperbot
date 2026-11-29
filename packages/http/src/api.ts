@@ -9,87 +9,47 @@ import { attachmentMessageInput, isConversationResourceId, readArtifactIds, regi
 import { registerUsageApi } from "./usage-api.js";
 import { registerSteeringApi } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
-import { ContextBuilder } from "@hyperbot/execution/context";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
-import type { ResolveRunHooks, SteeringPolicy } from "@hyperbot/core";
-import type { ComputerService } from "@hyperbot/execution/computers";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
-import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { serveEvents } from "./events.js";
 import type { EventTopic } from "@hyperbot/events";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
-  SchedulePoller, ScheduleRunner, WebhookIngress } from "@hyperbot/core";
-import { createAgentStateChannel, createMemoryCaptureRunner, createQueue, createRunTools, type AgentStateChannelFactory,
-  type MemoryCaptureRunner, type QueueFactory, type RunToolOptions } from "@hyperbot/execution";
-import type { BackgroundRunner } from "@hyperbot/runtime";
-import { failureStage } from "@hyperbot/persistence/run-diagnostics";
-import { Store } from "@hyperbot/persistence/store";
+import type { IdentityProvider, ModelCatalog, WebhookIngress } from "@hyperbot/core";
+import { createExecutionSession, type ExecutionSessionOptions } from "@hyperbot/execution";
 
 const runStates: readonly RunState[] =
   ["queued", "running", "waiting_user", "waiting_computer", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
 
-interface Options extends RunToolOptions {
-  queueFactory?: QueueFactory;
-  agentStateChannel?: AgentStateChannelFactory;
-  resolveRunHooks?: ResolveRunHooks;
-  steeringPolicy?: SteeringPolicy;
-  store: Store;
+interface Options extends ExecutionSessionOptions {
   closeStoreOnClose?: boolean;
-  runtime: AgentRuntime;
-  compressor: ContextCompressor;
-  memories: MemoryStore;
-  retriever: MemoryRetriever;
-  memoryCapture?: MemoryCapture;
-  memoryCaptureRunner?: MemoryCaptureRunner | null;
   token: string;
-  clock?: () => number;
-  schedulePollMs?: number;
-  shutdownDrainMs?: number;
-  scheduleSource?: SchedulePoller;
-  scheduleRunner?: ScheduleRunner;
   identity?: IdentityProvider;
   webhookIngress?: WebhookIngress;
-  maxActiveRuns?: number;
-  artifacts?: ArtifactStore;
   modelCatalog?: ModelCatalog;
   connector?: ConnectorGateway;
-  computers?: ComputerService;
   logger?: FastifyServerOptions["logger"];
 }
 
-export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, agentStateChannel, runtime, compressor, memories, retriever,
-  memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, token, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
-  shutdownDrainMs = 5_000,
-  maxActiveRuns, connector: installedConnector, computers: installedComputers,
-  artifacts = new MemoryArtifactStore(), modelCatalog, identity = nativeIdentity, webhookIngress,
-  logger = { level: "warn" }, ...toolOptions }: Options) {
+export function createApi(options: Options) {
+  const { store, closeStoreOnClose = true, token, clock = Date.now, steeringPolicy, connector: installedConnector,
+    memories, modelCatalog, identity = nativeIdentity, webhookIngress, logger = { level: "warn" } } = options;
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
-  const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
   const memoryEnabled = features.enabled("bot-memory");
   const contextEnabled = features.enabled("context-history");
-  const { registry: tools, desktopTools, desktopBinding } = createRunTools({ store, memories, artifacts, computers, connector }, toolOptions);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
-  const stateChannel = runtime.usesPersistentAgent
-    ? agentStateChannel ? agentStateChannel(steeringPolicy) : createAgentStateChannel(store, steeringPolicy)
-    : undefined;
-  const agentState = stateChannel?.bridge;
-  const captureFactory = memoryCaptureRunner === undefined && memoryCapture
-    ? createMemoryCaptureRunner(store, memories, memoryCapture) : memoryCaptureRunner;
-  const capture = memoryEnabled ? captureFactory?.({
-    report(runId) {
-      app.log.warn({ event: "memory.capture_failed", runId }, "Background Bot memory capture failed");
-    },
-    openBudget: agentState ? (job) => agentState.openBudget({ job }) : undefined,
-  }) : undefined;
-  let schedules: BackgroundRunner | undefined;
+  const execution = createExecutionSession(options, {
+    queueError(_error, code) { app.log.error({ event: "queue.error", code }, "Job queue failed"); },
+    scheduleError(error) { app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed"); },
+    memoryError(runId) { app.log.warn({ event: "memory.capture_failed", runId }, "Background Bot memory capture failed"); },
+  });
+  const { queue, tools, artifacts, computers, resumable, capturesMemory } = execution;
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
@@ -107,11 +67,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       app.log.warn(diagnostic, "Run state or delivery requires attention");
     } else app.log.info(diagnostic, "Run activity");
   });
-  const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled),
-    memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
-    if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
-    else app.log.error({ event: "queue.error", code }, "Job queue failed");
-  }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
   const expected = Buffer.from(`Bearer ${token}`);
   const shutdown = new AbortController();
   app.decorateRequest("principal");
@@ -153,33 +108,12 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     // Credential or origin policy may have changed while the body was being read.
     if (request.body !== undefined || shutdown.signal.aborted) return authenticateRequest(request, reply);
   });
-  app.addHook("onReady", async () => {
-    await stateChannel?.start();
-    if (features.enabled("schedules")) {
-      const factory = scheduleRunner ?? (await import("@hyperbot/automation")).createScheduleRunner(scheduleSource ?? store.schedules,
-        (id, now, activeSince) => !!store.processScheduledRun(id, now, activeSince)?.runId);
-      schedules = factory({ clock, interval: schedulePollMs, wake: () => queue.wake(),
-        report(error) { app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed"); },
-      });
-    }
-    queue.start(computers, desktopBinding);
-  });
+  app.addHook("onReady", async () => execution.prepare());
   app.addHook("preClose", async () => {
     shutdown.abort();
-    const results = await Promise.allSettled([
-      Promise.resolve().then(() => schedules?.stop()),
-      Promise.resolve().then(() => capture?.stop()),
-      Promise.resolve().then(() => queue.stop(shutdownDrainMs)),
-    ]);
-    results.push(...await Promise.allSettled([Promise.resolve().then(() => stateChannel?.stop())]));
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length) throw new AggregateError(failures, "Hyperbot background shutdown failed");
+    await execution.close();
   });
-  app.addHook("onListen", async () => {
-    capture?.start();
-    schedules?.start();
-    if (agentState) queue.wake();
-  });
+  app.addHook("onListen", async () => execution.startBackground());
   if (closeStoreOnClose) app.addHook("onClose", async () => { store.close(); });
 
   registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
@@ -187,10 +121,10 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
-  if (agentState) registerUsageApi(app, store);
-  if (steeringPolicy && agentState) registerSteeringApi(app, store, (run) => queue.canSteer(run));
+  if (resumable) registerUsageApi(app, store);
+  if (steeringPolicy && resumable) registerSteeringApi(app, store, (run) => queue.canSteer(run));
   registerComputerApi(app, store, computers, () => queue.wake());
-  if (memoryEnabled) registerMemoryApi(app, store, memories, !!capture);
+  if (memoryEnabled) registerMemoryApi(app, store, memories, capturesMemory);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
   if (connector) {
     registerConnectionApi(app, store, connector, (id, pause) => queue.cancel(id, pause));
@@ -253,8 +187,8 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
-      ...(agentState && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? ["model-usage"] : []),
-      ...(agentState && steeringPolicy && store.access.isHuman(principal.userId)
+      ...(resumable && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? ["model-usage"] : []),
+      ...(resumable && steeringPolicy && store.access.isHuman(principal.userId)
         && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))) ? ["run-steering"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")) ? ["run-event-feed"] : []),
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
@@ -262,7 +196,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       ...(store.access.isHuman(principal.userId)
         && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["artifact-uploads"] : []),
-      ...(capture && principal.scopes.includes("bots") ? ["bot-memory-capture"] : []),
+      ...(capturesMemory && principal.scopes.includes("bots") ? ["bot-memory-capture"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
@@ -279,7 +213,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
         || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-create", "automation-destination-options", "automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["context-history"] : []),
-      ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
+      ...(resumable && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["persistent-agent"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat")
         ? ["group-chat", "group-artifacts", "result-delivery", ...(features.enabled("bot-handoff") ? ["bot-handoff", "handoff-retry"] : [])] : []),
@@ -434,7 +368,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) => {
     const summary = store.visibleRunSummary(params.id, principal);
     if (!summary) return issue(reply, 404, "run_not_found");
-    if (steeringPolicy && agentState && store.canSubmitSteering(params.id, principal) && queue.canSteer(summary.run)) summary.canSteer = true;
+    if (steeringPolicy && resumable && store.canSubmitSteering(params.id, principal) && queue.canSteer(summary.run)) summary.canSteer = true;
     return summary;
   });
   app.get<{ Params: { id: string }; Querystring: { attempt?: unknown } }>("/v1/runs/:id/context", async ({ params, principal, query }, reply) => {

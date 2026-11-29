@@ -7,16 +7,12 @@
     "dist"
   ],
   "dependencies": {
-    "@hyperbot/agent-core": "workspace:*",
-    "@hyperbot/automation": "workspace:*",
-    "@hyperbot/composio": "workspace:*",
     "@hyperbot/computer": "workspace:*",
-    "@hyperbot/contracts": "workspace:*",
     "@hyperbot/core": "workspace:*",
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/http": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
-    "@hyperbot/events": "workspace:*",
+    "@hyperbot/platform": "workspace:*",
     "@hyperbot/runtime": "workspace:*"
   }
 }

@@ -42,3 +42,5 @@ The Computer manager initializes, reconnects, and maintains per-Bot desktops thr
 The context plugin selects the history budget alongside its versioned policy. The run records the budget and applies it to Agent Core compaction and fallback history.
 
 The `@hyperbot/events` package makes notifications independently replaceable. SQLite publishes topics after commit. Subscribers keep their authorized durable cursors and continue polling if the notification transport fails.
+
+`@hyperbot/platform` assembles the built-in profile for both embedders and the public API launcher. The same execution session starts and drains the queue, schedules, automatic memory capture, and private Worker channel in each host.

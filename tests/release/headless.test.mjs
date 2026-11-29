@@ -27,9 +27,16 @@ test("previous and installed SDKs and independently built extensions work with t
   const serverFile = join(candidate, "server", "dist", "main.js");
   const workerFile = join(candidate, "worker", "worker.py");
   const require = createRequire(serverFile);
-  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "@hyperbot/runtime", "@hyperbot/events", "@hyperbot/agent-core", "@hyperbot/automation",
-    "@hyperbot/computer", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution", "@hyperbot/http"]) {
-    assert((await realpath(require.resolve(name))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`), name);
+  const installedModules = `${join(candidate, "server", "node_modules")}${sep}`;
+  const platformFile = require.resolve("@hyperbot/platform");
+  const requirePlatform = createRequire(platformFile);
+  assert((await realpath(platformFile)).startsWith(installedModules));
+  assert((await realpath(require.resolve("@hyperbot/http"))).startsWith(installedModules));
+  const requireAgent = createRequire(requirePlatform.resolve("@hyperbot/agent-core"));
+  assert((await realpath(requireAgent.resolve("@hyperbot/contracts"))).startsWith(installedModules));
+  for (const name of ["@hyperbot/core", "@hyperbot/runtime", "@hyperbot/events", "@hyperbot/agent-core", "@hyperbot/automation",
+    "@hyperbot/computer", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution"]) {
+    assert((await realpath(requirePlatform.resolve(name))).startsWith(installedModules), name);
   }
   const requireHttp = createRequire(require.resolve("@hyperbot/http"));
   assert((await realpath(requireHttp.resolve("fastify"))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`));
@@ -212,7 +219,7 @@ test("previous and installed SDKs and independently built extensions work with t
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
-  const installedAgentCore = await import(pathToFileURL(require.resolve("@hyperbot/agent-core")).href);
+  const installedAgentCore = await import(pathToFileURL(requirePlatform.resolve("@hyperbot/agent-core")).href);
   assert.equal(typeof installedAgentCore.nativeAttachmentReaderPlugin, "function");
   const workerRuntime = new installedAgentCore.WorkerRuntime(new URL(worker.address), workerToken);
   assert.deepEqual(await workerRuntime.readAttachment("pdf", pdfWithText("Packaged document reader"), 0, AbortSignal.timeout(10_000)),
@@ -331,4 +338,41 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.equal(sawRunHook, true);
   assert.equal(sawMcp, true);
   assert.equal(modelCalls, 4);
+
+  await stop(host.child);
+  const embeddedProfile = await writeProfile(directory, [extensionPath], [], "minimal");
+  const applicationFile = join(directory, "embedded.mjs");
+  await writeFile(applicationFile, `
+    import { registerHooks } from "node:module";
+    import { setTimeout as sleep } from "node:timers/promises";
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === "@hyperbot/http") throw new Error("The embedded platform loaded the public API");
+      return next(specifier, context);
+    } });
+    const { openHyperbot } = await import(${JSON.stringify(pathToFileURL(platformFile).href)});
+    const application = await openHyperbot({
+      database: process.env.HYPERBOT_DB, profile: process.env.HYPERBOT_PROFILE,
+      worker: { url: process.env.HYPERBOT_WORKER_URL, token: process.env.HYPERBOT_WORKER_TOKEN },
+    });
+    try {
+      const { run } = application.store.enqueue("legacy-bot", "legacy-private", "Read the embedded release status.", "embedded-release");
+      application.queue.wake();
+      const signal = AbortSignal.timeout(10_000);
+      let result;
+      do {
+        await sleep(20, undefined, { signal });
+        result = application.store.getRun(run.id);
+      } while (result.state === "queued" || result.state === "running");
+      console.log(JSON.stringify({ state: result.state, output: result.output }));
+    } finally {
+      await application.close();
+    }
+  `);
+  const embedded = await runCommand(process.execPath, [applicationFile], {
+    cwd: directory, env: { ...process.env, HYPERBOT_DB: restoredDb, HYPERBOT_PROFILE: embeddedProfile,
+      HYPERBOT_WORKER_URL: worker.address, HYPERBOT_WORKER_TOKEN: workerToken },
+    timeout: 15_000,
+  });
+  assert.deepEqual(JSON.parse(embedded.stdout), { state: "succeeded", output: extensionReply });
+  assert.equal(modelCalls, 6);
 });

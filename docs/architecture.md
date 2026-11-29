@@ -40,8 +40,9 @@ flowchart TB
 | [`@hyperbot/persistence`](../packages/persistence) | SQLite provider, durable entities and run state, schema migrations, and backups |
 | [`@hyperbot/events`](../packages/events) | Profile-selected event notifications and subscription deadlines |
 | [`@hyperbot/execution`](../packages/execution) | Queue, context preparation, tool registry, and the private Agent Core state channel |
+| [`@hyperbot/platform`](../packages/platform) | Profile assembly and the embeddable TypeScript application entry point |
 | [`@hyperbot/http`](../packages/http) | HTTP and SSE transport, request authorization, and capability routes |
-| [apps/server](../apps/server/src) | Profile assembly and API, desktop, and maintenance launchers |
+| [apps/server](../apps/server/src) | Public API, desktop, and maintenance launchers |
 | [packages/contracts](../packages/contracts/src) | Shared public types and the worker contract |
 | [packages/sdk](../packages/sdk/src) | HTTP and resumable event-stream client |
 | [packages/core](../packages/core/src) | Extension interfaces and default context policies |

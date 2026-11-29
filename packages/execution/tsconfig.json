@@ -12,6 +12,9 @@
       "path": "../agent-core"
     },
     {
+      "path": "../automation"
+    },
+    {
       "path": "../computer"
     },
     {

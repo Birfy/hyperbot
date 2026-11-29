@@ -30,27 +30,12 @@ importers:
 
   apps/server:
     dependencies:
-      '@hyperbot/agent-core':
-        specifier: workspace:*
-        version: link:../../packages/agent-core
-      '@hyperbot/automation':
-        specifier: workspace:*
-        version: link:../../packages/automation
-      '@hyperbot/composio':
-        specifier: workspace:*
-        version: link:../../packages/composio
       '@hyperbot/computer':
         specifier: workspace:*
         version: link:../../packages/computer
-      '@hyperbot/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@hyperbot/events':
-        specifier: workspace:*
-        version: link:../../packages/events
       '@hyperbot/execution':
         specifier: workspace:*
         version: link:../../packages/execution
@@ -60,6 +45,9 @@ importers:
       '@hyperbot/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
+      '@hyperbot/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
@@ -156,6 +144,9 @@ importers:
       '@hyperbot/agent-core':
         specifier: workspace:*
         version: link:../agent-core
+      '@hyperbot/automation':
+        specifier: workspace:*
+        version: link:../automation
       '@hyperbot/computer':
         specifier: workspace:*
         version: link:../computer
@@ -270,6 +261,36 @@ importers:
       '@js-temporal/polyfill':
         specifier: 0.5.1
         version: 0.5.1
+
+  packages/platform:
+    dependencies:
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hyperbot/automation':
+        specifier: workspace:*
+        version: link:../automation
+      '@hyperbot/composio':
+        specifier: workspace:*
+        version: link:../composio
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../computer
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/events':
+        specifier: workspace:*
+        version: link:../events
+      '@hyperbot/execution':
+        specifier: workspace:*
+        version: link:../execution
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/runtime: {}
 

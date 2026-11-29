@@ -22,10 +22,8 @@ import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { Store } from "../../packages/persistence/dist/store.js";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
-import { WorkerRuntime } from "../../packages/agent-core/dist/index.js";
 import { platformServices } from "../../packages/core/dist/index.js";
-import { computerManagerPlugin } from "../../packages/execution/dist/computers.js";
-import { openEmbeddedAgent } from "../support/embedded-agent.mjs";
+import { openHyperbot } from "../../packages/platform/dist/index.js";
 import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
@@ -56,12 +54,13 @@ test("Huawei Cloud reads a Bot's Computer through the private channel without st
       return `The visible reference code is ${marker}.`;
     },
   };
-  embedded = await openEmbeddedAgent(join(folder, "state.sqlite"), new WorkerRuntime(new URL(worker.address), token), [
-    computerManagerPlugin({ external: new Set() }),
-    { id: "embedded-desktop-fixture", version: "1", provides: [platformServices.computerBackend], activate(host) {
+  const issues = [];
+  embedded = await openHyperbot({
+    database: join(folder, "state.sqlite"), worker: { url: worker.address, token },
+    plugins: [{ id: "embedded-desktop-fixture", version: "1", provides: [platformServices.computerBackend], activate(host) {
       host.provide(platformServices.computerBackend, { backend: desktop });
-    } },
-  ]);
+    } }],
+  }, { queueError: (error) => issues.push(error) });
   const bot = embedded.store.createBot("Embedded acceptance Bot", "Read the reference code from your own Computer. Follow the requested output format.");
   const other = embedded.store.createBot("Other Bot", "Use your own Computer.");
   embedded.store.setBotTool(bot.id, "computer_read_window", true);
@@ -78,7 +77,7 @@ test("Huawei Cloud reads a Bot's Computer through the private channel without st
   assert.equal(result.output.trim(), marker);
   assert.deepEqual(reads, new Set([embedded.store.computer(bot.id).id]));
   assert.notEqual(embedded.store.computer(bot.id).id, embedded.store.computer(other.id).id);
-  assert.deepEqual(embedded.issues, []);
+  assert.deepEqual(issues, []);
 });
 
 test("Huawei Cloud runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {

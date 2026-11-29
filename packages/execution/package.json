@@ -13,6 +13,7 @@
   ],
   "dependencies": {
     "@hyperbot/agent-core": "workspace:*",
+    "@hyperbot/automation": "workspace:*",
     "@hyperbot/computer": "workspace:*",
     "@hyperbot/contracts": "workspace:*",
     "@hyperbot/core": "workspace:*",

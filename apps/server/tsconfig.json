@@ -10,28 +10,13 @@
   ],
   "references": [
     {
-      "path": "../../packages/events"
-    },
-    {
-      "path": "../../packages/contracts"
-    },
-    {
       "path": "../../packages/core"
     },
     {
       "path": "../../packages/runtime"
     },
     {
-      "path": "../../packages/automation"
-    },
-    {
-      "path": "../../packages/agent-core"
-    },
-    {
       "path": "../../packages/computer"
-    },
-    {
-      "path": "../../packages/composio"
     },
     {
       "path": "../../packages/persistence"
@@ -41,6 +26,12 @@
     },
     {
       "path": "../../packages/http"
+    },
+    {
+      "path": "../../packages/platform"
+    },
+    {
+      "path": "../../packages/execution"
     }
   ]
 }
