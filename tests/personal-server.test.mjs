@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import test from "node:test";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
+
+const exec = promisify(execFile);
+
+async function workerPid(supervisor) {
+  const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,command="]);
+  const worker = stdout.split("\n").map((line) => line.trim().split(/\s+/, 4))
+    .find(([, parent, , file]) => Number(parent) === supervisor.pid && file === "workers/agent/worker.py");
+  return worker && Number(worker[0]);
+}
+
+async function waitFor(condition) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await condition()) return;
+    await sleep(100);
+  }
+  assert.fail("The managed process did not reach the expected state");
+}
+
+test("personal startup keeps one owner and recovers its Bot while permitting a separate multi-user deployment", { timeout: 80_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-personal-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    modelReply(response, body, { role: "assistant", content: "Personal fixture answered." }, {
+      id: "personal-response", model: "personal-fixture", usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+    });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const env = {
+    HYPERBOT_PERSONAL_DIR: directory, HYPERBOT_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
+    HYPERBOT_MODEL: "personal-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
+    HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_API_URL: "", HYPERBOT_API_TOKEN: "", HYPERBOT_CHAT_CREDENTIAL: "",
+    HYPERBOT_BOT_ID: "", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_DISABLED_FEATURES: "",
+    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "",
+  };
+  const startPersonal = () => start(t, process.execPath, "examples/personal-server.mjs", env, "Hyperbot personal Bot ready at ");
+  const consoleMessage = async (message) => {
+    const { stdout } = await exec(process.execPath, ["examples/personal-bot.mjs", message], { env: { ...process.env, ...env }, timeout: 15_000 });
+    assert.equal(stdout.trim(), "Personal fixture answered.");
+  };
+  const sessionFile = join(directory, "session.json");
+  const session = async () => JSON.parse(await readFile(sessionFile, "utf8"));
+  const supervisor = await startPersonal();
+  const first = await session();
+  const workerAddress = supervisor.diagnostics().match(/^Hyperbot worker listening at (http:\/\/127\.0\.0\.1:\d+)$/m)?.[1];
+  assert(workerAddress);
+  assert.equal(first.baseUrl, supervisor.address);
+  assert.equal((await stat(sessionFile)).mode & 0o777, 0o600);
+  const owner = new HyperbotClient(first.baseUrl, first.token);
+  assert.deepEqual((await owner.listWorkspaceMembers()).map(({ id }) => id), ["local-owner"]);
+  assert.deepEqual((await owner.listBots()).map(({ id }) => id), [first.botId]);
+  assert.equal((await owner.conversation(first.conversationId)).kind, "private");
+  assert.equal((await owner.health()).queue.limit, 1);
+  assert(!(await owner.capabilities()).features.includes("group-chat"));
+  await assert.rejects(exec(process.execPath, ["examples/personal-server.mjs"], { env: { ...process.env, ...env }, timeout: 10_000 }),
+    { code: 1, stderr: /这个个人 Bot 已经在运行/ });
+  await consoleMessage("Before the Worker exits");
+
+  const originalWorker = await workerPid(supervisor.child);
+  assert(Number.isInteger(originalWorker));
+  process.kill(originalWorker, "SIGKILL");
+  await waitFor(async () => {
+    const replacement = await workerPid(supervisor.child);
+    return replacement && replacement !== originalWorker && (await owner.health()).status === "ready";
+  });
+  assert.equal((await session()).conversationId, first.conversationId);
+  await consoleMessage("After the Worker recovers");
+
+  const exit = once(supervisor.child, "exit");
+  supervisor.child.kill("SIGKILL");
+  await exit;
+  const connectionClosed = async (address) => {
+    try {
+      const response = await fetch(address, { signal: AbortSignal.timeout(300) });
+      await response.body?.cancel();
+      return false;
+    } catch (error) {
+      return error.cause?.code === "ECONNREFUSED";
+    }
+  };
+  await waitFor(async () => (await Promise.all([first.baseUrl, workerAddress].map(connectionClosed))).every(Boolean));
+  const restarted = await startPersonal();
+  const second = await session();
+  assert.equal(second.botId, first.botId);
+  assert.equal(second.conversationId, first.conversationId);
+  assert(second.token !== first.token);
+  await assert.rejects(new HyperbotClient(second.baseUrl, first.token).currentUser(), { status: 401 });
+  await consoleMessage("After the launcher restarts");
+  await stop(restarted.child);
+  await assert.rejects(readFile(sessionFile), { code: "ENOENT" });
+
+  const standaloneToken = "personal-test-standalone-owner";
+  const standalone = await start(t, process.execPath, "apps/server/dist/main.js", {
+    ...env, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: standaloneToken,
+    HYPERBOT_WORKER_TOKEN: "personal-test-standalone-worker", HYPERBOT_WORKER_URL: "http://127.0.0.1:1",
+  }, "Hyperbot API listening at ");
+  const admin = new HyperbotClient(standalone.address, standaloneToken);
+  assert((await admin.capabilities()).features.includes("group-chat"));
+  const user = await admin.createUser("Second user");
+  const application = await admin.createApplication("Shared chat", ["bots", "groups"]);
+  const member = new HyperbotClient(standalone.address, await admin.issueAppCredential(application.id, user.id));
+  const group = await admin.createGroup("Shared group");
+  await admin.addGroupMember(group.id, "user", user.id);
+  assert.equal((await member.conversation(group.id)).kind, "group");
+  await assert.rejects(member.conversation(first.conversationId), { status: 404 });
+  assert.equal((await admin.conversationMessages(first.conversationId)).length, 6);
+  await stop(standalone.child);
+});

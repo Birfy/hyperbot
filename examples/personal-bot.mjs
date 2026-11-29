@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { stdin, stderr } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { readPersonalSession } from "./personal-local.mjs";
 import { openPersonalBot } from "./personal-profile.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
@@ -57,20 +58,26 @@ async function follow(client, id) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const token = process.env.HYPERBOT_API_TOKEN || process.env.HYPERBOT_CHAT_CREDENTIAL;
-  if (!token || !args.length || (args[0] === "--resume" && args.length !== 2)) {
-    throw new Error("配置本地 HYPERBOT_API_TOKEN 后运行 pnpm bot \"你的消息\"，或 pnpm bot --resume <任务 ID>。");
+  if (!args.length || (args[0] === "--resume" && args.length !== 2)) {
+    throw new Error("请运行 pnpm bot \"你的消息\"，或 pnpm bot --resume <任务 ID>。");
   }
-  const client = new HyperbotClient(process.env.HYPERBOT_API_URL ?? "http://127.0.0.1:8701", token);
-  const bot = await openPersonalBot(client, process.env.HYPERBOT_BOT_ID);
+  const address = process.env.HYPERBOT_API_URL;
+  const session = address ? undefined : readPersonalSession();
+  const token = session?.token || process.env.HYPERBOT_API_TOKEN || process.env.HYPERBOT_CHAT_CREDENTIAL;
+  if (!token) throw new Error("请先启动 pnpm bot:serve。");
+  const client = new HyperbotClient(session?.baseUrl ?? (address || "http://127.0.0.1:8701"), token);
+  const botId = session?.botId ?? (await openPersonalBot(client, process.env.HYPERBOT_BOT_ID)).id;
   let run;
   if (args[0] === "--resume") {
     run = await client.getRun(args[1]);
-    if (run.botId !== bot.id) throw new Error("这个任务属于另一个 Bot。");
+    if (run.botId !== botId) throw new Error("这个任务属于另一个 Bot。");
   } else {
-    const [existing] = await client.listConversations(bot.id);
-    const conversation = existing ?? await client.createConversation(bot.id);
-    run = await client.sendMessage(conversation.id, args.join(" "), randomUUID());
+    let conversationId = session?.conversationId;
+    if (!conversationId) {
+      const [recent] = await client.listConversations(botId);
+      conversationId = (recent ?? await client.createConversation(botId)).id;
+    }
+    run = await client.sendMessage(conversationId, args.join(" "), randomUUID());
   }
   await follow(client, run.id);
 }

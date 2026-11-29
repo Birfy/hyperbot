@@ -41,7 +41,27 @@ python3.12 -m venv .venv
 test -f .env || cp .env.example .env
 ```
 
-在 `.env` 中填模型名称、API 基础地址和模型密钥。运行两次 `openssl rand -hex 32` 生成不同的 API 和 Worker 凭据。启动进程与运行示例前，在各终端加载同一份配置。
+在 `.env` 中填 `HYPERBOT_MODEL`、`HYPERBOT_MODEL_URL` 和 `HYPERBOT_MODEL_KEY`。默认按单用户使用，在仓库根目录启动个人 Bot。
+
+```sh
+pnpm bot:serve
+```
+
+启动器会启动基座和 Worker，在本机生成临时凭据，并在 Worker 意外退出时尝试恢复。数据默认写入 `data/personal`，可用 `HYPERBOT_PERSONAL_DIR` 指定目录。启动器优先使用 `.venv/bin/python`，可通过 `HYPERBOT_PYTHON` 指定其他 Python 3.12 环境。
+
+在另一个终端发消息。
+
+```sh
+pnpm bot "帮我把今天要做的事排个优先级"
+```
+
+首次启动会创建一个助手和一个私聊。重启后会沿用 Bot、私聊记录和 Bot 记忆。交互终端会显示澄清问题和待审批内容。任务需要稍后处理时，可用 `pnpm bot --resume <任务 ID>` 查回原任务。
+
+个人提示词借鉴 OpenMausBot 对常驻角色、对话习惯和任务数据的区分。助手先给结果，用现有资料消除小疑问，在缺少关键决定时才发起澄清。只在工具确认后汇报已完成的操作。自动化按已配置的格式交付，事件字段只提供任务数据。用 `pnpm test:modelarts` 通过真实模型回归这些行为。[OpenMausBot 提示词装配](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/system-prompt.ts) [OpenMausBot 对话习惯](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/reply-habits.ts)
+
+### 独立部署基座
+
+接入自定义应用或启用多用户时，可以分别部署基座和 Worker。运行两次 `openssl rand -hex 32` 生成不同的 `HYPERBOT_API_TOKEN` 和 `HYPERBOT_WORKER_TOKEN`。在各终端加载同一份配置。
 
 ```sh
 set -a
@@ -67,17 +87,7 @@ pnpm example "给我列出三项产品发布前的检查"
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
-### 个人 Bot
-
-基座与 Worker 启动后，从仓库根目录用 `.env` 中的本机 `HYPERBOT_API_TOKEN` 开始聊天。
-
-```sh
-pnpm bot "帮我把今天要做的事排个优先级"
-```
-
-首次运行会创建一个助手。之后沿用唯一的 Bot 和最近的私聊。如果已有多个 Bot，可用 `HYPERBOT_BOT_ID` 选择一个。交互终端会显示澄清问题和待审批内容。任务需要稍后处理时，可用 `pnpm bot --resume <任务 ID>` 查回原任务。
-
-个人提示词借鉴 OpenMausBot 对常驻角色、对话习惯和任务数据的区分。助手先给结果，用现有资料消除小疑问，在缺少关键决定时才发起澄清。只在工具确认后汇报已完成的操作。用 `pnpm test:modelarts` 通过真实模型回归这些行为。[OpenMausBot 提示词装配](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/system-prompt.ts) [OpenMausBot 对话习惯](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/reply-habits.ts)
+`pnpm bot` 也可以连接独立基座。设置 `HYPERBOT_API_URL` 和获准的 API 凭据。已存在多个 Bot 时，用 `HYPERBOT_BOT_ID` 选择要聊天的 Bot。个人模式的数据可在停止启动器后用同一 SQLite 路径打开，例如 `HYPERBOT_DB=data/personal/hyperbot.sqlite pnpm start`。
 
 ### 运行诊断
 
@@ -86,6 +96,8 @@ pnpm bot "帮我把今天要做的事排个优先级"
 用 SDK 的 `runSummary` 查询当前失败阶段，用 `events` 查看旧尝试的阶段和错误。自动化运行记录也会返回失败阶段，群投递问题通过 `listResultDeliveries` 查询。可信云端验收会上传脱敏诊断记录。
 
 ### 备份与恢复
+
+使用默认个人启动器时，将备份命令的 `HYPERBOT_DB` 设为 `data/personal/hyperbot.sqlite`。
 
 先让该实例的 Bot 电脑休眠，再正常停止基座。基座与备份命令共享数据目录锁，防止边写边复制。命令从 SQLite 复制一份完整数据库，按数据库中的产物记录复制文件，并核对数据和桌面归档的 SHA-256。进程异常退出后系统会释放目录锁。[Node.js SQLite 备份接口](https://nodejs.org/docs/latest-v24.x/api/sqlite.html#sqlitebackup-sourceDb-path-options)
 
@@ -180,7 +192,9 @@ pnpm chat
 
 插件默认使用 `HYPERBOT_API_URL=http://127.0.0.1:8701`，只在 `127.0.0.1` 监听。它通过公开 SDK 调用基座，私聊历史、群消息和任务状态随基座持久化。
 
-多人共用一个聊天插件时，为每名真人签发应用凭据，给每人生成独立的访问密钥。将账号数组保存到服务端的 `.env.chat-accounts.json`，并将文件的绝对路径填入 `HYPERBOT_CHAT_ACCOUNTS_FILE`。使用该配置时，登录页仍填写各自的访问密钥。每个浏览器会话用所属用户的凭据访问基座，群消息、待办和私聊均按该身份授权。在浏览器退出时，该会话的事件流会立即关闭。
+### 启用多用户
+
+独立部署基座后，按[应用登记与凭据](#应用登记与凭据)为每位用户签发应用凭据，给每人生成独立访问密钥。将账号数组保存到服务端的 `.env.chat-accounts.json`，并将文件的绝对路径填入 `HYPERBOT_CHAT_ACCOUNTS_FILE`。使用该配置时，登录页填写各自的访问密钥。每个浏览器会话用所属用户的凭据访问基座，群消息、待办和私聊均按该身份授权。在浏览器退出时，该会话的事件流会立即关闭。
 
 ```json
 [
@@ -189,7 +203,7 @@ pnpm chat
 ]
 ```
 
-会话只在当前插件进程中保存，重启后重新登录。用户账号和群成员关系由基座保存。单用户部署可用原有的 `HYPERBOT_CHAT_CREDENTIAL` 和 `HYPERBOT_CHAT_ACCESS_KEY`。
+会话只在当前插件进程中保存，重启后重新登录。用户账号和群成员关系由基座保存。未配置账号文件时，聊天插件用 `HYPERBOT_CHAT_CREDENTIAL` 和 `HYPERBOT_CHAT_ACCESS_KEY` 提供单用户访问。
 
 ## 启动任务工作台
 

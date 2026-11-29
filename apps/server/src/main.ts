@@ -88,11 +88,19 @@ app.addHook("onClose", async () => {
   try { storage.close(); } finally { unlock?.(); }
 });
 
-const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };
+const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
+let closing = false;
+const stop = () => {
+  if (closing) return;
+  closing = true;
+  if (watchParent) process.stdin.pause();
+  void app.close().catch(() => { process.exitCode = 1; });
+};
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 try {
   const address = await app.listen({ host: "127.0.0.1", port: Number(process.env.HYPERBOT_PORT ?? 8701) });
+  if (watchParent) process.stdin.once("end", stop).resume();
   for (const [id, version] of modules) console.log(`Hyperbot server extension ${id} ${version}`);
   console.log(`Hyperbot API listening at ${address}`);
 } catch (error) {
