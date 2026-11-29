@@ -87,6 +87,21 @@ export class ConversationStore {
     return this.db.all(privateConversations, botId, userId, applicationId);
   }
 
+  privatePreviews(ids: string[], userId: string, applicationId: string | null, ownedBotsOnly = false): Map<string, string | null> {
+    if (!ids.length) return new Map();
+    const rows = this.db.all<{ id: string; preview: string | null }>(`
+      SELECT c.id, (
+        SELECT substr(m.text, 1, 96) FROM messages m
+        WHERE m.conversation_id = c.id AND m.author_kind = 'user' AND m.source = 'chat' AND trim(m.text) <> ''
+        ORDER BY m.sequence LIMIT 1
+      ) AS preview FROM conversations c
+      WHERE c.id IN (SELECT value FROM json_each(?)) AND c.kind = 'private' AND c.owner_id = ?
+        AND (c.application_id IS NULL OR c.application_id = ?)
+        AND (? = 0 OR EXISTS (SELECT 1 FROM bots b WHERE b.id = c.bot_id AND b.owner_id = c.owner_id))
+    `, JSON.stringify(ids), userId, applicationId, Number(ownedBotsOnly));
+    return new Map(rows.map(({ id, preview }) => [id, preview?.replace(/\s+/gu, " ").trim() || null]));
+  }
+
   listGroups(userId: string): Group[] {
     return this.db.all(`SELECT c.id, c.name, c.owner_id AS ownerId FROM conversations c
       JOIN conversation_members m ON m.conversation_id = c.id

@@ -9,7 +9,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-  migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes } from "./database.js";
+  migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
+  migrateConversationPreviewIndex } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -151,7 +152,8 @@ export class Store implements MemoryStore {
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes];
+      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
+      migrateConversationPreviewIndex];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -502,8 +504,8 @@ export class Store implements MemoryStore {
         && this.handoffAllowed(principal, groupId, botId, handoffBotId)));
   }
 
-  withLatestAutomation<Rule extends { id: string }>(source: AutomationSource, rules: Rule[], principal: Principal):
-  (Rule & { latestResult: AutomationLatestResult | null })[] {
+  withLatestAutomation<Rule extends { id: string; conversationId: string | null }>(source: AutomationSource, rules: Rule[], principal: Principal):
+  (Rule & { latestResult: AutomationLatestResult | null; conversationPreview?: string | null })[] {
     if (!rules.length) return [];
     const { table, rule, time } = automationHistory[source];
     const occurrenceStatus = source === "schedule" ? "d.status" : "NULL";
@@ -523,7 +525,12 @@ export class Store implements MemoryStore {
       if (runId && runState) latest.set(ruleId, { at, runId, runState });
       else if (status) latest.set(ruleId, { at, occurrenceStatus: status });
     }
-    return rules.map((rule) => ({ ...rule, latestResult: latest.get(rule.id) ?? null }));
+    const previews = this.conversations.privatePreviews(rules.flatMap(({ conversationId }) => conversationId ? [conversationId] : []),
+      principal.userId, principal.appId, true);
+    return rules.map((rule) => {
+      const preview = previews.get(rule.conversationId ?? "");
+      return { ...rule, latestResult: latest.get(rule.id) ?? null, ...(preview !== undefined ? { conversationPreview: preview } : {}) };
+    });
   }
 
   automationDeliveries(source: "webhook" | "composio", ruleId: string, principal: Principal): AutomationDelivery[] {

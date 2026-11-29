@@ -26,6 +26,11 @@ export function mergeRunPreview(snapshot: Run, current?: Run): Run {
   return { ...snapshot, outputPreview: current.outputPreview, outputRevision: current.outputRevision };
 }
 
+export function privateConversationLabel(id: string, preview?: string | null): string {
+  const title = preview && (preview.length > 48 ? preview.slice(0, 48).toWellFormed() + "…" : preview);
+  return `私聊 · ${title ? title + " · " : ""}${id.slice(0, 8)}`;
+}
+
 export function automationLabel(run: Pick<Run, "triggerSource" | "triggerName">): string | undefined {
   if (!run.triggerSource) return undefined;
   const label = { schedule: "定时任务", webhook: "Webhook", composio: "Composio" }[run.triggerSource];
@@ -47,6 +52,7 @@ const errors: Record<string, string> = {
   artifact_content_unavailable: "暂时无法读取文件内容。",
   artifact_preview_unavailable: "这份文件无法预览，可以下载后打开。",
   invalid_artifact_references: "文件引用无效，一次最多可引用 8 份文件。",
+  conversation_not_found: "这条私聊当前不可访问。",
   quoted_message_not_found: "无法引用这条消息，请从当前会话重新选择。",
   invalid_message_reference: "消息引用无效，请重新选择。",
   result_delivery_pending: "群投递未完成。文件已保存，可以重试。",

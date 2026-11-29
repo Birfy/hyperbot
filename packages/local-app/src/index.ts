@@ -138,7 +138,7 @@ export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, s
 }
 
 export function mountPrivateConversations(app: FastifyInstance) {
-  app.get<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.listConversations(params.id));
+  app.get<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.listConversations(params.id, { includePreview: true }));
   app.post<WithBody<Partial<Key> & { reuseExisting?: boolean }>>("/api/bots/:id/conversations",
     ({ body, params, localClient: client }, reply) => {
       const { key, reuseExisting } = body ?? {};

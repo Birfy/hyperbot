@@ -847,3 +847,11 @@ export function migrateAutomationHistoryIndexes(db: Sqlite): void {
     PRAGMA user_version = 45;
   `));
 }
+
+export function migrateConversationPreviewIndex(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE INDEX IF NOT EXISTS messages_manual_preview ON messages(conversation_id, sequence)
+      WHERE author_kind = 'user' AND source = 'chat';
+    PRAGMA user_version = 46;
+  `));
+}

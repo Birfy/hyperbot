@@ -2,7 +2,7 @@ import type { AppConnection, AutomationDelivery, AutomationDestination, Automati
   Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
-import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
+import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
 
 type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
 
@@ -34,14 +34,19 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const triggerAccounts = accounts.filter(({ status, toolkit }) => status === "active" && triggerChoices(toolkit).length > 0);
   const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
   const destinationOptions = (conversations: Conversation[] = []) => choiceOptions([
-    ...conversations.map(({ id }, index) => ({ id: `private:${id}`, name: `私聊会话 ${conversations.length - index}` })),
+    ...conversations.map(({ id, preview }) => ({ id: `private:${id}`, name: privateConversationLabel(id, preview) })),
     ...groups.map(({ id, name }) => ({ id: `group:${id}`, name })),
   ], '<option value="">仅保存任务结果</option>');
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "Bot";
-  const destination = ({ groupId, conversationId, handoffBotId }: Schedule | WebhookRule | ConnectorTrigger) => {
-    const channel = conversationId ? "私聊会话" : groupId ? groups.find(({ id }) => id === groupId)?.name ?? "群聊" : "任务结果";
+  type Rule = Schedule | WebhookRule | ConnectorTrigger;
+  const destination = ({ groupId, conversationId, handoffBotId, conversationPreview }: Rule) => {
+    const channel = conversationId ? privateConversationLabel(conversationId, conversationPreview)
+      : groupId ? groups.find(({ id }) => id === groupId)?.name ?? "群聊" : "任务结果";
     return handoffBotId ? `${channel} · 接手 Bot ${botName(handoffBotId)}` : channel;
   };
+  const privateLink = ({ botId, conversationId, conversationPreview }: Rule) => conversationId && conversationPreview !== undefined
+    ? `<button type="button" data-cmd="open-private-conversation" data-id="${h(botId)}"
+        data-conversation="${h(conversationId)}">打开投递私聊</button>` : "";
   const emptyHandoff = '<option value="">不接力</option>';
   const common = `<label>名称<input name="name" required maxlength="100"></label>
     <div class="form-row"><label>执行 Bot<select name="botId" required>${botOptions}</select></label>
@@ -57,7 +62,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       ${latestSummary(schedule.latestResult)}
       <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
         ${schedule.enabled ? "暂停" : "恢复"}</button><button type="button" data-schedule="${h(schedule.id)}" data-mode="run">立即运行</button>
-        <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">运行记录</button></div>
+        <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">运行记录</button>${privateLink(schedule)}</div>
       <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有定时任务。</p>'}
     ${bots.length ? `<details><summary>新建定时任务</summary><form id="new-schedule">${common}
       <div class="form-row"><label>开始时间<input name="startAtLocal" type="datetime-local" required></label>
@@ -67,7 +72,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
       <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.authentication === "bearer" ? "Bearer" : "HMAC"} · ${hook.enabled ? "启用" : "停用"}</small>
       <code>/v1/hooks/${h(hook.id)}</code>${latestSummary(hook.latestResult)}<div class="actions">
-        <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">运行记录</button>
+        <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">运行记录</button>${privateLink(hook)}
         ${hook.enabled ? `<button type="button" data-disable-event="webhooks" data-id="${h(hook.id)}">停用</button>` : ""}</div>
       ${hook.enabled ? `<details><summary>${hook.authentication === "bearer" ? "轮换访问令牌" : "轮换签名密钥"}</summary>
         <p>${hook.authentication === "bearer" ? "轮换后，调用方须在 Authorization 请求头使用新令牌。" : "轮换后，调用方须使用新密钥签名。"}</p>
@@ -82,7 +87,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
         <small>${h(botName(trigger.botId))} · ${h(destination(trigger))} · ${trigger.enabled ? "启用" : "停用"}</small><code>${h(trigger.trigger)}</code>
         ${latestSummary(trigger.latestResult)}
-        <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">运行记录</button>
+        <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">运行记录</button>${privateLink(trigger)}
           ${trigger.enabled || trigger.remoteDisable === "pending" ? `<button type="button" data-disable-event="connector-triggers"
             data-id="${h(trigger.id)}">${trigger.enabled ? "停用" : "重试远端停用"}</button>` : ""}</div>
         ${trigger.remoteDisable === "pending" ? '<small>本地已停用，等待 Composio 确认。</small>' : ""}

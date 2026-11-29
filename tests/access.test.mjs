@@ -302,13 +302,16 @@ test("a Bot share isolates app-private conversations and shared recall, and revo
 
   const chat = await peer.createConversation(bot.id);
   await owner.shareBot(bot.id, secondApp.id, recipient.id);
-  assert.deepEqual(await peerOther.listConversations(bot.id), []);
+  assert.deepEqual(await peerOther.listConversations(bot.id, { includePreview: true }), []);
   await assert.rejects(peerOther.sendMessage(chat.id, "Other app cannot read this chat", randomUUID()), { status: 404 });
   const independent = await peerOther.createRun(bot.id, "Second app input", "same-request-key");
   const sharedRun = await peer.sendMessage(chat.id, "First app input", "same-request-key");
   assert.notEqual(independent.id, sharedRun.id);
   assert.equal((await finish(peer, sharedRun.id)).state, "succeeded");
   assert.equal((await finish(peerOther, independent.id)).state, "succeeded");
+  assert.deepEqual((await peer.listConversations(bot.id, { includePreview: true })).map(({ id, preview }) => [id, preview]),
+    [[chat.id, "First app input"]]);
+  assert.deepEqual(await peerOther.listConversations(bot.id, { includePreview: true }), []);
   await assert.rejects(owner.getRun(sharedRun.id), { status: 404 });
   await assert.rejects(peerOther.getRun(sharedRun.id), { status: 404 });
   await assert.rejects(peer.getRun(ownRun.id), { status: 404 });

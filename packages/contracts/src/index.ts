@@ -19,7 +19,7 @@ export interface BotEdit {
   avatar?: string | null;
   expectedVersion?: number;
 }
-export interface Conversation { id: string; botId: string }
+export interface Conversation { id: string; botId: string; preview?: string | null }
 export type ConversationDetails =
   | (Conversation & { kind: "private"; ownerId: string; workspaceId: string })
   | (Group & { kind: "group"; workspaceId: string });
@@ -112,6 +112,7 @@ export interface AutomationDestination {
 }
 interface SavedAutomationDestination {
   conversationId: string | null;
+  conversationPreview?: string | null;
   groupId: string | null;
   handoffBotId: string | null;
 }

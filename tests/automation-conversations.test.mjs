@@ -114,6 +114,11 @@ test("scheduled and signed events return to the selected private conversation th
   const separate = await owner.sendMessage(unrelated.id, "Isolated conversation context", randomUUID());
   assert.equal((await ended(owner, separate.id)).state, "succeeded");
   const cursor = (await Array.fromAsync(owner.events(initial.id))).at(-1).id;
+  const previews = await sameUser.listConversations(bot.id, { includePreview: true });
+  assert.deepEqual(previews.map(({ id, preview }) => [id, preview]), [
+    [unrelated.id, "Isolated conversation context"], [conversation.id, "Selected conversation context"],
+  ]);
+  assert.equal(Object.hasOwn((await sameUser.listConversations(bot.id))[0], "preview"), false);
 
   const scheduleSpec = {
     name: "Daily report", botId: bot.id, conversationId: conversation.id, instruction: "记住：自动化的任务指令",
@@ -141,7 +146,9 @@ test("scheduled and signed events return to the selected private conversation th
   assert.equal(Object.hasOwn((await sameUser.listSchedules())[0], "latestResult"), false);
   assert.deepEqual((await sameUser.listSchedules({ includeLatest: true }))[0].latestResult,
     { at: occurrence.scheduledAt, runId: manual.id, runState: "succeeded" });
-  assert.equal((await sameUser.listWebhooks({ includeLatest: true }))[0].latestResult, null);
+  const [webhookSummary] = await sameUser.listWebhooks({ includeLatest: true });
+  assert.equal(webhookSummary.latestResult, null);
+  assert.equal(webhookSummary.conversationPreview, "Selected conversation context");
   assert.deepEqual([manual.triggerSource, manual.triggerName, manual.conversationId, manual.groupId],
     ["schedule", schedule.name, conversation.id, null]);
 

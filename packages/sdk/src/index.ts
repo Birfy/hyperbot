@@ -426,8 +426,8 @@ export class HyperbotClient {
     return this.request("/v1/conversations", { botId, reuseExisting: options.reuseExisting }, key);
   }
 
-  listConversations(botId: string): Promise<Conversation[]> {
-    return this.request(`/v1/conversations?botId=${encodeURIComponent(botId)}`);
+  listConversations(botId: string, options?: { includePreview?: boolean }): Promise<Conversation[]> {
+    return this.request(`/v1/conversations?botId=${encodeURIComponent(botId)}${options?.includePreview ? "&includePreview=1" : ""}`);
   }
 
   createRun(botId: string, input: string, key: string, destination?: string | RunOptions): Promise<Run> {

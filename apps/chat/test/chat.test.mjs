@@ -183,6 +183,14 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await page.getByRole("dialog", { name: "Field Scout的设置" }).getByRole("button", { name: "关闭" }).click();
   await page.getByRole("heading", { name: "Field Scout", level: 1 }).waitFor();
   await page.waitForFunction(() => document.querySelector(".workspace-name .avatar img")?.naturalWidth === 96);
+  const [scout] = await sdk.listBots();
+  const [conversation] = await sdk.listConversations(scout.id);
+  const alternate = await sdk.createConversation(scout.id);
+  const seeds = await Promise.all([
+    sdk.sendMessage(conversation.id, "客户工单整理", randomUUID()),
+    sdk.sendMessage(alternate.id, "发布备忘整理", randomUUID()),
+  ]);
+  await Promise.all(seeds.map(({ id }) => sdk.waitForRun(id, undefined, AbortSignal.timeout(5_000))));
   await page.getByRole("button", { name: "自动化" }).click();
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByRole("heading", { name: "Webhook" }).waitFor();
@@ -191,7 +199,9 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const hookForm = automations.locator("#new-hook");
   await hookForm.getByLabel("名称", { exact: true }).fill("私聊通知");
   await hookForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
-  await hookForm.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
+  const destinations = hookForm.getByLabel("投递到");
+  await destinations.selectOption({ label: "私聊 · 客户工单整理 · " + conversation.id.slice(0, 8) });
+  assert.match(await destinations.locator(`option[value="private:${alternate.id}"]`).textContent(), /发布备忘整理/);
   await hookForm.getByLabel("任务指令").fill("处理自动化通知");
   assert.equal(await hookForm.getByLabel("鉴权方式").inputValue(), "bearer");
   const webhookList = "**/api/webhooks";
@@ -209,8 +219,6 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByText("私聊通知", { exact: true }).waitFor();
   assert.equal((await automations.getByLabel("访问令牌，仅显示一次").inputValue()) === secret, true);
   const [rule] = await sdk.listWebhooks();
-  const [scout] = await sdk.listBots();
-  const [conversation] = await sdk.listConversations(scout.id);
   assert.deepEqual([rule.conversationId, rule.authentication], [conversation.id, "bearer"]);
   await automations.getByRole("button", { name: "关闭" }).click();
   const eventId = "fixture-private-event";
@@ -225,8 +233,19 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const receipt = await response.json();
   await sdk.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   await page.getByText("Webhook · 私聊通知", { exact: true }).waitFor();
+  await page.reload();
+  const picker = page.getByLabel("私聊历史");
+  await picker.selectOption(alternate.id);
+  await page.waitForURL("**/#bot/" + scout.id + "/" + alternate.id);
+  await page.getByText("发布备忘整理", { exact: true }).waitFor();
   await page.getByRole("button", { name: "自动化" }).click();
-  await automations.getByRole("listitem").filter({ hasText: "私聊通知" }).getByText(/^最近结果 · 完成 ·/).waitFor();
+  const ruleRow = automations.getByRole("listitem").filter({ hasText: "私聊通知" });
+  await ruleRow.getByText(/私聊 · 客户工单整理/).waitFor();
+  await ruleRow.getByRole("button", { name: "打开投递私聊", exact: true }).click();
+  await page.waitForURL("**/#bot/" + scout.id + "/" + conversation.id);
+  await page.getByText("Webhook · 私聊通知", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await ruleRow.getByText(/^最近结果 · 完成 ·/).waitFor();
   await automations.getByRole("button", { name: "运行记录", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
   await automations.getByText("轮换访问令牌", { exact: true }).click();

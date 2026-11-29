@@ -6,7 +6,7 @@ import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
-  PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+  PendingSubmissions, privateConversationLabel, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
@@ -167,7 +167,9 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       const path = `/api/bots/${segment(current.id)}/conversations`;
       current.conversations = await api(path);
       if (epoch !== generation) return;
-      const existing = current.conversations.find(({ id }) => id === current.conversationId) ?? current.conversations[0];
+      const exact = current.conversations.find(({ id }) => id === current.conversationId);
+      if (current.conversationId && !exact) throw new ChatError(404, "conversation_not_found");
+      const existing = exact ?? current.conversations[0];
       const conversation = existing ?? await api<Conversation>(path, { reuseExisting: true });
       if (epoch !== generation) return;
       if (!existing) current.conversations = [conversation];
@@ -257,8 +259,8 @@ function drawHeader(current: Thread) {
   }
   const shared = overview.bots.find(({ id }) => id === current.id)?.shared;
   node.innerHTML = `
-    ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="私聊历史">${current.conversations.map(({ id }, index) =>
-      `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>会话 ${current.conversations.length - index}</option>`).join("")}</select>` : ""}
+    ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="私聊历史">${current.conversations.map(({ id, preview }) =>
+      `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>${h(privateConversationLabel(id, preview))}</option>`).join("")}</select>` : ""}
     <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>新会话</button>
     ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
     ${shared ? '<span class="status">共享 Bot</span>' : '<button type="button" data-cmd="bot-settings">设置</button>'}`;
@@ -964,6 +966,9 @@ async function perform(button: HTMLButtonElement) {
     case "new-group": return newEntry("group");
     case "inbox": return showInbox();
     case "open-action": return openAction(id);
+    case "open-private-conversation":
+      $<HTMLDialogElement>("#sheet").close();
+      return select({ kind: "bot", id, conversationId: button.dataset.conversation }, "push");
     case "members":
       if (current) {
         current.members = await api(`/api/groups/${segment(current.id)}/members`);

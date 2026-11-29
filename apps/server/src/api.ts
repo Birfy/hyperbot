@@ -279,11 +279,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     if (reuseExisting !== undefined && typeof reuseExisting !== "boolean") return issue(reply, 400, "invalid_request");
     return reply.code(201).send(store.createConversation(botId, principal.userId, applicationId, key, reuseExisting));
   });
-  app.get<{ Querystring: { botId?: unknown } }>("/v1/conversations", async (request, reply) => {
+  app.get<{ Querystring: { botId?: unknown; includePreview?: string } }>("/v1/conversations", async (request, reply) => {
     const { principal, query } = request;
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     if (typeof query.botId !== "string" || !store.canUseBot(query.botId, principal)) return issue(reply, 404, "bot_not_found");
-    return store.listConversations(query.botId, principal.userId, principal.appId);
+    const conversations = store.listConversations(query.botId, principal.userId, principal.appId);
+    if (query.includePreview !== "1") return conversations;
+    const previews = store.conversations.privatePreviews(conversations.map(({ id }) => id), principal.userId, principal.appId);
+    return conversations.map((conversation) => ({ ...conversation, preview: previews.get(conversation.id) ?? null }));
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
