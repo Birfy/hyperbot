@@ -477,11 +477,12 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(id)}`);
   }
 
-  runs({ before, limit, state }: RunQuery = {}): Promise<RunPage> {
+  runs({ before, limit, state, includeEventCursor }: RunQuery = {}): Promise<RunPage> {
     const query = new URLSearchParams();
     if (before !== undefined) query.set("before", before);
     if (limit !== undefined) query.set("limit", String(limit));
     if (state !== undefined) query.set("state", state);
+    if (includeEventCursor) query.set("includeEventCursor", "1");
     const suffix = query.size ? `?${query}` : "";
     return this.request(`/v1/runs${suffix}`);
   }

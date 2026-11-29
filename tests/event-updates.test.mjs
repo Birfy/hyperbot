@@ -247,6 +247,11 @@ test("a run event feed replays scoped events and preserves group and application
   await owner.waitForRun(other.id, undefined, AbortSignal.timeout(5_000));
   const { runs: [first] } = await owner.postGroupMessage(room.id, { input: "First visible task", mentionedBotIds: [bot.id] }, randomUUID());
   await reader.waitForRun(first.id, undefined, AbortSignal.timeout(5_000));
+  const hiddenLater = await owner.sendMessage(privateChat.id, "Private task after the visible commit", randomUUID());
+  await owner.waitForRun(hiddenLater.id, undefined, AbortSignal.timeout(5_000));
+  assert.equal((await reader.runs()).eventCursor, undefined);
+  const snapshot = await reader.runs({ includeEventCursor: true });
+  assert.deepEqual(snapshot.items.map(({ run }) => run.id), [first.id]);
   const { runs: [second] } = await owner.postGroupMessage(room.id, { input: "Second visible task", mentionedBotIds: [bot.id] }, randomUUID());
   await reader.waitForRun(second.id, undefined, AbortSignal.timeout(5_000));
 
@@ -269,7 +274,8 @@ test("a run event feed replays scoped events and preserves group and application
   assert(ownerGroupEvents.some(({ type, runId }) => type === "run.delivery_changed" && runId === first.id));
   const firstEvents = await throughRun(reader, { runId: first.id, conversationId: room.id }, first);
   assert.deepEqual(firstEvents, groupEvents.filter(({ runId }) => runId === first.id));
-  const replay = await throughRun(reader, { conversationId: room.id }, second, firstEvents.at(-1).id);
+  assert.equal(snapshot.eventCursor, firstEvents.at(-1).id);
+  const replay = await throughRun(reader, { conversationId: room.id }, second, snapshot.eventCursor);
   assert.deepEqual(replay, groupEvents.filter(({ runId }) => runId === second.id));
   await assert.rejects(reader.runEvents({ runId: direct.id }).next(), { status: 404, code: "run_not_found" });
   await assert.rejects(reader.runEvents({ conversationId: otherRoom.id }).next(), { status: 404, code: "conversation_not_found" });

@@ -1,5 +1,5 @@
 import type { RunOptions, RunState } from "@hyperbot/contracts";
-import { mountActions, mountAssets, mountDesktop, mountPrivateConversations, openLocalApp, validKey,
+import { mountActions, mountAssets, mountDesktop, mountPrivateConversations, openLocalApp, stream, validKey,
   type Key, type LocalApp, type LocalAppOptions } from "@hyperbot/local-app";
 
 export function createTaskApp(options: LocalAppOptions): LocalApp {
@@ -18,8 +18,10 @@ export function createTaskApp(options: LocalAppOptions): LocalApp {
   app.post<{ Body: { name: string; instructions: string } }>("/api/bots", ({ body, localClient: client }) =>
     client.createBot(body.name, body.instructions));
   mountPrivateConversations(app);
-  app.get<{ Querystring: { before?: string; state?: RunState } }>("/api/runs", ({ query, localClient: client }) =>
-    client.runs({ before: query.before, state: query.state, limit: 30 }));
+  app.get<{ Querystring: { before?: string; state?: RunState; includeEventCursor?: string } }>("/api/runs", ({ query, localClient: client }) =>
+    client.runs({ before: query.before, state: query.state, limit: 30, includeEventCursor: query.includeEventCursor === "1" }));
+  app.get<{ Querystring: { cursor?: string } }>("/api/events", (request, reply) =>
+    stream(request, reply, (cursor, signal) => request.localClient.runEvents({}, cursor, signal)));
   app.post<{ Body: Key & RunOptions & { botId: string; input: string } }>("/api/runs", ({ body, localClient: client }, reply) => {
     if (!validKey(body?.key)) return reply.code(400).send({ error: "invalid_request" });
     return client.createRun(body.botId, body.input, body.key, { conversationId: body.conversationId, artifactIds: body.artifactIds });

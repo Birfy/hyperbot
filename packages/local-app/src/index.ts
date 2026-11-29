@@ -220,7 +220,7 @@ export async function bytes(reply: FastifyReply, response: Response) {
   return reply.send(Buffer.from(await response.arrayBuffer()));
 }
 
-export function stream(request: FastifyRequest<Cursor>, reply: FastifyReply,
+export function stream(request: FastifyRequest<{ Querystring: Cursor["Querystring"] }>, reply: FastifyReply,
                        events: (cursor: number, signal: AbortSignal) => AsyncGenerator<{ id: number }>) {
   const rawCursor = request.headers["last-event-id"] || request.query.cursor || "0";
   const cursor = Number(rawCursor);

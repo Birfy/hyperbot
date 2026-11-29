@@ -86,6 +86,8 @@ const visibleRunFilter = `(
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_members
     WHERE conversation_id = runs.group_id AND kind = 'user' AND member_id = ? AND left_at IS NULL))
 )`;
+const visibleRunFeed = `${visibleRunFilter}
+  AND (? OR runs.group_id IS NULL) AND (events.kind <> 'run.delivery_changed' OR runs.owner_id = ?)`;
 type ReplyDeliveryStatus = ResultDelivery["status"];
 // After a handoff, the receiving Bot owns publication of the final reply.
 const automationReplyStatus = `(SELECT CASE WHEN result.message_id IS NULL THEN 'pending' ELSE 'published' END
@@ -397,19 +399,24 @@ export class Store implements MemoryStore {
     return this.summarizeRun(row, principal);
   }
 
-  visibleRuns(principal: Principal, { before, state, limit = 40 }: RunQuery): RunPage | undefined {
+  visibleRuns(principal: Principal, { before, state, limit = 40, includeEventCursor }: RunQuery): RunPage | undefined {
     const allowed = visibility(principal);
     const cursor = before ? this.db.get<{ cursor: number }>(`
       SELECT rowid AS cursor FROM runs WHERE id = ? AND ${visibleRunFilter}
     `, before, ...allowed) : undefined;
     if (before && !cursor) return undefined;
+    // Read the watermark first so a commit concurrent with the snapshot is still eligible for replay.
+    const eventCursor = includeEventCursor ? this.db.get<{ id: number }>(`
+      SELECT events.id FROM events JOIN runs ON runs.id = events.run_id WHERE ${visibleRunFeed} ORDER BY events.id DESC LIMIT 1
+    `, ...this.runFeedVisibility(principal))?.id ?? 0 : undefined;
     const rows = this.db.all<SummaryRow>(`
       SELECT ${summaryColumns} FROM runs WHERE ${visibleRunFilter}
       AND (? IS NULL OR rowid < ?) AND (? IS NULL OR ${projectedState} = ?)
       ORDER BY rowid DESC LIMIT ?
     `, principal.userId, principal.userId, ...allowed, cursor?.cursor ?? null, cursor?.cursor ?? null, state ?? null, state ?? null, limit + 1);
     const items = rows.slice(0, limit).map((row) => this.summarizeRun(row, principal));
-    return { items, before: rows.length > limit ? items.at(-1)!.run.id : null };
+    return { items, before: rows.length > limit ? items.at(-1)!.run.id : null,
+      ...(eventCursor !== undefined ? { eventCursor } : {}) };
   }
 
   private summarizeRun(row: SummaryRow, principal: Principal): RunSummary {
@@ -1677,6 +1684,10 @@ export class Store implements MemoryStore {
     return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor);
   }
 
+  private runFeedVisibility(principal: Principal) {
+    return [...visibility(principal), Number(this.features.enabled("group-chat")), principal.userId];
+  }
+
   visibleRunEvents(principal: Principal, { runId, conversationId }: RunEventFilter, cursor: number) {
     // Even an empty page can advance past events outside this subscriber's scope.
     const latest = this.db.get<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM events")!.id;
@@ -1692,11 +1703,10 @@ export class Store implements MemoryStore {
     }
     const rows = this.db.all<RunEventRow>(`
       SELECT ${eventColumns} FROM events JOIN runs ON runs.id = events.run_id
-      WHERE events.id > ? AND events.id <= ? AND ${visibleRunFilter}
-      AND (? OR runs.group_id IS NULL) AND (kind <> 'run.delivery_changed' OR runs.owner_id = ?)
+      WHERE events.id > ? AND events.id <= ? AND ${visibleRunFeed}
       ${scope.length ? "AND " + scope.join(" AND ") : ""}
       ORDER BY events.id LIMIT ${eventPageSize}
-    `, cursor, latest, ...visibility(principal), Number(this.features.enabled("group-chat")), principal.userId, ...keys);
+    `, cursor, latest, ...this.runFeedVisibility(principal), ...keys);
     return { events: rows.map(publicRunEvent), scanned: rows.length === eventPageSize ? rows.at(-1)!.id : latest };
   }
 

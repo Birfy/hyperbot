@@ -26,6 +26,9 @@ let state: RunState | undefined;
 let listSequence = 0;
 let loadedOlder = false;
 let timer: ReturnType<typeof setInterval> | undefined;
+let listFeed: EventFeed | undefined;
+let listFeedUnavailable = false;
+let listReload: ReturnType<typeof setTimeout> | undefined;
 
 const pathOf = (id: string) => `/api/runs/${segment(id)}`;
 const supports = (feature: string) => workspace?.features.includes(feature) ?? false;
@@ -53,6 +56,7 @@ function signIn() {
 }
 
 async function boot() {
+  stopListUpdates();
   try { workspace = await api<Workspace>("/api/workspace"); }
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
@@ -100,10 +104,45 @@ async function boot() {
     else drawEmpty();
   }
   if (workspace !== activeWorkspace) return;
+  if (!listFeed) startListPolling();
+}
+
+function stopListUpdates() {
+  listFeed?.close();
+  listFeed = undefined;
+  listFeedUnavailable = false;
+  clearTimeout(listReload);
+  listReload = undefined;
   clearInterval(timer);
-  timer = setInterval(() => {
-    if (document.visibilityState === "visible" && !loadedOlder) void refreshList().catch(() => {});
-  }, 5000);
+  timer = undefined;
+}
+
+function scheduleListRefresh() {
+  if (!workspace || loadedOlder || document.hidden || listReload) return;
+  listReload = setTimeout(() => {
+    listReload = undefined;
+    if (workspace && !loadedOlder && !document.hidden) void refreshList().catch(() => {});
+  }, 90);
+}
+
+function startListPolling() {
+  timer ??= setInterval(scheduleListRefresh, 5000);
+}
+
+function startListFeed(cursor: number) {
+  if (listFeed || listFeedUnavailable) return;
+  clearInterval(timer);
+  timer = undefined;
+  listFeed = observeEvents<RunEvent>("/api/events", cursor, (event) => {
+    if (event.type === "run.state_changed") scheduleListRefresh();
+  }, (status, reconnected) => {
+    if (status === "unavailable") {
+      listFeed = undefined;
+      listFeedUnavailable = true;
+      startListPolling();
+    }
+    if (reconnected) scheduleListRefresh();
+  });
 }
 
 function statusTag(runState: RunState) {
@@ -124,12 +163,15 @@ async function refreshList(older = false) {
   const generation = ++listSequence;
   const query = new URLSearchParams();
   if (state) query.set("state", state);
-  if (older && page.before) query.set("before", page.before);
+  if (older && page.before) {
+    loadedOlder = true;
+    query.set("before", page.before);
+  }
+  if (!older && !listFeed && !listFeedUnavailable && supports("run-event-feed")) query.set("includeEventCursor", "1");
   const next = await api<RunPage>(`/api/runs?${query}`);
   if (!workspace || generation !== listSequence) return;
   const previous = new Map(page.items.map((item) => [item.run.id, item]));
   if (older) {
-    loadedOlder = true;
     for (const item of next.items) previous.set(item.run.id, item);
     page = { before: next.before, items: [...previous.values()] };
   } else {
@@ -137,6 +179,7 @@ async function refreshList(older = false) {
     page = next;
   }
   drawList();
+  if (next.eventCursor !== undefined && supports("run-event-feed")) startListFeed(next.eventCursor);
 }
 
 function drawList() {
@@ -450,7 +493,7 @@ async function perform(button: HTMLButtonElement) {
       await api("/api/sign-out", {});
       pendingTasks.clear();
       clearSelection();
-      clearInterval(timer);
+      stopListUpdates();
       workspace = undefined;
       listSequence++;
       page = { items: [], before: null };
@@ -512,6 +555,7 @@ document.addEventListener("submit", (event) => {
   const answer = formValues(form)("answer");
   if (answer) void submitted(form, () => resolveAction(form.dataset.id!, "answer", answer));
 });
+document.addEventListener("visibilitychange", scheduleListRefresh);
 window.addEventListener("popstate", () => {
   if (!workspace) return;
   const id = selectedFromHash();

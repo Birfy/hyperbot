@@ -382,7 +382,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");
   });
-  app.get<{ Querystring: { before?: unknown; limit?: unknown; state?: unknown } }>("/v1/runs", async ({ principal, query }, reply) => {
+  app.get<{ Querystring: { before?: unknown; limit?: unknown; state?: unknown; includeEventCursor?: string } }>("/v1/runs", async ({ principal, query }, reply) => {
     if (!principal.scopes.includes("bots") && !principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
     const { before, state } = query;
     const limit = query.limit === undefined ? 40 : typeof query.limit === "string" && /^\d{1,3}$/.test(query.limit) ? Number(query.limit) : 0;
@@ -390,7 +390,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       || (state !== undefined && (typeof state !== "string" || !runStates.some((allowed) => allowed === state)))) {
       return issue(reply, 400, "invalid_run_query");
     }
-    return store.visibleRuns(principal, { before, limit, state: state as RunState | undefined }) ?? issue(reply, 400, "invalid_run_cursor");
+    return store.visibleRuns(principal, { before, limit, state: state as RunState | undefined,
+      includeEventCursor: query.includeEventCursor === "1" }) ?? issue(reply, 400, "invalid_run_cursor");
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) =>
     store.visibleRunSummary(params.id, principal) ?? issue(reply, 404, "run_not_found"));

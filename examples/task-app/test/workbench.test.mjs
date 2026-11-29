@@ -175,11 +175,33 @@ test("task workbench and chat continue the same authorized Agent Core run across
     tab.on("pageerror", (error) => errors.push(error.message));
   }
   assert.equal((await page.request.get(`${taskUrl}/api/runs`)).status(), 401);
+  const anotherApp = new HyperbotClient(baseUrl, chatCredential);
+  const seed = await anotherApp.createRun(bot.id, "工作台打开前的任务", randomUUID());
+  await anotherApp.waitForRun(seed.id, undefined, AbortSignal.timeout(8_000));
+  const snapshot = await sdk.runs({ includeEventCursor: true });
+  assert(snapshot.eventCursor > 0);
+  const releaseListFeed = Promise.withResolvers();
+  await page.route("**/api/events?*", async (route) => {
+    await releaseListFeed.promise;
+    await route.continue();
+  }, { times: 1 });
+  const openingFeed = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/events");
   await page.goto(taskUrl);
   await page.getByLabel("访问密钥").fill(taskKey);
   await page.getByRole("button", { name: "进入工作台" }).click();
   await page.getByRole("heading", { name: "任务", exact: true }).waitFor();
   assert(!String(await page.content()).includes(taskCredential));
+  let external;
+  try {
+    const feedUrl = new URL((await openingFeed).url());
+    assert.equal(feedUrl.searchParams.get("cursor"), String(snapshot.eventCursor));
+    external = await anotherApp.createRun(bot.id, "工作台订阅前的跨应用任务", randomUUID());
+    await anotherApp.waitForRun(external.id, undefined, AbortSignal.timeout(8_000));
+    assert.equal(await page.locator(`#task-list [data-id="${external.id}"]`).count(), 0);
+  } finally {
+    releaseListFeed.resolve();
+  }
+  await page.locator(`#task-list [data-id="${external.id}"] [data-state="succeeded"]`).waitFor();
 
   await submitTask(page, "生成交接清单", true);
   await page.getByText("清单使用哪种格式？").waitFor();
