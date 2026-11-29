@@ -4,13 +4,16 @@ import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { payloadDigest } from "./webhooks.js";
+import { payloadDigest, WebhookVerificationAborted, withWebhookVerification } from "./webhooks.js";
 
-export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider, wake: () => void) {
+export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider,
+                                             wake: () => void, stopping: AbortSignal) {
   const secret = connector.webhookSecret;
   if (!secret) return;
   const { connectorTriggers } = store;
   const changingTriggers = new Set<string>();
+  const reboundAt = new Map<string, number>();
+  let bindingRevision = 0;
   const allowed = ({ principal }: FastifyRequest) => principal.scopes.includes("connections") && principal.scopes.includes("bots");
   const owned = (id: string, { principal }: FastifyRequest) => {
     const rule = connectorTriggers.get(id);
@@ -66,11 +69,14 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     try {
       const remoteId = await connector.transport.createTrigger(account, trigger, triggerConfig, destinationAvailable);
       if (!destinationAvailable()) return issue(reply, 409, "connector_trigger_unavailable");
+      const previous = connectorTriggers.forRemoteId(remoteId);
       const rule = connectorTriggers.save({
         connectionId, trigger, triggerConfig, name, botId, instruction,
         payloadFields: [...new Set(payloadFields)], ...target,
       }, principal, remoteId);
-      return rule ? reply.code(201).send(rule) : issue(reply, 409, "connector_trigger_conflict");
+      if (!rule) return issue(reply, 409, "connector_trigger_conflict");
+      if (previous) reboundAt.set(rule.id, ++bindingRevision);
+      return reply.code(201).send(rule);
     } catch {
       return issue(reply, 502, "connector_trigger_unavailable");
     } finally {
@@ -105,12 +111,21 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       if (typeof eventId !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(eventId) || !Buffer.isBuffer(request.body)) {
         return issue(reply, 400, "invalid_connector_event");
       }
+      // A provider may reuse a remote trigger ID after its local destination changes.
+      const receivedRevision = bindingRevision;
+      const body = Buffer.from(request.body);
       let event: VerifiedTriggerEvent | undefined;
       try {
-        event = await connector.transport.verifyEvent(request.body, request.headers, secret);
-      } catch {
+        event = await withWebhookVerification(reply.raw, stopping, (signal) =>
+          connector.transport.verifyEvent(body, request.headers, secret, signal));
+      } catch (error) {
+        if (error instanceof WebhookVerificationAborted) {
+          return issue(reply, 503, stopping.aborted ? "server_shutting_down" : "connector_verifier_unavailable");
+        }
         return issue(reply, 401, "invalid_signature");
       }
+      if (reply.raw.destroyed) return reply;
+      if (stopping.aborted) return issue(reply, 503, "server_shutting_down");
       if (!event) return reply.code(204).send();
       const rule = connectorTriggers.forRemoteId(event.triggerId);
       if (!rule?.enabled) return reply.code(204).send();
@@ -121,7 +136,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       }
       const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
       if (disabled) return featureUnavailable(reply, disabled);
-      const result = store.fireConnectorEvent(rule.id, event, eventId, payloadDigest(request.body));
+      const acceptNew = (reboundAt.get(rule.id) ?? 0) <= receivedRevision;
+      const result = store.fireConnectorEvent(rule.id, event, eventId, payloadDigest(request.body), acceptNew);
       if (result === "unavailable") return reply.code(204).send();
       if (result === "conflict") return issue(reply, 409, "webhook_event_conflict");
       if (result === "invalid_input") return issue(reply, 422, "invalid_webhook_input");

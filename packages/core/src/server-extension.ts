@@ -65,7 +65,8 @@ export interface ConnectorTransport {
   createTrigger(account: Readonly<ConnectorAccount>, slug: string, config: Record<string, unknown>,
                 stillAuthorized: () => boolean): Promise<string>;
   disableTrigger(remoteId: string): Promise<void>;
-  verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string): Promise<VerifiedTriggerEvent | undefined>;
+  verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string, signal?: AbortSignal):
+    Promise<VerifiedTriggerEvent | undefined>;
 }
 
 export interface VersionedConnectorTransport extends ConnectorTransport {

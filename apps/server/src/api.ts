@@ -216,7 +216,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   }
   const connectorTriggersEnabled = !!connector?.webhookSecret && features.enabled("connector-triggers");
   if (connector && connectorTriggersEnabled) {
-    registerConnectorTriggerApi(app, store, connector, () => queue.wake());
+    registerConnectorTriggerApi(app, store, connector, () => queue.wake(), shutdown.signal);
   } else {
     registerUnavailable(app, "connector-triggers", "/v1/connector-triggers");
     app.post("/v1/hooks/composio", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "connector-triggers"));

@@ -55,6 +55,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   let canDisableOnComposio = true;
   let pendingTriggerDisable;
   let pendingConfirmation;
+  let pendingVerification;
   const transport = {
     async link(userId, authConfigId, callbackUrl) {
       const remoteId = `ca_example_${links.length + 1}`;
@@ -105,7 +106,16 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
         throw new Error("Fixture provider is unavailable");
       }
     },
-    verifyEvent(raw, headers, key) { return sdkVerifier.verifyEvent(raw, headers, key); },
+    async verifyEvent(raw, headers, key, signal) {
+      const pending = pendingVerification;
+      if (pending?.id === headers["webhook-id"]) {
+        pending.started.resolve(signal);
+        await pending.release.promise;
+      }
+      const verified = await sdkVerifier.verifyEvent(raw, headers, key);
+      if (headers["webhook-id"] === "msg_execution") raw.fill(0);
+      return verified;
+    },
   };
 
   const connector = new ComposioProvider(store, transport, readConnectorPolicy(JSON.stringify({
@@ -136,6 +146,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     compressor: new RecentTurns(), retriever: new KeywordMemories() });
   t.after(() => {
     pendingConfirmation?.release.resolve();
+    pendingVerification?.release.resolve();
     releaseEvent.resolve();
     releaseWrite.resolve();
     return app.close();
@@ -229,7 +240,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   });
   assert.equal(rule.enabled, true);
   assert.equal(rule.remoteId, undefined);
-  function event(eventId, metadata = {}, data = { message: "Release", secret: "outside field policy" }, invalid = false) {
+  function event(eventId, metadata = {}, data = { message: "Release", secret: "outside field policy" }, invalid = false, signal) {
     const body = JSON.stringify({
       id: eventId, type: "composio.trigger.message",
       metadata: { log_id: "log_test", trigger_slug: commit, trigger_id: "ti_repo", connected_account_id: links[0].remoteId,
@@ -238,7 +249,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     });
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = createHmac("sha256", secret).update(`${eventId}.${timestamp}.${body}`).digest("base64");
-    return fetch(new URL("/v1/hooks/composio", base), { method: "POST", headers: {
+    return fetch(new URL("/v1/hooks/composio", base), { method: "POST", signal, headers: {
       "content-type": "application/json", "webhook-id": eventId, "webhook-timestamp": timestamp,
       "webhook-signature": `v1,${signature}${invalid ? "x" : ""}`, "x-composio-webhook-version": "V3",
     }, body });
@@ -263,6 +274,22 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal(accepted.status, 202);
   const receipt = await accepted.json();
   assert.equal((await deliver()).status, 200);
+  assert.equal((await deliver(signedEvent.replace('"Ship"', '"Sail"'))).status, 409);
+  const abandoned = { id: "msg_abandoned", started: Promise.withResolvers(), release: Promise.withResolvers() };
+  pendingVerification = abandoned;
+  const clientAbort = new AbortController();
+  const abortedRequest = assert.rejects(event(abandoned.id, {}, undefined, false, clientAbort.signal), { name: "AbortError" });
+  try {
+    const verifierSignal = await abandoned.started.promise;
+    assert(verifierSignal instanceof AbortSignal);
+    const observedAbort = new Promise((resolve) => verifierSignal.addEventListener("abort", resolve, { once: true }));
+    clientAbort.abort();
+    await abortedRequest;
+    await observedAbort;
+  } finally {
+    abandoned.release.resolve();
+  }
+  assert(!(await owner.connectorTriggerHistory(rule.id)).some(({ eventId }) => eventId === abandoned.id));
   const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   const [entry] = await owner.connectorTriggerHistory(rule.id);
   assert.deepEqual((await owner.listConnectorTriggers({ includeLatest: true }))[0].latestResult,
@@ -279,6 +306,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Private commits", botId: bot.id,
     conversationId: conversation.id, instruction: "Review the private event", payloadFields: ["message", "detail"],
   };
+  const beforeRebind = { id: "msg_before_rebind", started: Promise.withResolvers(), release: Promise.withResolvers() };
+  pendingVerification = beforeRebind;
+  const obsoleteDelivery = event(beforeRebind.id);
+  await beforeRebind.started.promise;
   const disabling = { started: Promise.withResolvers(), release: Promise.withResolvers() };
   pendingTriggerDisable = disabling;
   const stoppedWithError = assert.rejects(owner.disableConnectorTrigger(rule.id),
@@ -298,6 +329,9 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const privateRule = await owner.createConnectorTrigger(privateSpec);
   assert.equal(privateRule.remoteDisable, undefined);
   assert.deepEqual([privateRule.id, privateRule.conversationId, privateRule.groupId], [rule.id, conversation.id, null]);
+  beforeRebind.release.resolve();
+  assert.equal((await obsoleteDelivery).status, 204);
+  assert(!(await owner.connectorTriggerHistory(privateRule.id)).some(({ eventId }) => eventId === beforeRebind.id));
   const privateDelivery = await event("msg_private", {}, { message: "Private release", conversationId: group.id });
   assert.equal(privateDelivery.status, 202);
   const privateRun = await owner.waitForRun((await privateDelivery.json()).runId, undefined, AbortSignal.timeout(5_000));

@@ -415,7 +415,7 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 首次接收返回 `202` 和 `runId`。通过规则鉴权后，重投同一事件的相同原始负载返回 `200` 和原任务 ID。相同 ID 对应不同负载时返回 `409`。`rotateWebhookSecret` 签发新密钥，`disableWebhook` 停止接收后续事件。规则拥有者可用 `webhookHistory` 查询最近 100 条有权访问的接收记录，包括事件 ID、接收时间、任务 ID 和当前状态。停用或轮换密钥后仍可查询已接收记录。
 
-自定义 `WebhookIngress` 可用 `verifyBearer` 接入该模式，输入包含令牌摘要、原始请求体、事件 ID 和 Authorization 请求头。仅实现签名验证的扩展继续处理签名规则。 验证器可同步或异步返回结果。基座传入可取消的 `AbortSignal`，并在验证成功后重新检查规则、凭据与投递权限。
+自定义 `WebhookIngress` 可用 `verifyBearer` 接入该模式，输入包含令牌摘要、原始请求体、事件 ID 和 Authorization 请求头。仅实现签名验证的扩展继续处理签名规则。 验证器可同步或异步返回结果。基座传入可取消的 `AbortSignal`，并在验证成功后重新检查规则、凭据与投递权限。 通用 Webhook 与 Composio 共用验签时限和取消处理，去重以原始请求体为准。 Composio 触发器若在验签期间重新绑定，尚未接收的事件不会投到新的会话。已接收事件仍沿用原任务 ID。
 
 ## 创建定时任务
 

@@ -603,7 +603,7 @@ export class Store implements MemoryStore {
     });
   }
 
-  fireConnectorEvent(ruleId: string, event: VerifiedTriggerEvent, eventId: string, hash: string):
+  fireConnectorEvent(ruleId: string, event: VerifiedTriggerEvent, eventId: string, hash: string, acceptNew = true):
   WebhookReceipt | "conflict" | "unavailable" | "invalid_input" {
     return this.db.transaction(() => {
       const rule = this.connectorTriggers.get(ruleId);
@@ -617,6 +617,7 @@ export class Store implements MemoryStore {
       }
       const prior = this.connectorTriggers.delivery(rule.id, eventId);
       if (prior) return prior.hash === hash ? { runId: prior.runId, duplicate: true } : "conflict";
+      if (!acceptNew) return "unavailable";
       const input = webhookInput(rule.instruction, rule.payloadFields, event.payload);
       if (!input) return "invalid_input";
       const run = this.enqueueAutomation(rule, "composio", input, `composio:${rule.id}:${eventId}`, account.id);

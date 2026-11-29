@@ -124,10 +124,12 @@ export class ComposioSdkTransport implements ConnectorTransport {
     await this.client.triggers.disable(id, { signal: AbortSignal.timeout(12_000) });
   }
 
-  async verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string) {
+  async verifyEvent(raw: Uint8Array, headers: Record<string, string | string[] | undefined>, secret: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const result = await this.client.triggers.parse({ body: Buffer.isBuffer(raw) ? raw : Buffer.from(raw), headers }, {
       verifySecret: secret, tolerance: 300, maxBodyBytes: 256_000,
     });
+    signal?.throwIfAborted();
     const event = result.payload;
     const account = event.metadata.connectedAccount;
     if (!event.payload || account.status !== "ACTIVE" || event.userId !== account.userId) return undefined;

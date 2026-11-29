@@ -1,4 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { withDeadline } from "./async.js";
 import type { WebhookAuthentication, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { WebhookIngress } from "@hyperbot/core";
 import type { Principal } from "./access.js";
@@ -81,6 +83,28 @@ export class WebhookStore {
 
   private decode(row: RuleRow): WebhookRecord {
     return { ...row, enabled: !!row.enabled, payloadFields: JSON.parse(row.payloadFields) as string[] };
+  }
+}
+
+export class WebhookVerificationAborted extends Error {}
+
+export async function withWebhookVerification<T>(response: ServerResponse, stopping: AbortSignal,
+                                                 verify: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+  const disconnected = new AbortController();
+  const disconnect = () => disconnected.abort();
+  response.once("close", disconnect);
+  if (response.destroyed) disconnect();
+  const signal = AbortSignal.any([stopping, disconnected.signal, AbortSignal.timeout(8_000)]);
+  try {
+    signal.throwIfAborted();
+    const verified = await withDeadline(Promise.resolve(verify(signal)), signal);
+    signal.throwIfAborted();
+    return verified;
+  } catch (error) {
+    if (signal.aborted) throw new WebhookVerificationAborted("Webhook verification was aborted", { cause: error });
+    throw error;
+  } finally {
+    response.off("close", disconnect);
   }
 }
 

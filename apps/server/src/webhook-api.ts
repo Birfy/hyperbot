@@ -1,11 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type { WebhookIngress } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
-import { withDeadline } from "./async.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { isWebhookEventId, payloadDigest, webhookInput } from "./webhooks.js";
+import { isWebhookEventId, payloadDigest, webhookInput, withWebhookVerification } from "./webhooks.js";
 
 declare module "fastify" {
   interface FastifyContextConfig { signedWebhook?: boolean }
@@ -82,33 +81,22 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
         return bearer ? issue(reply, 400, "invalid_webhook_event_id") : issue(reply, 401, "invalid_signature");
       }
       const body = Uint8Array.from(request.body);
-      const disconnected = new AbortController();
-      const disconnect = () => disconnected.abort();
-      reply.raw.once("close", disconnect);
-      if (reply.raw.destroyed) disconnect();
-      const signal = AbortSignal.any([stopping, disconnected.signal, AbortSignal.timeout(8_000)]);
+      const verifyBearer = bearer ? verifier.verifyBearer : undefined;
+      if (bearer && !verifyBearer) return issue(reply, 503, "webhook_authentication_unavailable");
+      const { "x-hyperbot-timestamp": timestamp, "x-hyperbot-signature": signature } = request.headers;
       try {
-        signal.throwIfAborted();
-        let verification: boolean | Promise<boolean>;
-        if (bearer) {
-          if (!verifier.verifyBearer) return issue(reply, 503, "webhook_authentication_unavailable");
-          verification = verifier.verifyBearer({ secretHash: rule.credential, body, eventId, authorization: request.headers.authorization }, signal);
-        } else {
-          const timestamp = request.headers["x-hyperbot-timestamp"];
-          const signature = request.headers["x-hyperbot-signature"];
-          verification = verifier.verify({ secret: rule.credential, body, eventId, timestamp: typeof timestamp === "string" ? timestamp : undefined,
-            signature: typeof signature === "string" ? signature : undefined }, signal);
-        }
-        const verified = await withDeadline(Promise.resolve(verification), signal);
-        signal.throwIfAborted();
+        const verified = await withWebhookVerification(reply.raw, stopping, (signal) => verifyBearer
+          ? verifyBearer.call(verifier, { secretHash: rule.credential, body, eventId, authorization: request.headers.authorization }, signal)
+          : verifier.verify({ secret: rule.credential, body, eventId, timestamp: typeof timestamp === "string" ? timestamp : undefined,
+            signature: typeof signature === "string" ? signature : undefined }, signal));
         if (verified !== true) {
           return bearer ? issue(reply.header("WWW-Authenticate", "Bearer"), 401, "invalid_webhook_token") : issue(reply, 401, "invalid_signature");
         }
       } catch {
         return issue(reply, 503, stopping.aborted ? "server_shutting_down" : "webhook_verifier_unavailable");
-      } finally {
-        reply.raw.off("close", disconnect);
       }
+      if (reply.raw.destroyed) return reply;
+      if (stopping.aborted) return issue(reply, 503, "server_shutting_down");
       const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
       if (disabled) return featureUnavailable(reply, disabled);
       let payload: unknown;
