@@ -23,6 +23,8 @@ import { Store } from "../../packages/persistence/dist/store.js";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
 import { WorkerRuntime } from "../../packages/agent-core/dist/index.js";
+import { platformServices } from "../../packages/core/dist/index.js";
+import { computerManagerPlugin } from "../../packages/execution/dist/computers.js";
 import { openEmbeddedAgent } from "../support/embedded-agent.mjs";
 import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
@@ -30,7 +32,7 @@ import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
 
-test("Huawei Cloud executes a native Agent Core task through the private channel without starting the public API", { timeout: 65_000 }, async (t) => {
+test("Huawei Cloud reads a Bot's Computer through the private channel without starting the public API", { timeout: 85_000 }, async (t) => {
   const { model, key, url } = modelArtsSettings();
   const token = randomBytes(32).toString("hex");
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-embedded-"));
@@ -43,10 +45,28 @@ test("Huawei Cloud executes a native Agent Core task through the private channel
     HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
     HYPERBOT_WORKER_TOKEN: token, HYPERBOT_WORKER_PORT: "0",
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
-  embedded = await openEmbeddedAgent(join(folder, "state.sqlite"), new WorkerRuntime(new URL(worker.address), token));
-  const bot = embedded.store.createBot("Embedded acceptance Bot", "Follow the requested output format exactly.");
   const marker = `HB-${randomInt(100000, 999999)}`;
-  const { run } = embedded.store.enqueue(bot.id, null, `Reply with exactly ${marker} and nothing else.`, randomUUID());
+  const running = new Set();
+  const reads = new Set();
+  const desktop = { width: 1024, height: 768, async running() { return [...running]; },
+    async start(id) { running.add(id); }, async stop(id) { running.delete(id); },
+    async input() {}, async clearClipboard() {}, async readWindow(id) {
+      assert(running.has(id));
+      reads.add(id);
+      return `The visible reference code is ${marker}.`;
+    },
+  };
+  embedded = await openEmbeddedAgent(join(folder, "state.sqlite"), new WorkerRuntime(new URL(worker.address), token), [
+    computerManagerPlugin({ external: new Set() }),
+    { id: "embedded-desktop-fixture", version: "1", provides: [platformServices.computerBackend], activate(host) {
+      host.provide(platformServices.computerBackend, { backend: desktop });
+    } },
+  ]);
+  const bot = embedded.store.createBot("Embedded acceptance Bot", "Read the reference code from your own Computer. Follow the requested output format.");
+  const other = embedded.store.createBot("Other Bot", "Use your own Computer.");
+  embedded.store.setBotTool(bot.id, "computer_read_window", true);
+  const { run } = embedded.store.enqueue(bot.id, null,
+    "Call computer_read_window and return only the reference code shown in the window.", randomUUID());
   embedded.queue.wake();
   const deadline = AbortSignal.timeout(50_000);
   let result = embedded.store.getRun(run.id);
@@ -56,6 +76,8 @@ test("Huawei Cloud executes a native Agent Core task through the private channel
   }
   assert.equal(result.state, "succeeded", result.error);
   assert.equal(result.output.trim(), marker);
+  assert.deepEqual(reads, new Set([embedded.store.computer(bot.id).id]));
+  assert.notEqual(embedded.store.computer(bot.id).id, embedded.store.computer(other.id).id);
   assert.deepEqual(embedded.issues, []);
 });
 

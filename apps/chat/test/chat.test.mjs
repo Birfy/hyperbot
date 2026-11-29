@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createApi } from "../../../packages/http/dist/api.js";
+import { createDesktopTestApi } from "../../../tests/support/computer-lifecycle.mjs";
 import { ComposioProvider, readConnectorPolicy } from "../../../packages/composio/dist/gateway.js";
 import { ComposioSdkTransport } from "../../../packages/composio/dist/index.js";
 import { ComputerManager } from "../../../packages/execution/dist/computers.js";
@@ -748,7 +749,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     },
   });
   let steeringGrant;
-  const base = createApi({
+  const base = await createDesktopTestApi({
     store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     steeringPolicy: { id: "browser-steering-fixture", version: "1", permits: (scope) => !!steeringGrant
       && scope.userId === steeringGrant.userId && scope.botId === steeringGrant.botId && scope.appId === steeringGrant.appId },

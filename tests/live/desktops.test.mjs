@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createApi } from "../../packages/http/dist/api.js";
+import { createDesktopTestApi } from "../support/computer-lifecycle.mjs";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { createBackup, restoreBackup } from "../../packages/persistence/dist/backup.js";
 import { ComputerManager } from "../../packages/execution/dist/computers.js";
@@ -190,7 +190,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
     },
     async resume(runId, _continuation, [result]) { return { protocol: 1, runId, output: result.content }; },
   };
-  let app = createApi({
+  let app = await createDesktopTestApi({
     store, token: accessToken, computers: new ComputerManager(store, backend, 2, idleMs, () => desktopClock), memories: store,
     runtime,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
@@ -417,7 +417,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   assert.deepEqual(await restoreBackup(bundle, restoredDatabase, archives), { artifacts: 1, desktopProfiles: 2 });
   diagnostics.stage("verify-restored-profiles");
   const recovered = new Store(restoredDatabase);
-  app = createApi({
+  app = await createDesktopTestApi({
     store: recovered, token: accessToken, computers: new ComputerManager(recovered, backend), memories: recovered,
     artifacts: new FileArtifactStore(join(directory, "restored", "artifacts")),
     runtime, compressor: new RecentTurns(), retriever: new KeywordMemories(),
@@ -642,7 +642,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     github: { authConfigId, tools: { [readRepo]: "read" }, triggers: [trigger] },
   })), new URL("http://127.0.0.1"), signingSecret);
   let now = Date.parse("2027-01-04T00:00:00Z");
-  const api = createApi({
+  const api = await createDesktopTestApi({
     store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken, cloud ? 175_000 : undefined),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),

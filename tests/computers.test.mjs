@@ -8,12 +8,15 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { localOwnerId } from "../packages/persistence/dist/access.js";
-import { createApi } from "../packages/http/dist/api.js";
-import { ComputerManager } from "../packages/execution/dist/computers.js";
+import { createDesktopTestApi } from "./support/computer-lifecycle.mjs";
+import { ComputerManager, computerManagerPlugin, computerServices } from "../packages/execution/dist/computers.js";
 import { DesktopTransportUnavailable } from "../packages/computer/dist/desktop-wire.js";
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
-import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { FeatureSwitches } from "../packages/persistence/dist/features.js";
+import { persistenceServices, sqlitePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
+import { KeywordMemories, platformServices, RecentTurns } from "../packages/core/dist/index.js";
+import { activatePlugins } from "../packages/runtime/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
 
@@ -43,11 +46,47 @@ class FixtureDesktop {
   async clearClipboard(id) { this.cleared.push(id); }
 }
 
+test("the Computer plugin manages isolated desktops and recovers an unavailable backend without HTTP", { timeout: 10_000 }, async (t) => {
+  const backend = new FixtureDesktop();
+  const running = backend.running.bind(backend);
+  let connected = false;
+  backend.running = async () => {
+    if (!connected) throw new DesktopTransportUnavailable("Offline fixture");
+    return running();
+  };
+  const host = await activatePlugins([
+    ...sqliteStatePlugins, sqlitePlugin(":memory:", new FeatureSwitches()),
+    computerManagerPlugin({ external: new Set(), idleMs: 500 }),
+    { id: "standalone-desktop", version: "1", provides: [platformServices.computerBackend], activate(context) {
+      context.provide(platformServices.computerBackend, { backend });
+    } },
+  ], [computerServices.manager], "required");
+  t.after(() => host.close());
+  const computers = host.require(computerServices.manager);
+  assert.equal(computers.available, false);
+  connected = true;
+  const deadline = AbortSignal.timeout(4_000);
+  while (!computers.available) await sleep(15, undefined, { signal: deadline });
+  const store = host.require(persistenceServices.store);
+  const first = store.computer(store.createBot("First desktop", "Use your own desktop.").id);
+  const second = store.computer(store.createBot("Second desktop", "Use your own desktop.").id);
+  assert.notEqual(first.id, second.id);
+  await Promise.all([computers.wake(first), computers.wake(second)]);
+  assert.deepEqual(backend.live, new Set([first.id, second.id]));
+  while (backend.live.size) await sleep(15, undefined, { signal: deadline });
+  assert.equal(computers.describe(first).state, "sleeping");
+  assert.equal(computers.describe(second).state, "sleeping");
+  await computers.wake(first);
+  await host.close();
+  await sleep(550);
+  assert.deepEqual(backend.live, new Set([first.id]));
+});
+
 async function host(t, runtime, options) {
   const store = new Store(":memory:");
   const backend = new FixtureDesktop();
   const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
-  const app = createApi({ store, computers, runtime, token: ownerToken, memories: store,
+  const app = await createDesktopTestApi({ store, computers, runtime, token: ownerToken, memories: store,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
     maxActiveRuns: options?.maxActiveRuns });
   t.after(() => app.close());
@@ -209,7 +248,7 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
   async function newHost(worker, computerBackend = backend, revision = "desktop-v1") {
     const store = new Store(database);
     const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
-    app = createApi({ store, computers: new ComputerManager(store, computerBackend, 2, 600_000, Date.now, revision),
+    app = await createDesktopTestApi({ store, computers: new ComputerManager(store, computerBackend, 2, 600_000, Date.now, revision),
       runtime, token: ownerToken, memories: store,
       compressor: new RecentTurns(), retriever: new KeywordMemories() });
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -603,7 +642,7 @@ test("revoking a takeover credential, disconnecting or stopping the host cancels
   const interrupted = assert.rejects(second.sendComputerInput(bot.id, fresh.token, move),
     { status: 409, code: "computer_lease_invalid" });
   await draining.entered;
-  await computers.stopMaintenance();
+  await computers.close();
   await interrupted;
   assert.equal(await draining.stopped, true);
   await assert.rejects(second.takeOverComputer(bot.id), { status: 404 });

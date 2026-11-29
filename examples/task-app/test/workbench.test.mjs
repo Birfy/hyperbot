@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createChatApp } from "../../../apps/chat/dist/server.js";
-import { createApi } from "../../../packages/http/dist/api.js";
+import { createDesktopTestApi } from "../../../tests/support/computer-lifecycle.mjs";
 import { ComputerManager } from "../../../packages/execution/dist/computers.js";
 import { Store } from "../../../packages/persistence/dist/store.js";
 import { WorkerRuntime } from "../../../packages/agent-core/dist/index.js";
@@ -167,7 +167,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
       return commit();
     },
   });
-  const server = createApi({
+  const server = await createDesktopTestApi({
     token: ownerKey, store, runtime: new WorkerRuntime(new URL(worker.address), workerKey), computers: new ComputerManager(store, desktopBackend),
     compressor: new RecentTurns(), retriever: new KeywordMemories(), memories: store,
   });

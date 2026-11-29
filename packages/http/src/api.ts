@@ -156,7 +156,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   });
   app.addHook("onReady", async () => {
     await stateChannel?.start();
-    await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     if (features.enabled("schedules")) {
       const factory = scheduleRunner ?? (await import("@hyperbot/automation")).createScheduleRunner(scheduleSource ?? store.schedules,
         (id, now, activeSince) => !!store.processScheduledRun(id, now, activeSince)?.runId);
@@ -165,7 +164,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       });
     }
     queue.start(computers, desktopBinding);
-    computers?.startMaintenance();
   });
   app.addHook("preClose", async () => {
     shutdown.abort();
@@ -173,7 +171,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       Promise.resolve().then(() => schedules?.stop()),
       Promise.resolve().then(() => capture?.stop()),
       Promise.resolve().then(() => queue.stop(shutdownDrainMs)),
-      Promise.resolve().then(() => computers?.stopMaintenance()),
     ]);
     results.push(...await Promise.allSettled([Promise.resolve().then(() => stateChannel?.stop())]));
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);

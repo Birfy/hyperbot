@@ -3,6 +3,7 @@ import { persistenceServices } from "@hyperbot/persistence";
 import { Queue } from "./run-queue.js";
 import { memoryCaptureRunnerService } from "./memory-capture.js";
 import { agentStateChannelService } from "./agent-channel.js";
+import { computerServices } from "./computers.js";
 
 export type QueueFactory = (...args: ConstructorParameters<typeof Queue>) => Pick<Queue, keyof Queue>;
 export const createQueue: QueueFactory = (...args) => new Queue(...args);
@@ -15,7 +16,7 @@ export const executionPlugin: HyperbotPlugin = {
   version: "1",
   provides: [executionServices.queue],
   requires: [persistenceServices.store],
-  optional: [agentStateChannelService],
+  optional: [agentStateChannelService, computerServices.manager],
   activate(host) {
     const store = host.require(persistenceServices.store);
     let queue: ReturnType<QueueFactory> | undefined;

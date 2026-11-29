@@ -105,6 +105,7 @@ try {
   const memories = host.require(persistenceServices.memories);
   const artifacts = host.require(persistenceServices.artifacts);
   const computers = host.get(computerServices.manager) ?? undefined;
+  if (computers && !computers.available) console.warn("Desktop backend was unavailable during startup");
   const connector = connectorGateway ? host.get(connectorGateway) ?? undefined : undefined;
   function externalBinding(service: PluginService<unknown> | undefined): string | undefined {
     const owner = service && host.provider(service);

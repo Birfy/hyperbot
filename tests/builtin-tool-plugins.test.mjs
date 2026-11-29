@@ -126,9 +126,12 @@ test("profiles replace memory, attachment, and desktop tools independently while
         host.provide(executionToolServices.desktop, (db, computer, files) => new OperatorDesktop(db, computer, files));
       } },
       { id: "fixture-computer-manager", version: "1", requires: [store, platformServices.computerBackend],
-        provides: [computerServices.manager], activate(host) {
+        provides: [computerServices.manager], async activate(host) {
           const { backend } = host.require(platformServices.computerBackend);
-          host.provide(computerServices.manager, new ComputerManager(host.require(store), backend, 1, 600000, Date.now, "external-fixture"));
+          const computers = new ComputerManager(host.require(store), backend, 1, 600000, Date.now, "external-fixture");
+          host.onDispose(() => computers.close());
+          await computers.start();
+          host.provide(computerServices.manager, computers);
         },
       },
     ] };

@@ -10,7 +10,7 @@ import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
 type HumanPrincipal = Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">;
-export type ComputerService = Pick<ComputerManager, keyof ComputerManager>;
+export type ComputerService = Omit<ComputerManager, "start" | "close">;
 export const computerServices = Object.freeze({ manager: pluginService<ComputerService | null>("computer-manager") });
 
 export function computerBackendRevision(host: Pick<PluginContext, "get" | "provider">, external: ReadonlySet<string>): string | undefined {
@@ -23,10 +23,14 @@ export function computerManagerPlugin({ maxActive, idleMs, external }: { maxActi
   const { manager } = computerServices;
   const { store } = persistenceServices;
   const { computerBackend } = platformServices;
-  return { id: manager.id, version: "1", provides: [manager], requires: [store], optional: [computerBackend], activate(host) {
+  return { id: manager.id, version: "1", provides: [manager], requires: [store], optional: [computerBackend], async activate(host) {
     const binding = host.get(computerBackend);
-    host.provide(manager, binding ? new ComputerManager(host.require(store), binding.backend, maxActive, idleMs, Date.now,
-      computerBackendRevision(host, external)) : null);
+    if (!binding) return host.provide(manager, null);
+    const computers = new ComputerManager(host.require(store), binding.backend, maxActive, idleMs, Date.now,
+      computerBackendRevision(host, external));
+    host.onDispose(() => computers.close());
+    await computers.start();
+    host.provide(manager, computers);
   } };
 }
 
@@ -61,6 +65,7 @@ export class ComputerManager {
   private desktops = new Map<string, Desktop>();
   private activation = new Mutex();
   private maintenance?: ReturnType<typeof setInterval>;
+  private starting?: Promise<void>;
   private sweeping?: Promise<void>;
   private initialized = false;
   private connectionEpoch = 0;
@@ -98,7 +103,7 @@ export class ComputerManager {
     if (revision !== undefined && !this.store.bindDesktopRevision(runId, revision)) throw new ComputerBackendChanged();
   }
 
-  async initialize(): Promise<void> {
+  private async initialize(): Promise<void> {
     const running = new Set(await this.callBackend(() => this.backend.running()));
     const revision = this.revision;
     if (revision === undefined) throw new DesktopTransportUnavailable("Desktop backend revision unavailable");
@@ -119,17 +124,24 @@ export class ComputerManager {
     if (!this.initialized) await this.activation.with(async () => { if (!this.initialized) await this.initialize(); });
   }
 
-  startMaintenance(): void {
-    this.maintenance = setInterval(() => {
-      if (this.sweeping) return;
-      this.sweeping = this.sweep().catch(() => {}).finally(() => { this.sweeping = undefined; });
-    }, Math.min(5_000, this.idleMs)).unref();
+  start(): Promise<void> {
+    this.shutdown.signal.throwIfAborted();
+    return this.starting ??= (async () => {
+      // Maintenance and requests can reconnect when the desktop host comes up later.
+      await this.ensureInitialized().catch(() => {});
+      if (this.shutdown.signal.aborted) return;
+      this.maintenance = setInterval(() => {
+        if (this.sweeping) return;
+        this.sweeping = this.sweep().catch(() => {}).finally(() => { this.sweeping = undefined; });
+      }, Math.min(5_000, this.idleMs)).unref();
+    })();
   }
 
-  async stopMaintenance(): Promise<void> {
+  async close(): Promise<void> {
     clearInterval(this.maintenance);
     this.shutdown.abort(new ComputerError("computer_lease_invalid"));
     for (const desktop of this.desktops.values()) desktop.human = undefined;
+    await this.starting;
     await this.sweeping;
   }
 
