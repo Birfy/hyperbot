@@ -45,7 +45,9 @@ export class TaskMaterialTools implements ScopedToolProvider {
       media_type: file.mediaType, size: file.size, message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop.",
     }) };
     const offset = (parameters.offset ?? 0) as number;
-    const characters = Array.from(new TextDecoder().decode(this.artifacts.read(file.id)));
+    const bytes = this.store.tools.readContent(this.artifacts, file);
+    if (!bytes) throw new Error("The artifact file could not be read");
+    const characters = Array.from(new TextDecoder().decode(bytes));
     const end = Math.min(offset + 1_000, characters.length);
     return { content: JSON.stringify({ text: characters.slice(offset, end).join(""),
       next_offset: end < characters.length ? end : null }) };

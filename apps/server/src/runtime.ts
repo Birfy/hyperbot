@@ -1,11 +1,12 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import { createHash } from "node:crypto";
+import type { ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import type { ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "./store.js";
-import type { ToolCallRecord, ToolPause } from "./tool-store.js";
+import type { SavedArtifact, ToolCallRecord, ToolPause } from "./tool-store.js";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
@@ -707,7 +708,7 @@ export class Queue {
     delete run.resumingComputerWait;
   }
 
-  private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): Artifact {
+  private saveArtifact(run: Run, id: string, value: NonNullable<ToolResult["artifact"]>): SavedArtifact {
     const name = value.name.trim();
     if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name)
       || !["text/plain", "text/markdown", "application/octet-stream"].includes(value.mediaType)) {
@@ -715,8 +716,9 @@ export class Queue {
     }
     const bytes = value.bytes ?? Buffer.from(value.text, "utf8");
     if (bytes.byteLength > (value.bytes ? maxDesktopArtifactBytes : 100_000)) throw new Error("Artifact is too large");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
     this.artifacts.put(id, bytes);
-    return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength,
+    return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength, sha256,
       createdAt: new Date().toISOString(), published: false };
   }
 

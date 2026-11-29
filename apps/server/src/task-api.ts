@@ -42,12 +42,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     const artifact = tools.artifact(request.params.id);
     return artifact && canDownload(request, artifact) ? artifact : undefined;
   };
-  const readArtifact = ({ id, size }: Artifact) => {
-    try {
-      const bytes = artifacts.read(id);
-      return bytes.byteLength === size ? bytes : undefined;
-    } catch { return undefined; }
-  };
+  const readArtifact = (file: Artifact) => tools.readContent(artifacts, file);
   const ownedArtifact = (request: FastifyRequest, id: string) => {
     const artifact = tools.artifact(id);
     return artifact && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)

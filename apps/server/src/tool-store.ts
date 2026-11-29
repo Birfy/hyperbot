@@ -1,6 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
+import type { ArtifactStore } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
+
+export type SavedArtifact = Artifact & { sha256: string };
 
 export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
 export interface ToolCallRecord {
@@ -132,10 +135,22 @@ export class ToolStore {
       .run(status, content, id).changes === 1;
   }
 
-  registerArtifact(artifact: Artifact): void {
+  registerArtifact(artifact: Artifact, sha256?: string): void {
     this.db.prepare(`
       INSERT INTO artifacts (id, run_id, name, media_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)
     `).run(artifact.id, artifact.runId, artifact.name, artifact.mediaType, artifact.size, artifact.createdAt);
+    if (sha256) this.db.prepare("INSERT INTO artifact_digests VALUES (?, ?)").run(artifact.id, sha256);
+  }
+
+  readContent(storage: ArtifactStore, { id, size }: Pick<Artifact, "id" | "size">): Uint8Array | undefined {
+    try {
+      const bytes = storage.read(id);
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== size) return undefined;
+      const saved = this.db.get<{ sha256: string }>("SELECT sha256 FROM artifact_digests WHERE artifact_id = ?", id);
+      return !saved || createHash("sha256").update(bytes).digest("hex") === saved.sha256 ? bytes : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   publishArtifact(id: string): boolean {

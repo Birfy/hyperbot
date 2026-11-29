@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,9 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
       else if (!results.has("first-page")) call("first-page", "read_artifact", { artifact_id: selected });
       else if (!results.has("next-page")) call("next-page", "read_artifact", { artifact_id: selected, offset: 1000 });
       else toolResults.push([...results.values()]);
+    } else if (context.current_request === "检查已引用文件的内容版本") {
+      if (!results.has("check-version")) call("check-version", "read_artifact", { artifact_id: context.input_artifacts[0].id });
+      else reply.content = results.get("check-version");
     } else if (context.current_request === "拒绝无权接力" && !results.size) {
       call("forbidden-handoff", "delegate", { bot_id: editorId, instruction: "No", summary: "No", artifact_ids: [omittedId] });
     }
@@ -191,6 +194,15 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   await assert.rejects(observer.postGroupMessage(group.id, { ...params, artifactIds: [] }, key), { status: 409 });
   assert.equal((await finish(referenced.runs[0].id)).state, "succeeded");
   assert.deepEqual(requests.at(-1).input_artifacts.map(({ id }) => id), [chosen.id]);
+
+  const chosenPath = join(folder, "artifacts", chosen.id);
+  await writeFile(chosenPath, Buffer.alloc(Buffer.byteLength(chosenText), 0x58));
+  try {
+    const corrupted = await observer.postGroupMessage(group.id, { ...params, input: "检查已引用文件的内容版本" }, randomUUID());
+    assert.match((await finish(corrupted.runs[0].id)).output, /could not complete/i);
+  } finally {
+    await writeFile(chosenPath, chosenText);
+  }
   await owner.removeGroupMember(group.id, "user", observerUser.id);
   await assert.rejects(observer.listGroupArtifacts(group.id), { status: 404 });
   await assert.rejects(observer.downloadArtifact(chosen.id), { status: 404 });

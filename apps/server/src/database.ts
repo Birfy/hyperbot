@@ -829,3 +829,12 @@ export function migrateAgentPauseReceipts(db: Sqlite): void {
     PRAGMA user_version = 43;
   `));
 }
+
+export function migrateArtifactDigests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS artifact_digests (
+      artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE, sha256 TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 44;
+  `));
+}

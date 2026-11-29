@@ -125,7 +125,7 @@ test("local publication rolls back partial effects and replays the saved result 
   await assert.rejects(owner.retryResultDelivery(run.id, reply.id), { status: 409, code: "delivery_destination_unavailable" });
   assert.deepEqual(await owner.listResultDeliveries(run.id), [reply, file]);
   await owner.addGroupMember(group.id, "bot", bot.id);
-  await writeFile(contentPath, "#");
+  await writeFile(contentPath, Buffer.alloc(Buffer.byteLength(document), 0x58));
   try {
     await assert.rejects(owner.previewArtifact(artifact.id), { status: 404, code: "artifact_content_unavailable" });
     await assert.rejects(owner.downloadArtifact(artifact.id), { status: 404, code: "artifact_content_unavailable" });

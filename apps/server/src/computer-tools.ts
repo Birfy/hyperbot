@@ -131,9 +131,8 @@ export class DesktopTools implements ToolProvider {
       if (name === stageArtifact.name) {
         const file = this.store.authorizedInputArtifacts(scope.runId).find(({ id }) => id === parameters.artifact_id);
         if (!file) return { content: "The artifact is unavailable to this task." };
-        let bytes: Uint8Array;
-        try { bytes = this.artifacts.read(file.id); }
-        catch { return { content: "The artifact file could not be read." }; }
+        const bytes = this.store.tools.readContent(this.artifacts, file);
+        if (!bytes) return { content: "The artifact file could not be read." };
         const path = await this.computers.stageArtifact(identity, scope, file, bytes, scope.signal);
         return { content: `Read-only task copy on this Bot's desktop: ${path}` };
       }

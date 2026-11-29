@@ -23,7 +23,8 @@ type Manifest = { databaseSha256: string; artifacts: Entry[] } & (
   { version: 1; desktops: Entry[] | null; desktopFormat?: never } |
   { version: 2; desktops: Entry[]; desktopFormat: string }
 );
-type Contents = { artifacts: { id: string; size: number }[]; computers: string[]; customStorage: boolean };
+type ArtifactEntry = { id: string; size: number; sha256: string | null };
+type Contents = { artifacts: ArtifactEntry[]; computers: string[]; customStorage: boolean };
 type Restore = { operation: string; backup: string; databasePath: string; storage?: string; desktopArchive?: string; databaseSha256?: string };
 type Verified = { manifest: Manifest; manifestSha256: string };
 export type BackupSummary = { artifacts: number; desktopProfiles: number | null };
@@ -40,11 +41,14 @@ function contents(path: string): Contents {
       throw new Error("The snapshot is not a valid Hyperbot database");
     }
     if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("The snapshot has invalid database references");
-    const artifacts = tables.has("artifacts")
-      ? db.prepare("SELECT id, size FROM artifacts ORDER BY id").all() as { id: string; size: number }[] : [];
+    const artifactQuery = tables.has("artifact_digests")
+      ? "SELECT a.id, a.size, d.sha256 FROM artifacts a LEFT JOIN artifact_digests d ON d.artifact_id = a.id ORDER BY a.id"
+      : "SELECT id, size, NULL AS sha256 FROM artifacts ORDER BY id";
+    const artifacts = tables.has("artifacts") ? db.prepare(artifactQuery).all() as ArtifactEntry[] : [];
     const computers = tables.has("bot_computers")
       ? db.prepare("SELECT id FROM bot_computers ORDER BY id").all().map(({ id }) => id as string) : [];
-    if (artifacts.some(({ id, size }) => !uuid.test(id) || !Number.isSafeInteger(size) || size < 0)
+    if (artifacts.some(({ id, size, sha256 }) => !uuid.test(id) || !Number.isSafeInteger(size) || size < 0
+        || (sha256 !== null && !digest.test(sha256)))
       || computers.some((id) => !uuid.test(id))) throw new Error("The snapshot has invalid artifact or computer metadata");
     return { artifacts, computers, customStorage: storedStorage(db).length > 0 };
   } finally { db.close(); }
@@ -116,9 +120,14 @@ async function verifiedBackup(directory: string): Promise<Verified> {
   if (await fileDigest(db) !== manifest.databaseSha256) throw new Error("Backup checksum mismatch: database");
   const data = contents(db);
   const sizes = new Map(data.artifacts.map(({ id, size }) => [id, size]));
+  const savedDigests = new Map(data.artifacts.map(({ id, sha256 }) => [id, sha256]));
   const computerIds = new Set(data.computers);
   if (data.customStorage || manifest.artifacts.length !== sizes.size || manifest.artifacts.some(({ id }) => !sizes.has(id))
     || manifest.desktops?.some(({ id }) => !computerIds.has(id))) throw new Error("Backup manifest does not match the database");
+  for (const { id, sha256 } of manifest.artifacts) {
+    const saved = savedDigests.get(id);
+    if (saved && saved !== sha256) throw new Error(`Backup artifact checksum differs from the saved version: ${id}`);
+  }
   await checkEntries(join(directory, "artifacts"), manifest.artifacts, "", sizes);
   if (manifest.desktops) await checkEntries(join(directory, "desktops"), manifest.desktops, manifest.version === 1 ? ".tar" : ".archive");
   return { manifest, manifestSha256: createHash("sha256").update(raw).digest("hex") };
@@ -169,7 +178,7 @@ export async function createBackup(database: string, destination: string, deskto
         : { ...common, version: 1, desktops: null };
       const artifactOutput = join(output, "artifacts");
       await mkdir(artifactOutput, { mode: 0o700 });
-      for (const { id, size } of data.artifacts) {
+      for (const { id, size, sha256: expected } of data.artifacts) {
         const target = join(artifactOutput, id);
         let sha256: string;
         if (storage.artifacts) {
@@ -179,9 +188,12 @@ export async function createBackup(database: string, destination: string, deskto
           await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
         } else {
           const input = join(directory, "artifacts", id);
-          sha256 = await fileDigest(input, size);
+          const file = await lstat(input);
+          if (!file.isFile() || file.size !== size) throw new Error(`Invalid backup file: ${id}`);
           await copyFile(input, target, constants.COPYFILE_EXCL);
+          sha256 = await fileDigest(target, size);
         }
+        if (expected && expected !== sha256) throw new Error(`Artifact checksum differs from the saved version: ${id}`);
         manifest.artifacts.push({ id, sha256 });
       }
       if (desktops && manifest.desktops) {

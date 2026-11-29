@@ -48,7 +48,8 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   source.releaseRunLease(run);
   artifacts.put(artifactId, bytes);
   source.tools.registerArtifact({ id: artifactId, runId: run.id, name: "binary.dat", size: bytes.byteLength,
-    mediaType: "application/octet-stream", createdAt: new Date().toISOString(), published: false });
+    mediaType: "application/octet-stream", createdAt: new Date().toISOString(), published: false },
+  createHash("sha256").update(bytes).digest("hex"));
   source.close();
 
   const main = (database) => start(t, process.execPath, "apps/server/dist/main.js", {
@@ -68,6 +69,11 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   host.child.kill("SIGKILL");
   await exited;
 
+  const replacement = Buffer.alloc(bytes.byteLength);
+  artifacts.put(artifactId, replacement);
+  await assert.rejects(cli(original, "create"), { stderr: /checksum differs from the saved version/ });
+  await assert.rejects(readFile(join(bundle, "manifest.json")), { code: "ENOENT" });
+  artifacts.put(artifactId, bytes);
   assert.deepEqual(JSON.parse((await cli(original, "create")).stdout), { command: "create", artifacts: 1, desktopProfiles: null });
   assert.deepEqual((await readdir(bundle)).sort(), ["artifacts", "hyperbot.sqlite", "manifest.json"]);
   assert.deepEqual(JSON.parse((await cli(original, "verify")).stdout), { command: "verify", artifacts: 1, desktopProfiles: null });
@@ -78,6 +84,13 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   const data = join(bundle, "artifacts", artifactId);
   await writeFile(data, Buffer.from([0, 32, 99, 255, 10]));
   await assert.rejects(cli(target, "restore"), { stderr: /checksum mismatch/ });
+  const manifestPath = join(bundle, "manifest.json");
+  const previousManifest = await readFile(manifestPath, "utf8");
+  const mismatchedManifest = JSON.parse(previousManifest);
+  mismatchedManifest.artifacts[0].sha256 = createHash("sha256").update(await readFile(data)).digest("hex");
+  await writeFile(manifestPath, JSON.stringify(mismatchedManifest));
+  await assert.rejects(cli(target, "restore"), { stderr: /checksum differs from the saved version/ });
+  await writeFile(manifestPath, previousManifest);
   await writeFile(data, bytes);
   await assert.rejects(readFile(target), { code: "ENOENT" });
 

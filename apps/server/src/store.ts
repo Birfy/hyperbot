@@ -9,7 +9,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-  migrateUndispatchedRunLeases, migrateAgentPauseReceipts } from "./database.js";
+  migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -24,7 +24,7 @@ import { ConversationStore } from "./conversations.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
-import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
+import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
@@ -145,7 +145,7 @@ export class Store implements MemoryStore {
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-      migrateUndispatchedRunLeases, migrateAgentPauseReceipts];
+      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -829,11 +829,11 @@ export class Store implements MemoryStore {
     });
   }
 
-  finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: Artifact,
+  finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: SavedArtifact,
              image?: { runId: string; data: string }): void {
     const changed = this.db.transaction(() => {
       const finished = this.tools.finishCall(id, status, content);
-      if (finished && artifact) this.tools.registerArtifact(artifact);
+      if (finished && artifact) this.tools.registerArtifact(artifact, artifact.sha256);
       return finished;
     });
     if (changed && image) this.tools.rememberImage(image.runId, id, image.data);
