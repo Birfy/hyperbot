@@ -84,7 +84,10 @@ export function parseApplicationOrigin(value: unknown): string | undefined {
 }
 
 export interface ConnectorToolkit { slug: string; tools: string[]; triggers: string[] }
-export interface AppConnection { id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string }
+export interface AppConnection {
+  id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string;
+  remoteRevocation?: "pending" | "confirmed";
+}
 export interface ConnectionLink { id: string; url: string; expiresAt: string }
 export type ConnectionLinkStatus = { status: "pending" | "expired" } | { status: "active" | "revoked"; connectionId: string };
 export interface ConnectionGrantSpec {

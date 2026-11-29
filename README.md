@@ -509,7 +509,7 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 
 持久任务记录首次执行时提供给 Bot 的连接授权。收到澄清答复、审批结果或重启后，只有当初提供且仍有效的授权可用于同一次执行。升级前的任务可继续使用已留下调用记录的授权。
 
-撤销工具授权时，基座立即关闭依赖该授权的待确认调用。撤销整个连接时，也会结束由该连接触发的未完成任务。Composio 暂时无法确认远端撤销时，本地撤销仍然生效。已经发出但未收到回执的操作标为 `tool_outcome_unknown`，原事件和结果记录仍可查询。
+撤销工具授权时，基座立即关闭依赖该授权的待确认调用。撤销整个连接时，也会结束由该连接触发的未完成任务。本地撤销立即生效。Composio 暂时无法确认远端撤销时，聊天插件会保留「重试远端撤销」入口，SDK 可用 `listConnections` 查看 `remoteRevocation`，并用同一个账号 ID 调用 `revokeConnection` 补做远端撤销。基座会保存确认回执。已经发出但未收到回执的操作标为 `tool_outcome_unknown`，原事件和结果记录仍可查询。
 
 应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。规则可绑定同一 Bot 的私聊，或绑定群聊并指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
 

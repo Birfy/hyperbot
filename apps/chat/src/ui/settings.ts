@@ -168,6 +168,7 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
     api<ConnectorToolkit[]>("/api/connectors"), api<AppConnection[]>("/api/connections"),
   ]);
   const active = accounts.filter(({ status }) => status === "active");
+  const unconfirmed = accounts.filter(({ status, remoteRevocation }) => status === "revoked" && remoteRevocation === "pending");
   const permissions = new Map(await Promise.all(active.map(async ({ id }) =>
     [id, await api<ConnectionGrant[]>(`/api/connections/${segment(id)}/grants`)] as const)));
   if (previousView && (!previousView.isConnected || !previousView.closest("dialog")?.open)) return;
@@ -187,7 +188,10 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
         <label>工具<select name="tool" required>${(toolkits.find(({ slug }) => slug === account.toolkit)?.tools ?? []).map((tool) =>
           `<option value="${h(tool)}">${h(tool)}</option>`).join("")}</select></label>
         <label>固定参数（JSON，可选）<input name="args" placeholder='{"owner":"team","repo":"example"}'></label>
-        <button type="submit">授权</button></form></details>` : ""}</section>`).join("") : '<p class="muted">还没有已授权账号。</p>'}</div>`);
+        <button type="submit">授权</button></form></details>` : ""}</section>`).join("") : '<p class="muted">还没有已授权账号。</p>'}
+    ${unconfirmed.length ? `<section class="settings-section"><h3>待确认的远端撤销</h3>
+      <ul class="settings-list">${unconfirmed.map((account) => `<li><strong>${h(account.toolkit)}</strong>
+        <button type="button" data-disconnect="${h(account.id)}">重试远端撤销</button></li>`).join("")}</ul></section>` : ""}</div>`);
   let pending = status?.status === "pending" ? link : undefined;
   const view = $("[data-connection-view]", dialog);
   const authorization = $("[data-authorization]", view);
@@ -235,6 +239,7 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
       }
       await reload();
       if (remoteRevocationUnconfirmed) notice("本地访问已撤销，Composio 尚未确认远端撤销。");
+      else if (!grant) notice("账号已撤销，远端状态已确认。");
     })().catch(notice).finally(() => { button.disabled = false; });
   };
   for (const grant of dialog.querySelectorAll<HTMLFormElement>("form[data-grant]")) grant.onsubmit = (event) => {

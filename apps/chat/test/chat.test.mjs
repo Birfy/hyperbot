@@ -116,6 +116,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const signingKey = "browser-project-signing-key";
   const verifier = new ComposioSdkTransport("browser-project-fixture");
   const disabledTriggers = [];
+  let remoteRevocationAttempts = 0;
   let authorizationCallback;
   const connector = new ComposioProvider(store, {
     async link(_userId, _authConfigId, callback) {
@@ -128,7 +129,9 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
       return "ti_browser_github";
     },
     async disableTrigger(id) { disabledTriggers.push(id); },
-    async disableAccount() { throw new Error("remote disconnect unavailable"); },
+    async disableAccount() {
+      if (++remoteRevocationAttempts === 1) throw new Error("remote disconnect unavailable");
+    },
     verifyEvent(raw, headers, key) { return verifier.verifyEvent(raw, headers, key); },
   }, readConnectorPolicy(JSON.stringify({ github: { authConfigId: "ac_browser", tools: {}, triggers: [triggerSlug] } })),
   new URL("https://hyperbot.example"), signingKey);
@@ -315,6 +318,14 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await connections.getByText("还没有已授权账号。", { exact: true }).waitFor();
   await connections.getByText("本地访问已撤销，Composio 尚未确认远端撤销。", { exact: true }).waitFor();
   assert.equal((await sdk.listConnections())[0].status, "revoked");
+  await connections.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "已连接应用" }).click();
+  const retryRevocation = connections.getByRole("button", { name: "重试远端撤销", exact: true });
+  await retryRevocation.click();
+  await retryRevocation.waitFor({ state: "hidden" });
+  await connections.getByText("账号已撤销，远端状态已确认。", { exact: true }).waitFor();
+  assert.equal(remoteRevocationAttempts, 2);
+  assert.equal((await sdk.listConnections())[0].remoteRevocation, "confirmed");
   await connections.getByRole("button", { name: "获取授权链接", exact: true }).click();
   const authorizeLink = connections.getByRole("link", { name: "打开授权页面", exact: true });
   assert.equal(await authorizeLink.getAttribute("href"), "https://connect.example.test/browser-authorization");

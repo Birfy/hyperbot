@@ -791,3 +791,13 @@ export function migrateConversationCreationRequests(db: Sqlite): void {
     PRAGMA user_version = 39;
   `));
 }
+
+export function migrateConnectorRevocationReceipts(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS connector_revocation_receipts (
+      connection_id TEXT PRIMARY KEY NOT NULL REFERENCES connector_accounts(id) ON DELETE CASCADE,
+      confirmed_at TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 40;
+  `));
+}

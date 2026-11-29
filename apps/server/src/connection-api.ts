@@ -13,6 +13,7 @@ declare module "fastify" {
 export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ComposioProvider,
                                       stop: (runId: string, pause?: ToolPause) => void) {
   const { connections } = store;
+  const remoteRevocations = new Map<string, Promise<void>>();
   const canAccess = (request: FastifyRequest) => request.principal.scopes.includes("connections");
   function owned(request: FastifyRequest, id: string) {
     const account = canAccess(request) && connections.account(id);
@@ -88,9 +89,20 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
   app.delete<{ Params: { id: string } }>("/v1/connections/:id", async (request, reply) => {
     const account = owned(request, request.params.id);
     if (!account) return issue(reply, 404, "connection_not_found");
-    for (const { runId, pause } of store.revokeConnection(account.id)) stop(runId, pause);
+    if (account.status === "active") {
+      for (const { runId, pause } of store.revokeConnection(account.id)) stop(runId, pause);
+    }
+    if (connections.remoteRevocationConfirmed(account.id)) return reply.code(204).send();
+    let pending = remoteRevocations.get(account.id);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => connector.transport.disableAccount(account.remoteId))
+        .then(() => connections.confirmRemoteRevocation(account.id))
+        .finally(() => remoteRevocations.delete(account.id));
+      remoteRevocations.set(account.id, pending);
+    }
     try {
-      await connector.transport.disableAccount(account.remoteId);
+      await pending;
       return reply.code(204).send();
     } catch {
       return issue(reply, 502, "connection_revoked_locally");

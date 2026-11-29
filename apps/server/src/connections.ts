@@ -91,9 +91,12 @@ export class ConnectionStore {
   }
 
   list(userId: string): AppConnection[] {
-    return this.db.all<AppConnection>(`
-      SELECT id, toolkit, status, connected_at AS connectedAt FROM connector_accounts WHERE owner_id = ? ORDER BY rowid
-    `, userId);
+    return this.db.all<Omit<AppConnection, "remoteRevocation"> & { confirmedAt: string | null }>(`
+      SELECT a.id, a.toolkit, a.status, a.connected_at AS connectedAt, r.confirmed_at AS confirmedAt
+      FROM connector_accounts a LEFT JOIN connector_revocation_receipts r ON r.connection_id = a.id
+      WHERE a.owner_id = ? ORDER BY a.rowid
+    `, userId).map(({ confirmedAt, ...account }) => account.status === "revoked"
+      ? { ...account, remoteRevocation: confirmedAt ? "confirmed" : "pending" } : account);
   }
 
   revoke(id: string): void {
@@ -104,6 +107,17 @@ export class ConnectionStore {
       UPDATE connector_links SET expires_at = 0 WHERE remote_account_id =
         (SELECT remote_account_id FROM connector_accounts WHERE id = ?)
     `).run(id);
+  }
+
+  remoteRevocationConfirmed(id: string): boolean {
+    return !!this.db.get("SELECT 1 FROM connector_revocation_receipts WHERE connection_id = ?", id);
+  }
+
+  confirmRemoteRevocation(id: string): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO connector_revocation_receipts (connection_id, confirmed_at)
+      SELECT id, ? FROM connector_accounts WHERE id = ? AND status = 'revoked'
+    `).run(new Date().toISOString(), id);
   }
 
   registerGrant(connectionId: string, botId: string, groupId: string | null, definition: ToolDefinition,

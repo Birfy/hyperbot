@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
@@ -303,10 +307,16 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert(!definitionsByRun.has(queuedId));
   releaseEvent.resolve();
   assert.equal((await owner.listConnections())[0].status, "revoked");
+  assert.equal((await owner.listConnections())[0].remoteRevocation, "pending");
   assert.equal((await callback(0)).status, 400);
   assert.equal((await event("msg_after_revocation")).status, 204);
   await owner.disableConnectorTrigger(privateRule.id);
   assert.deepEqual(disabled, ["ti_repo", links[0].remoteId, "ti_repo"]);
+  await assert.rejects(observer.revokeConnection(first.id), { status: 404 });
+  await Promise.all([owner.revokeConnection(first.id), owner.revokeConnection(first.id)]);
+  assert.equal((await owner.listConnections())[0].remoteRevocation, "confirmed");
+  await owner.revokeConnection(first.id);
+  assert.equal(disabled.filter((id) => id === links[0].remoteId).length, 2);
   const secondJob = await owner.postGroupMessage(group.id, { input: "write before revocation", mentionedBotIds: [bot.id] }, randomUUID());
   const writing = secondJob.runs[0].id;
   let confirmation;
@@ -353,4 +363,34 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     assert.equal((await callback(3)).status, 400);
   } finally { mockedTime.mock.restore(); }
   assert.equal((await owner.listConnections()).length, 2);
+});
+
+test("a legacy revoked connection stays pending until a remote receipt survives restart", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-revocation-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "hyperbot.sqlite");
+  const owner = { userId: "local-owner", appId: null };
+  let store = new Store(path);
+  const link = randomUUID();
+  let accountId;
+  try {
+    store.connections.saveLink(link, "pending-revocation-fixture", owner, "github", "ac_fixture", "ca_fixture", Date.now() + 60_000);
+    assert(store.connections.activateLink(store.connections.link("pending-revocation-fixture")));
+    accountId = store.connections.list(owner.userId)[0].id;
+    store.revokeConnection(accountId);
+  } finally { store.close(); }
+
+  const legacy = new DatabaseSync(path);
+  try { legacy.exec("DROP TABLE connector_revocation_receipts; PRAGMA user_version = 39;"); }
+  finally { legacy.close(); }
+
+  store = new Store(path);
+  try {
+    assert.equal(store.connections.list(owner.userId)[0].remoteRevocation, "pending");
+    store.connections.confirmRemoteRevocation(accountId);
+  } finally { store.close(); }
+
+  store = new Store(path);
+  try { assert.equal(store.connections.list(owner.userId)[0].remoteRevocation, "confirmed"); }
+  finally { store.close(); }
 });
