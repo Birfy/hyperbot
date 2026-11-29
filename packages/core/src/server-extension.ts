@@ -32,11 +32,11 @@ export interface ScheduleSource {
 export interface WebhookIngress {
   verify(receipt: Readonly<{
     secret: string; body: Uint8Array; eventId: string; timestamp?: string; signature?: string;
-  }>): boolean;
+  }>, signal?: AbortSignal): boolean | Promise<boolean>;
   /** Verify a Bearer rule using the hex SHA-256 digest of its issued secret. */
   verifyBearer?(receipt: Readonly<{
     secretHash: string; body: Uint8Array; eventId: string; authorization?: string;
-  }>): boolean;
+  }>, signal?: AbortSignal): boolean | Promise<boolean>;
 }
 
 export interface ConnectorAccount extends AppConnection {

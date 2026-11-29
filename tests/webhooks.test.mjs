@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
+import { nativeWebhookIngress } from "../apps/server/dist/webhooks.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 
@@ -16,6 +17,7 @@ function delivery(origin, registration, eventId, body, options = {}) {
   const signature = createHmac("sha256", secret).update(`${timestamp}\n${eventId}\n`).update(options.signBody ?? body).digest("hex");
   return fetch(new URL(`/v1/hooks/${registration.rule.id}`, origin), {
     method: "POST",
+    signal: options.signal,
     headers: {
       "Content-Type": "application/json",
       "X-Hyperbot-Event-Id": eventId,
@@ -253,4 +255,102 @@ test("Bearer Webhooks authenticate by rule, store only a digest and preserve acc
     headers: { "content-type": "application/json", authorization: `Bearer ${sibling.secret}`, "x-hyperbot-event-id": "after-switch" } });
   assert.equal(unavailable.status, 503);
   assert.deepEqual(await custom.client.webhookHistory(sibling.rule.id), []);
+});
+
+
+test("asynchronous Webhook verification rechecks credentials, rules and request liveness before enqueueing", { timeout: 15_000 }, async (t) => {
+  const token = "webhook-async-verifier-owner-token";
+  const store = new Store(":memory:");
+  const held = new Map();
+  const requests = [];
+  const app = createApi({
+    token, store, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    webhookIngress: {
+      async verify(receipt, signal) {
+        const pending = held.get(receipt.eventId);
+        if (pending) {
+          pending.started.resolve(signal);
+          await pending.release.promise;
+        }
+        if (receipt.eventId === "verifier-outage") throw new Error("Fixture verifier unavailable");
+        return nativeWebhookIngress.verify(receipt);
+      },
+      async verifyBearer(receipt) { return nativeWebhookIngress.verifyBearer(receipt); },
+    },
+    runtime: { async execute(request) {
+      requests.push(request);
+      return { protocol: 1, runId: request.runId, output: "Handled" };
+    } },
+  });
+  t.after(async () => {
+    for (const pending of held.values()) pending.release.resolve();
+    await app.close();
+  });
+  const origin = await app.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(origin, token);
+  const bot = await owner.createBot("Async verifier fixture", "Summarize the event.");
+  const spec = { botId: bot.id, name: "Async verifier fixture", instruction: "Summarize the event." };
+  let registration = await owner.createWebhook(spec);
+  const accepted = await delivery(origin, registration, "accepted", "{}");
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json();
+  await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
+  const originalHistory = await owner.webhookHistory(registration.rule.id);
+
+  function hold(eventId) {
+    const pending = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    held.set(eventId, pending);
+    return pending;
+  }
+  const rotating = hold("before-rotate");
+  const withOldSecret = delivery(origin, registration, "before-rotate", "{}");
+  await rotating.started.promise;
+  registration = { ...registration, secret: await owner.rotateWebhookSecret(registration.rule.id) };
+  rotating.release.resolve();
+  assert.equal((await withOldSecret).status, 404);
+  const duplicate = await delivery(origin, registration, "accepted", "{}");
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(await duplicate.json(), { runId: receipt.runId, duplicate: true });
+
+  const abandoned = hold("abandoned");
+  const clientAbort = new AbortController();
+  const closedRequest = assert.rejects(delivery(origin, registration, "abandoned", "{}", { signal: clientAbort.signal }),
+    { name: "AbortError" });
+  const verifierSignal = await abandoned.started.promise;
+  const observedAbort = new Promise((resolve) => verifierSignal.addEventListener("abort", resolve, { once: true }));
+  clientAbort.abort();
+  await closedRequest;
+  await observedAbort;
+  abandoned.release.resolve();
+
+  const disabling = hold("before-disable");
+  const whileEnabled = delivery(origin, registration, "before-disable", "{}");
+  await disabling.started.promise;
+  await owner.disableWebhook(registration.rule.id);
+  disabling.release.resolve();
+  assert.equal((await whileEnabled).status, 404);
+  assert.deepEqual(await owner.webhookHistory(registration.rule.id), originalHistory);
+
+  const sibling = await owner.createWebhook(spec);
+  const failed = await delivery(origin, sibling, "verifier-outage", "{}");
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).error, "webhook_verifier_unavailable");
+  assert.deepEqual(await owner.webhookHistory(sibling.rule.id), []);
+
+  const bearer = await owner.createWebhook({ ...spec, authentication: "bearer" });
+  const verified = await fetch(new URL(`/v1/hooks/${bearer.rule.id}`, origin), { method: "POST", body: "{}",
+    headers: { "content-type": "application/json", authorization: `Bearer ${bearer.secret}`, "x-hyperbot-event-id": "valid" } });
+  assert.equal(verified.status, 202);
+  await owner.waitForRun((await verified.json()).runId, undefined, AbortSignal.timeout(5_000));
+
+  const shuttingDown = hold("during-shutdown");
+  const unfinished = delivery(origin, sibling, "during-shutdown", "{}").then(({ status }) => status, () => undefined);
+  const shutdownSignal = await shuttingDown.started.promise;
+  const observedShutdown = new Promise((resolve) => shutdownSignal.addEventListener("abort", resolve, { once: true }));
+  const closing = app.close();
+  await observedShutdown;
+  shuttingDown.release.resolve();
+  assert([undefined, 503].includes(await unfinished));
+  await closing;
+  assert.equal(requests.length, 2);
 });

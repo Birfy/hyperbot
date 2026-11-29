@@ -591,13 +591,13 @@ export class Store implements MemoryStore {
   fireWebhook(rule: WebhookRecord, eventId: string, rawDigest: string, input: string): WebhookReceipt | "conflict" | "unavailable" {
     return this.db.transaction(() => {
       const current = this.webhooks.get(rule.id);
-      if (!this.features.enabled("webhooks") || current?.credential !== rule.credential || current.authentication !== rule.authentication
-        || !this.canConfigureAutomation(rule, rule.botId, rule)) {
+      if (!this.features.enabled("webhooks") || !current || current.credential !== rule.credential || current.authentication !== rule.authentication
+        || !this.canConfigureAutomation(current, current.botId, current)) {
         return "unavailable";
       }
       const prior = this.webhooks.findDelivery(rule.id, eventId);
       if (prior) return prior.payloadHash === rawDigest ? { runId: prior.runId, duplicate: true } : "conflict";
-      const run = this.enqueueAutomation(rule, "webhook", input, `webhook:${rule.id}:${eventId}`);
+      const run = this.enqueueAutomation(current, "webhook", input, `webhook:${rule.id}:${eventId}`);
       this.webhooks.recordDelivery(rule.id, eventId, rawDigest, run.id);
       return { runId: run.id, duplicate: false };
     });
