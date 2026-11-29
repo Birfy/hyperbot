@@ -1054,9 +1054,13 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const [unpublished] = await userClient.listArtifacts(publishedRun.id);
   const deliveryApp = await admin.createApplication("Delivery client", ["groups"]);
   const deliveryClient = new HyperbotClient(baseUrl, await admin.issueAppCredential(deliveryApp.id, user.id));
-  await assert.rejects(deliveryClient.publishArtifact(unpublished.id), { status: 503, code: "result_delivery_pending" });
   const retryFile = page.getByRole("button", { name: "Retry delivery Team briefing.md", exact: true });
-  await retryFile.waitFor();
+  const fileReceiptsPath = `**/api/runs/${publishedRun.id}/deliveries`;
+  await page.route(fileReceiptsPath, (route) => route.abort());
+  try {
+    await assert.rejects(deliveryClient.publishArtifact(unpublished.id), { status: 503, code: "result_delivery_pending" });
+    await retryFile.waitFor();
+  } finally { await page.unroute(fileReceiptsPath); }
   const pendingFile = (await userClient.listResultDeliveries(publishedRun.id)).find(({ artifactId }) => artifactId === unpublished.id);
   assert.equal(pendingFile?.status, "pending");
   await assert.rejects(peerClient.downloadArtifact(unpublished.id), { status: 404 });

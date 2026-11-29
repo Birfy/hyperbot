@@ -12,10 +12,11 @@ import type { RunEvent } from "@hyperbot/contracts";
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
 type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
 type Draft = { input: string; mentions: string[]; handoff: string; references: ArtifactReference[]; quote?: MessageQuote };
+type PendingDelivery = Pick<ResultDelivery, "id" | "artifactId">;
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
-  artifacts: Map<string, Artifact[]>; pendingDeliveries: Map<string, ResultDelivery[]>; refreshingRuns: Set<string>; before: string | null;
+  artifacts: Map<string, Artifact[]>; pendingDeliveries: Map<string, PendingDelivery[]>; refreshingRuns: Set<string>; before: string | null;
   retryableHandoffs: Set<string>;
   located?: GroupRunContext;
   references: Map<string, ArtifactReference>;
@@ -395,8 +396,7 @@ function loadPage(current: Thread, page: GroupChatPage | ConversationPage, prepe
       const { runId, artifactId } = delivery;
       if (artifactId ? publishedFiles.has(artifactId) || current.artifacts.get(runId)?.some(({ id, published }) => id === artifactId && published)
         : replies.has(runId)) continue;
-      const pending = current.pendingDeliveries.get(runId) ?? [];
-      if (!pending.some(({ id }) => id === delivery.id)) current.pendingDeliveries.set(runId, [...pending, delivery]);
+      rememberPendingDelivery(current, runId, delivery);
     }
   }
   if (prepend || first === undefined || first === page.messages[0]?.id) current.before = page.before;
@@ -462,7 +462,18 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       return;
     }
     if (event.type === "group.run.delivery_changed") {
-      if (event.delivery.status === "pending" && current.source.has(event.runId)) void refreshArtifacts(current, [event.runId]);
+      const { runId, delivery } = event;
+      const { artifactId } = delivery;
+      if (delivery.status === "published") {
+        removePendingDelivery(current, runId, artifactId);
+      } else if (current.source.has(runId) && !hasPublishedDelivery(current, runId, artifactId)) {
+        rememberPendingDelivery(current, runId, delivery);
+        if (!artifactId && !current.runs.get(runId)?.output) void refreshGroupRun(current, runId);
+        if (artifactId && !current.artifacts.get(runId)?.some(({ id }) => id === artifactId)) {
+          void refreshArtifacts(current, [runId]);
+        }
+      }
+      reload();
       return;
     }
     if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {
@@ -558,6 +569,17 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
   }
 }
 
+function rememberPendingDelivery(current: Thread, runId: string, delivery: PendingDelivery) {
+  const pending = current.pendingDeliveries.get(runId) ?? [];
+  if (!pending.some(({ id }) => id === delivery.id)) current.pendingDeliveries.set(runId, [...pending, delivery]);
+}
+
+function hasPublishedDelivery(current: Thread, runId: string, artifactId: string | null) {
+  if (!artifactId) return Array.from(current.messages.values()).some((message) => message.runId === runId);
+  return !!current.artifacts.get(runId)?.some(({ id, published }) => id === artifactId && published)
+    || Array.from(current.messages.values()).some(({ artifacts }) => artifacts?.some(({ id }) => id === artifactId));
+}
+
 function removePendingDelivery(current: Thread, runId: string, artifactId: string | null) {
   const remaining = current.pendingDeliveries.get(runId)?.filter((delivery) => delivery.artifactId !== artifactId);
   if (remaining?.length) current.pendingDeliveries.set(runId, remaining);
@@ -569,6 +591,7 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
     const path = `/api/runs/${segment(id)}`;
     const run = current.runs.get(id);
     const source = threadMessage(current, current.source.get(id) ?? "");
+    const previousDeliveries = current.pendingDeliveries.get(id);
     const canReadReceipts = current.kind === "group" && has("result-delivery")
       && source?.authorKind === "user" && source.authorId === overview.user.id;
     const shouldCheckReply = canReadReceipts && run?.state === "succeeded" && !run.childRunId
@@ -585,10 +608,8 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
       const published = new Set(current.artifacts.get(id)?.filter((file) => file.published).map((file) => file.id));
       current.artifacts.set(id, artifacts.map((file) => published.has(file.id) ? { ...file, published: true } : file));
     }
-    if (deliveries) {
-      const hasReply = Array.from(current.messages.values()).some(({ runId }) => runId === id);
-      const pending = deliveries.filter(({ artifactId, status }) => status === "pending" && (artifactId
-        ? !current.artifacts.get(id)?.some((file) => file.id === artifactId && file.published) : !hasReply));
+    if (deliveries && current.pendingDeliveries.get(id) === previousDeliveries) {
+      const pending = deliveries.filter(({ artifactId, status }) => status === "pending" && !hasPublishedDelivery(current, id, artifactId));
       if (pending.length) current.pendingDeliveries.set(id, pending);
       else current.pendingDeliveries.delete(id);
       if (!current.runs.get(id)?.output && pending.some(({ artifactId }) => artifactId === null)) void refreshGroupRun(current, id);
