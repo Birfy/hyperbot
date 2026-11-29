@@ -80,7 +80,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     ({ params, body: { key, ...message }, localClient: client }, reply) => validKey(key) ? client.postGroupMessage(params.id, message, key)
       : reply.code(400).send({ error: "invalid_message_key" }));
   app.get<Cursor>("/api/groups/:id/events", (request, reply) =>
-    stream(request, reply, (cursor, signal) => request.localClient.groupEvents(request.params.id, cursor, signal, true)));
+    stream(request, reply, (cursor, signal) => request.localClient.groupEvents(request.params.id, cursor, signal, { includeMembers: true, includeDeliveries: true })));
 
   mountActions(app);
   mountDesktop(app);

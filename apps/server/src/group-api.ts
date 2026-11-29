@@ -102,13 +102,15 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (!isConversationResourceId(runId)) return issue(reply, 404, "run_not_found");
     return store.groupRunContext(id, runId, request.principal) ?? issue(reply, 404, "run_not_found");
   });
-  app.get<{ Params: { id: string }; Querystring: { include?: string } }>("/v1/groups/:id/events", async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { include?: string; deliveries?: string } }>("/v1/groups/:id/events", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    const userId = request.principal.userId;
+    const deliveryOwner = request.query.deliveries === "1" ? userId : undefined;
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `group:${id}` }, () => {
       const principal = authorize(request);
-      return !!principal?.scopes.includes("groups") && groups.hasMember(id, "user", principal.userId);
-    }, (cursor) => ({ events: groups.eventsAfter(id, cursor, request.query.include === "members") }));
+      return principal?.userId === userId && principal.scopes.includes("groups") && groups.hasMember(id, "user", userId);
+    }, (cursor) => ({ events: groups.eventsAfter(id, cursor, request.query.include === "members", deliveryOwner) }));
   });
   app.post<{ Params: { id: string } }>("/v1/groups/:id/messages", async (request, reply) => {
     const { id } = request.params;

@@ -73,6 +73,7 @@ test("local publication rolls back partial effects and replays the saved result 
   await owner.addGroupMember(group.id, "bot", bot.id);
   await owner.addGroupMember(group.id, "user", guest.id);
   await owner.setBotTool(bot.id, "save_text_artifact", true);
+  const beforeRun = (await owner.groupChat(group.id)).eventCursor;
 
   const { runs: [run] } = await owner.postGroupMessage(group.id, { input, mentionedBotIds: [bot.id] }, randomUUID());
   let approval;
@@ -110,6 +111,7 @@ test("local publication rolls back partial effects and replays the saved result 
   await assert.rejects(observer.listResultDeliveries(run.id), { status: 404 });
   await assert.rejects(observer.retryResultDelivery(run.id, reply.id), { status: 404 });
 
+  const beforeRestart = (await owner.groupChat(group.id)).eventCursor;
   address = await boot({
     id: "test-publisher", version: "2",
     publish({ delivery, kind }, commit) {
@@ -169,6 +171,27 @@ test("local publication rolls back partial effects and replays the saved result 
   for (const event of publicUpdates) assert.deepEqual(await publicFollow.next(), { value: event, done: false });
   await assert.rejects(publicFollow.next(), { name: "TimeoutError" });
 
+  const { message: checkpoint } = await owner.postGroupMessage(group.id, { input: "Delivery replay checkpoint" }, randomUUID());
+  async function groupDeliveryEvents(client, cursor, options) {
+    const delivered = [];
+    for await (const event of client.groupEvents(group.id, cursor, AbortSignal.timeout(4_000), options)) {
+      if (event.type === "group.run.delivery_changed") delivered.push(event);
+      if (event.type === "group.message.created" && event.message.id === checkpoint.id) return delivered;
+    }
+    assert.fail("Group replay did not reach the checkpoint");
+  }
+  const options = { includeDeliveries: true };
+  const ownerReplay = await groupDeliveryEvents(owner, beforeRun, options);
+  assert.deepEqual(ownerReplay.map(({ runId, delivery: { id, artifactId, status } }) => [runId, id, artifactId, status]), [
+    [run.id, reply.id, null, "pending"],
+    [run.id, file.id, artifact.id, "pending"],
+    [run.id, reply.id, null, "published"],
+    [run.id, file.id, artifact.id, "published"],
+  ]);
+  assert.deepEqual(await groupDeliveryEvents(owner, beforeRestart, options), ownerReplay.slice(2));
+  assert.deepEqual(await groupDeliveryEvents(owner, beforeRun), []);
+  assert.deepEqual(await groupDeliveryEvents(observer, beforeRun, options), []);
+
   await active.close();
   active = undefined;
   const legacy = new DatabaseSync(path);
@@ -179,6 +202,7 @@ test("local publication rolls back partial effects and replays the saved result 
     revertApplicationCredentials(legacy);
     legacy.exec(`
       DELETE FROM events WHERE kind = 'run.delivery_changed';
+      DELETE FROM group_events WHERE json_extract(data, '$.type') = 'group.run.delivery_changed';
       DROP TABLE bot_profile_revisions;
       ALTER TABLE bots DROP COLUMN profile_version;
       ALTER TABLE bots DROP COLUMN avatar;
@@ -199,5 +223,7 @@ test("local publication rolls back partial effects and replays the saved result 
   assert.deepEqual(migrated.map(({ artifactId, messageId, status }) => [artifactId, messageId, status]),
     [[null, postedReply.id, "published"], [artifact.id, postedFile.id, "published"]]);
   assert.deepEqual(await owner.retryResultDelivery(run.id, migrated[0].id), migrated[0]);
-  assert.equal((await owner.listGroupMessages(group.id)).length, 3);
+  const recoveredMessages = await owner.listGroupMessages(group.id);
+  assert.equal(recoveredMessages.length, 4);
+  assert.equal(recoveredMessages.at(-1).id, checkpoint.id);
 });

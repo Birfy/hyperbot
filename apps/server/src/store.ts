@@ -967,9 +967,12 @@ export class Store implements MemoryStore {
   private traceDelivery(previous: ResultDelivery, current: ResultDelivery, started: number): void {
     if (current.attempts === previous.attempts) return;
     const { runId, id, artifactId, attempts, messageId, status } = current;
+    const at = new Date().toISOString();
+    const delivery = { id, artifactId, status };
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.delivery_changed', ?)")
-      .run(runId, new Date().toISOString(), JSON.stringify({ id, artifactId, status }));
+      .run(runId, at, JSON.stringify(delivery));
     this.runEventChanged(runId, undefined);
+    this.groups.addEvent(current.groupId, { type: "group.run.delivery_changed", runId, delivery }, at);
     this.recordRunDiagnostic(runId, { event: "run.delivery", deliveryId: id, deliveryAttempt: attempts, artifactId, messageId, status,
       elapsedMs: Math.round(performance.now() - started), ...(status === "pending" ? { error: "result_delivery_pending" } : {}) });
   }

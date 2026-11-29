@@ -1,5 +1,5 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
-  GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
+  GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
   RunSummary, ScheduleOccurrence } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -439,10 +439,14 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       if (!inboxFeed) void refreshInbox();
     }, 55);
   }
-  current.events = observeEvents<GroupEvent | GroupMembershipEvent | RunEvent>(path, cursor, (event) => {
+  current.events = observeEvents<GroupEvent | GroupMembershipEvent | GroupDeliveryEvent | RunEvent>(path, cursor, (event) => {
     if (thread !== current) return;
     if (event.type === "group.members.changed") {
       void refreshMembers();
+      return;
+    }
+    if (event.type === "group.run.delivery_changed") {
+      if (event.delivery.status === "pending" && current.source.has(event.runId)) void refreshArtifacts(current, [event.runId]);
       return;
     }
     if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {

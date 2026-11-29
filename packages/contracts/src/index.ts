@@ -275,6 +275,11 @@ export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.artifact.published"; artifact: Artifact }
 );
 export type GroupMembershipEvent = Pick<GroupEvent, "id" | "groupId" | "at"> & { type: "group.members.changed" };
+export type GroupDeliveryEvent = Pick<GroupEvent, "id" | "groupId" | "at"> & {
+  type: "group.run.delivery_changed";
+  runId: string;
+  delivery: Pick<ResultDelivery, "id" | "artifactId" | "status">;
+};
 
 export type RunState = "queued" | "running" | "waiting_user" | "waiting_computer" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
 export type RunFailureStage = "authorization" | "configuration" | "context" | "execution" | "human_input" | "tool" | "handoff" | "worker";

@@ -5,7 +5,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
-  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
+  GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
@@ -539,9 +539,15 @@ export class HyperbotClient {
   groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;
   groupEvents(groupId: string, cursor: number, signal: AbortSignal | undefined, includeMembers: true):
     AsyncGenerator<GroupEvent | GroupMembershipEvent>;
-  groupEvents(groupId: string, cursor = 0, signal?: AbortSignal, includeMembers = false):
-    AsyncGenerator<GroupEvent | GroupMembershipEvent> {
-    return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events${includeMembers ? "?include=members" : ""}`, cursor, signal);
+  groupEvents(groupId: string, cursor: number, signal: AbortSignal | undefined, options: { includeMembers?: boolean; includeDeliveries: true }):
+    AsyncGenerator<GroupEvent | GroupMembershipEvent | GroupDeliveryEvent>;
+  groupEvents(groupId: string, cursor = 0, signal?: AbortSignal,
+              options: true | { includeMembers?: boolean; includeDeliveries: true } | undefined = undefined):
+    AsyncGenerator<GroupEvent | GroupMembershipEvent | GroupDeliveryEvent> {
+    const query = new URLSearchParams();
+    if (options === true || options?.includeMembers) query.set("include", "members");
+    if (options !== true && options?.includeDeliveries) query.set("deliveries", "1");
+    return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events${query.size ? "?" + query : ""}`, cursor, signal);
   }
 
   conversationEvents(conversationId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {

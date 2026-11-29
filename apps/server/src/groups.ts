@@ -1,4 +1,4 @@
-import type { ArtifactReference, Group, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, MemberKind, Message } from "@hyperbot/contracts";
+import type { ArtifactReference, Group, GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, MemberKind, Message } from "@hyperbot/contracts";
 import type { ConversationStore } from "./conversations.js";
 import type { Sqlite } from "./database.js";
 
@@ -6,7 +6,8 @@ type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>,
   | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">
   | Pick<Extract<GroupEvent, { type: "group.run.output_changed" }>, "type" | "runId" | "attempt" | "change">
   | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">
-  | Pick<GroupMembershipEvent, "type">;
+  | Pick<GroupMembershipEvent, "type">
+  | Pick<GroupDeliveryEvent, "type" | "runId" | "delivery">;
 
 function groupMessage({ conversationId, ...message }: Message): GroupMessage {
   return { ...message, groupId: conversationId };
@@ -106,11 +107,16 @@ export class GroupStore {
     this.db.eventChanged(`group:${groupId}`);
   }
 
-  eventsAfter(groupId: string, cursor: number, includeMembers = false): (GroupEvent | GroupMembershipEvent)[] {
+  eventsAfter(groupId: string, cursor: number, includeMembers = false, deliveryOwner?: string):
+  (GroupEvent | GroupMembershipEvent | GroupDeliveryEvent)[] {
     return this.db.all<{ id: number; at: string; data: string }>(
       `SELECT id, at, data FROM group_events WHERE group_id = ? AND id > ?
-       AND (? OR json_extract(data, '$.type') <> 'group.members.changed') ORDER BY id LIMIT 100`,
-      groupId, cursor, Number(includeMembers),
+       AND (? OR json_extract(data, '$.type') <> 'group.members.changed')
+       AND (json_extract(data, '$.type') <> 'group.run.delivery_changed' OR EXISTS (
+         SELECT 1 FROM runs WHERE id = json_extract(group_events.data, '$.runId')
+           AND group_id = group_events.group_id AND owner_id = ?
+       )) ORDER BY id LIMIT 100`,
+      groupId, cursor, Number(includeMembers), deliveryOwner ?? null,
     ).map(({ id, at, data }) => ({ id, at, groupId, ...JSON.parse(data) as EventContent }));
   }
 }
