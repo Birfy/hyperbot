@@ -110,7 +110,7 @@ const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("ru
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string; resumingComputerWait?: true };
 export type NativeAgentSnapshot = { request: ExecutionRequest; toolBindings: Readonly<Record<string, string>>; memoryIds?: readonly string[] };
-type ContinuationCompatibility = boolean | "memory_context_unavailable" | "input_artifact_context_unavailable";
+type ContinuationCompatibility = boolean | "memory_context_unavailable" | "input_artifact_context_unavailable" | "computer_backend_changed";
 
 function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
   return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];

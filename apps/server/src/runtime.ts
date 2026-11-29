@@ -81,7 +81,7 @@ export class WorkerRuntime implements AgentRuntime {
   async validateContinuation(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void> {
     const body: WorkerMessages["Continuation"] = { protocol: 1, runId, continuation,
       ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) };
-    const response = await this.send("continuation", body, workerId, target?.executionId);
+    const response = await this.send("continuation", body, workerId, target?.executionId, false, target?.signal);
     await this.check(response);
     await this.checkRunReply(response, runId);
   }
@@ -131,7 +131,7 @@ export class WorkerRuntime implements AgentRuntime {
 
   private async step<Path extends "execute" | "resume">(path: Path, request: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
     target?: ExecutionTarget): Promise<ExecutionResult> {
-    const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput);
+    const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput, target?.signal);
     await this.check(response);
     const result: unknown = response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
       ? await this.readStream(response, target?.onOutput)
@@ -180,17 +180,18 @@ export class WorkerRuntime implements AgentRuntime {
   }
 
   private async send<Path extends WorkerRoute>(path: Path, body: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
-    workerId?: string, executionId?: string, streaming = false): Promise<Response> {
+    workerId?: string, executionId?: string, streaming = false, signal?: AbortSignal): Promise<Response> {
     if (!isWorkerMessage(REQUEST_SCHEMA[path], body)) throw new Error(`Invalid Worker ${path} request`);
     const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
     if (streaming) headers.set("accept", WORKER_STREAM);
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
+    const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",
-        signal: AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : path === "continuation" && executionId ? 8_000 : 2_000),
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       });
     } catch (error) {
       const cause = error instanceof Error ? error.cause : undefined;
@@ -247,7 +248,7 @@ export class Queue {
   private workerRetry?: ReturnType<typeof setTimeout>;
   private computerRetry?: ReturnType<typeof setTimeout>;
   private readonly offered = new Map<string, PreparedContext>();
-  private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
+  private readonly active = new Map<string, { control: AbortController; done: Promise<void>; run: ClaimedRun }>();
   private readonly controls = new Set<Promise<void>>();
   private readonly memoryStrategy?: ContextStrategy;
 
@@ -289,12 +290,28 @@ export class Queue {
     });
   }
 
-  async stop(): Promise<void> {
+  async stop(drainMs: number): Promise<void> {
     this.stopping = true;
     clearTimeout(this.workerRetry);
     clearTimeout(this.computerRetry);
     await this.scheduled;
-    await Promise.all([...this.active.values()].map(({ done }) => done));
+    const running = Promise.all([...this.active.values()].map(({ done }) => done));
+    const grace = AbortSignal.timeout(drainMs);
+    try {
+      await withDeadline(running, grace);
+    } catch (error) {
+      if (error !== grace.reason) throw error;
+    }
+    const cancelExecution = this.runtime.cancelExecution?.bind(this.runtime);
+    for (const { control, run } of this.active.values()) {
+      if (control.signal.aborted) continue;
+      control.abort();
+      if (cancelExecution) {
+        const stoppingWorker = Promise.resolve().then(() => cancelExecution(run.id, run.leaseId, run.workerId));
+        this.trackControl(run.id, withDeadline(stoppingWorker, AbortSignal.timeout(5_000)));
+      }
+    }
+    await running;
     await Promise.all(this.controls);
   }
 
@@ -309,7 +326,7 @@ export class Queue {
     active?.control.abort();
     this.offered.delete(runId);
     if (this.runtime.cancel && (active || pause)) {
-      this.trackControl(runId, this.runtime.cancel(runId, active?.workerId ?? pause?.workerId ?? undefined));
+      this.trackControl(runId, this.runtime.cancel(runId, active?.run.workerId ?? pause?.workerId ?? undefined));
     } else if (pause) this.trackControl(runId, this.discard(runId, pause.continuation, pause.workerId ?? undefined));
     this.wake();
   }
@@ -343,13 +360,15 @@ export class Queue {
       }
       const control = new AbortController();
       const done = Promise.resolve().then(() => this.process(run, control.signal)).finally(() => {
-        try { this.store.releaseRunLease(run); }
-        finally {
+        // Startup recovery needs the lease to distinguish undispatched work from a started execution.
+        try {
+          if (!this.stopping || !control.signal.aborted) this.store.releaseRunLease(run);
+        } finally {
           this.active.delete(run.id);
           this.wake();
         }
       }).catch((error: unknown) => this.report(error, run.id));
-      this.active.set(run.id, { control, done, workerId });
+      this.active.set(run.id, { control, done, run });
     }
   }
 
@@ -374,7 +393,7 @@ export class Queue {
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
     const pause = this.store.tools.pause(run.id);
     const target: ExecutionTarget = {
-      executionId: run.leaseId, workerId: run.workerId,
+      executionId: run.leaseId, workerId: run.workerId, signal,
       onOutput: (text) => {
         if (!signal.aborted) this.store.appendRunOutput(run, text);
       },
@@ -412,7 +431,7 @@ export class Queue {
         if (this.desktopTools && this.store.desktopRevision(run.id)) this.desktopTools.requireCompatibleRun(run.id);
         const { request, principalId } = await this.prepareRequest(run, signal);
         enterExecution();
-        result = await this.execute(run, request, principalId, target);
+        result = await this.execute(run, request, principalId, target, signal);
       }
       if (!result) {
         this.offered.delete(run.id);
@@ -541,12 +560,14 @@ export class Queue {
     return { request, principalId: scope.userId };
   }
 
-  private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget): Promise<ExecutionResult> {
+  private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget,
+                        signal: AbortSignal): Promise<ExecutionResult> {
+    signal.throwIfAborted();
     this.requirePreparedContext(run);
     const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
     if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       this.store.beginRunDispatch(run);
-      return this.runtime.execute(request, target);
+      return withDeadline(this.runtime.execute(request, target), signal);
     }
     const prepared = this.offered.get(run.id);
     const toolBindings = Object.fromEntries(Array.from(prepared?.tools.values() ?? [])
@@ -558,7 +579,7 @@ export class Queue {
     const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls));
     try {
       this.store.beginRunDispatch(run);
-      const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
+      const result = await withDeadline(this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target), signal);
       return this.durableResult(run, result);
     } finally {
       connection.close();
@@ -642,7 +663,10 @@ export class Queue {
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
       if (call.status === "ready") {
-        await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId, target.nativeResume ? target : undefined);
+        if (this.runtime.validateContinuation) {
+          await withDeadline(this.runtime.validateContinuation(run.id, pause.continuation, target.workerId,
+            target.nativeResume ? target : undefined), control);
+        }
         control.throwIfAborted();
         this.requirePreparedContext(run);
         if (await this.executeTool(run, call, control)) {
@@ -660,7 +684,7 @@ export class Queue {
     this.requirePreparedContext(run);
     this.resumeComputerWait(run);
     enterExecution();
-    return this.runtime.resume(run.id, pause.continuation, replies, target);
+    return withDeadline(this.runtime.resume(run.id, pause.continuation, replies, target), control);
   }
 
   private matchingTool(run: Run, call: ToolCallRecord): ToolOffer | undefined {
@@ -709,6 +733,8 @@ export class Queue {
         ? { runId: run.id, data: Buffer.from(result.image).toString("base64") } : undefined;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
     } catch (error) {
+      // Startup recovery classifies an executing tool as an unknown outcome.
+      if (this.stopping && control.aborted) throw error;
       if (error instanceof ComputerBackendChanged) {
         this.store.finishTool(call.id, "failed", "The desktop backend changed before this tool executed.");
         throw error;

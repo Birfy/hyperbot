@@ -90,7 +90,7 @@ function done(client, id) {
   return client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
 }
 
-test("a host crash before dispatch reclaims the same persisted run without repeating its input", { timeout: 35_000 }, async (t) => {
+async function verifyUndispatchedRecovery(t, stopSignal) {
   const model = await fixtureModel(t);
   const worker = await startWorker(t, model);
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-pre-dispatch-"));
@@ -129,9 +129,9 @@ test("a host crash before dispatch reclaims the same persisted run without repea
   assert.equal((await before.getRun(receipt.id)).state, "running");
   assert.equal(model.requests.filter((request) => request.input === input).length, 0);
 
-  const exited = once(initial.child, "exit");
-  initial.child.kill("SIGKILL");
-  assert.deepEqual(await exited, [null, "SIGKILL"]);
+  const exited = once(initial.child, "exit", { signal: AbortSignal.timeout(12_000) });
+  initial.child.kill(stopSignal);
+  assert.deepEqual(await exited, stopSignal === "SIGKILL" ? [null, "SIGKILL"] : [0, null]);
   const restarted = await launch();
   const after = new HyperbotClient(restarted.address, ownerToken);
   const resolved = await done(after, receipt.id);
@@ -143,6 +143,43 @@ test("a host crash before dispatch reclaims the same persisted run without repea
   assert.deepEqual((await Array.fromAsync(after.events(receipt.id))).filter(({ type }) => type === "run.state_changed").map(({ state }) => state),
     ["queued", "running", "queued", "running", "succeeded"]);
   assert.equal(model.requests.filter((request) => request.input === input).length, 1);
+}
+
+test("a host crash before dispatch reclaims the same persisted run without repeating its input", { timeout: 35_000 },
+  (t) => verifyUndispatchedRecovery(t, "SIGKILL"));
+test("a graceful host shutdown before dispatch reclaims the same persisted run", { timeout: 35_000 },
+  (t) => verifyUndispatchedRecovery(t, "SIGTERM"));
+
+test("graceful host shutdown stops the current Worker execution and retains queued work", { timeout: 30_000 }, async (t) => {
+  const model = await fixtureModel(t, ["Model waiting at shutdown"]);
+  const worker = await startWorker(t, model);
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-host-shutdown-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const launch = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
+    HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_COMPOSIO_API_KEY: "",
+    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ");
+  const initial = await launch();
+  const before = new HyperbotClient(initial.address, ownerToken);
+  const bot = await before.createBot("Reporter", "Follow the task.");
+  const active = await before.createRun(bot.id, "Model waiting at shutdown", randomUUID());
+  const request = await model.waitFor(active.input);
+  const queued = await before.createRun(bot.id, "Waiting in queue at shutdown", randomUUID());
+  assert.equal((await before.getRun(queued.id)).state, "queued");
+
+  const exited = once(initial.child, "exit", { signal: AbortSignal.timeout(12_000) });
+  initial.child.kill("SIGTERM");
+  assert.deepEqual(await exited, [0, null]);
+  await waitUntil(() => request.state === "disconnected", "Worker to release its upstream request");
+
+  const recovered = new HyperbotClient((await launch()).address, ownerToken);
+  const interrupted = await recovered.getRun(active.id);
+  assert.deepEqual([interrupted.state, interrupted.error], ["interrupted", "host_restarted"]);
+  assert.equal((await done(recovered, queued.id)).output, "Completed");
+  assert.equal(model.requests.filter(({ input }) => input === active.input).length, 1);
+  assert.equal(model.requests.filter(({ input }) => input === queued.input).length, 1);
 });
 
 test("Worker crash retains unstarted work and invalidates previous approvals before tools can execute", { timeout: 55_000 }, async (t) => {

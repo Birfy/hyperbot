@@ -80,6 +80,7 @@ if (features.enabled("app-connections") && (composioKey || policy || extension.c
   connector = new ComposioProvider(store, transport, readConnectorPolicy(policy), url,
     process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
 }
+const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
   compressor: extension?.contextCompressor ?? new RecentTurns(), retriever: extension?.memoryRetriever ?? new KeywordMemories(),
@@ -87,6 +88,7 @@ const app = createApi({
   localTools: extension?.localTools, toolProviders: extension?.toolProviders, toolProviderBindings,
   scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
   maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
+  shutdownDrainMs: watchParent ? 25_000 : undefined,
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
   persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
   logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
@@ -95,7 +97,6 @@ app.addHook("onClose", async () => {
   try { storage.close(); } finally { unlock?.(); }
 });
 
-const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 let closing = false;
 const stop = () => {
   if (closing) return;

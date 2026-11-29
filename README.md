@@ -51,7 +51,7 @@ pnpm bot:serve
 
 启动器在本机生成临时凭据，先完成 SQLite 迁移，再启动 Worker 和基座。Worker 冷启动未就绪或运行中意外退出时，启动器最多连续尝试恢复三次，基座会保留排队任务。数据默认写入 `data/personal`，可用 `HYPERBOT_PERSONAL_DIR` 指定目录。启动器优先使用 `.venv/bin/python`，可通过 `HYPERBOT_PYTHON` 指定其他 Python 3.12 环境。
 
-正常退出时，个人启动器先关闭基座，再停止 Worker。基座停止接单和调度，撤销人工接管租约，并保留最多 30 秒供已有执行提交检查点和结果。未领取的任务会在下次启动后继续排队。
+正常退出时，个人启动器先关闭基座，再停止 Worker。基座停止接单和调度，撤销人工接管租约，并给在途执行 25 秒提交检查点和结果。超过等待时间后，基座按执行 ID 通知 Worker 停止该次执行。重启后，尚未分发的任务沿用原 ID 继续排队，已分发的任务按持久记录恢复或标记中断。外部写入结果不明时不会自动重放。
 
 在另一个终端发消息。
 
@@ -109,6 +109,8 @@ pnpm add --offline ./hyperbot-contracts-0.1.0.tgz ./hyperbot-sdk-0.1.0.tgz
 安装后从 `@hyperbot/sdk` 导入 `HyperbotClient`，用基座 URL 和获准的 API 凭据创建客户端。
 
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
+
+独立部署时，先停止基座，再停止 Worker。基座给在途执行 5 秒提交检查点和结果，再按执行 ID 通知 Worker 停止剩余执行。
 
 `pnpm bot` 也可以连接独立基座。设置 `HYPERBOT_API_URL` 和获准的 API 凭据。已存在多个 Bot 时，用 `HYPERBOT_BOT_ID` 选择要聊天的 Bot。个人模式的数据可在停止启动器后用同一 SQLite 路径打开，例如 `HYPERBOT_DB=data/personal/hyperbot.sqlite pnpm start`。
 

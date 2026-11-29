@@ -9,6 +9,7 @@ export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, Connect
 export interface ExecutionTarget {
   executionId: string;
   workerId?: string;
+  signal?: AbortSignal;
   nativeResume?: NativeToolResume;
   onOutput?(text: string): void;
 }

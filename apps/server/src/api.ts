@@ -45,6 +45,7 @@ interface Options {
   token: string;
   clock?: () => number;
   schedulePollMs?: number;
+  shutdownDrainMs?: number;
   scheduleSource?: ScheduleSource;
   identity?: IdentityProvider;
   webhookIngress?: WebhookIngress;
@@ -62,6 +63,7 @@ interface Options {
 }
 
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
+  shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
   localTools = new LocalTextTools(), toolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
@@ -155,7 +157,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       const scope = store.toolScope(run.id);
       if (!scope) return false;
       const desktopRevision = store.desktopRevision(run.id);
-      if (desktopRevision ? !computers?.compatible(run.id) : store.hasDesktopToolHistory(run.id)) return false;
+      if (desktopRevision && computers && !computers.compatible(run.id)) return "computer_backend_changed";
+      if (desktopRevision ? !computers : store.hasDesktopToolHistory(run.id)) return false;
       const enabled = store.tools.enabled(run.botId);
       const offers = tools.available(scope, enabled);
       const original = new Map(specification.tools?.map((tool) => [tool.name, tool]));
@@ -174,7 +177,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   app.addHook("preClose", async () => {
     shutdown.abort();
     clearInterval(taskTimer);
-    await Promise.all([queue.stop(), computers?.stopMaintenance()]);
+    await Promise.all([queue.stop(shutdownDrainMs), computers?.stopMaintenance()]);
   });
   app.addHook("onListen", async () => { if (agentState) queue.wake(); });
   app.addHook("onClose", async () => {
