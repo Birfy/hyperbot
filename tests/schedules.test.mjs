@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
@@ -49,6 +52,43 @@ test("automatic occurrences advance atomically across busy, missed and replayed 
     assert.deepEqual(store.schedules.history(schedule.id).map(({ status }) => status), ["missed", "busy", "enqueued"]);
   } finally {
     store.close();
+  }
+});
+
+test("a restart records an offline miss and still accepts the occurrence due since startup", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-schedule-restart-"));
+  const path = join(folder, "base.sqlite");
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const firstDue = ms("2026-11-28T01:00Z");
+  const startup = ms("2026-11-30T01:00Z");
+  const beforeRestart = new Store(path);
+  let schedule;
+  try {
+    const bot = beforeRestart.createBot("Scheduler", "Run this task");
+    schedule = beforeRestart.schedules.create({
+      botId: bot.id, name: "Daily task", instruction: "Daily request",
+      startAtLocal: "2026-11-28T09:00", timeZone: "Asia/Shanghai", cadence: "daily",
+    }, localAdmin, firstDue);
+  } finally {
+    beforeRestart.close();
+  }
+
+  const afterRestart = new Store(path);
+  try {
+    const now = startup + 1_000;
+    const occurrence = afterRestart.processScheduledRun(schedule.id, now, startup);
+    assert.deepEqual([occurrence.status, occurrence.scheduledAt], ["enqueued", iso(startup)]);
+    assert.equal(afterRestart.processScheduledRun(schedule.id, now, startup), undefined);
+    assert.deepEqual(afterRestart.schedules.history(schedule.id).map(({ status, scheduledAt, runId }) =>
+      [status, scheduledAt, runId]), [
+      ["enqueued", iso(startup), occurrence.runId],
+      ["missed", iso(firstDue), null],
+    ]);
+    assert.equal(iso(afterRestart.schedules.get(schedule.id).nextDue), "2026-12-01T01:00:00.000Z");
+    assert.equal(afterRestart.claim().id, occurrence.runId);
+    assert.equal(afterRestart.claim(), undefined);
+  } finally {
+    afterRestart.close();
   }
 });
 

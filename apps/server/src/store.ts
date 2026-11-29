@@ -564,12 +564,20 @@ export class Store implements MemoryStore {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
       if (!this.features.enabled("schedules") || !rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
-      const due = rule.nextDue;
+      let due = rule.nextDue;
+      const earliestEligible = Math.max(activeSince, now - 60_000);
+      if (due < earliestEligible) {
+        const missed = this.schedules.recordOccurrence(id, `automatic:${due}`, due, "automatic", "missed", null);
+        const next = nextScheduledAt(rule, earliestEligible - 1);
+        if (next === null || next > now) {
+          this.schedules.advance(id, next);
+          return missed;
+        }
+        due = next;
+      }
       const key = `automatic:${due}`;
       let occurrence: ScheduleOccurrence;
-      if (due < activeSince || now - due > 60_000) {
-        occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "missed", null);
-      } else if (this.features.destination(rule.groupId, rule.handoffBotId)) {
+      if (this.features.destination(rule.groupId, rule.handoffBotId)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "capability_unavailable", null);
       } else if (!this.canConfigureAutomation(rule, rule.botId, rule)) {
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "authorization_revoked", null);
