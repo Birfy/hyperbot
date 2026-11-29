@@ -261,7 +261,8 @@ function drawDetail(current: Selection) {
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
-      ${current.artifacts.map((item) => artifactLink(item, { ...fileActions, canPublish: canPublish && !!run.groupId })).join("")}</section>` : ""}
+      ${current.artifacts.map((item) => artifactLink(item, { ...fileActions,
+        canPublish: canPublish && !!run.groupId && !pending.some(({ artifactId }) => artifactId === item.id) })).join("")}</section>` : ""}
     ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
       const title = item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"

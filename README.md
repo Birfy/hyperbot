@@ -357,6 +357,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天和任务工作台提供文本及 Markdown 的纯文字预览，二进制文件可下载。SDK 的 `previewArtifact(id)` 与 `downloadArtifact(id)` 使用相同的权限，只返回 UTF-8 文件开头最多 64 KiB 的内容，并通过 `truncated` 标明是否有省略。
 
+文件发布失败后，原发起人回到任务就能看到待投递的文件，通过「重试投递」补发已保存的文件。发布成功后，群内只会出现一条对应的附件消息。
+
 `events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 
 群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。

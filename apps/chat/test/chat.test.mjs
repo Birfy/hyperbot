@@ -346,6 +346,9 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
       if (publication.kind === "message" && publication.text === "Quill 已接手并完成发布。" && publication.delivery.attempts === 0) {
         throw new Error("First handoff delivery unavailable");
       }
+      if (publication.kind === "artifact" && publication.delivery.attempts === 0) {
+        throw new Error("First file delivery unavailable");
+      }
       return commit();
     },
   });
@@ -696,10 +699,21 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByRole("button", { name: "Markdown", exact: true }).click();
   await page.getByRole("region", { name: "请求确认" }).getByRole("button", { name: "允许这一次" }).click();
   await page.getByRole("button", { name: "共享到群聊" }).click();
-  await page.getByText("已共享", { exact: true }).waitFor();
+  const retryFile = page.getByRole("button", { name: "重试投递 团队简报.md", exact: true });
+  await retryFile.waitFor();
   const group = (await peerClient.listGroups())[0];
   const { runs } = await peerClient.groupChat(group.id);
   const publishedRun = runs.find(({ run }) => run.input === "生成一份简报").run;
+  const [unpublished] = await userClient.listArtifacts(publishedRun.id);
+  const pendingFile = (await userClient.listResultDeliveries(publishedRun.id)).find(({ artifactId }) => artifactId === unpublished.id);
+  assert.equal(pendingFile?.status, "pending");
+  await assert.rejects(peerClient.downloadArtifact(unpublished.id), { status: 404 });
+  await page.reload();
+  await retryFile.click();
+  await retryFile.waitFor({ state: "hidden" });
+  await page.getByText("已共享", { exact: true }).waitFor();
+  const [fileDelivery] = (await userClient.listResultDeliveries(publishedRun.id)).filter(({ artifactId }) => artifactId === unpublished.id);
+  assert.deepEqual([fileDelivery.id, fileDelivery.status, fileDelivery.attempts], [pendingFile.id, "published", 2]);
   const [published] = await peerClient.listArtifacts(publishedRun.id);
   assert.equal(published.published, true);
   assert.equal(await (await peerClient.downloadArtifact(published.id)).text(), "# 团队简报\n已完成。\n");
@@ -731,10 +745,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await files.getByRole("button", { name: `引用 ${published.name}`, exact: true }).click();
   const removeReference = page.getByRole("button", { name: `移除引用 ${published.name}` });
   await removeReference.click();
-  const fileMessage = (await peerClient.listGroupMessages(group.id)).find(({ source, artifacts }) =>
+  const fileMessages = (await peerClient.listGroupMessages(group.id)).filter(({ source, artifacts }) =>
     source === "artifact" && artifacts?.some(({ id }) => id === published.id));
-  assert(fileMessage);
-  const inlineFile = page.locator(`[data-message-id="${fileMessage.id}"]`);
+  assert.equal(fileMessages.length, 1);
+  const inlineFile = page.locator(`[data-message-id="${fileMessages[0].id}"]`);
   await inlineFile.getByRole("button", { name: `引用 ${published.name}`, exact: true }).press("Enter");
   await removeReference.waitFor();
   assert(await page.locator("#message-text").evaluate((input) => document.activeElement === input));

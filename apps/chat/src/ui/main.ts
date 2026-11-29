@@ -15,7 +15,7 @@ type Draft = { input: string; mentions: string[]; handoff: string; references: A
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
-  artifacts: Map<string, Artifact[]>; pendingReplies: Map<string, string>; refreshingRuns: Set<string>; before: string | null;
+  artifacts: Map<string, Artifact[]>; pendingDeliveries: Map<string, ResultDelivery[]>; refreshingRuns: Set<string>; before: string | null;
   retryableHandoffs: Set<string>;
   references: Map<string, ArtifactReference>;
   quote?: MessageQuote;
@@ -153,7 +153,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   if (!target) return emptyWorkspace();
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
-    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), pendingReplies: new Map(),
+    messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), pendingDeliveries: new Map(),
     refreshingRuns: new Set(), retryableHandoffs: new Set(), references: new Map(), privateRefresh: 0,
   };
   thread = current;
@@ -502,11 +502,12 @@ async function refreshGroupRun(current: Thread, id: string) {
 function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "group.run.output_changed" }>) {
   if (event.type === "group.message.created") {
     current.messages.set(event.message.id, event.message);
-    if (event.message.runId) current.pendingReplies.delete(event.message.runId);
+    if (event.message.runId) removePendingDelivery(current, event.message.runId, null);
   }
   else if (event.type === "group.artifact.published") {
     const artifacts = current.artifacts.get(event.artifact.runId) ?? [];
     current.artifacts.set(event.artifact.runId, [...artifacts.filter(({ id }) => id !== event.artifact.id), event.artifact]);
+    removePendingDelivery(current, event.artifact.runId, event.artifact.id);
   } else {
     const { run } = event;
     const old = current.runs.get(run.id);
@@ -524,24 +525,39 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
   }
 }
 
+function removePendingDelivery(current: Thread, runId: string, artifactId: string | null) {
+  const remaining = current.pendingDeliveries.get(runId)?.filter((delivery) => delivery.artifactId !== artifactId);
+  if (remaining?.length) current.pendingDeliveries.set(runId, remaining);
+  else current.pendingDeliveries.delete(runId);
+}
+
 async function refreshArtifacts(current: Thread, ids: string[]) {
   await Promise.all(ids.map(async (id) => {
     const path = `/api/runs/${segment(id)}`;
     const run = current.runs.get(id);
     const source = current.messages.get(current.source.get(id) ?? "");
-    const shouldCheckReply = current.kind === "group" && has("result-delivery")
-      && run?.state === "succeeded" && !run.childRunId && source?.authorKind === "user" && source.authorId === overview.user.id
+    const canReadReceipts = current.kind === "group" && has("result-delivery")
+      && source?.authorKind === "user" && source.authorId === overview.user.id;
+    const shouldCheckReply = canReadReceipts && run?.state === "succeeded" && !run.childRunId
       && !Array.from(current.messages.values()).some(({ runId }) => runId === id);
+    const files = api<Artifact[]>(`${path}/artifacts`).catch(() => undefined);
     const [artifacts, deliveries] = await Promise.all([
-      api<Artifact[]>(`${path}/artifacts`).catch(() => undefined),
-      shouldCheckReply ? api<ResultDelivery[]>(`${path}/deliveries`).catch(() => undefined) : undefined,
+      files,
+      canReadReceipts ? files.then((items) =>
+        shouldCheckReply || (items ?? current.artifacts.get(id))?.some(({ published }) => !published)
+          ? api<ResultDelivery[]>(`${path}/deliveries`).catch(() => undefined) : undefined) : undefined,
       current.kind === "group" && handoffEndedEarly(run) ? refreshGroupRun(current, id) : undefined,
     ]);
-    if (artifacts) current.artifacts.set(id, artifacts);
+    if (artifacts) {
+      const published = new Set(current.artifacts.get(id)?.filter((file) => file.published).map((file) => file.id));
+      current.artifacts.set(id, artifacts.map((file) => published.has(file.id) ? { ...file, published: true } : file));
+    }
     if (deliveries) {
-      const pending = deliveries.find(({ artifactId, status }) => !artifactId && status === "pending");
-      if (pending && !Array.from(current.messages.values()).some(({ runId }) => runId === id)) current.pendingReplies.set(id, pending.id);
-      else current.pendingReplies.delete(id);
+      const hasReply = Array.from(current.messages.values()).some(({ runId }) => runId === id);
+      const pending = deliveries.filter(({ artifactId, status }) => status === "pending" && (artifactId
+        ? !current.artifacts.get(id)?.some((file) => file.id === artifactId && file.published) : !hasReply));
+      if (pending.length) current.pendingDeliveries.set(id, pending);
+      else current.pendingDeliveries.delete(id);
     }
   }));
   if (thread === current) drawLog(current);
@@ -599,7 +615,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
   const stage = run.parentRunId ? "接手" : run.childRunId ? "发起接力" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
   const artifacts = (current.artifacts.get(run.id) ?? []).filter((file) => !replyFiles.some(({ id }) => id === file.id));
-  const pendingReply = owned ? current.pendingReplies.get(run.id) : undefined;
+  const pending = owned ? current.pendingDeliveries.get(run.id) ?? [] : [];
   if (current.kind === "bot" && run.state === "succeeded" && !artifacts.length) return "";
   return `<section class="run-card" data-run-id="${h(run.id)}"><div class="run-header">
     <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
@@ -612,12 +628,18 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
-    ${pendingReply ? `<div class="actions"><span class="muted">群聊回复待投递</span>
-      <button type="button" data-cmd="retry-delivery" data-id="${h(pendingReply)}" data-run="${h(run.id)}">重试投递</button></div>` : ""}
+    ${pending.map(({ id, artifactId }) => {
+      const file = artifacts.find((item) => item.id === artifactId);
+      const label = artifactId ? file?.name ?? "群聊文件" : "群聊回复";
+      return `<div class="actions"><span class="muted">${h(label)}待投递</span>
+        <button type="button" data-cmd="retry-delivery" data-id="${h(id)}" data-run="${h(run.id)}"
+          ${artifactId ? `aria-label="${h(`重试投递 ${label}`)}"` : ""}>重试投递</button></div>`;
+    }).join("")}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
     ${artifacts.map((item) => current.kind === "bot" ? fileLink(item, has("run-input-artifacts"))
-      : artifactLink(item, { canPublish: owned, canPreview: has("artifact-preview") })).join("")}</section>`;
+      : artifactLink(item, { canPublish: owned && !pending.some(({ artifactId }) => artifactId === item.id),
+        canPreview: has("artifact-preview") })).join("")}</section>`;
 }
 
 function drawLog(current: Thread, forceScroll = false) {
@@ -1012,14 +1034,18 @@ async function perform(button: HTMLButtonElement) {
       const runId = button.dataset.run;
       if (current?.kind !== "group" || !runId) return;
       const receipt = await api<ResultDelivery>(`/api/runs/${segment(runId)}/deliveries/${segment(id)}/retry`, {});
-      if (receipt.status === "published") current.pendingReplies.delete(runId);
-      else notice("投递暂未完成。已保存的结果仍可查看。");
+      if (receipt.status === "published") {
+        removePendingDelivery(current, runId, receipt.artifactId);
+        const files = current.artifacts.get(runId);
+        if (receipt.artifactId && files) current.artifacts.set(runId, files.map((file) =>
+          file.id === receipt.artifactId ? { ...file, published: true } : file));
+      } else notice("投递暂未完成。已保存的结果仍可查看。");
       if (current === thread) drawLog(current);
       break;
     }
     case "publish":
-      await api(`/api/artifacts/${segment(id)}/publish`, {});
-      if (current && button.dataset.run) await refreshArtifacts(current, [button.dataset.run]);
+      try { await api(`/api/artifacts/${segment(id)}/publish`, {}); }
+      finally { if (current && button.dataset.run) await refreshArtifacts(current, [button.dataset.run]); }
       break;
     case "artifacts":
       if (current) {
