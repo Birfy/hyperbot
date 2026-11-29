@@ -1092,16 +1092,18 @@ export class Store implements MemoryStore {
   }
 
   private mayRetryHandoff(run: SummaryRow, principal: Principal): boolean {
-    if (run.state !== "failed" || run.ownerId !== principal.userId) return false;
+    if ((run.state !== "failed" && run.state !== "interrupted") || run.ownerId !== principal.userId) return false;
     const child = this.runRecord(run.id);
     return !!child && !!this.handoffRetryParent(child);
   }
 
   private handoffRetryParent(child: RunRecord): RunRecord | undefined {
-    if (!child.parentRunId || child.state !== "failed" || this.blockedExecution(child)
+    const interruptedByHost = child.state === "interrupted" &&
+      (child.error === "host_restarted" || child.error === "worker_disconnected" || child.error === "worker_timeout");
+    if (!child.parentRunId || (child.state !== "failed" && !interruptedByHost) || this.blockedExecution(child)
       || !this.authorized(child) || child.desktopInputStarted || this.tools.hasNonReplayableCalls(child.id)) return undefined;
     const parent = this.runRecord(child.parentRunId);
-    if (parent?.state !== "failed" || this.blockedExecution(parent) || !this.authorized(parent)) return undefined;
+    if (parent?.state !== child.state || this.blockedExecution(parent) || !this.authorized(parent)) return undefined;
     // A plain execution failure can be retried while the old continuation is discarded.
     // Claiming the retry still requires the child's previous lease to be released.
     if (child.error !== "execution_failed"

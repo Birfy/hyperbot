@@ -34,6 +34,7 @@ const ownedBots = () => overview.bots.filter(({ shared }) => !shared);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
   ?? overview.bots.find((bot) => bot.id === id)?.name ?? "Bot";
 const draftId = (current: Thread) => current.conversationId ?? current.id;
+const handoffEndedEarly = (run?: Run) => !!run?.parentRunId && (run.state === "failed" || run.state === "interrupted");
 
 function threadAvatar(current: Thread) {
   const image = current.kind === "bot" ? botAvatarUrl(overview.bots.find(({ id }) => id === current.id)) : undefined;
@@ -186,7 +187,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       const runs = Array.from(current.runs.values());
       void refreshArtifacts(current, runs.slice(-8).map(({ id }) => id));
       for (const run of runs.slice(0, -8)) {
-        if (run.parentRunId && run.state === "failed") void refreshGroupRun(current, run.id);
+        if (handoffEndedEarly(run)) void refreshGroupRun(current, run.id);
       }
       subscribe(current, `${path}/events`, page.eventCursor);
     }
@@ -449,13 +450,13 @@ async function refreshGroupRun(current: Thread, id: string) {
   const previous = current.runs.get(id);
   const path = `/api/runs/${segment(id)}`;
   try {
-    const summary = previous?.parentRunId && previous.state === "failed" && has("handoff-retry")
+    const summary = handoffEndedEarly(previous) && has("handoff-retry")
       ? await api<RunSummary>(path + "/summary") : undefined;
     const snapshot = summary?.run ?? await api<Run>(path);
     if (thread !== current) return;
     const latest = current.runs.get(id);
     if (latest?.state !== previous?.state && snapshot.state !== latest?.state) return;
-    if (summary && (summary.canRetryHandoff ?? (summary.canManage && !summary.delegated)) && snapshot.state === "failed") {
+    if (summary && (summary.canRetryHandoff ?? (snapshot.state === "failed" && summary.canManage && !summary.delegated))) {
       current.retryableHandoffs.add(id);
     } else current.retryableHandoffs.delete(id);
     current.runs.set(id, mergeRunPreview(snapshot, latest));
@@ -464,7 +465,7 @@ async function refreshGroupRun(current: Thread, id: string) {
   finally {
     current.refreshingRuns.delete(id);
     const latest = current.runs.get(id);
-    if (thread === current && previous?.state !== "failed" && latest?.state === "failed" && latest.parentRunId) {
+    if (thread === current && previous?.state !== latest?.state && handoffEndedEarly(latest)) {
       void refreshGroupRun(current, id);
     }
   }
@@ -481,7 +482,7 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
   } else {
     const { run } = event;
     const old = current.runs.get(run.id);
-    if (run.state !== "failed") current.retryableHandoffs.delete(run.id);
+    if (old?.state !== run.state) current.retryableHandoffs.delete(run.id);
     current.runs.set(run.id, {
       conversationId: null, groupId: current.id, input: current.messages.get(event.sourceMessageId)?.text ?? "",
       output: null, error: null, ...old, ...run,
@@ -506,7 +507,7 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
     const [artifacts, deliveries] = await Promise.all([
       api<Artifact[]>(`${path}/artifacts`).catch(() => undefined),
       shouldCheckReply ? api<ResultDelivery[]>(`${path}/deliveries`).catch(() => undefined) : undefined,
-      current.kind === "group" && run?.parentRunId && run.state === "failed" ? refreshGroupRun(current, id) : undefined,
+      current.kind === "group" && handoffEndedEarly(run) ? refreshGroupRun(current, id) : undefined,
     ]);
     if (artifacts) current.artifacts.set(id, artifacts);
     if (deliveries) {
@@ -578,7 +579,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
-      ${owned && run.state === "failed" && current.retryableHandoffs.has(run.id)
+      ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>

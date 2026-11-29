@@ -200,12 +200,28 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert.equal(store.getRun(interrupted.id).state, "interrupted");
   assert.equal(store.getRun(interrupted.childRunId).state, "interrupted");
   assert.equal(store.claim(), undefined);
+  const stoppedChild = store.getRun(interrupted.childRunId);
+  assert.equal(stoppedChild.error, "host_restarted");
+  assert.equal(store.visibleRunSummary(stoppedChild.id, localAdmin).canRetryHandoff, true);
+  assert.equal(store.executionContext(stoppedChild.id).handoff.output, "stage");
+  const resumed = store.retryHandoff(stoppedChild.id, "retry-after-host-restart", localAdmin);
+  assert.deepEqual([resumed.run.id, resumed.run.state, resumed.run.attempt], [stoppedChild.id, "queued", 1]);
+  assert.equal(store.retryHandoff(stoppedChild.id, "retry-after-host-restart", localAdmin).created, false);
+  const recoveredChild = store.claim();
+  assert.equal(recoveredChild.id, stoppedChild.id);
+  assert.equal(store.executionContext(recoveredChild.id).handoff.output, "stage");
+  store.finish(recoveredChild.id, "succeeded", "recovered after restart", null);
+  store.releaseRunLease(recoveredChild);
+  assert.deepEqual(store.groups.messages(group.id).filter(({ runId }) => runId === stoppedChild.id).map(({ text }) => text),
+    ["recovered after restart"]);
+  assert.equal(store.getRun(interrupted.id).output, "recovered after restart");
 
   const cancellable = enqueue("Cancel the child");
   const stopped = store.cancelRun(cancellable);
   assert.deepEqual(stopped.stopped.map(({ runId }) => runId), [cancellable.id, cancellable.childRunId]);
   assert.equal(store.getRun(cancellable.id).state, "cancelled");
   assert.equal(store.getRun(cancellable.childRunId).state, "cancelled");
+  assert.equal(store.visibleRunSummary(cancellable.childRunId, localAdmin).canRetryHandoff, false);
   assert.deepEqual(store.cancelRun(cancellable).stopped, []);
   assert.equal(store.claim(), undefined);
 
