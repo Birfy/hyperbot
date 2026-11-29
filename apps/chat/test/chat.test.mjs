@@ -38,10 +38,15 @@ function fixtureModel(t) {
     const body = JSON.parse(Buffer.concat(chunks));
     const { messages } = body;
     requests.push(messages);
-    const first = messages.find(({ role }) => role === "user")?.content;
-    let prompt = first;
-    if (typeof first === "string" && first.startsWith("{")) {
-      try { prompt = JSON.parse(first).current_request ?? first; } catch { /* plain text */ }
+    if (messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
+      modelReply(response, body, { role: "assistant", content: JSON.stringify({ decision: "respond", effort: "quick", reason: "fixture" }) },
+        { id: "group-participation", model: "chat-fixture" });
+      return;
+    }
+    const current = messages.findLast(({ role, content }) => role === "user" && typeof content === "string")?.content;
+    let prompt = current;
+    if (current?.startsWith("{")) {
+      try { prompt = JSON.parse(current).current_request ?? current; } catch { /* plain text */ }
     }
     const system = messages.find(({ role }) => role === "system")?.content ?? "";
     const used = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
