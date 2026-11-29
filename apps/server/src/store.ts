@@ -1263,13 +1263,21 @@ export class Store implements MemoryStore {
         kind: "group_message", id, value: { authorKind, authorName, text },
       }));
     }
-    if (!run.conversationId) return [];
+    return this.privateHistoryBefore(run);
+  }
+
+  private privateHistoryBefore(run: Run, sourceIds?: readonly string[]): ContextSource[] {
+    if (!run.conversationId || sourceIds?.length === 0) return [];
+    // Recover saved sources within the same conversation even if newer completed turns changed the recent window.
+    const selection = sourceIds ? "AND r.id IN (SELECT value FROM json_each(?))" : "";
+    const limit = sourceIds ? "" : "LIMIT 32";
     return this.db.all<Turn & { id: string }>(`
       SELECT r.id, request.text AS input, COALESCE(reply.text, r.output) AS output
       FROM runs r JOIN messages request ON request.id = r.origin_message_id LEFT JOIN messages reply ON reply.run_id = r.id
       WHERE r.conversation_id = ? AND r.bot_id = ? AND r.state = 'succeeded' AND r.output IS NOT NULL AND r.memory_command = 0
-      AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT 32
-    `, run.conversationId, run.botId, run.id).reverse().map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
+      AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ${selection} ORDER BY r.rowid DESC ${limit}
+    `, run.conversationId, run.botId, run.id, ...(sourceIds ? [JSON.stringify(sourceIds)] : []))
+      .reverse().map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
   }
 
   saveRunContext(claim: ClaimedRun, snapshot: ContextSnapshot): boolean {
@@ -1374,8 +1382,10 @@ export class Store implements MemoryStore {
     `, run.id, attempt ?? null, attempt ?? null);
     if (!row) return undefined;
     const saved = JSON.parse(row.snapshot) as ContextSnapshot;
+    const history = run.groupId ? this.historyBefore(run) : this.privateHistoryBefore(run, saved.fragments.flatMap((fragment) =>
+      fragment.kind === "source" ? [fragment.sourceId] : fragment.sourceIds));
     return { ...saved, runId: run.id, attempt: row.attempt, createdAt: row.createdAt,
-      modelHistory: materializeContext(this.historyBefore(run), saved.fragments) };
+      modelHistory: materializeContext(history, saved.fragments) };
   }
 
   appendRunOutput(claim: ClaimedRun, text: string): void {

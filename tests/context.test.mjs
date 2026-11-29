@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { localAdmin } from "../apps/server/dist/access.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { WorkerRuntime } from "../apps/server/dist/runtime.js";
 import { Store } from "../apps/server/dist/store.js";
@@ -167,4 +168,62 @@ test("context strategies enforce the history budget, persist provenance, and pro
   assert.deepEqual((await client.runContext(approvalRun.id)).modelHistory, { history: [] });
   assert.equal(calls.at(-1).context.current_request, "先问我交付格式");
   assert.equal(calls.at(-1).body.messages.find(({ role }) => role === "tool").tool_call_id, "format");
+});
+
+test("a saved context keeps its original sources when an earlier automation succeeds on retry", async (t) => {
+  const store = new Store(":memory:");
+  const bot = store.createBot("History", "Use the requested context.");
+  const chat = store.createConversation(bot.id, localAdmin.userId);
+  function settle(run, state, output, error = null) {
+    const lease = store.claim();
+    assert.equal(lease.id, run.id);
+    store.finish(run.id, state, output, error);
+    store.releaseRunLease(lease);
+  }
+  function completed(input) {
+    const { run } = store.enqueue(bot.id, chat.id, input, randomUUID(), localAdmin);
+    settle(run, "succeeded", "Original reply");
+    return run;
+  }
+  const first = completed("The oldest completed turn");
+  const schedule = store.schedules.create({
+    botId: bot.id, conversationId: chat.id, name: "Earlier automation", instruction: "Earlier scheduled turn",
+    cadence: "once", timeZone: "UTC", startAtLocal: "2099-01-01T00:00",
+  }, localAdmin, Date.parse("2099-01-01T00:00Z"));
+  const { runId: priorId } = store.runScheduleNow(schedule.id, "initial", Date.now());
+  settle(store.getRun(priorId), "failed", null, "execution_failed");
+  for (let index = 0; index < 31; index++) completed(`Completed turn ${index + 1}`);
+
+  const requests = [];
+  const token = "saved-context-retry-owner-token";
+  const api = createApi({ store, token, memories: store, retriever: new KeywordMemories(), logger: false,
+    compressor: { id: "first-plus-recent", version: "1", compact(history) {
+      if (history.length < 2) return history.map(({ id }) => ({ kind: "source", sourceId: id }));
+      return [
+        { kind: "summary", sourceIds: [history[0].id], text: "Summary of the oldest completed turn." },
+        { kind: "source", sourceId: history[1].id },
+      ];
+    } },
+    runtime: { async execute(request) {
+      requests.push(request);
+      return { protocol: 1, runId: request.runId, output: "Delivered" };
+    } },
+  });
+  t.after(() => api.close());
+  const client = new HyperbotClient(await api.listen({ port: 0, host: "127.0.0.1" }), token);
+  const finish = (id) => client.waitForRun(id, undefined, AbortSignal.timeout(5_000));
+  const current = await client.sendMessage(chat.id, "Check the original history", "current");
+  assert.equal((await finish(current.id)).state, "succeeded");
+  const saved = await client.runContext(current.id);
+  assert.deepEqual(saved.fragments[0].sourceIds, [first.id]);
+  assert.deepEqual(saved.modelHistory.history, [{ input: "Completed turn 1", output: "Original reply" }]);
+  assert.deepEqual(saved.modelHistory.historySummaries, requests[0].historySummaries);
+
+  await client.retryAutomation(priorId, "retry");
+  assert.equal((await finish(priorId)).state, "succeeded");
+  const recent = store.historyBefore(current);
+  assert.equal(recent.length, 32);
+  assert.equal(recent[0].id, priorId);
+  assert(!recent.some(({ id }) => id === first.id));
+  assert.deepEqual(await client.runContext(current.id, 0), saved);
 });
