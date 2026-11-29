@@ -16,6 +16,8 @@ Use [.env.example](../.env.example) as a starting point. Keep secrets in the ser
 
 Keep the worker on loopback. Stop the API before stopping the worker so active work has time to checkpoint. The standalone API gives in-flight work five seconds to drain. The personal launcher allows 25 seconds and manages shutdown order. After the drain window, the API asks the worker to stop remaining executions by execution ID. The [backup CLI](../apps/server/src/backup-cli.ts) and [server entry point](../apps/server/src/main.ts) are also included in the headless candidate.
 
+The execution plugin opens its own ephemeral loopback listener for Agent Core callbacks. Keep the TypeScript runtime and Python worker in the same network namespace so the Worker can reach that listener.
+
 ## Access
 
 Use the deployment administrator to create users, service principals, workspaces, and application registrations. Issue a credential for each application and user pair. Typical scopes are `bots`, `groups`, `computers`, `connections`, and `workspace`. If an application has an origin allowlist, configure the corresponding origin on its SDK and reference-app server.

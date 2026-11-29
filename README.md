@@ -78,7 +78,7 @@ flowchart LR
 | `@hyperbot/computer`, `@hyperbot/composio` | Per-Bot persistent desktop and CUA, plus account-bound connectors and app triggers. |
 | `@hyperbot/core`, `@hyperbot/contracts`, `@hyperbot/sdk` | Plugin contracts, public data and protocol types, and the client SDK. |
 
-Chat and Workbench consume the public API as separate applications. The headless build, runtime, and plugin packages can be installed without either UI.
+Chat and Workbench consume the public API as separate applications. An embedding can also start the execution queue with the private Agent Core state channel and omit the public API. The headless build, runtime, and plugin packages can be installed without either UI.
 
 ## Plugins
 
@@ -93,7 +93,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Capability | Built-in behavior and extension points |
 | --- | --- |
 | Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. The profile selects the API adapter through `httpServices.api`. |
-| Execution | `executionServices.queue` supplies dispatch, continuation recovery, and draining. A profile can start the queue without an HTTP app. |
+| Execution | `executionServices.queue` supplies dispatch, continuation recovery, and draining. `executionServices.agentStateChannel` connects the Worker to durable state over a dedicated loopback listener. |
 | Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
 | Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
 | Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |

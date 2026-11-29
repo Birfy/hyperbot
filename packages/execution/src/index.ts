@@ -2,17 +2,20 @@ import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence";
 import { Queue } from "./run-queue.js";
 import { memoryCaptureRunnerService } from "./memory-capture.js";
+import { agentStateChannelService } from "./agent-channel.js";
 
 export type QueueFactory = (...args: ConstructorParameters<typeof Queue>) => Pick<Queue, keyof Queue>;
 export const createQueue: QueueFactory = (...args) => new Queue(...args);
 
-export const executionServices = Object.freeze({ queue: pluginService<QueueFactory>("execution-queue"), memoryCaptureRunner: memoryCaptureRunnerService });
+export const executionServices = Object.freeze({ queue: pluginService<QueueFactory>("execution-queue"),
+  memoryCaptureRunner: memoryCaptureRunnerService, agentStateChannel: agentStateChannelService });
 
 export const executionPlugin: HyperbotPlugin = {
   id: "execution-queue",
   version: "1",
   provides: [executionServices.queue],
   requires: [persistenceServices.store],
+  optional: [agentStateChannelService],
   activate(host) {
     const store = host.require(persistenceServices.store);
     let queue: ReturnType<QueueFactory> | undefined;
@@ -29,3 +32,4 @@ export { builtinToolPlugins, createRunTools, executionToolServices, toolsFromPlu
 
 export { runHooksFromPlugins } from "./run-hooks.js";
 export { createMemoryCaptureRunner, memoryCaptureRunnerPlugin, type MemoryCaptureRunner } from "./memory-capture.js";
+export { agentStateChannelPlugin, createAgentStateChannel, type AgentStateChannelFactory } from "./agent-channel.js";

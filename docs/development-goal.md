@@ -34,3 +34,5 @@ Computer management and the connector gateway activate as independent services i
 Schedule polling and automatic memory capture have independent background runner services. The HTTP adapter supplies readiness and shutdown signals. The same runners can execute in a runtime profile without starting an HTTP app.
 
 The execution queue owns wakeups, stale-run recovery, continuation compatibility, and draining. The profile disposes of its queue before the run store. An embedding can start the queue without an HTTP app.
+
+The Agent Core state channel is a separate execution plugin. An embedding can execute native tasks and resume persisted approvals with the public API omitted.

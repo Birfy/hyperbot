@@ -22,11 +22,42 @@ import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { Store } from "../../packages/persistence/dist/store.js";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
+import { WorkerRuntime } from "../../packages/agent-core/dist/index.js";
+import { openEmbeddedAgent } from "../support/embedded-agent.mjs";
 import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
+
+test("Huawei Cloud executes a native Agent Core task through the private channel without starting the public API", { timeout: 65_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const token = randomBytes(32).toString("hex");
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-embedded-"));
+  let embedded;
+  t.after(async () => {
+    await embedded?.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_TOKEN: token, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  embedded = await openEmbeddedAgent(join(folder, "state.sqlite"), new WorkerRuntime(new URL(worker.address), token));
+  const bot = embedded.store.createBot("Embedded acceptance Bot", "Follow the requested output format exactly.");
+  const marker = `HB-${randomInt(100000, 999999)}`;
+  const { run } = embedded.store.enqueue(bot.id, null, `Reply with exactly ${marker} and nothing else.`, randomUUID());
+  embedded.queue.wake();
+  const deadline = AbortSignal.timeout(50_000);
+  let result = embedded.store.getRun(run.id);
+  while (result.state === "queued" || result.state === "running") {
+    await sleep(50, undefined, { signal: deadline });
+    result = embedded.store.getRun(run.id);
+  }
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output.trim(), marker);
+  assert.deepEqual(embedded.issues, []);
+});
 
 test("Huawei Cloud runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {
   const { model, key, url } = modelArtsSettings();

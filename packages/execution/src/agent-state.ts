@@ -6,6 +6,7 @@ import type { PreparedCall } from "@hyperbot/persistence/tool-store";
 import type { ClaimedRun, MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
 
 export const agentStateEndpoint = "/internal/v1/agent-state";
+export type AgentStatePort = Pick<AgentStateBridge, "ready" | "open" | "openBudget">;
 
 export function steeringRevision(policy: SteeringPolicy | undefined, scope: ToolScope | undefined): string | undefined {
   if (!policy || !scope) return undefined;

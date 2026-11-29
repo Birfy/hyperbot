@@ -5,7 +5,7 @@ import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, Mem
 import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
-import { steeringRevision, type AgentStateBridge } from "./agent-state.js";
+import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "@hyperbot/persistence/store";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
@@ -83,7 +83,7 @@ export class Queue {
     private registry: ToolRegistry,
     private artifacts: ArtifactStore,
     private concurrency = 2,
-    private agentState?: AgentStateBridge,
+    private agentState?: AgentStatePort,
     private desktopTools?: DesktopToolProvider,
     private resolveRunHooks?: ResolveRunHooks,
     private steeringPolicy?: SteeringPolicy,

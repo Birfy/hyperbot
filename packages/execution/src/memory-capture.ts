@@ -4,6 +4,7 @@ import { isContextStrategy } from "./context.js";
 import type { MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
 import { eligibleStatements } from "@hyperbot/persistence/memory-eligibility";
 import { persistenceServices } from "@hyperbot/persistence";
+import { agentStateChannelService } from "./agent-channel.js";
 
 export type MemoryCaptureRunner = (options: {
   report(runId?: string): void;
@@ -14,7 +15,7 @@ export const memoryCaptureRunnerService = pluginService<MemoryCaptureRunner | nu
 
 export const memoryCaptureRunnerPlugin: HyperbotPlugin = {
   id: memoryCaptureRunnerService.id, version: "1", provides: [memoryCaptureRunnerService],
-  requires: [persistenceServices.store, persistenceServices.memories], optional: [agentServices.memoryCapture],
+  requires: [persistenceServices.store, persistenceServices.memories], optional: [agentServices.memoryCapture, agentStateChannelService],
   activate(host) {
     const capture = host.get(agentServices.memoryCapture);
     const memories = host.require(persistenceServices.memories);

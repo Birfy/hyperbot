@@ -10,8 +10,6 @@ import { registerUsageApi } from "./usage-api.js";
 import { registerSteeringApi } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { ContextBuilder } from "@hyperbot/execution/context";
-import { AgentStateBridge, agentStateEndpoint } from "@hyperbot/execution/agent-state";
-import { AgentStateConflict, InvalidAgentState } from "@hyperbot/persistence/agent-state";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
@@ -27,20 +25,18 @@ import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
   SchedulePoller, ScheduleRunner, WebhookIngress } from "@hyperbot/core";
-import { createMemoryCaptureRunner, createQueue, createRunTools, type MemoryCaptureRunner, type QueueFactory, type RunToolOptions } from "@hyperbot/execution";
+import { createAgentStateChannel, createMemoryCaptureRunner, createQueue, createRunTools, type AgentStateChannelFactory,
+  type MemoryCaptureRunner, type QueueFactory, type RunToolOptions } from "@hyperbot/execution";
 import type { BackgroundRunner } from "@hyperbot/runtime";
 import { failureStage } from "@hyperbot/persistence/run-diagnostics";
 import { Store } from "@hyperbot/persistence/store";
-
-declare module "fastify" {
-  interface FastifyContextConfig { agentStateCallback?: boolean }
-}
 
 const runStates: readonly RunState[] =
   ["queued", "running", "waiting_user", "waiting_computer", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
 
 interface Options extends RunToolOptions {
   queueFactory?: QueueFactory;
+  agentStateChannel?: AgentStateChannelFactory;
   resolveRunHooks?: ResolveRunHooks;
   steeringPolicy?: SteeringPolicy;
   store: Store;
@@ -68,7 +64,7 @@ interface Options extends RunToolOptions {
   logger?: FastifyServerOptions["logger"];
 }
 
-export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever,
+export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, agentStateChannel, runtime, compressor, memories, retriever,
   memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, token, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, connector: installedConnector, computers: installedComputers,
@@ -82,7 +78,10 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   const { registry: tools, desktopTools, desktopBinding } = createRunTools({ store, memories, artifacts, computers, connector }, toolOptions);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
-  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address(), steeringPolicy) : undefined;
+  const stateChannel = runtime.usesPersistentAgent
+    ? agentStateChannel ? agentStateChannel(steeringPolicy) : createAgentStateChannel(store, steeringPolicy)
+    : undefined;
+  const agentState = stateChannel?.bridge;
   const captureFactory = memoryCaptureRunner === undefined && memoryCapture
     ? createMemoryCaptureRunner(store, memories, memoryCapture) : memoryCaptureRunner;
   const capture = memoryEnabled ? captureFactory?.({
@@ -136,7 +135,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     return principal === "origin_not_allowed" ? undefined : principal;
   }
   function authenticateRequest(request: FastifyRequest, reply: FastifyReply) {
-    if (request.routeOptions.config.agentStateCallback) return;
     if (shutdown.signal.aborted) return issue(reply, 503, "server_shutting_down");
     if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback
       || request.routeOptions.config.workspaceInvitationAcceptance) return;
@@ -157,6 +155,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     if (request.body !== undefined || shutdown.signal.aborted) return authenticateRequest(request, reply);
   });
   app.addHook("onReady", async () => {
+    await stateChannel?.start();
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     if (features.enabled("schedules")) {
       const factory = scheduleRunner ?? (await import("@hyperbot/automation")).createScheduleRunner(scheduleSource ?? store.schedules,
@@ -176,6 +175,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       Promise.resolve().then(() => queue.stop(shutdownDrainMs)),
       Promise.resolve().then(() => computers?.stopMaintenance()),
     ]);
+    results.push(...await Promise.allSettled([Promise.resolve().then(() => stateChannel?.stop())]));
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, "Hyperbot background shutdown failed");
   });
@@ -196,18 +196,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories, !!capture);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
-  if (agentState) app.post(agentStateEndpoint, { config: { agentStateCallback: true }, bodyLimit: 1_600_000 }, async (request, reply) => {
-    if (!request.ip || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)) return issue(reply, 404, "not_found");
-    try {
-      const result = agentState.apply(request.headers.authorization, request.body);
-      if (result === undefined) return issue(reply, 401, "invalid_execution_grant");
-      return { value: result };
-    } catch (error) {
-      if (error instanceof InvalidAgentState) return issue(reply, 400, "invalid_agent_state");
-      if (error instanceof AgentStateConflict) return issue(reply, 409, "agent_state_conflict");
-      throw error;
-    }
-  });
   if (connector) {
     registerConnectionApi(app, store, connector, (id, pause) => queue.cancel(id, pause));
   } else {

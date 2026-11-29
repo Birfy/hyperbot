@@ -91,6 +91,10 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
   const health = await fetch(new URL("/v1/health", application.address), { headers: { authorization: `Bearer ${token}` } });
   assert.equal(health.headers.get("x-profile-fixture"), "application");
   assert.equal((await health.json()).queue.limit, 4);
+  const callback = await fetch(new URL("/internal/v1/agent-state", application.address), {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}",
+  });
+  assert.equal(callback.status, 404);
   const installed = await full.capabilities();
   assert(installed.features.includes("group-chat"));
   assert(installed.features.includes("desktop-cua"));

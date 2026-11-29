@@ -2,7 +2,8 @@ import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteS
 import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
-import { builtinToolPlugins, executionPlugin, executionServices, executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
+import { agentStateChannelPlugin, builtinToolPlugins, executionPlugin, executionServices, executionToolServices,
+  memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
 import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import type { PluginService } from "@hyperbot/runtime";
@@ -40,7 +41,7 @@ let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
 if (!migrateOnly) {
   builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
     ...platformPlugins(process.env, features, [apiToken, workerToken]));
-  replaceable.push(executionPlugin, httpPlugin);
+  replaceable.push(agentStateChannelPlugin, executionPlugin, httpPlugin);
   if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
     maxActive: Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
   if (features.enabled("app-connections") && (process.env.HYPERBOT_COMPOSIO_TOOLKITS || process.env.HYPERBOT_COMPOSIO_API_KEY
@@ -93,7 +94,7 @@ if (migrateOnly) {
   process.exit(0);
 }
 const required = [
-  ...storage, httpServices.api, ...Object.values(agentServices),
+  ...storage, httpServices.api, executionServices.agentStateChannel, ...Object.values(agentServices),
   ...(features.enabled("schedules") ? [automationServices.scheduleRunner] : []),
   ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : []),
 ];
@@ -111,6 +112,7 @@ try {
   }
   app = host.require(httpServices.api)({
     store, closeStoreOnClose: false, memories, token: apiToken, runtime: host.require(agentServices.runtime),
+    agentStateChannel: host.require(executionServices.agentStateChannel),
     modelCatalog: host.require(agentServices.models),
     memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
     compressor: host.require(agentServices.context),

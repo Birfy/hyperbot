@@ -1,6 +1,6 @@
 # Architecture
 
-Hyperbot is a TypeScript application server with a Python agent worker. The server can run without either reference app. External clients use a versioned HTTP API or the TypeScript SDK. The worker and a separately deployed desktop host use private protocols.
+Hyperbot is a TypeScript application runtime with a Python agent worker. An application can embed its execution queue or use the versioned HTTP API through the TypeScript SDK. The worker and a separately deployed desktop host use private protocols.
 
 The composition model follows the [development goal](development-goal.md). `@hyperbot/runtime` is the base composition package. Feature plugins live in independently buildable `@hyperbot/*` workspace packages. Applications choose providers through profiles and start the selected transport. SQLite-backed conversation, approval, and Agent session providers participate in the host transaction. The HTTP plugin exposes the API and event streams.
 
@@ -12,13 +12,16 @@ flowchart TB
     Task["Task workbench"]
     App["Custom application"]
   end
-  Clients <-->|"HTTP and resumable SSE"| API["API · identity, policy, tools, events"]
-  Sources["Clock · signed webhook · Composio"] --> API
-  API <--> DB[("SQLite · durable state and event cursors")]
-  API <-->|"Loopback execution and tool protocol"| Worker["Python · openJiuwen Agent Core"]
-  API --> Artifacts[("Artifact storage")]
-  API --> Desktop["Desktop host · per-bot Linux desktops"]
-  API --> Connectors["Composio or custom transport"]
+  Clients <-->|"HTTP and resumable SSE"| API["Optional application API"]
+  Sources["Clock · signed webhook · Composio"] --> Execution["Execution and tool plugins"]
+  API <--> Execution
+  Execution <--> DB[("SQLite · durable state and event cursors")]
+  Execution -->|"Loopback execution protocol"| Worker["Python · openJiuwen Agent Core"]
+  Worker -->|"Scoped checkpoint and usage callbacks"| Channel["Private Agent Core state channel"]
+  Channel <--> DB
+  Execution --> Artifacts[("Artifact storage")]
+  Execution --> Desktop["Desktop host · per-bot Linux desktops"]
+  Execution --> Connectors["Composio or custom transport"]
   Worker --> Model["OpenAI-compatible model"]
 ```
 
@@ -35,7 +38,7 @@ flowchart TB
 | [`@hyperbot/computer`](../packages/computer) | Computer protocol, desktop host, and Docker and socket adapters |
 | [`@hyperbot/composio`](../packages/composio) | Composio account-bound transport and trigger adapter |
 | [`@hyperbot/persistence`](../packages/persistence) | SQLite provider, durable entities and run state, schema migrations, and backups |
-| [`@hyperbot/execution`](../packages/execution) | Queue, context preparation, tool registry, and execution-side coordination |
+| [`@hyperbot/execution`](../packages/execution) | Queue, context preparation, tool registry, and the private Agent Core state channel |
 | [`@hyperbot/http`](../packages/http) | HTTP and SSE transport, request authorization, and capability routes |
 | [apps/server](../apps/server/src) | Profile assembly and API, desktop, and maintenance launchers |
 | [packages/contracts](../packages/contracts/src) | Shared public types and the worker contract |
@@ -48,7 +51,7 @@ flowchart TB
 ## Run lifecycle
 
 1. An authorized client or trigger submits a task. The API records its identity, destination, input, bot profile version, and idempotency key before it schedules execution.
-2. The dispatcher claims an execution lease. The API resolves the model from the Bot profile revision or the Worker default and binds it to the run. It selects the permitted history, memory, and attachments at the run's cutoff and records the context policy version.
+2. The dispatcher claims an execution lease, selects the model from the Bot profile revision or Worker default, and binds it to the run. It selects the permitted history, memory, and attachments at the run's cutoff and records the context policy version.
 3. The worker streams output and requests tools. The server checks tool schema, scope, version, and approval requirements. It persists events and results for clients to replay.
 4. A question, approval, or takeover can pause the run. A desktop operation can wait for capacity without holding an execution slot. A group handoff creates a child run under the receiving bot's identity.
 5. The API settles the run and maintains separate receipts for result and artifact delivery. A failed delivery can be retried with the original output.
@@ -64,6 +67,8 @@ Each bot has a separate memory store. Private memories apply to the owner's priv
 ## Execution and recovery
 
 Jiuwen Agent Core PersistentAgent runs every Bot task. It keeps a stable session for each conversation and Bot, with a checkpoint per execution. Desktop tools return accessibility text, browser structure and screenshots. Image-capable models see tool images in their next model call. The host stores image data for the duration of the run so a paused task can resume after a restart.
+
+The Agent Core state channel binds an ephemeral port on `127.0.0.1`. The Worker receives a short-lived grant for the active execution or model budget. The queue drains before the listener closes, and a resumed execution receives a fresh grant.
 
 The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentAgent APIs for execution and permission resumption. [JiuwenSwarm execution driver](https://github.com/openJiuwen-ai/jiuwenswarm/blob/4680e5914c5ecef743a13202af57d5985f9e2a26/jiuwenswarm/server/jiuwenmate/execution_driver.py#L89)
 
