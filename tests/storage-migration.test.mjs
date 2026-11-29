@@ -144,6 +144,13 @@ test("move a live data set from native storage to extensions and restore it back
     await assert.rejects(cli(target, "restore", first, extension), { stderr: /Restored artifact checksum mismatch/ });
     await assert.rejects(launch(target, extension), /restore is unfinished/);
     await writeFile(storedContent, storedBytes);
+    const missingDeletion = JSON.parse(priorImport).filter(({ id }) => id !== removed.id);
+    await writeFile(memoryFile, JSON.stringify(missingDeletion));
+    await assert.rejects(cli(target, "restore", first, extension), { stderr: /Restored memory state differs from the backup/ });
+    assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), interruptedRestore);
+    assert.deepEqual(JSON.parse(await readFile(memoryFile, "utf8")), missingDeletion);
+    await assert.rejects(launch(target, extension), /restore is unfinished/);
+    await writeFile(memoryFile, priorImport);
     assert.equal(JSON.parse((await cli(target, "restore", first, extension)).stdout).artifacts, 1);
     await assert.rejects(readFile(marker), { code: "ENOENT" });
     await assert.rejects(launch(target), /does not match the database/);

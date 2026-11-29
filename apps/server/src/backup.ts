@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, copyFile, link, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { desktopHomeArchiveFormat, type ArtifactStore, type DesktopArchives } from "@hyperbot/core";
+import { desktopHomeArchiveFormat, type ArtifactStore, type DesktopArchives, type PortableMemoryStore } from "@hyperbot/core";
 import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerName } from "./data-directory.js";
 import { dockerDesktopArchivesId } from "./desktop-archives.js";
 import { assertStorage, bindStorage, configuredStorage, openStorage, storedStorage, type OpenStorage, type StorageSelection } from "./data-storage.js";
@@ -247,6 +247,24 @@ function verifyStoredArtifact(storage: ArtifactStore, { id, sha256 }: Entry): vo
   }
 }
 
+async function verifyStoredMemories(memories: PortableMemoryStore, input: string, stage: string, expectedDigest: string) {
+  await mkdir(stage, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(stage, "memory-verification-"));
+  try {
+    const snapshot = join(directory, databaseName);
+    await copyFile(join(input, databaseName), snapshot, constants.COPYFILE_EXCL);
+    if (await fileDigest(snapshot) !== expectedDigest) throw new Error("Backup checksum mismatch: database");
+    // Compare against the same migrated portable records used for the import, including legacy backups.
+    new Store(snapshot).close();
+    const db = new Sqlite(snapshot, { readOnly: true });
+    try {
+      if (!isDeepStrictEqual(structuredClone(memories.exportState()), new SqliteMemories(db).exportState())) {
+        throw new Error("Restored memory state differs from the backup");
+      }
+    } finally { db.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
 async function prepareRestoredDatabase(input: string, pendingDatabase: string, directory: string, manifest: Manifest,
                                        selection?: StorageSelection): Promise<void> {
   // Upgrade the staging copy before giving records to a plug-in, including older backup formats.
@@ -324,14 +342,16 @@ export async function restoreBackup(source: string, database: string, desktops?:
       if (await fileDigest(output) !== (attempt.databaseSha256 ?? manifest.databaseSha256)) {
         throw new Error("The restore destination database has changed");
       }
-      if (selection?.artifactStore) {
-        const storage = openStorage(directory, { artifactStore: selection.artifactStore });
+      if (selection?.artifactStore || selection?.memoryStore) {
+        const storage = openStorage(directory, selection);
         try {
-          for (const entry of manifest.artifacts) verifyStoredArtifact(storage.artifacts!, entry);
+          if (storage.artifacts) {
+            for (const entry of manifest.artifacts) verifyStoredArtifact(storage.artifacts, entry);
+          }
+          if (storage.memories) await verifyStoredMemories(storage.memories, input, stage, manifest.databaseSha256);
         } finally { storage.close(); }
-      } else {
-        await checkEntries(artifacts, manifest.artifacts);
       }
+      if (!selection?.artifactStore) await checkEntries(artifacts, manifest.artifacts);
     } else {
       if (profiles.length) {
         const suffix = manifest.version === 1 ? ".tar" : ".archive";
