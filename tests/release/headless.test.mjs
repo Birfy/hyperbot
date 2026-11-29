@@ -105,6 +105,12 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert.deepEqual((await client.listConversations("legacy-bot")).map(({ id }) => id), ["legacy-private"]);
   const duplicateLegacy = await client.sendMessage("legacy-private", "hello", "old-key");
   assert.equal(duplicateLegacy.id, "legacy-run");
+  const legacyCreated = await client.createConversation("legacy-bot");
+  assert.notEqual((await client.createConversation("legacy-bot")).id, legacyCreated.id);
+  const creationKey = randomUUID();
+  let installed = new InstalledClient(host.address, token);
+  const created = await installed.createConversation("legacy-bot", creationKey);
+  assert.notEqual(created.id, legacyCreated.id);
   const computer = await client.botComputer("legacy-bot");
   await client.setBotTool("legacy-bot", "save_text_artifact", true);
   const key = randomUUID();
@@ -147,9 +153,11 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert.equal((await client.getRun(final.id)).output, final.output);
   assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
   assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
-  const installed = new InstalledClient(host.address, token);
+  installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
   assert.equal((await installed.getRun(final.id)).output, final.output);
   assert.equal(await (await installed.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
+  assert.deepEqual(await installed.createConversation("legacy-bot", creationKey), created);
+  assert.equal((await installed.listConversations("legacy-bot")).length, 4);
   assert.equal(modelCalls, 2);
 });
