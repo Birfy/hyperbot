@@ -79,16 +79,24 @@ async function boot() {
     state = ($<HTMLSelectElement>("#state-filter").value || undefined) as RunState | undefined;
     void refreshList().catch(notice);
   };
-  try {
-    await refreshList();
-    const initial = selectedFromHash() ?? page.items[0]?.run.id;
-    if (initial) await select(initial, false);
-    else drawEmpty();
-  } catch (error) {
-    $("#task-list").innerHTML = "<p class=\"empty\">暂时无法读取任务。</p>";
-    drawEmpty();
+  const activeWorkspace = workspace;
+  const linkedTask = selectedFromHash();
+  const initialList = refreshList();
+  const initialListSequence = listSequence;
+  const list = initialList.catch((error: unknown) => {
+    if (workspace !== activeWorkspace || initialListSequence !== listSequence) return;
+    markup($("#task-list"), "<p class=\"empty\">暂时无法读取任务。</p>");
     notice(error);
+  });
+  if (linkedTask) await select(linkedTask, false);
+  await list;
+  if (workspace !== activeWorkspace) return;
+  if (!linkedTask && !selection) {
+    const first = page.items[0];
+    if (first) await select(first.run.id, false);
+    else drawEmpty();
   }
+  if (workspace !== activeWorkspace) return;
   clearInterval(timer);
   timer = setInterval(() => {
     if (document.visibilityState === "visible" && !loadedOlder) void refreshList().catch(() => {});
@@ -165,8 +173,11 @@ async function select(id: string, updateHistory = true) {
   const current: Selection = { id, actions: [], artifacts: [], inputs: [], deliveries: [], events: new Map(),
     cursor: 0, sequence: 0, connection: "连接中" };
   selection = current;
-  if (updateHistory) history.pushState(null, "", `#run/${id}`);
-  else if (!selectedFromHash()) history.replaceState(null, "", `#run/${id}`);
+  const destination = `#run/${id}`;
+  if (destination !== location.hash) {
+    if (updateHistory) history.pushState(null, "", destination);
+    else if (!selectedFromHash()) history.replaceState(null, "", destination);
+  }
   drawList();
   $("#task-detail").innerHTML = `<div class="detail-shell">
     <div id="detail-heading" tabindex="-1"><p class="empty">正在读取任务…</p></div>
@@ -176,7 +187,9 @@ async function select(id: string, updateHistory = true) {
   try { await refreshDetail(current); }
   catch (error) {
     if (selection === current) {
-      $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>无法打开任务</h2><p>${h(error instanceof Error ? error.message : error)}</p></div>`;
+      $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>无法打开任务</h2>
+        <p>${h(error instanceof Error ? error.message : error)}</p>
+        <button type="button" data-cmd="retry-detail">重试任务详情</button></div>`;
     }
     return;
   }
@@ -412,6 +425,7 @@ async function perform(button: HTMLButtonElement) {
       state = undefined;
       return signIn();
     case "select": return select(id);
+    case "retry-detail": return current && select(current.id);
     case "create-bot": return newBot();
     case "create-task": return newTask();
     case "preview-artifact": return openArtifactPreview(id);
@@ -421,7 +435,8 @@ async function perform(button: HTMLButtonElement) {
         if (file) return newTask(current.summary?.run.botId, file);
       }
       break;
-    case "refresh": return Promise.all([refreshList(), current ? refreshDetail(current) : undefined]);
+    case "refresh": return Promise.all([refreshList(),
+      current && (current.summary ? refreshDetail(current) : select(current.id, false))]);
     case "older": return refreshList(true);
     case "cancel":
       await api(`${pathOf(id)}/cancel`, {});

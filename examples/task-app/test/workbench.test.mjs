@@ -188,11 +188,34 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await chatPage.getByRole("button", { name: "继续" }).click();
   await chatPage.getByRole("button", { name: "Markdown", exact: true }).click();
   await page.getByRole("region", { name: "请求确认" }).waitFor();
+  await page.route("**/api/runs?*", (route) =>
+    route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } }), { times: 1 });
   await page.reload();
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  await page.getByText("暂时无法读取任务。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.locator("#task-list").getByRole("button", { name: /生成交接清单/ }).waitFor();
+  assert(page.url().endsWith(`#run/${attached.id}`));
+
+  const snapshotPath = `**/api/runs/${attached.id}/summary`;
+  await page.route(snapshotPath, (route) =>
+    route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } }), { times: 1 });
+  await page.reload();
+  await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  const navigationLength = await page.evaluate(() => history.length);
+  await page.getByRole("button", { name: "重试任务详情", exact: true }).click();
+  await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  assert(page.url().endsWith(`#run/${attached.id}`));
+  assert.equal(await page.evaluate(() => history.length), navigationLength);
+  assert.equal(await page.locator("#detail-heading").evaluate((heading) => document.activeElement === heading), true);
+  await page.route(snapshotPath, (route) => route.abort(), { times: 1 });
+  await page.reload();
+  await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  assert(page.url().endsWith(`#run/${attached.id}`));
   await page.screenshot({ path: join(output, "desktop-approval.png") });
   await page.getByRole("button", { name: "允许这一次" }).click();
-  const snapshotPath = `**/api/runs/${attached.id}/summary`;
   const failedSnapshot = Promise.withResolvers();
   try {
     await Promise.all([page, chatPage].map((tab) => tab.locator("[data-stream-output]").filter({ hasText: /^交接清单$/ }).waitFor()));
