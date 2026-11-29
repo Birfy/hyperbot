@@ -911,7 +911,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await desktop.getByRole("button", { name: "归还电脑" }).waitFor();
   await page.screenshot({ path: join(output, "mobile-computer.png") });
   await desktop.getByRole("button", { name: "归还电脑" }).click();
-  await desktop.getByRole("button", { name: "关闭" }).click();
+  await desktop.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1320, height: 900 });
   await page.getByText("电脑已归还，任务继续完成。", { exact: true }).waitFor();
   assert.equal((await userClient.getRun(pendingTakeover.runId)).state, "succeeded");
@@ -1049,7 +1049,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     await delegatedDesktop.getByRole("button", { name: "归还电脑", exact: true }).click();
     assert.equal((await serviceClient.waitForRun(delegatedDesktopRun.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
   } finally { captureUnavailable = false; }
-  await delegatedDesktop.getByRole("button", { name: "关闭" }).click();
+  await delegatedDesktop.waitFor({ state: "hidden" });
   await serviceTask.getByRole("button", { name: "关闭" }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });

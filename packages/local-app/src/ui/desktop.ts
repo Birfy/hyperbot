@@ -187,6 +187,10 @@ export function openDesktop(target: Target, returned: () => void) {
       throw error;
     }
     forget(lease);
+    if (target.actionId && !controller.signal.aborted) {
+      close();
+      dialog.close();
+    }
     returned();
   });
   screen.onclick = (event) => {

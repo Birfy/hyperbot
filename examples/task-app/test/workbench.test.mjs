@@ -8,6 +8,7 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { createChatApp } from "../../../apps/chat/dist/server.js";
 import { createApi } from "../../../apps/server/dist/api.js";
+import { ComputerManager } from "../../../apps/server/dist/computers.js";
 import { Store } from "../../../apps/server/dist/store.js";
 import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
@@ -29,6 +30,7 @@ async function fixtureModel(t) {
   let failAutomation = true;
   let handoffFailures = 2;
   let handoffTarget;
+  let returnedDesktopFrame = false;
   const releaseReply = Promise.withResolvers();
   const releaseHandoffFailure = Promise.withResolvers();
   t.after(() => { releaseReply.resolve(); releaseHandoffFailure.resolve(); });
@@ -67,6 +69,11 @@ async function fixtureModel(t) {
       if (!result && file && hasReader) message = tool("read-notes", "read_artifact", { artifact_id: file.id });
       else if (String(result?.content).includes("已确认交付")) message = { role: "assistant", content: "已读取原始交接清单。" };
       else message = { role: "assistant", content: "读取附件失败。" };
+    } else if (input === "在工作台接管电脑" || previous.has("workbench-takeover")) {
+      const returned = messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "workbench-takeover");
+      if (returned) returnedDesktopFrame = JSON.stringify(messages).includes("data:image/png;base64,");
+      message = returned ? { role: "assistant", content: "电脑已归还，原任务已完成。" }
+        : tool("workbench-takeover", "computer_request_takeover", { reason: "请在原窗口输入验收文字。" });
     } else if (input === "留在待办") {
       message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
     } else if (input === "补跑自动化任务") {
@@ -107,7 +114,8 @@ async function fixtureModel(t) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return { base: `http://127.0.0.1:${server.address().port}/v1`, releaseReply: releaseReply.resolve,
     releaseHandoffFailure: releaseHandoffFailure.resolve,
-    setHandoffTarget(id) { handoffTarget = id; } };
+    setHandoffTarget(id) { handoffTarget = id; },
+    sawReturnedDesktopFrame: () => returnedDesktopFrame };
 }
 
 async function submitTask(page, input, attach = false) {
@@ -130,10 +138,26 @@ test("task workbench and chat continue the same authorized Agent Core run across
     try { await context.tracing.stop({ path: join(output, "trace.zip") }); }
     finally { await browser.close(); }
   });
+  const fixtureDesktop = await context.newPage();
+  await fixtureDesktop.setViewportSize({ width: 1024, height: 768 });
+  await fixtureDesktop.setContent('<h1>Hyperbot desktop fixture</h1><input aria-label="Review note">');
+  const screenshot = await fixtureDesktop.screenshot();
+  await fixtureDesktop.close();
+  const runningDesktops = new Set();
+  const desktopInput = Promise.withResolvers();
+  const desktopBackend = {
+    width: 1024, height: 768,
+    async running() { return [...runningDesktops]; },
+    async start(id) { runningDesktops.add(id); },
+    async stop(id) { runningDesktops.delete(id); },
+    async snapshot(id) { assert(runningDesktops.has(id)); return screenshot; },
+    async input(id, event) { assert(runningDesktops.has(id)); desktopInput.resolve({ id, event }); },
+    async clearClipboard() {},
+  };
   const model = await fixtureModel(t);
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_WORKER_PORT: "0",
-    HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+    HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture", HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:", undefined, {
     id: "workbench-publisher", version: "1",
@@ -144,7 +168,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
     },
   });
   const server = createApi({
-    token: ownerKey, store, runtime: new WorkerRuntime(new URL(worker.address), workerKey),
+    token: ownerKey, store, runtime: new WorkerRuntime(new URL(worker.address), workerKey), computers: new ComputerManager(store, desktopBackend),
     compressor: new RecentTurns(), retriever: new KeywordMemories(), memories: store,
   });
   t.after(() => server.close());
@@ -373,11 +397,43 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.deepEqual((await sdk.listRuns(conversation.id)).map(({ id }) => id), [attached.id, privateReuse.id]);
 
   await page.getByLabel("任务状态").selectOption("");
-  const linked = queue.getByRole("button", { name: /生成交接清单/ });
-  await linked.click();
+  const { id: computerId } = await sdk.botComputer(bot.id);
+  await sdk.setBotTool(bot.id, "computer_request_takeover", true);
+  const desktopRun = await sdk.createRun(bot.id, "在工作台接管电脑", randomUUID());
+  await page.getByRole("button", { name: "待我处理", exact: true }).click();
+  await inbox.getByRole("heading", { name: "需要接管电脑 · Field Notes" }).waitFor();
+  await inbox.getByRole("button", { name: /^打开任务/ }).click();
+  await page.waitForURL(`**/#run/${desktopRun.id}`);
+  const takeover = page.getByRole("region", { name: "需要接管电脑" });
+  await takeover.getByRole("button", { name: "打开电脑并接管" }).click();
+  const desktop = page.getByRole("dialog", { name: "Field Notes的电脑" });
+  await desktop.getByRole("button", { name: "接管电脑" }).click();
+  await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
+  const input = desktop.getByRole("textbox", { name: "输入到电脑" });
+  await input.fill("工作台接管验收");
+  await desktop.getByRole("button", { name: "输入", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#desktop-paste input')?.value === "");
+  assert.deepEqual(await desktopInput.promise, { id: computerId, event: { type: "text", text: "工作台接管验收" } });
+  await page.route(`**/api/bots/${bot.id}/computer/lease`, async (route) => {
+    assert.equal(route.request().method(), "DELETE");
+    await route.fulfill({ status: 503, json: { error: "computer_backend_unavailable" } });
+  }, { times: 1 });
+  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.getByText("桌面服务暂时不可用。", { exact: true }).waitFor();
+  assert.equal((await sdk.getRun(desktopRun.id)).state, "waiting_user");
+  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.waitFor({ state: "hidden" });
+  await page.getByText("电脑已归还，原任务已完成。", { exact: true }).waitFor();
+  assert(page.url().endsWith(`#run/${desktopRun.id}`));
+  assert.equal((await sdk.getRun(desktopRun.id)).state, "succeeded");
+  assert.equal((await sdk.botComputer(bot.id)).id, computerId);
+  assert.deepEqual(await sdk.listActions(desktopRun.id), []);
+  assert(model.sawReturnedDesktopFrame());
   await page.getByRole("button", { name: "电脑", exact: true }).click();
-  await page.getByRole("dialog", { name: "Field Notes的电脑" }).getByText("桌面未启用").first().waitFor();
-  await page.getByRole("button", { name: "关闭" }).click();
+  await desktop.getByRole("button", { name: "接管电脑" }).click();
+  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.getByRole("button", { name: "接管电脑" }).waitFor();
+  await desktop.getByRole("button", { name: "关闭" }).click();
   const group = await sdk.createGroup("交付群");
   await sdk.addGroupMember(group.id, "bot", bot.id);
   const { runs: [groupRun] } = await sdk.postGroupMessage(group.id,
@@ -509,7 +565,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.deepEqual((await sdk.listGroupMessages(group.id)).filter(({ runId }) => runId === childId)
     .map(({ authorId }) => authorId), [editor.id]);
 
-  await linked.click();
+  await queue.getByRole("button", { name: /生成交接清单/ }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await page.screenshot({ path: join(output, "mobile-result.png"), fullPage: true });
