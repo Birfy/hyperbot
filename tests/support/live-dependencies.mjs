@@ -14,6 +14,33 @@ function composioTriggers(apiKey) {
   return new Composio({ apiKey }).triggers;
 }
 
+export function realtimeSubscription(triggers) {
+  return {
+    async subscribe(callback, filters, onError, signal) {
+      await triggers.subscribe(callback, filters, onError);
+      signal.throwIfAborted();
+      // Composio 0.32.0 returns after binding handlers, before Pusher confirms the subscription.
+      const channel = triggers.pusherService?.connection?.channel;
+      assert.ok(typeof channel?.subscribed === "boolean" && typeof channel.bind === "function"
+        && typeof channel.unbind === "function", "The pinned Composio SDK did not expose its realtime channel");
+      if (channel.subscribed) return;
+
+      const { promise, resolve, reject } = Promise.withResolvers();
+      const event = "pusher:subscription_succeeded";
+      const abort = () => reject(signal.reason);
+      channel.bind(event, resolve);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await promise;
+      } finally {
+        channel.unbind(event, resolve);
+        signal.removeEventListener("abort", abort);
+      }
+    },
+    unsubscribe: () => triggers.unsubscribe(),
+  };
+}
+
 export function modelArtsSettings(env = process.env) {
   const model = env.HYPERBOT_MODEL?.trim();
   const key = env.HYPERBOT_MODEL_KEY?.trim();
@@ -139,7 +166,7 @@ async function pushAcceptanceCommit(repository, token, marker, request, signal) 
 }
 
 export async function receiveGithubCommit(connection, triggerId, token, {
-  signal = AbortSignal.timeout(240_000), triggers = composioTriggers(connection.apiKey), request = fetch,
+  signal = AbortSignal.timeout(240_000), triggers = realtimeSubscription(composioTriggers(connection.apiKey)), request = fetch,
 } = {}) {
   const marker = `hyperbot acceptance ${randomUUID()}`;
   const closing = new AbortController();
@@ -147,12 +174,15 @@ export async function receiveGithubCommit(connection, triggerId, token, {
   const failed = Promise.withResolvers();
   // Subscription errors and the timeout can arrive while GitHub is serving the commit.
   void failed.promise.catch(() => {});
-  const abort = () => failed.reject(new Error("Timed out waiting for the GitHub commit from Composio"));
+  let subscribed = false;
+  const abort = () => failed.reject(new Error(subscribed ? "Timed out waiting for the GitHub commit from Composio"
+    : "Timed out waiting for the Composio realtime subscription"));
   if (signal.aborted) abort();
   else signal.addEventListener("abort", abort, { once: true });
   const wait = (operation) => Promise.race([failed.promise, operation]);
   const filters = { triggerId, triggerSlug: [githubTrigger], connectedAccountId: connection.remoteId,
     authConfigId: connection.authConfigId, userId: connection.userId };
+  const operationSignal = AbortSignal.any([signal, closing.signal]);
   try {
     signal.throwIfAborted();
     await wait(triggers.subscribe((event) => {
@@ -167,9 +197,10 @@ export async function receiveGithubCommit(connection, triggerId, token, {
           return;
         }
       }
-    }, filters, () => failed.reject(new Error("Composio rejected the realtime trigger subscription")))
-      .catch(() => { throw new Error("Could not open the Composio realtime trigger subscription"); }));
-    const sha = await wait(pushAcceptanceCommit(connection.repository, token, marker, request, AbortSignal.any([signal, closing.signal])));
+    }, filters, () => failed.reject(new Error("Composio rejected the realtime trigger subscription")), operationSignal)
+      .catch((cause) => { throw new Error("Could not open the Composio realtime trigger subscription", { cause }); }));
+    subscribed = true;
+    const sha = await wait(pushAcceptanceCommit(connection.repository, token, marker, request, operationSignal));
     const observed = await wait(match.promise);
     assert.equal(observed.sha, sha, "The Composio event did not identify the GitHub acceptance commit");
     const eventId = `github-commit-${sha}`;

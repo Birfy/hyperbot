@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, receiveGithubCommit, verifyLiveGroupSetup } from "./support/live-dependencies.mjs";
+import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, realtimeSubscription, receiveGithubCommit,
+  verifyLiveGroupSetup } from "./support/live-dependencies.mjs";
 
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -103,9 +104,19 @@ test("the configured GitHub writer is required and cannot target the CI reposito
 
 test("the live group trigger matches the subscribed GitHub commit even when the event arrives before the write response", async () => {
   const calls = [];
+  const ready = Promise.withResolvers();
+  const channel = {
+    subscribed: false,
+    bind(event, callback) {
+      assert.equal(event, "pusher:subscription_succeeded");
+      ready.resolve(callback);
+    },
+    unbind(event) { assert.equal(event, "pusher:subscription_succeeded"); },
+  };
   let deliver;
-  const webhook = await receiveGithubCommit(connection, triggerId, "fixture-github-token", {
-    triggers: {
+  const result = receiveGithubCommit(connection, triggerId, "fixture-github-token", {
+    triggers: realtimeSubscription({
+      pusherService: { connection: { channel } },
       async subscribe(callback, filters) {
         assert.deepEqual(filters, { triggerId, triggerSlug: [triggerSlug], connectedAccountId: connection.remoteId,
           authConfigId: connection.authConfigId, userId: connection.userId });
@@ -113,7 +124,7 @@ test("the live group trigger matches the subscribed GitHub commit even when the 
         calls.push("subscribe");
       },
       async unsubscribe() { calls.push("unsubscribe"); },
-    },
+    }),
     async request(url, { method, body, headers, redirect }) {
       assert.equal(url.href, "https://api.github.com/repos/integration/acceptance/contents/hyperbot-acceptance-event.txt");
       assert.equal(headers.authorization, "Bearer fixture-github-token");
@@ -134,6 +145,12 @@ test("the live group trigger matches the subscribed GitHub commit even when the 
       return Response.json({ commit: { sha: newSha } });
     },
   });
+  const registered = await Promise.race([ready.promise, result]);
+  assert.equal(typeof registered, "function");
+  assert.deepEqual(calls, ["subscribe"]);
+  channel.subscribed = true;
+  registered();
+  const webhook = await result;
   assert.deepEqual(calls, ["subscribe", "GET", "PUT", "unsubscribe"]);
   assert.equal(webhook.id, `github-commit-${newSha}`);
   assert.equal(webhook.type, "composio.trigger.message");
@@ -141,6 +158,29 @@ test("the live group trigger matches the subscribed GitHub commit even when the 
     connected_account_id: connection.remoteId, auth_config_id: connection.authConfigId, user_id: connection.userId });
   assert.equal(webhook.data.commit_sha, newSha);
   assert.match(webhook.data.message, /^hyperbot acceptance /);
+});
+
+test("a realtime subscription error prevents writes to the GitHub test repository", async () => {
+  const binding = Promise.withResolvers();
+  let rejected;
+  let unbound = false;
+  let closed = false;
+  const channel = { subscribed: false, bind: () => binding.resolve(), unbind: () => { unbound = true; } };
+  const result = receiveGithubCommit(connection, triggerId, "fixture", {
+    triggers: realtimeSubscription({
+      pusherService: { connection: { channel } },
+      async subscribe(_callback, _filters, onError) { rejected = onError; },
+      async unsubscribe() { closed = true; },
+    }),
+    async request() { assert.fail("GitHub was contacted before the realtime subscription was ready"); },
+  });
+  const settled = assert.rejects(result, /Composio rejected the realtime trigger subscription/);
+  await Promise.race([binding.promise, settled]);
+  assert.equal(typeof rejected, "function");
+  rejected({ status: 403 });
+  await settled;
+  assert.equal(unbound, true);
+  assert.equal(closed, true);
 });
 
 test("the live group trigger fails if GitHub accepts a commit but Composio sends no matching event", async () => {
