@@ -66,6 +66,7 @@ The TypeScript server owns the public API, Bot and group membership, conversatio
 | --- | --- |
 | Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. |
 | Context | `contextCompressor` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
+| Models | `modelCatalog` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
 | Bot memory | `memoryStore`, `memoryRetriever`, and `memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
 | Tools | `localTools` replaces the bundled set. `toolProviders` adds tools enabled per Bot. `scopedToolProviders` adds tools for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
 | Files and images | `artifactStore` replaces byte storage. `attachmentTextReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
@@ -75,7 +76,7 @@ The TypeScript server owns the public API, Bot and group membership, conversatio
 | Schedules, webhooks, and delivery | `scheduleSource` selects due candidates, `webhookIngress` verifies signed input, and `resultPublisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
 | Identity and authorization | `identity` resolves application credentials. `authorization` constrains scopes. The host checks resource grants and revocation. |
 
-Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Model selection is currently deployment-wide and configured on the worker.
+Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Bots inherit the Worker model unless an owner selects a model. The provider endpoint and credentials are configured on the Worker.
 
 ### Add a tool
 
@@ -126,8 +127,8 @@ export default {
       id: "short-agent-core-history",
       version: "1",
       reuseSummary: true,
-      compact(history, budget, signal, previous) {
-        return defaultCompressor.compact(history, Math.min(3_000, budget), signal, previous);
+      compact(history, budget, signal, previous, model) {
+        return defaultCompressor.compact(history, Math.min(3_000, budget), signal, previous, model);
       },
     };
   },

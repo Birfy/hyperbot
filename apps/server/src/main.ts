@@ -9,7 +9,7 @@ import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
-import { configureContextCompressor, configureScheduleSource, loadServerExtensions } from "./server-extension.js";
+import { configureContextCompressor, configureModelCatalog, configureScheduleSource, loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
 import { RemoteComputerBackend } from "./remote-computer.js";
 import { desktopToken } from "./desktop-wire.js";
@@ -85,6 +85,7 @@ const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const runtime = new WorkerRuntime(workerUrl, workerToken);
 const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime,
+  modelCatalog: configureModelCatalog(extension, { list: runtime.listModels.bind(runtime) }),
   memoryCapture: extension?.memoryCapture ?? (!storage.memories || storage.memories.captureMemories ? new AgentCoreMemoryCapture(runtime) : undefined),
   compressor: configureContextCompressor(extension, runtime.compactContext.bind(runtime)),
   retriever: extension?.memoryRetriever ?? new KeywordMemories(),

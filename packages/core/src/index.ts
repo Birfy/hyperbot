@@ -1,10 +1,10 @@
-import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
+import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
 export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, ContextCompressorFactory,
-  DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
+  DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter, ModelCatalog,
   PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
   VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
 
@@ -19,6 +19,7 @@ export interface ExecutionTarget {
 export interface AgentRuntime {
   workerId?(): Promise<string | null>;
   acceptsImages?(workerId: string | undefined): boolean | undefined;
+  defaultModel?(workerId: string | undefined): BotModel | undefined;
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult>;
   validateContinuation?(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void>;
   resume?(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult>;
@@ -129,7 +130,7 @@ export interface MemoryStore {
 
 export interface MemoryCapture extends ContextStrategy {
   /** Return verbatim statements from the owner's message. The host validates the evidence before saving it. */
-  extract(message: string, signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
+  extract(message: string, signal?: AbortSignal, model?: BotModel): readonly string[] | Promise<readonly string[]>;
 }
 
 export interface MemoryRetriever {

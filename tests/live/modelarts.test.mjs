@@ -30,14 +30,18 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
         compact: defaultCompressor.compact.bind(defaultCompressor) };
     } };`);
   const answer = `BOX-${randomInt(100000, 999999)}`;
-  let nativeModelCall = false;
+  const compactionCalls = [];
   const relay = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: cloud.model }] }));
+      return;
+    }
     const raw = Buffer.concat(await Array.fromAsync(request));
     const body = JSON.parse(raw);
     const isCompaction = body.messages.some(({ role, content }) => role === "system" && typeof content === "string"
       && content.includes("Respond with TEXT ONLY")) && !body.tools?.length;
     const forwarded = await forwardModelArts(cloud, request, response, raw, body);
-    if (forwarded && isCompaction) nativeModelCall = true;
+    if (isCompaction) compactionCalls.push({ selectedModel: body.model === cloud.model, forwarded, status: response.statusCode });
   });
   await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => relay.close(resolve)));
@@ -64,7 +68,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
     await rm(folder, { recursive: true, force: true });
   });
   worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
-    HYPERBOT_MODEL: cloud.model, HYPERBOT_MODEL_KEY: "loopback-live-relay",
+    HYPERBOT_MODEL: "hyperbot-unused-compaction-model", HYPERBOT_MODEL_KEY: "loopback-live-relay",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${relay.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
@@ -73,11 +77,13 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
     HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000", HYPERBOT_SERVER_EXTENSION: extension,
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
+  await client.updateBot(conversation.botId, { modelId: cloud.model });
   const run = await client.sendMessage(conversation.id, "What reference code did I give earlier? Reply with only the code.", randomUUID());
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(95_000));
   assert.equal(result.state, "succeeded", result.error);
   const context = await client.runContext(run.id);
-  assert(nativeModelCall, "Agent Core's native compactor must call the real Huawei model");
+  assert(compactionCalls.some(({ selectedModel, forwarded }) => selectedModel && forwarded),
+    `Agent Core's native compactor must call the selected Huawei model (${JSON.stringify(compactionCalls)})`);
   assert.equal(context.strategy.id, "custom-agent-core-context");
   assert(context.fragments[0].sourceIds.includes(oldRunId));
   assert(context.modelHistory.historySummaries[0].includes(answer));
@@ -86,7 +92,8 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
 });
 
 test("Huawei Cloud captures a grounded Bot preference and recalls it in a new conversation", { timeout: 145_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+  const { model, key, url, endpointType } = modelArtsSettings();
+  const deploymentDefault = endpointType === "maas" ? "hyperbot-live-unused-default" : model;
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-capture-"));
   const workerToken = randomBytes(32).toString("hex");
   const token = randomBytes(32).toString("hex");
@@ -97,7 +104,8 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
     await rm(folder, { recursive: true, force: true });
   });
   worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
-    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_MODEL: deploymentDefault, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
@@ -105,6 +113,10 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
   const bot = await client.createBot("Preference guide", "Use the available Bot notes when asked. Follow the reply format.");
+  const catalog = await client.listModels();
+  assert.equal(catalog.defaultModelId, deploymentDefault);
+  assert(catalog.models.some(({ id }) => id === model), "Huawei must expose the configured live model");
+  await client.updateBot(bot.id, { modelId: model, expectedVersion: bot.profileVersion });
   await client.setMemoryCapture(bot.id, true);
   const original = await client.createConversation(bot.id);
   const uniqueLabel = `LARCH-${randomInt(100000, 999999)}`;
@@ -123,6 +135,7 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   const query = await client.sendMessage(next.id, "What title do I prefer for my setup instructions? Return only the title.", randomUUID());
   const result = await client.waitForRun(query.id, undefined, AbortSignal.timeout(45_000));
   assert.equal(result.state, "succeeded", result.error);
+  assert.equal((await client.runContext(query.id)).model.id, model);
   assert.equal(result.output?.trim(), uniqueLabel);
 });
 

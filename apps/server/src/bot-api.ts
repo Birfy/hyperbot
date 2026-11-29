@@ -1,5 +1,9 @@
 import { crc32 } from "node:zlib";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type { BotModel, BotModelCatalog } from "@hyperbot/contracts";
+import type { ModelCatalog } from "@hyperbot/core";
+import { withDeadline } from "./async.js";
+import { isWorkerMessage } from "./worker-protocol.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
@@ -7,7 +11,8 @@ import type { ToolPause } from "./tool-store.js";
 import type { ToolRegistry } from "./tools.js";
 
 const maxAvatarBytes = 40 * 1024;
-const editFields = new Set(["name", "instructions", "avatar", "expectedVersion"]);
+const editFields = new Set(["name", "instructions", "avatar", "expectedVersion", "modelId"]);
+const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$/;
 const profileBodyLimit = 90_000;
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
 
@@ -38,11 +43,33 @@ export function sendBotAvatar(reply: FastifyReply, bytes: Uint8Array | undefined
   return reply.type("image/png").header("X-Content-Type-Options", "nosniff").send(Buffer.from(bytes));
 }
 
-export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRegistry, stop: (id: string, pause?: ToolPause) => void) {
+async function availableModels(catalog?: ModelCatalog): Promise<BotModelCatalog | undefined> {
+  if (!catalog) return undefined;
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    const result: unknown = await withDeadline(catalog.list(signal), signal);
+    if (!isWorkerMessage("ModelCatalogReply", result)) return undefined;
+    const models = result.models.map(({ id, acceptsImages }) => ({ id, acceptsImages }));
+    if (!models.some(({ id }) => id === result.defaultModelId)
+      || new Set(models.map(({ id }) => id)).size !== models.length || models.some(({ id }) => id.trim() !== id)) return undefined;
+    return { defaultModelId: result.defaultModelId, models };
+  } catch {
+    return undefined;
+  }
+}
+
+export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRegistry, stop: (id: string, pause?: ToolPause) => void,
+                               modelCatalog?: ModelCatalog) {
   type BotParams = { Params: { id: string } };
 
   app.get("/v1/bots", async ({ principal }, reply) => principal.scopes.includes("bots")
     ? store.visibleBots(principal) : issue(reply, 403, "scope_required"));
+  app.get("/v1/models", async ({ principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const catalog = await availableModels(modelCatalog);
+    if (!store.access.canUsePrincipal(principal, "bots")) return issue(reply, 403, "scope_required");
+    return catalog ?? issue(reply, 503, "model_catalog_unavailable");
+  });
   app.post("/v1/bots", { bodyLimit: profileBodyLimit }, async ({ principal, body, headers }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const key = headers["idempotency-key"];
@@ -82,12 +109,25 @@ export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRe
     const instructions = field(body, "instructions", 4_000);
     const avatar = readAvatar(value(body, "avatar"));
     const version = value(body, "expectedVersion");
+    const modelId = value(body, "modelId");
     const expectedVersion = typeof version === "number" && Number.isSafeInteger(version) && version > 0 ? version : undefined;
-    if ((!name && !instructions && avatar === undefined) || (Object.hasOwn(body, "name") && !name)
+    if ((!name && !instructions && avatar === undefined && modelId === undefined) || (Object.hasOwn(body, "name") && !name)
       || (Object.hasOwn(body, "instructions") && !instructions) || (Object.hasOwn(body, "avatar") && avatar === undefined)
       || (version !== undefined && expectedVersion === undefined)) return issue(reply, 400, "invalid_bot");
 
-    const bot = store.updateBot(params.id, principal.userId, { name, instructions, avatar, expectedVersion });
+    let model: BotModel | null | undefined;
+    if (modelId === null) model = null;
+    else if (modelId !== undefined) {
+      if (typeof modelId !== "string" || !modelIdPattern.test(modelId) || modelId.trim() !== modelId) {
+        return issue(reply, 400, "invalid_bot_model");
+      }
+      const catalog = await availableModels(modelCatalog);
+      if (!catalog) return issue(reply, 503, "model_catalog_unavailable");
+      if (!store.access.canUsePrincipal(principal, "bots")) return issue(reply, 403, "scope_required");
+      model = catalog.models.find(({ id }) => id === modelId);
+      if (!model) return issue(reply, 400, "invalid_bot_model");
+    }
+    const bot = store.updateBot(params.id, principal.userId, { name, instructions, avatar, expectedVersion, model });
     if (!bot) return issue(reply, 404, "bot_not_found");
     return bot === "conflict" ? issue(reply, 409, "bot_version_conflict") : bot;
   });

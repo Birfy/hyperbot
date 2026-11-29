@@ -315,6 +315,9 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   let firstConnectorAttempt = true;
   const base = createApi({
     token: adminToken, store, connector, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    modelCatalog: { async list() { return { defaultModelId: "default-chat", models: [
+      { id: "default-chat", acceptsImages: true }, { id: "fast-chat", acceptsImages: false },
+    ] }; } },
     runtime: { async execute({ runId, triggerSource }) {
       if (triggerSource === "composio" && firstConnectorAttempt) {
         firstConnectorAttempt = false;
@@ -351,6 +354,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   assert.equal(await settings.getByRole("heading", { name: "Bot Memory" }).count(), 0);
   await settings.getByLabel("Display name").fill("Field Scout");
   await settings.getByLabel("Bot instructions").fill("Reply to the user and include the requested format.");
+  await settings.getByLabel("Model", { exact: true }).selectOption("fast-chat");
   await settings.getByLabel("Upload avatar").setInputFiles({ name: "scout.png", mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwN1/1HwAEGQIobSx3vgAAAABJRU5ErkJggg==", "base64") });
   await settings.getByRole("button", { name: "Save profile" }).click();
@@ -358,6 +362,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await page.getByRole("heading", { name: "Field Scout", level: 1 }).waitFor();
   await page.waitForFunction(() => document.querySelector(".workspace-name .avatar img")?.naturalWidth === 96);
   const [scout] = await sdk.listBots();
+  assert.equal(scout.modelId, "fast-chat");
   const [conversation] = await sdk.listConversations(scout.id);
   const alternate = await sdk.createConversation(scout.id);
   const seeds = await Promise.all([

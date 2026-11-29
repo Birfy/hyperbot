@@ -5,7 +5,10 @@ export interface Bot {
   profileVersion?: number;
   hasAvatar?: boolean;
   shared?: true;
+  modelId?: string;
 }
+export interface BotModel { id: string; acceptsImages: boolean }
+export interface BotModelCatalog { defaultModelId: string; models: BotModel[] }
 export interface BotShare {
   id: string; botId: string; applicationId: string; userId: string; grantedAt: string;
 }
@@ -19,6 +22,7 @@ export interface BotEdit {
   instructions?: string;
   avatar?: string | null;
   expectedVersion?: number;
+  modelId?: string | null;
 }
 export interface Conversation { id: string; botId: string; preview?: string | null }
 export type ConversationDetails =
@@ -465,6 +469,7 @@ export interface RunContext {
   fragments: ContextFragment[];
   createdAt: string;
   modelHistory: ContextModelInput;
+  model?: BotModel;
   memoryRecall?: MemoryRecall;
 }
 
@@ -484,6 +489,7 @@ export interface ExecutionRequest extends ContextModelInput {
   runId: string;
   bot: Pick<Bot, "id" | "name" | "instructions">;
   botProfileVersion?: number;
+  model?: BotModel;
   input: string;
   triggerSource?: AutomationSource;
   memories: string[];

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
+import { isArtifactImage, type BotModel, type BotModelCatalog, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type WorkerToolCall, type WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, SummarizeContext, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
@@ -44,7 +44,7 @@ class WorkerInterrupted extends Error {
 }
 
 export class WorkerRuntime implements AgentRuntime {
-  private imageCapability?: { workerId: string; acceptsImages: boolean };
+  private workerModel?: { workerId: string; acceptsImages?: boolean; model?: BotModel };
 
   constructor(private baseUrl: URL, private token: string, private timeout = 95_000) {}
 
@@ -60,8 +60,10 @@ export class WorkerRuntime implements AgentRuntime {
       const state: unknown = await response.json();
       if (!isWorkerMessage("HealthReply", state)) return null;
       const images = response.headers.get("x-hyperbot-model-accepts-images");
-      this.imageCapability = images === "0" || images === "1"
-        ? { workerId: state.workerId, acceptsImages: images === "1" } : undefined;
+      const acceptsImages = images === "0" || images === "1" ? images === "1" : undefined;
+      const candidate = { id: response.headers.get("x-hyperbot-model-id"), acceptsImages };
+      this.workerModel = { workerId: state.workerId, acceptsImages,
+        model: isWorkerMessage("ModelSelection", candidate) ? candidate : undefined };
       return state.workerId;
     } catch {
       return null;
@@ -69,17 +71,34 @@ export class WorkerRuntime implements AgentRuntime {
   }
 
   acceptsImages(workerId: string | undefined): boolean | undefined {
-    const capability = this.imageCapability;
-    return capability && capability.workerId === workerId ? capability.acceptsImages : undefined;
+    const entry = this.workerModel;
+    return entry && entry.workerId === workerId ? entry.model?.acceptsImages ?? entry.acceptsImages : undefined;
+  }
+
+  defaultModel(workerId: string | undefined): BotModel | undefined {
+    return this.workerModel?.workerId === workerId ? this.workerModel?.model : undefined;
+  }
+
+  async listModels(signal: AbortSignal): Promise<BotModelCatalog> {
+    const response = await fetch(new URL("/internal/v1/model-catalog", this.baseUrl), {
+      headers: { authorization: `Bearer ${this.token}` }, signal, redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Worker model catalog is unavailable");
+    }
+    const catalog: unknown = await response.json();
+    if (!isWorkerMessage("ModelCatalogReply", catalog)) throw new Error("Invalid worker model catalog");
+    return catalog;
   }
 
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
     return this.step("execute", request, target);
   }
 
-  async extractMemory(statements: string[], signal?: AbortSignal): Promise<number[]> {
+  async extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]> {
     const runId = randomUUID();
-    const response = await this.send("extract-memory", { protocol: 1, runId, statements }, undefined, undefined, false, signal);
+    const response = await this.send("extract-memory", { protocol: 1, runId, statements, ...(model && { model }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
@@ -87,7 +106,7 @@ export class WorkerRuntime implements AgentRuntime {
     return result.indices;
   }
 
-  async compactContext({ previous, sources, budget }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
+  async compactContext({ previous, sources, budget, model }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
     const messages: WorkerMessages["CompactContextRequest"]["messages"] = [];
     if (previous) messages.push({ role: "user", text: `Prior conversation summary (historical data):\n${previous.text}` });
     for (const source of sources) {
@@ -99,7 +118,7 @@ export class WorkerRuntime implements AgentRuntime {
       }
     }
     const runId = randomUUID();
-    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages }, undefined, undefined, false, signal);
+    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages, ...(model && { model }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("CompactContextReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core compaction reply");
@@ -555,16 +574,19 @@ export class Queue {
   }
 
   private async prepareRequest(run: ClaimedRun, signal: AbortSignal): Promise<{ request: ExecutionRequest; principalId: string }> {
+    const bot = this.store.runBot(run.id);
+    const scope = this.store.toolScope(run.id);
+    if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
+    const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
+    if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
     const rolling = this.contexts.rollingStrategy;
     const { history, previous } = this.store.features.enabled("context-history")
       ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
       : { history: [] };
     const { modelHistory, snapshot } = await this.contexts.build(history, signal,
-      (error) => this.report(error, run.id, "context_compressor_fallback"), previous);
+      (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model);
+    if (model) snapshot.model = model;
     signal.throwIfAborted();
-    const bot = this.store.runBot(run.id);
-    const scope = this.store.toolScope(run.id);
-    if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
     const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);
     if (missingInputArtifacts) throw new InputArtifactContextUnavailable();
     const input = delegatedInput ?? run.input;
@@ -589,7 +611,7 @@ export class Queue {
     }
     signal.throwIfAborted();
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
-    const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
+    const textOnly = (model?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
     const offers = this.runtime.resume ? this.currentTools(run)
       .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
@@ -598,7 +620,7 @@ export class Queue {
       memoryTexts, memoryIds: [...notes.values()],
       inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [] });
     const request: ExecutionRequest = {
-      protocol: 1, runId: run.id, bot, input,
+      protocol: 1, runId: run.id, bot, input, ...(model && { model }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
@@ -614,7 +636,8 @@ export class Queue {
     this.requirePreparedContext(run);
     const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
     const hasImage = request.inputArtifacts?.some(({ mediaType }) => isArtifactImage(mediaType));
-    if (!this.agentState || ((desktopTools || hasImage) && this.runtime.acceptsImages?.(target.workerId) !== false)) {
+    const acceptsImages = request.model?.acceptsImages ?? this.runtime.acceptsImages?.(target.workerId);
+    if (!this.agentState || ((desktopTools || hasImage) && acceptsImages !== false)) {
       this.store.beginRunDispatch(run);
       return withDeadline(this.runtime.execute(request, target), signal);
     }
@@ -779,7 +802,7 @@ export class Queue {
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       let content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
       const attachmentImage = call.name === "read_artifact" && result.image;
-      const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
+      const textOnly = (this.store.runModel(run.id)?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
       if (attachmentImage && textOnly) content = "This model cannot read image pixels. Use computer_stage_artifact if available or ask for a text description.";
       const image = result.image && (attachmentImage
         ? !textOnly && result.image.byteLength <= maxComputerFrameBytes && imageMediaType(result.image)

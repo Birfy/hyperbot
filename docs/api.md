@@ -29,6 +29,7 @@ From a checkout, import from `./packages/sdk/dist/index.js` after building. In a
 | --- | --- | --- |
 | Health and identity | `GET /v1/health`, `/v1/capabilities`, `/v1/me` | `health`, `capabilities`, `currentUser` |
 | Bot profiles | `GET/POST /v1/bots`, `GET/PATCH /v1/bots/:id` | `listBots`, `createBot`, `getBot`, `updateBot` |
+| Bot model choices | `GET /v1/models` | `listModels` |
 | Conversations | `POST /v1/conversations`, `GET /v1/conversations/:id`, `/members`, `/messages` | `createConversation`, `conversationChat`, `postMessage` |
 | Groups | `GET/POST /v1/groups`, `GET /v1/groups/:id/members`, `POST /v1/groups/:id/messages` | `createGroup`, `addGroupMember`, `postGroupMessage`, `groupChat` |
 | Runs | `GET/POST /v1/runs`, `GET /v1/runs/:id/summary`, `POST /v1/runs/:id/cancel` | `createRun`, `runSummary`, `cancelRun` |
@@ -38,6 +39,12 @@ From a checkout, import from `./packages/sdk/dist/index.js` after building. In a
 | Files and delivery | `POST /v1/artifacts/uploads`, `GET /v1/artifacts/:id/image`, `/download`, `GET /v1/runs/:id/artifacts`, `/deliveries` | `uploadArtifact`, `artifactImage`, `downloadArtifact`, `listArtifacts`, `publishArtifact`, `retryResultDelivery` |
 
 Use `Idempotency-Key` for task submissions and mutations that support replay. Reuse the key with the same logical payload if a response is lost. A changed payload for the same key may return `409`. On `503 capability_unavailable`, check the returned feature ID. Stale attempt-sensitive requests return either the current run or `409 run_attempt_changed`, depending on the operation.
+
+### Bot models
+
+`client.listModels()` returns the deployment default and selectable model IDs with their image capability. Model choices come from the configured worker provider and can be curated by a server extension. Providers without a working `/models` listing still offer the configured default. Discovered alternatives use text capabilities until the catalog explicitly declares image support.
+
+An owner can call `client.updateBot(botId, { modelId, expectedVersion })`. Pass `null` to inherit the Worker default. The model choice is part of the Bot profile revision recorded at enqueue. An inheriting run records the Worker default when it first prepares execution. Attempts and supported continuations keep the recorded selection. Inspect the resolved model using `client.runContext(runId)` after context preparation.
 
 ## Groups and handoffs
 

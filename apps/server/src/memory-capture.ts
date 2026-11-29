@@ -1,3 +1,4 @@
+import type { BotModel } from "@hyperbot/contracts";
 import type { MemoryCapture, MemoryStore } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import { isContextStrategy } from "./context.js";
@@ -20,9 +21,9 @@ export class AgentCoreMemoryCapture implements MemoryCapture {
 
   constructor(private runtime: Pick<WorkerRuntime, "extractMemory">) {}
 
-  async extract(message: string, signal?: AbortSignal): Promise<string[]> {
+  async extract(message: string, signal?: AbortSignal, model?: BotModel): Promise<string[]> {
     const statements = message.split("\n");
-    return (await this.runtime.extractMemory(statements, signal)).map((index) => statements[index]);
+    return (await this.runtime.extractMemory(statements, signal, model)).map((index) => statements[index]);
   }
 }
 
@@ -62,7 +63,8 @@ export class MemoryCaptureQueue {
       const eligible = source ? eligibleStatements(source.message) : [];
       if (source && eligible.length) {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)]);
-        const extracted = await withDeadline(Promise.resolve(this.capture.extract(eligible.join("\n"), signal)), signal);
+        const extracted = await withDeadline(Promise.resolve(this.capture.extract(eligible.join("\n"), signal,
+          this.store.runModel(job.runId))), signal);
         signal.throwIfAborted();
         if (!Array.isArray(extracted)) throw new Error("Invalid memory capture result");
         const exact = eligible.filter((text) => extracted.includes(text)).slice(0, 3);

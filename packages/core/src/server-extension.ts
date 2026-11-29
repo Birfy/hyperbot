@@ -1,4 +1,4 @@
-import type { AppConnection, AppScope, ArtifactReference, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
+import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
 
@@ -39,6 +39,10 @@ export interface AttachmentTextReader extends ContextStrategy {
   /** Return at most 1,000 Unicode characters. Offsets are measured in characters in the extracted text. */
   read(file: Readonly<ArtifactReference>, bytes: Uint8Array, offset: number, signal: AbortSignal):
     { text: string; nextOffset: number | null } | Promise<{ text: string; nextOffset: number | null }>;
+}
+
+export interface ModelCatalog {
+  list(signal: AbortSignal): Promise<BotModelCatalog>;
 }
 
 export interface WebhookIngress {
@@ -143,6 +147,7 @@ export interface ServerExtensionV1 {
   readonly memoryStore?: StorageAdapter<PortableMemoryStore>;
   readonly artifactStore?: StorageAdapter<PortableArtifactStore>;
   readonly attachmentTextReader?: AttachmentTextReader;
+  readonly modelCatalog?: (native: ModelCatalog) => ModelCatalog;
   readonly computerBackend?: ComputerBackend;
   readonly desktopArchives?: DesktopArchives;
   readonly localTools?: ToolProvider;

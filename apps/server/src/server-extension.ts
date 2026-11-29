@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { RollingSummary, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
+import { RollingSummary, type ModelCatalog, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
   type ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -26,7 +26,8 @@ const methods = {
 const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore",
   "attachmentTextReader", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
-const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], "scheduleSource"] as const;
+const factories = ["scheduleSource", "modelCatalog"] as const;
+const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], ...factories] as const;
 
 function hasMethods(value: unknown, required: readonly string[]): boolean {
   return value !== null && typeof value === "object" && required.every((key) => typeof Reflect.get(value, key) === "function");
@@ -51,7 +52,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     throw new Error("Server extension requires apiVersion 1, an ID and a version");
   }
   for (const key of Object.keys(loaded)) {
-    if (![...Object.keys(methods), "apiVersion", "id", "version", "toolProviders", "scopedToolProviders", "scheduleSource"].includes(key)) {
+    if (![...singleComponents, "apiVersion", "id", "version", "toolProviders", "scopedToolProviders"].includes(key)) {
       throw new Error(`Unknown server extension component: ${key}`);
     }
   }
@@ -91,8 +92,8 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     || !archives.restoreFormats.every((format) => typeof format === "string" && componentId.test(format)))) {
     throw new Error("Invalid server extension component: desktopArchives");
   }
-  if (loaded.scheduleSource !== undefined && typeof loaded.scheduleSource !== "function") {
-    throw new Error("Invalid server extension component: scheduleSource");
+  for (const name of factories) {
+    if (loaded[name] !== undefined && typeof loaded[name] !== "function") throw new Error(`Invalid server extension component: ${name}`);
   }
   if (loaded.webhookIngress?.verifyBearer !== undefined && typeof loaded.webhookIngress.verifyBearer !== "function") {
     throw new Error("Invalid server extension component: webhookIngress");
@@ -103,6 +104,13 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     throw new Error("Invalid server extension component: memoryRetriever");
   }
   return loaded;
+}
+
+export function configureModelCatalog(extension: Pick<ServerComponents, "modelCatalog">, native: ModelCatalog): ModelCatalog {
+  if (!extension.modelCatalog) return native;
+  const catalog = extension.modelCatalog(native);
+  if (!hasMethods(catalog, ["list"])) throw new Error("Server extension modelCatalog must return a model catalog");
+  return catalog;
 }
 
 export function configureContextCompressor(extension: Pick<ServerComponents, "contextCompressor">, summarize: SummarizeContext) {

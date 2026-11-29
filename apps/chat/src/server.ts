@@ -25,6 +25,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return client.createBot(body.name, body.instructions, { idempotencyKey: body.key });
   });
   app.get<Id>("/api/bots/:id", ({ params, localClient: client }) => client.getBot(params.id));
+  app.get("/api/models", ({ localClient: client }) => client.listModels());
   app.patch<WithBody<BotEdit>>("/api/bots/:id", { bodyLimit: 90_000 }, ({ params, body, localClient: client }) => client.updateBot(params.id, body));
   app.get<Id>("/api/bots/:id/avatar", async ({ params, localClient: client }, reply) => bytes(reply, await client.botAvatar(params.id)));
   mountPrivateConversations(app);

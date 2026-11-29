@@ -12,7 +12,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
@@ -34,7 +34,7 @@ import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type ContextStrategy, type Conversation, type ConversationPage, type ConversationRunSnapshot,
-  type Delegation, type ExecutionRequest,
+  type BotModel, type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
@@ -148,11 +148,11 @@ type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "con
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 
 type BotRow = Omit<Bot, "profileVersion" | "hasAvatar"> & { profileVersion: number; hasAvatar: number };
-type StoredBotEdit = Omit<BotEdit, "avatar"> & { avatar?: Uint8Array | null };
-const botColumns = "id, name, instructions, profile_version AS profileVersion, avatar IS NOT NULL AS hasAvatar";
+type StoredBotEdit = Omit<BotEdit, "avatar" | "modelId"> & { avatar?: Uint8Array | null; model?: BotModel | null };
+const botColumns = "id, name, instructions, profile_version AS profileVersion, avatar IS NOT NULL AS hasAvatar, json_extract(model, '$.id') AS modelId";
 
-function botView({ hasAvatar, ...bot }: BotRow): Bot {
-  return { ...bot, hasAvatar: hasAvatar === 1 };
+function botView({ hasAvatar, modelId, ...bot }: BotRow): Bot {
+  return { ...bot, hasAvatar: hasAvatar === 1, ...(modelId ? { modelId } : {}) };
 }
 
 function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactReference {
@@ -194,7 +194,7 @@ export class Store implements MemoryStore {
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
       migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
       migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-      migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture];
+      migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -253,16 +253,18 @@ export class Store implements MemoryStore {
       if (!current) return undefined;
       if (edit.expectedVersion !== undefined && edit.expectedVersion !== current.profileVersion) return "conflict";
       this.db.prepare(`UPDATE bots SET name = ?, instructions = ?, avatar = CASE WHEN ? THEN ? ELSE avatar END,
+        model = CASE WHEN ? THEN ? ELSE model END,
         profile_version = profile_version + 1 WHERE id = ?`)
-        .run(edit.name ?? current.name, edit.instructions ?? current.instructions, Number(edit.avatar !== undefined), edit.avatar ?? null, id);
+        .run(edit.name ?? current.name, edit.instructions ?? current.instructions, Number(edit.avatar !== undefined), edit.avatar ?? null,
+          Number(edit.model !== undefined), edit.model ? JSON.stringify(edit.model) : null, id);
       this.saveBotRevision(id);
       return this.getBot(id)!;
     });
   }
 
   private saveBotRevision(id: string): void {
-    this.db.prepare(`INSERT INTO bot_profile_revisions (bot_id, version, name, instructions)
-      SELECT id, profile_version, name, instructions FROM bots WHERE id = ?`).run(id);
+    this.db.prepare(`INSERT INTO bot_profile_revisions (bot_id, version, name, instructions, model)
+      SELECT id, profile_version, name, instructions, model FROM bots WHERE id = ?`).run(id);
   }
 
   computer(botId: string): { id: string; botId: string } | undefined {
@@ -363,6 +365,18 @@ export class Store implements MemoryStore {
   runBot(runId: string): ExecutionRequest["bot"] | undefined {
     return this.db.get(`SELECT b.bot_id AS id, b.name, b.instructions FROM runs r JOIN bot_profile_revisions b
       ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version WHERE r.id = ?`, runId);
+  }
+
+  runModel(runId: string): BotModel | undefined {
+    const row = this.db.get<{ model: string | null }>(`SELECT COALESCE(r.model, b.model) AS model FROM runs r
+      JOIN bot_profile_revisions b ON b.bot_id = r.bot_id AND b.version = r.bot_profile_version WHERE r.id = ?`, runId);
+    return row?.model ? JSON.parse(row.model) as BotModel : undefined;
+  }
+
+  bindRunModel(run: ClaimedRun, model: BotModel): boolean {
+    return this.db.prepare(`UPDATE runs SET model = COALESCE(model, ?) WHERE id = ? AND state = 'running'
+      AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = runs.id AND id = ?)`)
+      .run(JSON.stringify(model), run.id, run.leaseId).changes === 1;
   }
 
   createConversation(botId: string, ownerId: string, applicationId: string | null = null, key?: string, reuseExisting = false): Conversation {
@@ -1622,6 +1636,7 @@ export class Store implements MemoryStore {
       JOIN context_snapshots c ON c.run_id = r.id
       WHERE current.id = ? AND r.bot_id = current.bot_id AND r.owner_id = current.owner_id
       AND r.application_id IS current.application_id AND r.rowid < current.rowid AND r.state = 'succeeded'
+      AND r.model IS current.model
       AND c.attempt = r.execution_attempt
       AND json_extract(c.snapshot, '$.strategy.id') = ? AND json_extract(c.snapshot, '$.strategy.version') = ?
       AND json_extract(c.snapshot, '$.fragments[0].kind') = 'summary'

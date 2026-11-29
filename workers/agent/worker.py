@@ -18,6 +18,8 @@ from time import monotonic
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import httpx
+
 from openjiuwen.core.common.logging.log_config import configure_log_config
 
 # Configure this before importing Agent Core modules that initialize their loggers.
@@ -33,7 +35,8 @@ from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from worker_protocol import (
     AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
-    MemoryExtractionReply, MemoryExtractionRequest, ResumeRequest, RunRequest, WorkerAnswer, WorkerError, WorkerPause,
+    MemoryExtractionReply, MemoryExtractionRequest, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest,
+    WorkerAnswer, WorkerError, WorkerPause,
 )
 
 LOGGER = logging.getLogger("hyperbot.worker")
@@ -49,6 +52,7 @@ class PendingRun:
     interrupts: set[str]
     expires_at: float
     emitter: TurnEmitter
+    accepts_images: bool
 
 
 class ContinuationUnavailable(Exception):
@@ -127,6 +131,12 @@ class JiuwenRuntime:
         self.api_base = api_base
         self.api_key = api_key
         self.accepts_images = accepts_images
+        try:
+            self.default_model = ModelSelection(id=model_name, acceptsImages=accepts_images)
+        except ValueError:
+            self.default_model = None
+        self.model_catalog_lock = asyncio.Lock()
+        self.model_catalog_cache: tuple[float, ModelCatalogReply] | None = None
         self.worker_id = uuid4().hex
         self.pending: dict[tuple[str, str], PendingRun] = {}
         self.active: dict[str, asyncio.Task] = {}
@@ -136,6 +146,49 @@ class JiuwenRuntime:
 
     async def health(self) -> dict:
         return {"protocol": 1, "workerId": self.worker_id}
+
+    async def model_catalog(self) -> ModelCatalogReply:
+        if self.default_model is None:
+            raise ValueError("Model is unavailable for discovery")
+        async with self.model_catalog_lock:
+            if self.model_catalog_cache and self.model_catalog_cache[0] > monotonic():
+                return self.model_catalog_cache[1]
+            models = {self.model_name: self.default_model}
+            try:
+                async with asyncio.timeout(3):
+                    await self.discover_models(models)
+            except (httpx.HTTPError, TimeoutError, ValueError):
+                models = {self.model_name: self.default_model}
+            result = ModelCatalogReply(defaultModelId=self.model_name, models=list(models.values()))
+            self.model_catalog_cache = (monotonic() + (60 if len(models) > 1 else 10), result)
+            return result
+
+    async def discover_models(self, models: dict[str, ModelSelection]) -> None:
+        endpoint = httpx.URL(self.api_base).copy_with(query=None, fragment=None)
+        endpoint = endpoint.copy_with(path=endpoint.path.rstrip("/") + "/models")
+        headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
+        async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
+            async with client.stream("GET", endpoint) as response:
+                response.raise_for_status()
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 256 * 1024:
+                        raise ValueError("Model catalog is too large")
+        catalog = json.loads(data)
+        entries = catalog.get("data") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            model_id = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(model_id, str) or model_id in models:
+                continue
+            try:
+                models[model_id] = ModelSelection(id=model_id, acceptsImages=False)
+            except ValueError:
+                continue
+            if len(models) >= 128:
+                break
 
     async def begin_step(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes, streaming: bool):
         await self.prune()
@@ -219,7 +272,10 @@ class JiuwenRuntime:
 
     def native_spec(self, request: ExecutionRequest, system: str):
         from persistent import persistent_spec
-        return persistent_spec(request, system, self.model_name, self.api_base, self.api_key)
+        return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key)
+
+    def selected_name(self, model: ModelSelection | None) -> str:
+        return model.id if model else self.model_name
 
     async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
         system, query = self.agent_inputs(request, bool(request.agentHost and request.agentHost.groupId))
@@ -227,9 +283,10 @@ class JiuwenRuntime:
             from persistent import run_persistent
             return await run_persistent(request, self.native_spec(request, system), query, request.agentHost, progress)
 
-        tools = [tool for tool in request.tools if self.accepts_images or tool.name != "computer_view"]
+        accepts_images = request.model.acceptsImages if request.model else self.accepts_images
+        tools = [tool for tool in request.tools if accepts_images or tool.name != "computer_view"]
         config = ReActAgentConfig(max_iterations=12 if tools else 1, parallel_tool_calls=False)
-        config.configure_model_client("OpenAI", self.api_key, self.api_base, self.model_name, verify_ssl=True)
+        config.configure_model_client("OpenAI", self.api_key, self.api_base, self.selected_name(request.model), verify_ssl=True)
         config.configure_prompt_template([{"role": "system", "content": system}])
         agent = ReActAgent(AgentCard(id=request.runId, name=request.bot.name, description="Hyperbot task"))
         agent.configure(config)
@@ -243,7 +300,7 @@ class JiuwenRuntime:
         session = create_agent_session(session_id=request.runId, card=agent.card, checkpointer=NoopCheckpointer(),
                                        stream_writer_manager=StreamWriterManager(emitter), close_stream_on_post_run=False)
         await session.pre_run(inputs=inputs)
-        return await self.step(request.runId, agent, session, emitter, inputs, progress)
+        return await self.step(request.runId, agent, session, emitter, inputs, progress, accepts_images)
 
     async def resume(self, request: ResumeRequest, progress: StepOutput | None = None) -> dict:
         if request.persistent is not None:
@@ -265,7 +322,7 @@ class JiuwenRuntime:
         for reply in request.replies:
             content = reply.content
             if reply.image and reply.ok:
-                if self.accepts_images:
+                if pending.accepts_images:
                     mime = "image/jpeg" if reply.image.startswith("/9j/") else (
                         "image/webp" if reply.image.startswith("UklGR") else "image/png")
                     content = [{"type": "text", "text": content},
@@ -274,7 +331,7 @@ class JiuwenRuntime:
                     content += " Read the current window with computer_read_window if it is available."
             answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})
         return await self.step(request.runId, pending.agent, pending.session, pending.emitter,
-                               {"query": answer, "conversation_id": request.runId}, progress)
+                               {"query": answer, "conversation_id": request.runId}, progress, pending.accepts_images)
 
     async def discard(self, request: Continuation) -> dict:
         pending = self.pending.pop((request.runId, request.continuation), None)
@@ -346,7 +403,7 @@ class JiuwenRuntime:
                     await pending.session.post_run()
 
     async def step(self, run_id: str, agent: ReActAgent, session: Session, emitter: TurnEmitter,
-                   inputs: dict, progress: StepOutput | None) -> dict:
+                   inputs: dict, progress: StepOutput | None, accepts_images: bool) -> dict:
         parked = False
         try:
             emitter.reset()
@@ -366,7 +423,7 @@ class JiuwenRuntime:
                 if not 0 < len(calls) <= 16 or len(interrupt_ids) != len(calls) or "" in interrupt_ids or len(self.pending) >= 64:
                     raise RuntimeError("Invalid Agent Core interruption or capacity exhausted")
                 continuation = uuid4().hex
-                self.pending[(run_id, continuation)] = PendingRun(agent, session, interrupt_ids, monotonic() + 1800, emitter)
+                self.pending[(run_id, continuation)] = PendingRun(agent, session, interrupt_ids, monotonic() + 1800, emitter, accepts_images)
                 parked = True
                 return {"continuation": continuation, "tools": calls}
             output = result.get("output")
@@ -417,13 +474,22 @@ class WorkerHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
+        if self.path == "/internal/v1/model-catalog":
+            try:
+                catalog = self.await_worker(self.runtime.model_catalog(), 4)
+                self.send_json(200, catalog.model_dump())
+            except (TimeoutError, ValueError):
+                self.send_error_reply(503, "model_catalog_unavailable")
+            return
         if self.path != "/internal/v1/health":
             self.send_error_reply(404, "not_found")
             return
         pending = asyncio.run_coroutine_threadsafe(self.runtime.health(), self.loop)
         try:
-            self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump(),
-                           {"X-Hyperbot-Model-Accepts-Images": "1" if self.runtime.accepts_images else "0"})
+            headers = {"X-Hyperbot-Model-Accepts-Images": "1" if self.runtime.accepts_images else "0"}
+            if self.runtime.default_model:
+                headers["X-Hyperbot-Model-Id"] = self.runtime.default_model.id
+            self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump(), headers)
         except TimeoutError:
             pending.cancel()
             self.send_error_reply(503, "worker_unavailable")
@@ -477,12 +543,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
             if isinstance(request, CompactContextRequest):
                 from context_compaction import PROCESSOR, compact_history
-                native = compact_history(request, self.runtime.model_name, self.runtime.api_base, self.runtime.api_key)
+                native = compact_history(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)
                 output = self.await_worker(asyncio.wait_for(native, timeout=21), 22)
                 response = CompactContextReply(protocol=1, runId=request.runId, output=output, processor=PROCESSOR)
             elif isinstance(request, MemoryExtractionRequest):
                 from memory_extraction import extract_preferences
-                operation = extract_preferences(request, self.runtime.model_name, self.runtime.api_base, self.runtime.api_key)
+                operation = extract_preferences(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)
                 indices = self.await_worker(asyncio.wait_for(operation, timeout=25), 26)
                 response = MemoryExtractionReply(protocol=1, runId=request.runId, indices=indices)
             elif is_step:

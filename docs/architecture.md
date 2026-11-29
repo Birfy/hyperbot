@@ -34,7 +34,7 @@ flowchart TB
 ## Run lifecycle
 
 1. An authorized client or trigger submits a task. The API records its identity, destination, input, bot profile version, and idempotency key before it schedules execution.
-2. The dispatcher claims an execution lease. The API selects the permitted history, memory, and attachments at the run's cutoff and records the context policy version.
+2. The dispatcher claims an execution lease. The API resolves the model from the Bot profile revision or the Worker default and binds it to the run. It selects the permitted history, memory, and attachments at the run's cutoff and records the context policy version.
 3. The worker streams output and requests tools. The server checks tool schema, scope, version, and approval requirements. It persists events and results for clients to replay.
 4. A question, approval, or takeover can pause the run. A desktop operation can wait for capacity without holding an execution slot. A group handoff creates a child run under the receiving bot's identity.
 5. The API settles the run and maintains separate receipts for result and artifact delivery. A failed delivery can be retried with the original output.
@@ -45,7 +45,7 @@ A fresh enqueue has attempt `0`. Eligible retries retain the run ID and create a
 
 Private chats pass authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. When older history needs compaction, the default strategy invokes Agent Core's `ContextEngine` with `FullCompactProcessor`. The API validates sources, stores the resulting summary alongside exact recent turns, and can carry the summary between private runs. An extension can replace the host context policy. Run context records the selected policy, budget, and references.
 
-Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. Pin durable preferences and use tags to improve keyword recall. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running.
+Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. Pin durable preferences and use tags to improve keyword recall. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running. Native compaction and background preference extraction use the model recorded on the source run.
 
 ## Execution and recovery
 

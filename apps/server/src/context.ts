@@ -1,4 +1,4 @@
-import type { ContextFragment, ContextSource, ContextStrategy, RunContext } from "@hyperbot/contracts";
+import type { BotModel, ContextFragment, ContextSource, ContextStrategy, RunContext } from "@hyperbot/contracts";
 import { estimateContextTokens, materializeContext, RecentTurns, type ContextCompressor, type ContextSummary } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 
@@ -30,14 +30,14 @@ export class ContextBuilder {
     return this.tokenBudget && this.compressor.reuseSummary === true ? this.strategy : undefined;
   }
 
-  async build(sources: ContextSource[], signal: AbortSignal, onFallback: (cause: unknown) => void, previous?: ContextSummary) {
+  async build(sources: ContextSource[], signal: AbortSignal, onFallback: (cause: unknown) => void, previous?: ContextSummary, model?: BotModel) {
     signal.throwIfAborted();
     if (!sources.length || !this.tokenBudget) return this.select(sources, [], this.strategy);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
     try {
       const input = structuredClone(sources);
       const selection = await withDeadline(Promise.resolve(this.compressor.compact(input, this.tokenBudget, deadline,
-        previous && structuredClone(previous))), deadline);
+        previous && structuredClone(previous), model && { ...model })), deadline);
       return this.select(sources, selection, this.strategy);
     } catch (cause) {
       signal.throwIfAborted();

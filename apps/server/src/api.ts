@@ -28,7 +28,7 @@ import type { EventTopic } from "./event-updates.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, AttachmentTextReader, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore,
+import type { AgentRuntime, ArtifactStore, AttachmentTextReader, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
   ScheduleSource, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { failureStage } from "./run-diagnostics.js";
@@ -61,6 +61,7 @@ interface Options {
   toolProviderBindings?: ReadonlyMap<ToolProvider | ScopedToolProvider, string>;
   artifacts?: ArtifactStore;
   attachmentTextReader?: AttachmentTextReader;
+  modelCatalog?: ModelCatalog;
   connector?: ComposioProvider;
   computers?: ComputerManager;
   logger?: FastifyServerOptions["logger"];
@@ -69,7 +70,7 @@ interface Options {
 export function createApi({ store, runtime, compressor, memories, retriever, memoryCapture, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
-  artifacts = new MemoryArtifactStore(), attachmentTextReader, tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
+  artifacts = new MemoryArtifactStore(), attachmentTextReader, modelCatalog, tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
   localTools = new LocalTextTools(), toolProviders = [], scopedToolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
@@ -310,7 +311,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, mem
     ],
   }));
   app.get("/v1/me", async ({ principal }) => store.access.getUser(principal.userId)!);
-  registerBotApi(app, store, tools, (id, pause) => queue.cancel(id, pause));
+  registerBotApi(app, store, tools, (id, pause) => queue.cancel(id, pause), modelCatalog);
   function usableConversation(id: string, principal?: Principal) {
     if (!principal?.scopes.includes("bots")) return undefined;
     const conversation = store.getConversation(id, principal.userId, principal.appId);

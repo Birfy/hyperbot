@@ -74,12 +74,26 @@ class RunRequest(ProtocolModel):
     runId: str = Field(min_length=1, max_length=64)
 
 
+ModelId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$")]
+
+
+class ModelSelection(ProtocolModel):
+    id: ModelId
+    acceptsImages: bool
+
+
+class ModelCatalogReply(ProtocolModel):
+    defaultModelId: ModelId
+    models: list[ModelSelection] = Field(min_length=1, max_length=128)
+
+
 class CompactContextMessage(ProtocolModel):
     role: Literal["user", "assistant"]
     text: str = Field(max_length=65_536)
 
 
 class CompactContextRequest(RunRequest):
+    model: ModelSelection | None = None
     budget: int = Field(ge=80, le=4_000)
     messages: list[CompactContextMessage] = Field(min_length=1, max_length=65)
 
@@ -90,6 +104,7 @@ class CompactContextReply(RunRequest):
 
 
 class MemoryExtractionRequest(RunRequest):
+    model: ModelSelection | None = None
     statements: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(min_length=1, max_length=5)
 
 
@@ -110,6 +125,7 @@ class AgentHostGrant(ProtocolModel):
 
 class ExecutionRequest(RunRequest):
     bot: Bot
+    model: ModelSelection | None = None
     botProfileVersion: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     input: str = Field(min_length=1, max_length=12000)
     triggerSource: Literal["schedule", "webhook", "composio"] | None = None
@@ -408,7 +424,7 @@ HOST_REPLIES = {
 
 
 WIRE_MODELS = {model.__name__: model for model in (
-    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, CompactContextRequest, CompactContextReply,
+    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
     MemoryExtractionRequest, MemoryExtractionReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),

@@ -991,3 +991,14 @@ export function migrateMemoryCapture(db: Sqlite): void {
     PRAGMA user_version = 55;
   `));
 }
+
+export function migrateBotModels(db: Sqlite): void {
+  db.transaction(() => {
+    for (const table of ["bots", "bot_profile_revisions", "runs"]) {
+      if (!db.get("SELECT 1 FROM pragma_table_info(?) WHERE name = 'model'", table)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN model TEXT`);
+      }
+    }
+    db.exec("PRAGMA user_version = 56");
+  });
+}

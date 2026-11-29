@@ -1,4 +1,4 @@
-import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, Group, LocalUser, Memory,
+import type { AppConnection, Bot, BotModelCatalog, BotTool, ConnectionGrant, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, Group, LocalUser, Memory,
   MemoryRevision } from "@hyperbot/contracts";
 import { $, ChatError, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
@@ -22,6 +22,7 @@ async function encodeAvatar(file: File) {
 
 export async function botSettings(botId: string, memoryEnabled: boolean, captureAvailable: boolean, user: LocalUser, onSaved: (bot: Bot) => void, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
+  const availableModels = api<BotModelCatalog>("/api/models").catch(() => undefined);
   const [bot, tools, memories, capture] = await Promise.all([
     api<Bot>(path), api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : [],
     captureAvailable ? api<{ enabled: boolean }>(`${path}/memory-capture`) : undefined,
@@ -33,6 +34,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
     <section class="settings-section"><h3>Bot profile</h3><form id="bot-profile">
       <label>Display name<input name="name" required maxlength="100" value="${h(bot.name)}"></label>
       <label>Bot instructions<textarea name="instructions" rows="3" required maxlength="4000">${h(bot.instructions)}</textarea></label>
+      <label>Model<select name="modelId" aria-label="Model" disabled><option>Loading models…</option></select></label>
       <div class="form-row">${avatar(bot.name, "bot", botAvatarUrl(bot))}
         <label>Upload avatar<input name="avatar" type="file" accept="image/png,image/jpeg,image/webp"></label></div>
       ${bot.hasAvatar ? '<label class="inline-form"><input name="removeAvatar" type="checkbox">Remove current avatar</label>' : ""}
@@ -60,6 +62,16 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
       ${editing ? '<button type="button" data-close-memory-edit>Cancel editing</button>' : ""}</div>
     </form></section>` : ""}</div>`);
   const profile = $<HTMLFormElement>("#bot-profile", dialog);
+  const model = $<HTMLSelectElement>('select[name="modelId"]', profile);
+  void availableModels.then((catalog) => {
+    if (!dialog.open || !model.isConnected) return;
+    const models = catalog?.models ?? [];
+    const currentMissing = bot.modelId && !models.some(({ id }) => id === bot.modelId);
+    model.innerHTML = `<option value="">Deployment default${catalog ? ` (${h(catalog.defaultModelId)})` : ""}</option>
+      ${currentMissing ? `<option value="${h(bot.modelId)}" selected>${h(bot.modelId)} (current)</option>` : ""}
+      ${models.map(({ id }) => `<option value="${h(id)}" ${id === bot.modelId ? "selected" : ""}>${h(id)}</option>`).join("")}`;
+    model.disabled = !catalog && !bot.modelId;
+  });
   const file = $<HTMLInputElement>('input[name="avatar"]', profile);
   const removeAvatar = profile.querySelector<HTMLInputElement>('input[name="removeAvatar"]');
   if (removeAvatar) {
@@ -70,10 +82,13 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
     event.preventDefault();
     void submitted(profile, async () => {
       const value = formValues(profile);
+      const chosenModel = value("modelId") || null;
+      const modelId = model.disabled || chosenModel === (bot.modelId ?? null) ? undefined : chosenModel;
       const picked = file.files?.[0];
       const avatar = picked ? await encodeAvatar(picked) : removeAvatar?.checked ? null : undefined;
       const updated = await api<Bot>(path, {
         name: value("name"), instructions: value("instructions"), avatar, expectedVersion: bot.profileVersion,
+        modelId,
       }, "PATCH");
       onSaved(updated);
       if (dialog.open && profile.isConnected) await reopen(editingId);

@@ -261,6 +261,17 @@
           "title": "Runid",
           "type": "string"
         },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "budget": {
           "maximum": 4000,
           "minimum": 80,
@@ -388,6 +399,17 @@
         },
         "bot": {
           "$ref": "#/$defs/Bot"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "botProfileVersion": {
           "anyOf": [
@@ -1921,6 +1943,17 @@
           "title": "Runid",
           "type": "string"
         },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "statements": {
           "items": {
             "maxLength": 400,
@@ -1968,6 +2001,51 @@
         "text"
       ],
       "title": "MessageQuote",
+      "type": "object"
+    },
+    "ModelCatalogReply": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultModelId": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\-]{0,127}$",
+          "title": "Defaultmodelid",
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelSelection"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Models",
+          "type": "array"
+        }
+      },
+      "required": [
+        "defaultModelId",
+        "models"
+      ],
+      "title": "ModelCatalogReply",
+      "type": "object"
+    },
+    "ModelSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\-]{0,127}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "acceptsImages": {
+          "title": "Acceptsimages",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "acceptsImages"
+      ],
+      "title": "ModelSelection",
       "type": "object"
     },
     "NativeToolResume": {

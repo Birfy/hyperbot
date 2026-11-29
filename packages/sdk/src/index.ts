@@ -2,7 +2,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
-  Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
+  Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotModelCatalog, BotShare, BotTool,
   ComputerInput, ComputerLease, ComputerTakeoverTarget, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
@@ -314,6 +314,10 @@ export class HyperbotClient {
 
   getBot(botId: string): Promise<Bot> {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}`);
+  }
+
+  listModels(): Promise<BotModelCatalog> {
+    return this.request("/v1/models");
   }
 
   shareBot(id: string, applicationId: string, userId: string): Promise<BotShare> {
