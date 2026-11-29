@@ -9,8 +9,8 @@ const commitSha = /^[0-9a-f]{40}$/i;
 const acceptanceFile = "hyperbot-acceptance-event.txt";
 
 function composioTriggers(apiKey) {
-  const serverRequire = createRequire(new URL("../../apps/server/package.json", import.meta.url));
-  const { Composio } = serverRequire("@composio/core");
+  const requireComposio = createRequire(new URL("../../packages/composio/package.json", import.meta.url));
+  const { Composio } = requireComposio("@composio/core");
   return new Composio({ apiKey }).triggers;
 }
 

@@ -418,16 +418,36 @@ test("Huawei Cloud answers from text extracted by the Agent Core PDF reader", { 
 });
 
 test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+  const cloud = modelArtsSettings();
   const [color, rgb] = [["red", [255, 0, 0]], ["green", [0, 255, 0]], ["blue", [0, 0, 255]]][randomInt(3)];
   const python = process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python";
   const image = rgbPng(192, 192, Buffer.alloc(192 * 192 * 3, Buffer.from(rgb)));
+  const imageUrl = `data:image/png;base64,${image.toString("base64")}`;
+  let forwardedImage;
+  const relay = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: cloud.model }] }));
+      return;
+    }
+    const raw = Buffer.concat(await Array.fromAsync(request));
+    const body = JSON.parse(raw);
+    const includesImage = body.messages.some(({ role, content }) => role === "user" && Array.isArray(content)
+      && content.some((part) => part.image_url?.url === imageUrl));
+    if (includesImage) response.once("finish", () => { forwardedImage = response.statusCode >= 200 && response.statusCode < 300; });
+    await forwardModelArts(cloud, request, response, raw, body);
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    relay.closeAllConnections();
+    return new Promise((resolve) => relay.close(resolve));
+  });
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-image-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
-    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
+    HYPERBOT_MODEL: cloud.model, HYPERBOT_MODEL_KEY: "loopback-live-relay",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${relay.address().port}/v1`, HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
@@ -445,6 +465,7 @@ test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_00
   }, randomUUID());
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(60_000));
   assert.equal(result.state, "succeeded", result.error);
+  assert(forwardedImage, "The model must receive the exact uploaded PNG through Agent Core");
   assert.equal(result.output?.trim().toLowerCase().replace(/\.$/, ""), color);
 });
 
