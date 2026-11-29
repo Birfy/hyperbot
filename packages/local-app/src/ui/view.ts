@@ -69,6 +69,7 @@ const errors: Record<string, string> = {
   computer_lease_invalid: "接管权限已过期或失效。",
   computer_not_found: "当前账号没有这台电脑的访问权限。",
   run_not_found: "当前账号没有这个任务的访问权限。",
+  run_attempt_changed: "任务已进入新的执行轮次。请查看当前状态后再操作。",
   idempotency_conflict: "该请求已经提交，请刷新后查看结果。",
   action_unavailable: "这个待办已经过期。",
   invalid_request: "请检查输入的内容。",

@@ -296,7 +296,7 @@ function drawDetail(current: Selection) {
     <h2>${h(taskLabel(run.input))}</h2>
     <div class="actions run-controls">
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
-      ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
+      ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">停止任务</button>` : ""}
       ${supports("handoff-retry") && (canRetryHandoff ?? (canPublish && run.parentRunId && run.state === "failed"))
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
       ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试自动化</button>` : ""}
@@ -569,8 +569,14 @@ async function perform(button: HTMLButtonElement) {
       current && (current.summary ? refreshDetail(current) : select(current.id, false))]);
     case "older": return refreshList(true);
     case "cancel":
-      await api(`${pathOf(id)}/cancel`, {});
-      if (current?.id === id) await refreshDetail(current);
+      try { await api(`${pathOf(id)}/cancel`, { expectedAttempt: Number(button.dataset.attempt) }); }
+      catch (error) {
+        if (current?.id === id && selection === current && error instanceof ChatError && error.code === "run_attempt_changed") {
+          await refreshDetail(current).catch(() => {});
+        }
+        throw error;
+      }
+      if (current?.id === id && selection === current) await refreshDetail(current);
       break;
     case "retry-handoff":
     case "retry-automation":

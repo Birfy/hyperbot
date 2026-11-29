@@ -656,7 +656,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <span class="status" data-state="${h(run.state)}">${h(labels[run.state])}</span>
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
-      ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
+      ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">停止任务</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
@@ -1147,8 +1147,20 @@ async function perform(button: HTMLButtonElement) {
     }, () => void refreshInbox());
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
     case "cancel": {
-      const run = await api<Run>(`/api/runs/${segment(id)}/cancel`, {});
-      if (current) { current.runs.set(run.id, run); drawLog(current); }
+      const previous = current?.runs.get(id);
+      try {
+        const run = await api<Run>(`/api/runs/${segment(id)}/cancel`, { expectedAttempt: Number(button.dataset.attempt) });
+        if (current && current === thread && current.runs.get(id) === previous) {
+          current.runs.set(run.id, run);
+          drawLog(current);
+        }
+      } catch (error) {
+        if (current && current === thread && error instanceof ChatError && error.code === "run_attempt_changed") {
+          if (current.kind === "group") await refreshGroupRun(current, id);
+          else await refreshPrivate(current).catch(() => {});
+        }
+        throw error;
+      }
       await refreshInbox();
       break;
     }

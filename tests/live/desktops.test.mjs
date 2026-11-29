@@ -319,7 +319,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   const concurrentB = await client.createRun(beta.id, "Move during the other Bot's cancellation", randomUUID());
   try {
     await eventually("The second Bot did not start its concurrent run", () => secondMoveStarted);
-    assert.equal((await client.cancelRun(runA.id)).state, "cancelled");
+    assert.equal((await client.cancelRun(runA.id, runA.attempt ?? 0)).state, "cancelled");
     await assert.rejects(client.sendComputerInput(alpha.id, activeLease.token, { type: "move", x: 160, y: 250 }), { status: 409 });
     assert.equal((await client.getRun(concurrentB.id)).state, "running");
   } finally {

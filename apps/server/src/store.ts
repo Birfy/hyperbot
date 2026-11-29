@@ -1172,10 +1172,11 @@ export class Store implements MemoryStore {
     });
   }
 
-  cancelRun(run: Run): { run: Run; stopped: { runId: string; pause?: ToolPause }[] } {
+  cancelRun(run: Run, expectedAttempt?: number): { run: Run; stopped: { runId: string; pause?: ToolPause }[] } | "attempt_changed" {
     return this.db.transaction(() => {
       const stopped: { runId: string; pause?: ToolPause }[] = [];
       const current = this.getRun(run.id)!;
+      if (expectedAttempt !== undefined && expectedAttempt !== (current.attempt ?? 0)) return "attempt_changed";
       if (isTerminal(current.state)) return { run: current, stopped };
       const root = current.parentRunId ? this.getRun(current.parentRunId)! : current;
       const ids = root.childRunId ? [root.id, root.childRunId] : [root.id];

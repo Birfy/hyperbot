@@ -20,6 +20,8 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   let omittedId;
   let childStarts = 0;
   let rootStarts = 0;
+  const retryStarted = Promise.withResolvers();
+  const continueRetry = Promise.withResolvers();
   const childContexts = [];
   const toolResults = [];
   const requests = [];
@@ -57,6 +59,10 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
           response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "fixture child failure" } }));
           return;
         }
+        if (childStarts === 2) {
+          retryStarted.resolve();
+          await continueRetry.promise;
+        }
       }
       const selected = context.input_artifacts?.[0]?.id;
       if (!results.has("deny-read")) call("deny-read", "read_artifact", { artifact_id: omittedId });
@@ -72,7 +78,10 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     modelReply(response, body, reply, { id: `handoff-${requests.length}`, model: "handoff-fixture" });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => model.close(resolve)));
+  t.after(() => {
+    continueRetry.resolve();
+    return new Promise((resolve) => model.close(resolve));
+  });
   const workerToken = "handoff-test-worker-token-local";
   const apiToken = "handoff-test-owner-token-local";
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
@@ -141,6 +150,15 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
   const retryKey = randomUUID();
   assert.equal((await owner.retryHandoff(child.id, retryKey)).id, child.id);
+  await retryStarted.promise;
+  try {
+    await assert.rejects(observer.cancelRun(child.id, 0), { status: 404, code: "run_not_found" });
+    for (const previous of [failed, child]) {
+      await assert.rejects(owner.cancelRun(previous.id, previous.attempt ?? 0), { status: 409, code: "run_attempt_changed" });
+    }
+    assert.equal((await owner.getRun(parent.id)).state, "waiting_child");
+    assert.equal((await owner.getRun(child.id)).state, "running");
+  } finally { continueRetry.resolve(); }
   const final = await finish(parent.id);
   assert.equal(final.state, "succeeded", worker.diagnostics());
   assert.equal(final.attempt, 1);

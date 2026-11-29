@@ -516,8 +516,10 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(id)}/context${suffix}`);
   }
 
-  async cancelRun(id: string): Promise<Run> {
-    const response = await this.fetch(`/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+  async cancelRun(id: string, expectedAttempt?: number): Promise<Run> {
+    const path = `/v1/runs/${encodeURIComponent(id)}/cancel`;
+    if (expectedAttempt !== undefined) return this.request(path, { expectedAttempt });
+    const response = await this.fetch(path, { method: "POST" });
     return await response.json() as Run;
   }
 

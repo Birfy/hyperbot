@@ -476,6 +476,8 @@ Composio 重投通过签名和当前订阅授权校验后，相同事件 ID 和�
 
 任务发起人可用 `cancelRun` 取消排队、运行和等待中的任务。取消会传递给 Worker，并关闭接力链中未完成的子任务及待处理动作。如果工具已开始外部写入或电脑操作，且结果未确认，任务会显示为中断，错误为 `tool_outcome_unknown`。可先核对目标系统或电脑上的实际结果。
 
+界面可用 `cancelRun(runId, run.attempt ?? 0)` 指定用户所见的执行轮次。HTTP 客户端在请求体填写 `expectedAttempt`。轮次变化后，基座返回 `409 run_attempt_changed`，当前任务继续执行。聊天插件与工作台会刷新任务状态。
+
 应用用 `listArtifacts` 和 `downloadArtifact` 获取任务文件。群任务的产物默认向任务发起人开放，`publishArtifact` 将指定版本共享给当前群成员。产物字节保存在 SQLite 同级的 `artifacts` 目录，备份时一并保留该目录。
 
 群聊回复和文件发布各有独立投递回执。默认组件在同一 SQLite 事务内保存群消息、发布状态和事件。投递失败时仍可读取已经生成的任务结果，待发布文件保留原权限。任务发起人可在原群重试回复，在工作台重试回复或文件，也可以用 SDK 的 `listResultDeliveries` 和 `retryResultDelivery` 查询和重投。重试复用原任务与投递 ID，只在成功时生成群消息。已完成的投递返回已有回执。

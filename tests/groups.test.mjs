@@ -293,7 +293,7 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert.equal(store.getRun(interrupted.id).output, "recovered after restart");
 
   const cancellable = enqueue("Cancel the child");
-  const stopped = store.cancelRun(cancellable);
+  const stopped = store.cancelRun(cancellable, 0);
   assert.deepEqual(stopped.stopped.map(({ runId }) => runId), [cancellable.id, cancellable.childRunId]);
   assert.equal(store.getRun(cancellable.id).state, "cancelled");
   assert.equal(store.getRun(cancellable.childRunId).state, "cancelled");

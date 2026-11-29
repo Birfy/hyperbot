@@ -201,6 +201,10 @@ test("previous and installed SDKs and independently built extensions work with t
   const deadline = AbortSignal.timeout(10_000);
   while (!(approval = (await client.listActions(submitted.id))[0])) await sleep(30, undefined, { signal: deadline });
   assert.equal(approval.toolName, "save_text_artifact");
+  const queued = await client.sendMessage("legacy-private", "Cancel this queued task", randomUUID());
+  await assert.rejects(installed.cancelRun(queued.id, 1), { status: 409, code: "run_attempt_changed" });
+  assert.equal((await client.getRun(queued.id)).state, "queued");
+  assert.equal((await client.cancelRun(queued.id)).state, "cancelled");
   await client.resolveAction(approval.id, { decision: "approve" });
   const final = await client.waitForRun(submitted.id, undefined, AbortSignal.timeout(10_000));
   assert.equal(final.output, "Headless result delivered.", worker.diagnostics());

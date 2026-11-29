@@ -391,6 +391,13 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByLabel("任务状态").selectOption("waiting_user");
   const queue = page.locator("#task-list");
   await queue.getByRole("button", { name: /留在待办/ }).click();
+  await page.route(`**/api/runs/${parked.id}/cancel`, (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { expectedAttempt: 0 });
+    return route.continue({ postData: { expectedAttempt: 1 } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "停止任务" }).click();
+  await page.getByText("任务已进入新的执行轮次。请查看当前状态后再操作。", { exact: true }).waitFor();
+  assert.equal((await sdk.getRun(parked.id)).state, "waiting_user");
   await page.getByRole("button", { name: "停止任务" }).click();
   await page.locator("#detail-heading").getByText("已取消", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(parked.id)).state, "cancelled");
