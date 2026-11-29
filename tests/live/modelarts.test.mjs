@@ -463,9 +463,21 @@ test("Huawei Cloud answers from text extracted by the Agent Core PDF reader", { 
 
 test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {
   const cloud = modelArtsSettings();
-  const [color, rgb] = [["red", [255, 0, 0]], ["green", [0, 255, 0]], ["blue", [0, 0, 255]]][randomInt(3)];
+  const colors = [["red", [255, 0, 0]], ["green", [0, 180, 0]], ["blue", [0, 60, 255]]];
+  const [left] = colors.splice(randomInt(colors.length), 1);
+  const right = colors[randomInt(colors.length)];
   const python = process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python";
-  const image = rgbPng(192, 192, Buffer.alloc(192 * 192 * 3, Buffer.from(rgb)));
+  const width = 384;
+  const height = 256;
+  const pixels = Buffer.alloc(width * height * 3, 255);
+  const leftColor = Buffer.from(left[1]);
+  const rightColor = Buffer.from(right[1]);
+  for (let y = 24; y < height - 24; y++) {
+    const row = y * width;
+    pixels.fill(leftColor, (row + 24) * 3, (row + 180) * 3);
+    pixels.fill(rightColor, (row + 204) * 3, (row + width - 24) * 3);
+  }
+  const image = rgbPng(width, height, pixels);
   const imageUrl = `data:image/png;base64,${image.toString("base64")}`;
   let forwardedImage;
   const relay = createServer(async (request, response) => {
@@ -504,13 +516,13 @@ test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_00
   const conversation = await client.createConversation(bot.id);
   const upload = await client.uploadArtifact("sample.png", new Blob([image]), randomUUID());
   const { runs: [run] } = await client.postMessage(conversation.id, {
-    input: "Call read_artifact to open the attached image. Which of red, green, or blue fills the image? Reply with that color in one word.",
+    input: "Call read_artifact to view the image. Name the left rectangle's color and then the right rectangle's color. Choose from red, green, and blue. Return exactly two words, separated by a space.",
     artifactIds: [upload.id],
   }, randomUUID());
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(60_000));
   assert.equal(result.state, "succeeded", result.error);
   assert(forwardedImage, "The model must receive the exact uploaded PNG through Agent Core");
-  assert.equal(result.output?.trim().toLowerCase().replace(/\.$/, ""), color);
+  assert.equal(result.output?.trim().toLowerCase(), `${left[0]} ${right[0]}`);
 });
 
 test("Huawei Cloud follows an instruction submitted during a PersistentAgent model call", { timeout: 100_000 }, async (t) => {
