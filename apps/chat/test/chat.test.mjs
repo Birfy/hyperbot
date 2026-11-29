@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { modelReply } from "../../../tests/support/openai.mjs";
+import { modelReply, startModelStream } from "../../../tests/support/openai.mjs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -81,6 +81,98 @@ async function message(page, text) {
   await page.getByRole("textbox", { name: "消息" }).fill(text);
   await page.getByRole("button", { name: "发送", exact: false }).click();
 }
+
+test("the chat preview updates in place and catches up while PersistentAgent is still answering", { timeout: 38_000 }, async (t) => {
+  const sendSecond = Promise.withResolvers();
+  const sendOffline = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const model = createServer(async (request, response) => {
+    for await (const _ of request) { /* Drain the model request before sending the controlled response. */ }
+    const stream = startModelStream(response, { id: "browser-preview", model: "preview-fixture" });
+    stream.write({ content: "第一段" });
+    await sendSecond.promise;
+    stream.write({ content: "，第二段" });
+    await sendOffline.promise;
+    stream.write({ content: "，断线期间的内容" });
+    await finish.promise;
+    stream.write({ content: "，完成。" });
+    stream.finish();
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    sendSecond.resolve();
+    sendOffline.resolve();
+    finish.resolve();
+    await new Promise((resolve) => model.close(resolve));
+  });
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_MODEL: "preview-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
+    HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const store = new Store(":memory:");
+  const base = createApi({
+    store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken), persistentAgent: true,
+    compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(),
+  });
+  t.after(() => base.close());
+  const baseUrl = await base.listen({ host: "127.0.0.1", port: 0 });
+  const admin = new HyperbotClient(baseUrl, adminToken);
+  const user = await admin.createUser("Reader");
+  const entry = await admin.createApplication("Preview chat", ["bots"]);
+  const credential = await admin.issueAppCredential(entry.id, user.id);
+  const client = new HyperbotClient(baseUrl, credential);
+  assert((await client.capabilities()).features.includes("persistent-agent"));
+  const chat = createChatApp({ baseUrl, accessKey, credential });
+  t.after(() => chat.close());
+  const website = await chat.listen({ host: "127.0.0.1", port: 0 });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  try {
+    await page.goto(website);
+    await page.getByLabel("访问密钥").fill(accessKey);
+    await page.getByRole("button", { name: "继续" }).click();
+    await addBot(page, "Atlas", "Write a multipart answer.");
+    await message(page, "请分段回复");
+    const preview = page.locator("[data-stream-output]");
+    await preview.getByText("第一段", { exact: true }).waitFor();
+    const firstNode = await preview.elementHandle();
+    const [bot] = await client.listBots();
+    const [conversation] = await client.listConversations(bot.id);
+    const [run] = await client.listRuns(conversation.id);
+    assert.equal(run.state, "running");
+    const cancel = page.getByRole("button", { name: "停止任务" });
+    await cancel.focus();
+    sendSecond.resolve();
+    await preview.getByText("第一段，第二段", { exact: true }).waitFor();
+    assert(await preview.evaluate((node, original) => node === original, firstNode));
+    await cancel.and(page.locator(":focus")).waitFor();
+
+    await context.setOffline(true);
+    await page.getByText("连接已断开", { exact: true }).waitFor();
+    sendOffline.resolve();
+    for await (const event of client.events(run.id, 0, AbortSignal.timeout(8_000))) {
+      if (event.type === "run.output_changed" && event.change.delta === "，断线期间的内容") break;
+    }
+    assert.equal(await preview.textContent(), "第一段，第二段");
+    await context.setOffline(false);
+    await preview.getByText("第一段，第二段，断线期间的内容", { exact: true }).waitFor();
+    const resumed = await client.getRun(run.id);
+    assert.deepEqual([resumed.state, resumed.output], ["running", null]);
+    finish.resolve();
+    const reply = page.getByText("第一段，第二段，断线期间的内容，完成。", { exact: true });
+    await reply.waitFor();
+    assert.equal(await reply.count(), 1);
+    await preview.waitFor({ state: "hidden" });
+  } finally {
+    sendSecond.resolve();
+    sendOffline.resolve();
+    finish.resolve();
+  }
+});
 
 test("signing out cancels pending desktop input through the chat plugin", { timeout: 12_000 }, async (t) => {
   const entered = Promise.withResolvers();

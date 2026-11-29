@@ -456,7 +456,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       if (next) {
         if (next !== run) {
           current.runs.set(next.id, next);
-          drawLog(current);
+          updateOutputPreview(current, next);
         }
         return;
       }
@@ -644,7 +644,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
-    ${current.kind === "group" && run.outputPreview ? `<div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
+    ${current.kind === "group" ? outputPreview(run) : ""}
     ${pending.map(({ id, artifactId }) => {
       const file = artifacts.find((item) => item.id === artifactId);
       const label = artifactId ? file?.name ?? "群聊文件" : "群聊回复";
@@ -657,6 +657,25 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     ${artifacts.map((item) => current.kind === "bot" ? fileLink(item, has("run-input-artifacts"))
       : artifactLink(item, { canPublish: owned && !pending.some(({ artifactId }) => artifactId === item.id),
         canPreview: has("artifact-preview") })).join("")}</section>`;
+}
+
+function outputPreview(run: Run, botName?: string) {
+  return `<div data-stream-preview="${h(run.id)}"${run.outputPreview ? "" : " hidden"}>
+    ${botName ? `<div class="byline">${h(botName)}</div>` : ""}
+    <div class="message-text" data-stream-output>${h(run.outputPreview ?? "")}</div></div>`;
+}
+
+function updateOutputPreview(current: Thread, run: Run) {
+  const log = $("#chat-log");
+  const previews = log.querySelectorAll<HTMLElement>(`[data-stream-preview="${CSS.escape(run.id)}"]`);
+  if (!previews.length) return drawLog(current);
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+  for (const preview of previews) {
+    const text = preview.querySelector<HTMLElement>("[data-stream-output]");
+    if (text) text.textContent = run.outputPreview ?? "";
+    preview.hidden = !run.outputPreview;
+  }
+  if (nearBottom) log.scrollTop = log.scrollHeight;
 }
 
 function drawLog(current: Thread, forceScroll = false) {
@@ -735,7 +754,7 @@ function renderPrivate(current: Thread) {
         ${source?.artifacts?.map((file) => fileLink(file, has("run-input-artifacts"))).join("") ?? ""}${quoteAction(source)}</div></div>
       <div class="line answer">${threadAvatar(current)}<div class="message-content" ${messageAnchor(reply)}>
         ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>${quoteAction(reply)}` :
-      run.outputPreview ? `<div class="byline">${h(current.name)}</div><div class="message-text" data-stream-output>${h(run.outputPreview)}</div>` : ""}
+          outputPreview(run, current.name)}
         ${replyFiles.map((file) => fileLink(file, has("run-input-artifacts"))).join("")}
         ${runCard(current, run, true, replyFiles)}
       </div></div></article>`;
