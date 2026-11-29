@@ -599,7 +599,7 @@ pnpm build
 pnpm test:performance
 ```
 
-无界面性能测试启动实际 Node.js 基座和 Python PersistentAgent Worker，使用临时 SQLite 和本地确定性模型端点。报告记录进程冷启动、预热后的空闲 RSS 和 CPU、排队至运行、事件落库至 SDK 收到、断线后的完整回放，以及两个 Bot 并发完成的耗时。稳态包含 20 个样本，并发包含 5 组双任务。CI 固定使用 Ubuntu 24.04。提交至队列回执 p95 限制为 300 毫秒，提交至 SDK 看到运行状态 p95 限制为 1 秒。
+无界面性能测试启动实际 Node.js 基座和 Python PersistentAgent Worker，使用临时 SQLite 和本地确定性模型端点。报告记录进程冷启动、预热后的空闲 RSS 和 CPU、排队至运行、事件落库至 SDK 收到、首段模型输出到达 SDK、断线后的回放，以及两个 Bot 并发完成的耗时。测试等待 SDK 收到首段输出后才允许模型完成，并验证重连只补齐后续片段。稳态包含 20 个样本，并发包含 5 组双任务。CI 固定使用 Ubuntu 24.04。提交至队列回执 p95 限制为 300 毫秒，提交至 SDK 看到运行状态 p95 限制为 1 秒。
 
 无界面报告保存在 `test-results/performance/headless.json`。浏览器回归单独记录事件落库至澄清卡可见、重新联网至结果可见。真实 Linux 桌面测试单独记录创建至首帧、休眠和带档案恢复。真实华为云测试单独记录首段输出和完成耗时。各报告随对应 CI 作业上传。
 

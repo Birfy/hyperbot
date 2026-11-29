@@ -9,7 +9,7 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
-import { modelReply } from "../support/openai.mjs";
+import { modelReply, startModelStream } from "../support/openai.mjs";
 import { distribution, writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
 
@@ -17,6 +17,7 @@ const runFile = promisify(execFile);
 const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
 const modelName = "hyperbot-performance-fixture";
 const expectedAnswer = "The baseline task is complete.";
+const firstChunk = "The baseline ";
 const stateChanged = (event, state) => event.type === "run.state_changed" && event.state === state;
 
 async function sampleProcess(pid, ticksPerSecond) {
@@ -64,6 +65,17 @@ async function modelFixture(t) {
     if (batch) {
       batch.arrivals += 1;
       if (batch.arrivals === batch.expected) batch.admitted.resolve();
+      if (batch.streamPreview) {
+        assert.equal(body.stream, true);
+        await batch.startPreview.promise;
+        const stream = startModelStream(response, { id: `baseline-${call}`, model: modelName });
+        batch.previewSentAt = performance.now();
+        stream.write({ content: firstChunk });
+        await batch.continue.promise;
+        stream.write({ content: expectedAnswer.slice(firstChunk.length) });
+        stream.finish();
+        return;
+      }
       await batch.continue.promise;
     }
     modelReply(response, body, { role: "assistant", content: expectedAnswer }, {
@@ -72,6 +84,7 @@ async function modelFixture(t) {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => {
+    held?.startPreview.resolve();
     held?.continue.resolve();
     server.closeAllConnections();
     return new Promise((resolve) => server.close(resolve));
@@ -79,14 +92,18 @@ async function modelFixture(t) {
   return {
     url: `http://127.0.0.1:${server.address().port}/v1`,
     calls: () => calls,
-    hold(expected) {
+    hold(expected, streamPreview = false) {
       assert.equal(held, undefined);
-      const batch = { expected, arrivals: 0, admitted: Promise.withResolvers(), continue: Promise.withResolvers() };
+      const batch = { expected, streamPreview, arrivals: 0, admitted: Promise.withResolvers(),
+        startPreview: Promise.withResolvers(), continue: Promise.withResolvers(), previewSentAt: undefined };
       held = batch;
       return {
         admitted: batch.admitted.promise,
+        startPreview: batch.startPreview.resolve,
+        previewSentAt: () => batch.previewSentAt,
         release() {
           held = undefined;
+          batch.startPreview.resolve();
           batch.continue.resolve();
         },
       };
@@ -94,16 +111,23 @@ async function modelFixture(t) {
   };
 }
 
-async function firstStates(client, runId, signal) {
+async function firstStatesAndPreview(client, runId, signal, startPreview) {
   const seen = [];
+  let states;
   for await (const event of client.events(runId, 0, signal)) {
-    seen.push(event);
-    if (stateChanged(event, "running")) {
-      assert.deepEqual(seen.map(({ state }) => state), ["queued", "running"]);
-      return { queued: seen[0], running: event, receivedAt: Date.now() };
+    if (!states) {
+      seen.push(event);
+      if (stateChanged(event, "running")) {
+        assert.deepEqual(seen.map(({ state }) => state), ["queued", "running"]);
+        states = { queued: seen[0], running: event, receivedAt: Date.now(), receivedMonotonic: performance.now() };
+        startPreview();
+      }
+    } else if (event.type === "run.output_changed" && event.change.delta) {
+      assert.equal(event.change.delta, firstChunk);
+      return { ...states, preview: event, previewReceivedAt: performance.now() };
     }
   }
-  assert.fail(`No running state for ${runId}`);
+  assert.fail(`No live preview for ${runId}`);
 }
 
 async function waitWhileOffline(client, runId, signal) {
@@ -163,9 +187,10 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
     const toRunning = [];
     const submitToSdkRunning = [];
     const persistedToSdk = [];
+    const livePreview = [];
     const replay = [];
     for (let i = 0; i < 20; i += 1) {
-      const held = provider.hold(1);
+      const held = provider.hold(1, true);
       let run;
       let states;
       try {
@@ -173,26 +198,29 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
         run = await submit(conversations[i % conversations.length]);
         receipt.push(performance.now() - started);
         assert.equal(run.state, "queued");
-        states = await firstStates(client, run.id, signal);
-        submitToSdkRunning.push(performance.now() - started);
+        states = await firstStatesAndPreview(client, run.id, signal, held.startPreview);
+        submitToSdkRunning.push(states.receivedMonotonic - started);
         toRunning.push(Date.parse(states.running.at) - Date.parse(states.queued.at));
         persistedToSdk.push(states.receivedAt - Date.parse(states.running.at));
+        livePreview.push(states.previewReceivedAt - held.previewSentAt());
+        assert.equal((await client.getRun(run.id)).state, "running");
       } finally {
         held.release();
       }
       assert.equal((await waitWhileOffline(client, run.id, signal)).output, expectedAnswer);
       const reconnect = performance.now();
-      const recovered = await Array.fromAsync(client.events(run.id, states.running.id, signal));
+      const recovered = await Array.fromAsync(client.events(run.id, states.preview.id, signal));
       replay.push(performance.now() - reconnect);
       assert.equal(recovered.at(-1)?.state, "succeeded");
       assert.deepEqual(recovered.map(({ id }) => id), [...new Set(recovered.map(({ id }) => id))].sort((a, b) => a - b));
-      assert(recovered.every(({ id, runId }) => id > states.running.id && runId === run.id));
+      assert(recovered.every(({ id, runId }) => id > states.preview.id && runId === run.id));
       assert.equal(recovered.filter(({ type }) => type === "run.output_changed").map(({ change }) => change.delta ?? "").join(""),
-        expectedAnswer);
+        expectedAnswer.slice(firstChunk.length));
     }
     report.steadyStateMs = {
       submitToQueueReceipt: distribution(receipt), queuedToRunning: distribution(toRunning),
       submitToSdkRunning: distribution(submitToSdkRunning), persistedRunningToSdk: distribution(persistedToSdk), reconnectToCompleteReplay: distribution(replay),
+      firstModelChunkToSdk: distribution(livePreview),
     };
 
     const concurrent = [];
