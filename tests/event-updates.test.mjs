@@ -118,8 +118,13 @@ test("run, conversation and group streams wake on local commits and replay commi
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   const signal = new AbortController();
+  let firstAutomation = true;
   const runtime = {
-    async execute({ runId }) {
+    async execute({ runId, input }) {
+      if (input === "Retry a completed attempt." && firstAutomation) {
+        firstAutomation = false;
+        throw new Error("First attempt failed");
+      }
       started.resolve();
       await release.promise;
       return { protocol: 1, runId, output: "Finished." };
@@ -186,4 +191,23 @@ test("run, conversation and group streams wake on local commits and replay commi
   assert(replay.id > groupEvent.value.id);
   assert.equal(replay.message.id, external.dispatch.message.id);
   await resumed.return();
+
+  const schedule = await client.createSchedule({
+    botId: bot.id, name: "Retry stream", instruction: "Retry a completed attempt.",
+    startAtLocal: "2099-01-01T00:00", timeZone: "UTC", cadence: "once",
+  });
+  const { runId } = await client.runScheduleNow(schedule.id, randomUUID());
+  const failed = await client.waitForRun(runId, undefined, signal.signal);
+  assert.equal(failed.state, "failed");
+  const terminal = store.eventsAfter(runId, 0).at(-1);
+  assert.equal((await client.events(runId, terminal.id, signal.signal).next()).done, true);
+  localOnly = true;
+  const following = client.events(runId, terminal.id, signal.signal, { follow: true });
+  const retryUpdate = observe(`run:${runId}`, following);
+  await retryUpdate.ready;
+  await client.retryAutomation(runId, randomUUID(), 0);
+  const { value: queued } = await retryUpdate.next;
+  assert.deepEqual([queued.runId, queued.state, queued.attempt], [runId, "queued", 1]);
+  assert(queued.id > terminal.id);
+  await following.return();
 });

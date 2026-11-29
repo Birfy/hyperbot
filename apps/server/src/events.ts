@@ -3,7 +3,7 @@ import type { FastifyReply } from "fastify";
 import { issue } from "./http.js";
 import type { EventTopic, EventUpdates } from "./event-updates.js";
 
-type EventPage<T> = { events: T[]; done?: boolean };
+type EventPage<T> = { events: T[]; done?: boolean; idlePollMs?: number };
 type EventSource = { updates: EventUpdates; topic: EventTopic };
 
 export function serveEvents<T extends { id: number }>(
@@ -26,7 +26,7 @@ async function* stream<T extends { id: number }>(
   const deadline = Date.now() + 25_000;
   yield ": connected\n\n";
   while (!signal.aborted && allowed()) {
-    const { events, done } = read(cursor);
+    const { events, done, idlePollMs = 120 } = read(cursor);
     for (const event of events) {
       if (signal.aborted || !allowed()) return;
       cursor = event.id;
@@ -36,6 +36,6 @@ async function* stream<T extends { id: number }>(
     if (done || remaining <= 0) return;
     if (events.length) continue;
     // Reading and registering the waiter are synchronous, so a local change cannot fall between them.
-    await updates.wait(topic, signal, Math.min(120, remaining));
+    await updates.wait(topic, signal, Math.min(idlePollMs, remaining));
   }
 }

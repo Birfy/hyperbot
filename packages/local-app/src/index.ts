@@ -141,8 +141,9 @@ export function mountActions(app: FastifyInstance) {
   type Retry = WithBody<Key & { expectedAttempt?: number }>;
   app.get<Id>("/api/runs/:id", ({ params, localClient }) => localClient.getRun(params.id));
   app.get<Id>("/api/runs/:id/summary", ({ params, localClient }) => localClient.runSummary(params.id));
-  app.get<Cursor>("/api/runs/:id/events", (request, reply) =>
-    stream(request, reply, (cursor, signal) => request.localClient.events(request.params.id, cursor, signal)));
+  app.get<Cursor & { Querystring: { follow?: string } }>("/api/runs/:id/events", (request, reply) =>
+    stream(request, reply, (cursor, signal) => request.localClient.events(request.params.id, cursor, signal,
+      { follow: request.query.follow === "1" })));
   app.post<Id>("/api/runs/:id/cancel", ({ params, localClient }) => localClient.cancelRun(params.id));
   app.post<Retry>("/api/runs/:id/retry-handoff", ({ params, body, localClient }, reply) =>
     validKey(body?.key) ? localClient.retryHandoff(params.id, body.key, body.expectedAttempt) : reply.code(400).send({ error: "invalid_request" }));

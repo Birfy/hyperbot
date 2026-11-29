@@ -239,7 +239,7 @@ pnpm task
 
 浏览器打开 [本地任务工作台](http://127.0.0.1:8720) 并登录。选择 Bot 新建任务，可选关联已有会话或新建会话。工作台用同一份基座记录显示运行状态、执行记录、待办、接力关系与交付文件。给同一用户签发聊天和工作台凭据后，可以在聊天里回答任务提出的问题，再回到工作台继续审批和下载。停止任务、打开电脑和发布文件仍按基座权限处理。
 
-用任务详情链接可以直接打开原任务。暂时读取失败时，可在原链接中选择「重试任务详情」。
+用任务详情链接可以直接打开原任务。暂时读取失败时，可在原链接中选择「重试任务详情」。工作台会继续订阅当前打开的已归档任务，在其他应用重试后更新同一页的执行记录和结果。
 
 创建会话或提交任务的回执丢失时，可以在同一标签页刷新并按原设置重试。工作台会沿用原幂等键，复用已创建的会话和任务。通过 SDK 调用 `createConversation(botId, key)` 或向 `POST /v1/conversations` 发送 `Idempotency-Key` 可复用同一用户、Bot 和会话权限范围内已经创建的私聊。省略幂等键则每次创建新会话。
 
@@ -359,7 +359,7 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 文件发布失败后，原发起人回到任务就能看到待投递的文件，通过「重试投递」补发已保存的文件。发布成功后，群内只会出现一条对应的附件消息。
 
-`events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
+`events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。对单任务开启 `GET /v1/runs/{id}/events?follow=1` 或 `events(runId, cursor, signal, { follow: true })` 后，可在同一订阅窗口中继续接收终态之后的新事件。连接窗口结束后，用已收到的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 
 群聊路由和特定 Bot 身份参考 [JiuwenSwarm 的 SwarmChat 桥接实现](https://github.com/openJiuwen-ai/jiuwenswarm/blob/7204757428f34c65330ba1465a673126bc6e4f5e/jiuwenswarm/server/jiuwenmate/swarmchat/bridge.py)。群聊呈现和可追踪委派参考 [OpenMausBot 的群组与协作说明](https://docs.openmausbot.com/docs/features/chat-and-teams)。
 

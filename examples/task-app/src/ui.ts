@@ -6,10 +6,13 @@ import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOp
   mergeRunPreview, notice, observeEvents, PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
+const connectionLabels = { connecting: "连接中", connected: "实时更新", reconnecting: "正在重连…",
+  offline: "连接已断开", unavailable: "任务不可用" };
 type Selection = {
   id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[];
   deliveries: ResultDelivery[]; events: Map<number, RunEvent>;
-  cursor: number; terminalAttempt?: number; sequence: number; connection: string; stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+  cursor: number; terminalAttempt?: number; sequence: number; connection: keyof typeof connectionLabels;
+  stream?: EventFeed; reload?: ReturnType<typeof setTimeout>;
 };
 
 const root = $("#app");
@@ -171,7 +174,7 @@ async function select(id: string, updateHistory = true) {
   }
   clearSelection();
   const current: Selection = { id, actions: [], artifacts: [], inputs: [], deliveries: [], events: new Map(),
-    cursor: 0, sequence: 0, connection: "连接中" };
+    cursor: 0, sequence: 0, connection: "connecting" };
   selection = current;
   const destination = `#run/${id}`;
   if (destination !== location.hash) {
@@ -221,12 +224,7 @@ async function refreshDetail(current: Selection) {
     drawList();
   }
   drawDetail(current);
-  if (isDone(summary.run.state) && current.stream && current.terminalAttempt === (summary.run.attempt ?? 0)) {
-    current.stream.close();
-    current.stream = undefined;
-    current.connection = "归档完成";
-    drawTimeline(current);
-  }
+  drawTimeline(current);
 }
 
 function drawDetail(current: Selection) {
@@ -271,7 +269,9 @@ function drawDetail(current: Selection) {
 }
 
 function drawTimeline(current: Selection) {
-  $("#event-status").textContent = current.connection;
+  const run = current.summary?.run;
+  const archived = run && isDone(run.state) && current.terminalAttempt === (run.attempt ?? 0);
+  $("#event-status").textContent = current.connection === "connected" && archived ? "归档完成" : connectionLabels[current.connection];
   markup($("#timeline"), current.events.size ? [...current.events.values()].map((event) => {
     const label = event.type === "run.state_changed" ? labels[event.state]
       : event.type === "action.required" ? "请求用户处理"
@@ -285,9 +285,6 @@ function drawTimeline(current: Selection) {
 }
 
 function subscribe(current: Selection) {
-  const status = (caption: string) => {
-    if (selection === current) { current.connection = caption; drawTimeline(current); }
-  };
   function reload() {
     if (current.reload) return;
     current.reload = setTimeout(() => {
@@ -297,7 +294,7 @@ function subscribe(current: Selection) {
       });
     }, 55);
   }
-  current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events`, current.cursor, (event) => {
+  current.stream = observeEvents<RunEvent>(`${pathOf(current.id)}/events?follow=1`, current.cursor, (event) => {
     if (selection !== current) return;
     current.cursor = event.id;
     if (event.type === "run.output_changed") {
@@ -311,11 +308,13 @@ function subscribe(current: Selection) {
       return;
     }
     current.events.set(event.id, event);
-    if (event.type === "run.state_changed" && isDone(event.state)) current.terminalAttempt = event.attempt ?? 0;
+    if (event.type === "run.state_changed") current.terminalAttempt = isDone(event.state) ? (event.attempt ?? 0) : undefined;
     drawTimeline(current);
     reload();
   }, (state, reconnected) => {
-    status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]);
+    if (selection !== current) return;
+    current.connection = state;
+    drawTimeline(current);
     if (reconnected) reload();
   });
 }
@@ -446,12 +445,7 @@ async function perform(button: HTMLButtonElement) {
     case "retry-handoff":
     case "retry-automation":
       await api(`${pathOf(id)}/${cmd}`, { key: crypto.randomUUID(), expectedAttempt: Number(button.dataset.attempt) });
-      if (current?.id === id && selection === current) {
-        current.stream?.close();
-        current.stream = undefined;
-        await refreshDetail(current);
-        if (selection === current) subscribe(current);
-      }
+      if (current?.id === id && selection === current) await refreshDetail(current);
       break;
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
     case "retry-delivery":

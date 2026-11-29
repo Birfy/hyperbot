@@ -523,8 +523,8 @@ export class HyperbotClient {
     await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}`, { method: "DELETE" });
   }
 
-  events(runId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {
-    return this.stream(`/v1/runs/${encodeURIComponent(runId)}/events`, cursor, signal);
+  events(runId: string, cursor = 0, signal?: AbortSignal, options: { follow?: boolean } = {}): AsyncGenerator<RunEvent> {
+    return this.stream(`/v1/runs/${encodeURIComponent(runId)}/events${options.follow ? "?follow=1" : ""}`, cursor, signal);
   }
 
   groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;

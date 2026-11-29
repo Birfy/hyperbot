@@ -425,15 +425,16 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     queue.wake();
     return reply.code(result.created ? 202 : 200).send(result.run);
   });
-  app.get<{ Params: { id: string } }>("/v1/runs/:id/events", async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { follow?: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;
+    const follow = request.query.follow === "1";
     if (!store.visibleRun(id, request.principal)) return issue(reply, 404, "run_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `run:${id}` }, () => {
       const principal = authorize(request);
       return !!principal && !!store.visibleRun(id, principal);
     }, (cursor) => {
-      const done = isTerminal(store.getRun(id)!.state);
-      return { events: store.eventsAfter(id, cursor), done };
+      const terminal = isTerminal(store.getRun(id)!.state);
+      return { events: store.eventsAfter(id, cursor), done: terminal && !follow, idlePollMs: terminal ? 1000 : undefined };
     });
   });
 

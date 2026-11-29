@@ -368,7 +368,6 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "重试自动化" }).click();
   await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
   assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
-  await page.getByRole("button", { name: "重试自动化" }).click();
   await page.getByText("自动化已补跑。", { exact: true }).waitFor();
   await page.locator("#timeline").getByText(/执行器返回失败/).waitFor();
   assert.equal((await sdk.getRun(occurrence.runId)).attempt, 1);
@@ -416,8 +415,11 @@ test("task workbench and chat continue the same authorized Agent Core run across
 
   await sdk.addGroupMember(group.id, "bot", editor.id);
   await page.getByRole("button", { name: "查看接手任务" }).click();
-  await page.getByRole("button", { name: "重试接手" }).click();
+  await page.getByText("归档完成", { exact: true }).waitFor();
+  await chatPage.reload();
+  await childCard.getByRole("button", { name: "重试接手" }).click();
   await page.getByText("接手任务已完成。", { exact: true }).waitFor();
+  assert(page.url().endsWith(`#run/${childId}`));
   assert.equal((await sdk.getRun(childId)).attempt, 1);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
   await page.getByRole("button", { name: "重试投递 群聊回复" }).click();
