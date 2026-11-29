@@ -271,7 +271,7 @@ test("previous and installed SDKs and independently built extensions work with t
   await client.resolveAction(approval.id, { decision: "approve" });
   const final = await client.waitForRun(submitted.id, undefined, AbortSignal.timeout(10_000));
   assert.equal(final.output, "Headless result delivered.", worker.diagnostics());
-  const memoryRecall = { strategy: { id: "keyword", version: "1" }, selectedCount: 1 };
+  const memoryRecall = { strategy: { id: "agent-core-bm25", version: "1" }, selectedCount: 1 };
   assert.deepEqual((await client.runContext(final.id)).memoryRecall, memoryRecall);
   const events = await Array.fromAsync(client.events(final.id));
   assert.equal(events.at(-1).state, "succeeded");
