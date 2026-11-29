@@ -199,7 +199,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     if (!request.ip || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)) return issue(reply, 404, "not_found");
     try {
       const result = agentState.apply(request.headers.authorization, request.body);
-      return result === undefined ? issue(reply, 401, "invalid_execution_grant") : { value: result };
+      if (result === undefined) return issue(reply, 401, "invalid_execution_grant");
+      reply.header("x-hyperbot-agent-pause", "1");
+      return { value: result };
     } catch (error) {
       if (error instanceof InvalidAgentState) return issue(reply, 400, "invalid_agent_state");
       if (error instanceof AgentStateConflict) return issue(reply, 409, "agent_state_conflict");

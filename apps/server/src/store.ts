@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
@@ -9,11 +9,11 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-  migrateUndispatchedRunLeases } from "./database.js";
+  migrateUndispatchedRunLeases, migrateAgentPauseReceipts } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
-import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
-import { AgentState, InvalidAgentState } from "./agent-state.js";
+import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
+import { AgentState, AgentStateConflict, InvalidAgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
@@ -32,7 +32,7 @@ import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResol
   type GroupChatPage, type GroupDispatch, type GroupMessage, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
-  type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
+  type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
 import { materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher, type ServerExtensionV1,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
@@ -144,7 +144,8 @@ export class Store implements MemoryStore {
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
-      migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts, migrateUndispatchedRunLeases];
+      migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
+      migrateUndispatchedRunLeases, migrateAgentPauseReceipts];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -768,14 +769,17 @@ export class Store implements MemoryStore {
 
   startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
                  workerId?: string, nativeExecutionId?: string): void {
-    this.db.transaction(() => {
-      this.clearRunOutput(runId);
-      if (this.tools.pause(runId)) this.tools.clearPause(runId);
-      const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId);
-      for (const action of actions) this.actions.open(action, expiresAt);
-      if (actions.length) this.addEvent(runId, "waiting_user");
-      for (const { id } of actions) this.addDetailEvent(runId, "action.required", id);
-    });
+    this.db.transaction(() => this.writeToolPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId));
+  }
+
+  private writeToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
+                         workerId?: string, nativeExecutionId?: string): void {
+    this.clearRunOutput(runId);
+    if (this.tools.pause(runId)) this.tools.clearPause(runId);
+    const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId);
+    for (const action of actions) this.actions.open(action, expiresAt);
+    if (actions.length) this.addEvent(runId, "waiting_user");
+    for (const { id } of actions) this.addDetailEvent(runId, "action.required", id);
   }
 
   toolContext(runId: string, callId: string, signal: AbortSignal): ToolContext | undefined {
@@ -1367,20 +1371,41 @@ export class Store implements MemoryStore {
     });
   }
 
-  agentStateOperation(claim: ClaimedRun, body: unknown): unknown {
+  agentStateOperation(claim: ClaimedRun, body: unknown, preparePause: (tools: WorkerToolCall[]) => PreparedCall[]): unknown {
     return this.db.transaction(() => {
       const run = this.runRecord(claim.id);
-      if (!run || (run.state !== "running" && run.state !== "waiting_computer") || !this.authorized(run)
+      if (!run || (run.state !== "running" && run.state !== "waiting_computer" && run.state !== "waiting_user")
+        || !this.authorized(run)
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
       if (!isWorkerMessage("HostRequest", body)) throw new InvalidAgentState();
-      // The Worker validates the previous window before the first queued desktop tool can start.
+      // The previous checkpoint can only be read before a queued desktop tool starts.
       if (run.state === "waiting_computer" && body.operation !== "get") return undefined;
-      const result = body.operation === "group" ? this.agentGroupContext(run) : this.agentState.apply(claim, body);
+      if (run.state === "waiting_user" && body.operation !== "pause") return undefined;
+      const result = body.operation === "group" ? this.agentGroupContext(run)
+        : body.operation === "pause" ? this.recordAgentPause(claim, body, preparePause) : this.agentState.apply(claim, body);
       if (result !== undefined && !isWorkerMessage(agentHostReplySchemas[body.operation], { value: result })) {
         throw new Error("Invalid Agent host callback reply");
       }
       return result;
     });
+  }
+
+  private recordAgentPause(claim: ClaimedRun, { event, tools }: Extract<AgentHostRequest, { operation: "pause" }>,
+                           prepare: (tools: WorkerToolCall[]) => PreparedCall[]): null {
+    if (event.payload.reason !== "awaiting_confirmation" || new Set(tools.map(({ interruptId }) => interruptId)).size !== tools.length
+      || new Set(tools.map(({ callId }) => callId)).size !== tools.length) throw new InvalidAgentState();
+    const digest = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+    const prior = this.db.get<{ eventId: string; digest: string }>(
+      "SELECT event_id AS eventId, tool_digest AS digest FROM agent_pause_receipts WHERE execution_id = ?", claim.leaseId);
+    this.agentState.apply(claim, { operation: "record", event });
+    if (prior) {
+      if (prior.eventId !== event.event_id || prior.digest !== digest) throw new AgentStateConflict();
+      return null;
+    }
+    if (!this.agentState.hasPause(claim, claim.leaseId)) throw new AgentStateConflict();
+    this.writeToolPause(claim.id, claim.leaseId.replaceAll("-", ""), prepare(tools), Date.now() + 20 * 60_000, undefined, claim.leaseId);
+    this.db.prepare("INSERT INTO agent_pause_receipts VALUES (?, ?, ?)").run(claim.leaseId, event.event_id, digest);
+    return null;
   }
 
   private agentGroupContext(run: RunRecord) {
@@ -1468,7 +1493,8 @@ export class Store implements MemoryStore {
     this.db.transaction(() => {
       const run = this.runRecord(claim.id);
       if (!run || run.state !== "running" || run.handoffBotId || !this.authorized(run)
-        || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return;
+        || !this.db.get(`SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?
+          AND NOT EXISTS (SELECT 1 FROM agent_pause_receipts WHERE execution_id = run_leases.id)`, claim.id, claim.leaseId)) return;
       const preview = run.outputPreview ?? "";
       const delta = text.slice(0, 64_000 - preview.length).toWellFormed();
       if (delta) this.writeRunOutput(run.id, run, (run.outputRevision ?? 0) + 1, preview + delta, delta);

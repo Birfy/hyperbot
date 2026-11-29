@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentHostGrant } from "@hyperbot/contracts";
+import type { AgentHostGrant, WorkerToolCall } from "@hyperbot/contracts";
+import type { PreparedCall } from "./tool-store.js";
 import type { Sqlite } from "./database.js";
 import type { ClaimedRun, Store } from "./store.js";
 import { value } from "./http.js";
@@ -25,7 +26,7 @@ function encoded(input: unknown, maximum: number): string {
 export class AgentState {
   constructor(private db: Sqlite) {}
 
-  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" }>): unknown {
+  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" | "pause" }>): unknown {
     switch (request.operation) {
       case "record": return this.record(run, request.event);
       case "read": return this.events(run.id, request.executionId);
@@ -162,20 +163,20 @@ export class AgentState {
 }
 
 export class AgentStateBridge {
-  private readonly grants = new Map<string, ClaimedRun>();
+  private readonly grants = new Map<string, { run: ClaimedRun; prepare: (tools: WorkerToolCall[]) => PreparedCall[] }>();
 
   constructor(private store: Store, private address: () => AddressInfo | string | null) {}
 
   ready(): boolean { return this.address() !== null; }
 
-  open(run: ClaimedRun, principalId: string): { grant: AgentHostGrant; close(): void } {
+  open(run: ClaimedRun, principalId: string, prepare: (tools: WorkerToolCall[]) => PreparedCall[]): { grant: AgentHostGrant; close(): void } {
     const address = this.address();
     if (!address || typeof address === "string") throw new Error("Agent state bridge requires a loopback listener");
     const principal = this.store.access.getUser(principalId);
     const receivedAt = this.store.runCreatedAt(run.id);
     if (!principal || !receivedAt) throw new Error("Agent source is unavailable");
     const token = randomBytes(32).toString("hex");
-    this.grants.set(token, run);
+    this.grants.set(token, { run, prepare });
     const url = `http://127.0.0.1:${address.port}${agentStateEndpoint}`;
     const grant = { url, token, executionId: run.leaseId, sessionId: this.store.nativeAgentSessionId(run), principalId,
       principalName: principal.name, receivedAt,
@@ -184,7 +185,7 @@ export class AgentStateBridge {
   }
 
   apply(authorization: string | undefined, body: unknown): unknown {
-    const run = authorization?.startsWith("Bearer ") && this.grants.get(authorization.slice(7));
-    return run ? this.store.agentStateOperation(run, body) : undefined;
+    const grant = authorization?.startsWith("Bearer ") && this.grants.get(authorization.slice(7));
+    return grant ? this.store.agentStateOperation(grant.run, body, grant.prepare) : undefined;
   }
 }

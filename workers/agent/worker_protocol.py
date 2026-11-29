@@ -255,6 +255,12 @@ class HostRecord(ProtocolModel):
     event: HostEvent
 
 
+class HostPause(ProtocolModel):
+    operation: Literal["pause"]
+    event: HostPauseEvent
+    tools: list[WorkerToolCall] = Field(min_length=1, max_length=16)
+
+
 class HostRead(ProtocolModel):
     operation: Literal["read"]
     executionId: HostIdentifier
@@ -314,7 +320,7 @@ class HostWindowWrite(ProtocolModel):
     expiresIn: HostExpirySeconds | None = None
 
 
-class HostRequest(RootModel[HostRecord | HostRead | HostAdmit | HostReport | HostGroup | HostWindowLookup | HostWindowWrite]):
+class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostWindowLookup | HostWindowWrite]):
     pass
 
 
@@ -372,7 +378,7 @@ class HostError(ProtocolModel):
 
 
 HOST_REPLIES = {
-    "record": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
+    "record": HostCommitReply, "pause": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
     "group": HostGroupReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
     "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply,
 }

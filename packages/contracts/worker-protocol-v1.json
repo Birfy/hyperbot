@@ -1186,6 +1186,35 @@
       "title": "HostOutputPayload",
       "type": "object"
     },
+    "HostPause": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "pause",
+          "title": "Operation",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/HostPauseEvent"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/WorkerToolCall"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "event",
+        "tools"
+      ],
+      "title": "HostPause",
+      "type": "object"
+    },
     "HostPauseEvent": {
       "additionalProperties": false,
       "properties": {
@@ -1540,6 +1569,9 @@
       "anyOf": [
         {
           "$ref": "#/$defs/HostRecord"
+        },
+        {
+          "$ref": "#/$defs/HostPause"
         },
         {
           "$ref": "#/$defs/HostRead"

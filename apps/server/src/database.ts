@@ -820,3 +820,12 @@ export function migrateUndispatchedRunLeases(db: Sqlite): void {
     PRAGMA user_version = 42;
   `));
 }
+
+export function migrateAgentPauseReceipts(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_pause_receipts (
+      execution_id TEXT PRIMARY KEY NOT NULL, event_id TEXT NOT NULL REFERENCES agent_events(event_id), tool_digest TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 43;
+  `));
+}

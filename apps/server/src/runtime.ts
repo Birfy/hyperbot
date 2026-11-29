@@ -1,4 +1,4 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
@@ -415,22 +415,16 @@ export class Queue {
       if ("tools" in result) {
         continuation = result.continuation;
         stage = "tool";
-        const allowed = this.offered.get(run.id)?.tools;
-        const current = this.currentTools(run);
-        this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
-          const offer = allowed?.get(call.name);
-          const definition = offer && current.some((tool) => sameToolContract(offer.definition, tool.definition)
-            && tool.binding === offer.binding)
-            && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
-          if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
-          return { ...call, definition, binding: definition ? offer?.binding : undefined };
-        }), Date.now() + 20 * 60_000, result.durable ? undefined : run.workerId, result.durable ? run.leaseId : undefined);
+        if (this.store.tools.pause(run.id)?.nativeExecutionId !== run.leaseId) {
+          this.store.startToolPause(run.id, continuation, this.prepareToolCalls(run, result.tools), Date.now() + 20 * 60_000,
+            result.durable ? undefined : run.workerId, result.durable ? run.leaseId : undefined);
+        }
       } else {
         this.store.finish(run.id, "succeeded", result.output, null);
         this.offered.delete(run.id);
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || this.store.tools.pause(run.id)?.nativeExecutionId === run.leaseId) return;
       if (error instanceof WaitingForComputer) {
         this.store.waitForComputer(run, Date.now() + 750);
         return;
@@ -472,6 +466,19 @@ export class Queue {
       this.store.finish(run.id, interrupted ? "interrupted" : "failed", null, code, { failureStage: stage });
       await this.discard(run.id, continuation, pause?.workerId ?? run.workerId);
     }
+  }
+
+  private prepareToolCalls(run: ClaimedRun, calls: WorkerToolCall[]) {
+    const allowed = this.offered.get(run.id)?.tools;
+    const current = this.currentTools(run);
+    return calls.map((call) => {
+      const offer = allowed?.get(call.name);
+      const definition = offer && current.some((tool) => sameToolContract(offer.definition, tool.definition)
+        && tool.binding === offer.binding)
+        && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
+      if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
+      return { ...call, definition, binding: definition ? offer?.binding : undefined };
+    });
   }
 
   private async prepareRequest(run: ClaimedRun, signal: AbortSignal): Promise<{ request: ExecutionRequest; principalId: string }> {
@@ -526,7 +533,7 @@ export class Queue {
     const frozen = this.store.rememberNativeRequest(run, { request, toolBindings, memoryIds: prepared?.memoryIds });
     this.restoreToolOffers(run, frozen);
     this.requirePreparedContext(run);
-    const connection = this.agentState.open(run, principalId);
+    const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls));
     try {
       this.store.beginRunDispatch(run);
       const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
@@ -592,7 +599,7 @@ export class Queue {
       const scope = this.store.toolScope(run.id);
       if (!this.agentState || !snapshot || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
         || this.store.tools.hasExecutingCalls(run.id) || !this.runtime.validateContinuation) throw new ContinuationUnavailable();
-      const connection = this.agentState.open(run, scope.userId);
+      const connection = this.agentState.open(run, scope.userId, (calls) => this.prepareToolCalls(run, calls));
       try {
         const nativeTarget = { ...target, nativeResume: { request: snapshot.request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
         this.restoreToolOffers(run, snapshot);

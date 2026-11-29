@@ -61,22 +61,35 @@ register_rail_provider(HOST_GATE, build_host_gate)
 
 
 class HostPorts:
-    def __init__(self, http: httpx.AsyncClient, url: str):
+    def __init__(self, http: httpx.AsyncClient, url: str, spec=None):
         self.http = http
         self.url = url
+        self.spec = spec
+        self.pause_calls = None
+        self.commit_pauses = False
 
     async def call(self, operation: str, **body):
         request = {"operation": operation, **body}
         HostRequest.model_validate(request)
         response = await self.http.post(self.url, json=request)
         response.raise_for_status()
+        if response.headers.get("x-hyperbot-agent-pause") == "1":
+            self.commit_pauses = True
         reply = response.json()
         HOST_REPLIES[operation].model_validate(reply)
         return reply["value"]
 
     async def record(self, execution, event):
         # Replies already use Hyperbot's durable, coalesced public event stream.
-        if event.event_type != "reply.delta":
+        if event.event_type == "execution.paused" and event.payload.reason == "awaiting_confirmation":
+            calls = await paused_tools(HostWindowStore(self), execution.session_id, execution.request_id,
+                                       self.spec, execution.execution_id)
+            if self.commit_pauses:
+                await self.call("pause", event=event.model_dump(mode="json"), tools=calls)
+            else:
+                await self.call("record", event=event.model_dump(mode="json"))
+            self.pause_calls = calls
+        elif event.event_type != "reply.delta":
             await self.call("record", event=event.model_dump(mode="json"))
 
     async def read_execution_log(self, execution, execution_id):
@@ -216,7 +229,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
         capability_snapshot=spec.enabled_features,
     )
     async with host_client(grant) as http:
-        host = HostPorts(http, grant.url)
+        host = HostPorts(http, grant.url, spec)
         window = HostWindowStore(host)
         group = HostGroupChat(host, grant.groupId) if grant.groupId else None
         results = {}
@@ -261,8 +274,9 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
                 paused = True
 
         if paused:
-            calls = await paused_tools(window, execution.session_id, request.runId, spec, execution.execution_id)
-            return {"continuation": execution.execution_id.replace("-", ""), "tools": calls}
+            if host.pause_calls is None:
+                raise CheckpointUnavailable()
+            return {"continuation": execution.execution_id.replace("-", ""), "tools": host.pause_calls}
         text = "".join(candidates[ref] for ref in output_refs or ())
         if not text.strip():
             raise RuntimeError("PersistentAgent did not commit an answer")

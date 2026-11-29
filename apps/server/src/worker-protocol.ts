@@ -34,6 +34,7 @@ export type AgentHostWindowRequest =
 
 export type AgentHostRequest =
   | { operation: "record"; event: AgentHostEvent }
+  | { operation: "pause"; event: Extract<AgentHostEvent, { event_type: "execution.paused" }>; tools: WorkerToolCall[] }
   | { operation: "read"; executionId: string }
   | { operation: "admit"; modelCallId: string }
   | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
@@ -42,6 +43,7 @@ export type AgentHostRequest =
 
 export const agentHostReplySchemas = {
   record: "HostCommitReply",
+  pause: "HostCommitReply",
   read: "HostHistoryReply",
   admit: "HostBooleanReply",
   report: "HostCommitReply",

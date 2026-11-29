@@ -722,6 +722,83 @@
     "valid": true
   },
   {
+    "name": "commit a paused execution and its exact tool call",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "pause",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.paused",
+        "payload": {
+          "reason": "awaiting_confirmation",
+          "intercepted": [
+            {
+              "tool_call_id": "action-001",
+              "tool_name": "system_ask_user",
+              "arguments": "Choose an item."
+            }
+          ]
+        }
+      },
+      "tools": [
+        {
+          "interruptId": "interrupt-001",
+          "callId": "action-001",
+          "name": "system_ask_user",
+          "parameters": {
+            "question": "Choose an item."
+          }
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "reject a pause commit without exact tools",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "pause",
+      "event": {
+        "schema_version": 1,
+        "event_id": "evt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespace_id": "hyperbot",
+        "agent_id": "bot-001",
+        "session_id": "run-001",
+        "request_id": "run-001",
+        "execution_id": "exec-001",
+        "source_ref": "run-001",
+        "local_seq": 2,
+        "occurred_at": "2026-11-29T01:25:00.018923Z",
+        "visibility": "candidate",
+        "correlation_refs": [],
+        "event_type": "execution.paused",
+        "payload": {
+          "reason": "awaiting_confirmation",
+          "intercepted": [
+            {
+              "tool_call_id": "action-001",
+              "tool_name": "system_ask_user",
+              "arguments": "Choose an item."
+            }
+          ]
+        }
+      },
+      "tools": []
+    },
+    "valid": false
+  },
+  {
     "name": "reject incomplete event envelope",
     "schema": "HostRequest",
     "value": {

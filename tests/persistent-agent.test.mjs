@@ -28,6 +28,9 @@ test("native PersistentAgent commits its window and output before the Worker res
   const path = join(dirname, "test.sqlite");
   const release = Promise.withResolvers();
   const releaseCancelledModel = Promise.withResolvers();
+  const pauseReplyDropped = Promise.withResolvers();
+  const pauseReplyHeld = Promise.withResolvers();
+  const releasePausedReply = Promise.withResolvers();
   const modelDisconnected = Promise.withResolvers();
   const requests = [];
   const modelPath = "/v2/infer/fixture-service/v1";
@@ -41,6 +44,15 @@ test("native PersistentAgent commits its window and output before the Worker res
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     requests.push(body);
+    const user = body.messages.findLast(({ role }) => role === "user")?.content;
+    if (typeof user === "string" && user.includes("Recover paused artifact")
+        && !body.messages.some(({ role }) => role === "tool")) {
+      modelReply(response, body, { role: "assistant", content: null, tool_calls: [{
+        id: "save_recovered_artifact", type: "function", function: { name: "save_text_artifact",
+          arguments: JSON.stringify({ name: "recovered.md", text: "# Recovered\n", format: "markdown" }) },
+      }] }, { id: `pause-${requests.length}`, model: modelName });
+      return;
+    }
     const stream = startModelStream(response, { id: `persistent-${requests.length}`, model: modelName });
     stream.write({ content: "First segment" });
     if (body.messages.some(({ role, content }) => role === "user" && typeof content === "string" && content.includes("Cancel the active model"))) {
@@ -86,11 +98,24 @@ test("native PersistentAgent commits its window and output before the Worker res
         response.destroy();
         return;
       }
+      if (parsed?.input === "Recover paused artifact after lost reply") {
+        await upstream.arrayBuffer();
+        response.destroy();
+        pauseReplyDropped.resolve();
+        return;
+      }
+      if (parsed?.input === "Recover paused artifact after host restart") {
+        await upstream.arrayBuffer();
+        pauseReplyHeld.resolve();
+        await releasePausedReply.promise;
+        response.destroy();
+        return;
+      }
       response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
       for await (const chunk of upstream.body) response.write(chunk);
       response.end();
     } catch { response.destroy(); }
-  }), releaseLostReply.resolve);
+  }), () => { releaseLostReply.resolve(); releasePausedReply.resolve(); });
   const startHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: nodeToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
     HYPERBOT_DB: path, HYPERBOT_PERSISTENT_AGENT: undefined,
@@ -162,6 +187,60 @@ test("native PersistentAgent commits its window and output before the Worker res
   assert.equal((await client.getRun(second.id)).output, first.output);
   assert.equal((await finish(restarting.id)).output, first.output);
   assert.equal(requests.length, 3);
+
+  await client.setBotTool(bot.id, "save_text_artifact", true);
+  const resumedArtifact = async (run, action) => {
+    assert.equal(action.toolName, "save_text_artifact");
+    assert.deepEqual(action.parameters, { name: "recovered.md", text: "# Recovered\n", format: "markdown" });
+    assert.deepEqual(await client.listArtifacts(run.id), []);
+    await client.resolveAction(action.id, { decision: "approve" });
+    assert.equal((await finish(run.id)).state, "succeeded");
+    const files = await client.listArtifacts(run.id);
+    assert.equal(files.length, 1);
+    assert.equal(await (await client.downloadArtifact(files[0].id)).text(), "# Recovered\n");
+    assert.equal((await Array.fromAsync(client.events(run.id))).filter(({ type }) => type === "action.required").length, 1);
+  };
+  const dropped = await client.createRun(bot.id, "Recover paused artifact after lost reply", randomUUID());
+  await Promise.race([pauseReplyDropped.promise, sleep(10_000, undefined, { ref: false })
+    .then(() => assert.fail("the paused Worker response was not dropped"))]);
+  const [droppedAction] = await client.listActions(dropped.id);
+  await resumedArtifact(dropped, droppedAction);
+
+  const waiting = await client.createRun(bot.id, "Recover paused artifact after host restart", randomUUID());
+  let waitingAction;
+  try {
+    await Promise.race([pauseReplyHeld.promise, sleep(10_000, undefined, { ref: false })
+      .then(() => assert.fail("the paused Worker response was not intercepted"))]);
+    [waitingAction] = await client.listActions(waiting.id);
+    assert.equal((await client.getRun(waiting.id)).state, "waiting_user");
+    const grant = grants.at(-1);
+    const paused = new DatabaseSync(path, { readOnly: true });
+    let pause;
+    try {
+      const { proposal } = paused.prepare("SELECT proposal FROM agent_events WHERE run_id = ? AND type = 'execution.paused'").get(waiting.id);
+      const { interruptId, callId, name, parameters } = paused.prepare(`
+        SELECT interrupt_id AS interruptId, model_call_id AS callId, name, parameters FROM tool_calls WHERE run_id = ?
+      `).get(waiting.id);
+      pause = { operation: "pause", event: JSON.parse(proposal), tools: [{ interruptId, callId, name, parameters: JSON.parse(parameters) }] };
+    } finally { paused.close(); }
+    const replayPause = (body) => fetch(grant.url, { method: "POST", headers: {
+      "content-type": "application/json", authorization: `Bearer ${grant.token}`,
+    }, body: JSON.stringify(body) });
+    const replayed = await replayPause(pause);
+    assert.equal(replayed.status, 200);
+    assert.deepEqual(await replayed.json(), { value: null });
+    pause.tools[0].parameters.text = "Changed after commit";
+    const conflicting = await replayPause(pause);
+    assert.equal(conflicting.status, 409);
+    assert.deepEqual(await conflicting.json(), { error: "agent_state_conflict" });
+    const exited = once(host.child, "exit");
+    host.child.kill("SIGKILL");
+    await exited;
+  } finally { releasePausedReply.resolve(); }
+  host = await startHost();
+  client = new HyperbotClient(host.address, nodeToken);
+  assert.deepEqual(await client.listActions(waiting.id), [waitingAction]);
+  await resumedArtifact(waiting, waitingAction);
 
   const cancelled = await client.createRun(bot.id, "Cancel the active model", randomUUID());
   for await (const event of client.events(cancelled.id, 0, AbortSignal.timeout(10_000))) {
