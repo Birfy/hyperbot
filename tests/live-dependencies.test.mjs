@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, receiveGithubCommit } from "./support/live-dependencies.mjs";
+import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, receiveGithubCommit, verifyLiveGroupSetup } from "./support/live-dependencies.mjs";
 
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -57,6 +57,42 @@ const triggerId = "ti_test";
 const triggerSlug = "GITHUB_COMMIT_EVENT";
 const priorSha = "a".repeat(40);
 const newSha = "b".repeat(40);
+
+test("the live group setup check uses read-only requests and checks the exact trigger and repository", async () => {
+  const env = { HYPERBOT_MODEL: "deepseek-v4.1-flash-1017", HYPERBOT_MODEL_KEY: "fixture",
+    HYPERBOT_COMPOSIO_API_KEY: connection.apiKey, HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID: connection.remoteId,
+    HYPERBOT_COMPOSIO_LIVE_USER_ID: connection.userId, HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: connection.authConfigId,
+    HYPERBOT_COMPOSIO_LIVE_REPO: "integration/acceptance", HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID: triggerId,
+    HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: "fixture-github-token" };
+  const instance = { id: triggerId, connectedAccountId: connection.remoteId, triggerName: triggerSlug,
+    triggerConfig: connection.repository };
+  let found = instance;
+  const triggers = { async listActive(filters) {
+    assert.deepEqual(filters, { triggerIds: [triggerId], connectedAccountIds: [connection.remoteId],
+      authConfigIds: [connection.authConfigId], triggerNames: [triggerSlug] });
+    return { items: [found] };
+  } };
+  let reads = 0;
+  let push = true;
+  const request = async (url, options) => {
+    reads++;
+    assert.equal(url.href, "https://api.github.com/repos/integration/acceptance");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.authorization, "Bearer fixture-github-token");
+    return Response.json({ full_name: "integration/acceptance", default_branch: "main", permissions: { push } });
+  };
+  await assert.rejects(verifyLiveGroupSetup({ ...env, HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: "", HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID: "" },
+    { triggers, request }), /HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID, HYPERBOT_GITHUB_ACCEPTANCE_TOKEN/);
+  found = { ...instance, triggerConfig: { ...connection.repository, repo: "unrelated" } };
+  await assert.rejects(verifyLiveGroupSetup(env, { triggers, request }), /active|enabled/);
+  assert.equal(reads, 0);
+  found = instance;
+  await verifyLiveGroupSetup(env, { triggers, request });
+  push = false;
+  await assert.rejects(verifyLiveGroupSetup(env, { triggers, request }), /push access/);
+  assert.equal(reads, 2);
+});
 
 test("the configured GitHub writer is required and cannot target the CI repository", () => {
   assert.throws(() => githubAcceptanceToken(connection.repository, {}), /HYPERBOT_GITHUB_ACCEPTANCE_TOKEN/);

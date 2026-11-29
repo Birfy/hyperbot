@@ -531,7 +531,7 @@ pnpm test:modelarts
 | `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID` 和 `HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` | 专用 GitHub 测试连接的账号、用户和授权配置。 |
 | `HYPERBOT_COMPOSIO_LIVE_REPO` 和 `HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID` | `owner/repo` 格式的测试仓库与覆盖该仓库的已启用 `GITHUB_COMMIT_EVENT` 触发器 ID。 |
 
-作业核验指定触发器后连接 Composio 的实时订阅，在独立测试仓库默认分支写入 `hyperbot-acceptance-event.txt`，每次运行留下一个测试提交。只有匹配此提交消息、SHA、触发器、账号和主体的实际事件才能启动验收。测试进程把收到的事件转换成 V3 信封并本地签名，投到 Hyperbot 的正式接收端，随后验证同一事件重复送达只产生一次执行。部署环境的公网回调可单独使用 Composio 的出站订阅验证。 [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events) [GitHub Contents API](https://docs.github.com/en/rest/repos/contents)
+作业在构建桌面镜像之前检查配置、启用的 Composio 触发器和 GitHub 测试仓库。加载上述配置后，可运行 `node tests/live/check-group-setup.mjs` 执行同样的只读预检。正式验收连接 Composio 的实时订阅，在独立测试仓库默认分支写入 `hyperbot-acceptance-event.txt`，每次运行留下一个测试提交。只有匹配此提交消息、SHA、触发器、账号和主体的实际事件才能启动验收。测试进程把收到的事件转换成 V3 信封并本地签名，投到 Hyperbot 的正式接收端，随后验证同一事件重复送达只产生一次执行。部署环境的公网回调可单独使用 Composio 的出站订阅验证。 [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events) [GitHub Contents API](https://docs.github.com/en/rest/repos/contents)
 
 两台独立的 Bot 电脑处理仓库读取、下载、接力、网页登录接管和 Markdown 晨报投递。模型请求原样转发给华为云。作业最后从工作日日程和通用 Webhook 重跑流程。
 

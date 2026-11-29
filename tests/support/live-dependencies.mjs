@@ -54,9 +54,9 @@ export function githubAcceptanceToken(repository, env = process.env) {
   return token;
 }
 
-export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repository }, id) {
+export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repository }, id, triggers) {
   assert.ok(/^ti_[\w-]{1,128}$/.test(id ?? ""), "Set HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID to the active test trigger");
-  const triggers = composioTriggers(apiKey);
+  triggers ??= composioTriggers(apiKey);
   let result;
   try {
     result = await triggers.listActive({
@@ -72,6 +72,35 @@ export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repo
     && instance.triggerConfig[key].toLowerCase() === repository[key].toLowerCase()),
   "The Composio trigger must be enabled for the configured account and test repository");
   return instance.id;
+}
+
+export async function verifyLiveGroupSetup(env = process.env, { triggers, request = fetch } = {}) {
+  const required = ["HYPERBOT_MODEL", "HYPERBOT_MODEL_KEY", "HYPERBOT_COMPOSIO_API_KEY",
+    "HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID", "HYPERBOT_COMPOSIO_LIVE_USER_ID", "HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID",
+    "HYPERBOT_COMPOSIO_LIVE_REPO", "HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID", "HYPERBOT_GITHUB_ACCEPTANCE_TOKEN"];
+  const missing = required.filter((name) => !env[name]?.trim());
+  assert.ok(!missing.length, `Missing live group configuration: ${missing.join(", ")}`);
+  modelArtsSettings(env);
+  const connection = composioSettings(env);
+  const token = githubAcceptanceToken(connection.repository, env);
+  await activeGithubTrigger(connection, env.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID.trim(), triggers);
+
+  const { owner, repo } = connection.repository;
+  const url = new URL(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, "https://api.github.com");
+  let response;
+  try {
+    response = await request(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "x-github-api-version": "2026-03-10" } });
+  } catch {
+    throw new Error("Could not read the configured GitHub test repository");
+  }
+  if (!response.ok) await response.body?.cancel();
+  assert.ok(response.ok, `GitHub test repository check failed with HTTP ${response.status}`);
+  const metadata = await response.json().catch(() => undefined);
+  assert.ok(typeof metadata?.full_name === "string" && metadata.full_name.toLowerCase() === `${owner}/${repo}`.toLowerCase()
+    && !metadata.archived && !metadata.disabled && typeof metadata.default_branch === "string" && metadata.default_branch.length,
+  "GitHub test repository must be accessible, enabled, and have a default branch");
+  assert.notEqual(metadata.permissions?.push, false, "The GitHub test repository does not grant this identity push access");
 }
 
 async function pushAcceptanceCommit(repository, token, marker, request, signal) {
