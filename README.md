@@ -439,6 +439,8 @@ HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 
 每个 Bot 的 Linux 桌面拥有独立的用户目录卷和容器网络，Chromium 配置、登录状态和下载文件保存在该卷。Bot 首次使用桌面时启动容器，也可由用户手动唤醒。休眠释放运行资源。默认空闲十分钟休眠，最多同时运行两台电脑，用 `HYPERBOT_DESKTOP_IDLE_MS` 和 `HYPERBOT_DESKTOP_LIMIT` 配置。备份桌面时保留对应的命名卷与 SQLite 内的电脑 ID。换用其他桌面实现时可通过 `ComputerBackend` 接入。
 
+桌面后端在准备阶段短暂失联时，任务进入等待电脑状态，保留尚未发出的工具调用。重连后会核对原电脑和后端版本，再继续操作。已经发出但结果未知的操作需要核对实际结果。
+
 所有者可用 `botComputer`、`wakeComputer`、`computerFrame` 和 `sleepComputer` 实现电脑面板。画面接口返回当前 PNG。应用通过自己的服务端调用 SDK，并将按需刷新的画面提供给当前用户。启用 `computer_view`、`computer_input` 和 `computer_request_takeover` 后，Agent Core 可读取截图、使用鼠标键盘和提出接管请求。自动读图需要配置接收图像和工具调用的模型。
 
 参考应用从待处理卡进入电脑面板时，控制权绑定原任务。Bot 所有者可以从其他入口预览同一台电脑，并可回到原任务继续操作或归还。在另一标签页重新接管同一动作时，旧标签页会退出操作状态。

@@ -125,6 +125,26 @@ test("desktop contention parks the original tool without holding a model slot or
   assert.deepEqual((await Array.fromAsync(client.events(resumed.id))).map(({ state }) => state),
     ["queued", "running", "waiting_computer", "running", "succeeded"]);
   assert.equal((await client.getRun(cancelled.id)).state, "cancelled");
+
+  await client.sleepComputer(waiter.id);
+  const start = backend.start.bind(backend);
+  let unavailable = true;
+  backend.start = async (id) => {
+    if (id === waitingComputer.id && unavailable) throw new DesktopTransportUnavailable("Fixture disconnected during wake");
+    await start(id);
+  };
+  const delayed = await waitingRun("Wait for the backend to reconnect");
+  const [pending] = store.tools.calls(store.tools.pause(delayed.id));
+  assert.deepEqual([pending.name, pending.status], ["computer_input", "ready"]);
+  assert.deepEqual(resumes, [resumed.id]);
+  assert.deepEqual(backend.inputByDesktop.get(waitingComputer.id), [input]);
+  const whileOffline = await client.createRun(text.id, "plain task", randomUUID());
+  assert.equal((await finish(whileOffline)).output, "Text work finished");
+  unavailable = false;
+  assert.equal((await finish(delayed)).output, "Desktop work finished");
+  assert.deepEqual(modelCalls.slice(-2), [delayed.id, whileOffline.id]);
+  assert.deepEqual(resumes, [resumed.id, delayed.id]);
+  assert.deepEqual(backend.inputByDesktop.get(waitingComputer.id), [input, input]);
 });
 
 test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates pending work after a backend switch", { timeout: 50_000 }, async (t) => {

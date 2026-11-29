@@ -98,7 +98,8 @@ export class DesktopTools implements ToolProvider {
       return undefined;
     } catch (error) {
       if (!(error instanceof ComputerError) || error instanceof ComputerBackendChanged) throw error;
-      if (["computer_capacity_reached", "computer_taken_over", "computer_in_use"].includes(error.code)) throw new WaitingForComputer();
+      if (error.cause instanceof DesktopTransportUnavailable
+        || ["computer_capacity_reached", "computer_taken_over", "computer_in_use"].includes(error.code)) throw new WaitingForComputer();
       return `Desktop unavailable (${error.code}).`;
     }
   }

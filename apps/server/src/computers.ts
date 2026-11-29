@@ -18,7 +18,7 @@ type Desktop = Identity & {
 };
 
 export class ComputerError extends Error {
-  constructor(readonly code: string, readonly status = 409) { super(code); }
+  constructor(readonly code: string, readonly status = 409, cause?: unknown) { super(code, { cause }); }
 }
 
 export class ComputerBackendChanged extends ComputerError {
@@ -349,7 +349,7 @@ export class ComputerManager {
           throw new ComputerError("computer_capacity_reached", 429);
         }
         desktop.state = "fault";
-        throw new ComputerError("computer_backend_unavailable", 503);
+        throw new ComputerError("computer_backend_unavailable", 503, error);
       }
     });
   }
@@ -361,9 +361,9 @@ export class ComputerManager {
       await this.callBackend(() => this.backend.stop(desktop.id));
       desktop.state = "sleeping";
       desktop.humanClipboard = false;
-    } catch {
+    } catch (error) {
       desktop.state = "fault";
-      throw new ComputerError("computer_backend_unavailable", 503);
+      throw new ComputerError("computer_backend_unavailable", 503, error);
     }
   }
 
@@ -445,10 +445,10 @@ export class ComputerManager {
     try {
       await this.callBackend(() => this.backend.clearClipboard(desktop.id));
       desktop.humanClipboard = false;
-    } catch {
+    } catch (error) {
       desktop.state = "fault";
       desktop.human = undefined;
-      throw new ComputerError("computer_clipboard_unavailable", 503);
+      throw new ComputerError("computer_clipboard_unavailable", 503, error);
     }
   }
 
