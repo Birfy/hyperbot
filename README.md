@@ -42,9 +42,9 @@ The launcher starts the API and Agent Core worker and stores the bot, conversati
 
 ## Demo
 
-[![Animated preview of Hyperbot Chat asking for input and delivering a file](docs/assets/demo.gif)](docs/assets/demo.mp4)
+[![Animated preview of Hyperbot Chat asking for input and delivering a file](docs/assets/demo.gif)](docs/assets/demo.mp4?raw=true)
 
-[Watch the full MP4 demo](docs/assets/demo.mp4) · Recorded in Hyperbot Chat with a deterministic test model.
+[Watch the full MP4 demo](docs/assets/demo.mp4?raw=true) · Recorded in Hyperbot Chat with a deterministic test model.
 
 ## Architecture
 

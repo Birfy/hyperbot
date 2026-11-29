@@ -90,7 +90,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
       const field = formValues(form);
       const data = {
         text: field("text"), visibility: field("visibility"), pinned: new FormData(form).has("pinned"),
-        tags: field("tags").split(/[,, ]/).map((tag) => tag.trim()).filter(Boolean),
+        tags: field("tags").split(/[,\uff0c]/).map((tag) => tag.trim()).filter(Boolean),
       };
       if (editing) await api(`${path}/memories/${segment(editing.id)}`, { ...data, expectedVersion: editing.version }, "PATCH");
       else await api(`${path}/memories`, data);

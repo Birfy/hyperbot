@@ -228,7 +228,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const inputFields = (value: ReturnType<typeof formValues>) => ({
     name: value("name"), botId: value("botId"), ...deliveryTarget(value), instruction: value("instruction"),
   });
-  const payloadFields = (input: string) => input.split(/[,, ]/).map((field) => field.trim()).filter(Boolean);
+  const payloadFields = (input: string) => input.split(/[,\uff0c]/).map((field) => field.trim()).filter(Boolean);
   const scheduleForm = dialog.querySelector<HTMLFormElement>("#new-schedule");
   bindDestinations(scheduleForm);
   if (scheduleForm) scheduleForm.onsubmit = (event) => {

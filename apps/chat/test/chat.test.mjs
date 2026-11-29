@@ -697,10 +697,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await settings.getByRole("button", { name: "Edit", exact: true }).click();
   await settings.getByLabel("Edit memory").fill("List the key findings first");
   await settings.getByLabel("Visibility").selectOption("shared");
-  await settings.getByLabel("Tags (comma-separated)").fill("Summary, Writing");
+  await settings.getByLabel("Tags (comma-separated)").fill("Release notes\uff0cWriting");
   await settings.getByRole("button", { name: "Save changes" }).click();
   await settings.getByText("List the key findings first", { exact: true }).waitFor();
-  await settings.getByText("Available in the bot’s groups · Summary · Writing", { exact: true }).waitFor();
+  await settings.getByText("Available in the bot’s groups · Release notes · Writing", { exact: true }).waitFor();
   const [note] = await userClient.listMemories(atlas.id);
   await assert.rejects(peerClient.memoryHistory(atlas.id, note.id), { status: 404 });
   const revised = await userClient.updateMemory(atlas.id, note.id, { text: "Lead with findings and sources", expectedVersion: note.version });

@@ -23,7 +23,7 @@ Use the deployment administrator to create users, service principals, workspaces
 - **Credential rotation** — create a replacement with `createAppCredential`, deploy it, then call `revokeAppCredential` on the old record. Revocation closes the old credential's streams and computer leases. Disabling the entire application also interrupts its unfinished work.
 - **Workspaces** — issue a one-use invitation for a registered application with `inviteWorkspaceMember`. It expires after 24 hours. Accept it with `HyperbotClient.acceptWorkspaceInvitation`. Existing single-workspace installations migrate into a stable default workspace.
 - **Service principals** — use `createServicePrincipal` with an optional human operator. Use separate credentials for the automation and the operator. Group access still requires membership. Updating the operator invalidates old computer leases.
-- **Sharing** — use `shareBot` or `shareArtifact` to grant access to a specific application and user in the same workspace. Individual artifacts have their own authorization. A bot share grants a limited task and chat capability. It does not delegate profile, memory, or computer administration.
+- **Sharing** — use `shareBot` or `shareArtifact` to grant access to a specific application and user in the same workspace. Individual artifacts have their own authorization. A bot share grants a limited task and chat capability. Profile, memory, and computer administration stay with the owner.
 
 For bot profile edits, supply the previous `profileVersion` as `expectedVersion`. PNG avatars support up to 256 pixels on the longest side and 40 KiB. For memory changes, use the current entry version to avoid overwriting a concurrent edit.
 
