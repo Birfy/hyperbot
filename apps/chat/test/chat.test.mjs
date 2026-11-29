@@ -128,7 +128,10 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
       assert.deepEqual([account.remoteId, slug, config], ["ca_browser_github", triggerSlug, { owner: "demo", repo: "updates" }]);
       return "ti_browser_github";
     },
-    async disableTrigger(id) { disabledTriggers.push(id); },
+    async disableTrigger(id) {
+      disabledTriggers.push(id);
+      if (disabledTriggers.length === 1) throw new Error("Fixture provider is unavailable");
+    },
     async disableAccount() {
       if (++remoteRevocationAttempts === 1) throw new Error("remote disconnect unavailable");
     },
@@ -309,7 +312,13 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await page.getByRole("button", { name: "自动化" }).click();
   await triggerRow.getByRole("button", { name: "停用" }).click();
   await triggerRow.getByText(/· 停用$/).waitFor();
-  assert.deepEqual(disabledTriggers, ["ti_browser_github"]);
+  await triggerRow.getByText("本地已停用，等待 Composio 确认。", { exact: true }).waitFor();
+  await automations.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  const retryDisable = triggerRow.getByRole("button", { name: "重试远端停用", exact: true });
+  await retryDisable.click();
+  await retryDisable.waitFor({ state: "hidden" });
+  assert.deepEqual(disabledTriggers, ["ti_browser_github", "ti_browser_github"]);
 
   await automations.getByRole("button", { name: "关闭" }).click();
   await page.getByRole("button", { name: "已连接应用" }).click();

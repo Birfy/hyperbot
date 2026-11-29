@@ -2,7 +2,7 @@ import type { AppConnection, AutomationDelivery, AutomationDestination, Bot, Con
   Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
-import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
+import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, segment, submitted } from "@hyperbot/local-app/view";
 
 type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
 
@@ -81,7 +81,9 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
         <small>${h(botName(trigger.botId))} · ${h(destination(trigger))} · ${trigger.enabled ? "启用" : "停用"}</small><code>${h(trigger.trigger)}</code>
         <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">运行记录</button>
-          ${trigger.enabled ? `<button type="button" data-disable-event="connector-triggers" data-id="${h(trigger.id)}">停用</button>` : ""}</div>
+          ${trigger.enabled || trigger.remoteDisable === "pending" ? `<button type="button" data-disable-event="connector-triggers"
+            data-id="${h(trigger.id)}">${trigger.enabled ? "停用" : "重试远端停用"}</button>` : ""}</div>
+        ${trigger.remoteDisable === "pending" ? '<small>本地已停用，等待 Composio 确认。</small>' : ""}
         <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有应用事件规则。</p>'}
       ${triggerAccounts.length && bots.length ? `<details><summary>订阅应用事件</summary><form id="new-trigger">
         <label>授权账号<select name="connectionId" required>${choiceOptions(triggerAccounts.map(({ id, toolkit }) => ({
@@ -269,7 +271,11 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
           await revealWebhook({ id: rotateHook, secret, rotated: true,
             authentication: hooks.find(({ id }) => id === rotateHook)?.authentication });
         } else if (disableEvent) {
-          await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");
+          try {
+            await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");
+          } catch (error) {
+            if (!(error instanceof ChatError) || error.code !== "connector_trigger_disabled_locally") throw error;
+          }
           await reload();
         } else {
           await showAutomationHistory(button, async () => (await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`)).map((item) => ({

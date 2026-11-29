@@ -801,3 +801,13 @@ export function migrateConnectorRevocationReceipts(db: Sqlite): void {
     PRAGMA user_version = 40;
   `));
 }
+
+export function migrateConnectorTriggerDisableReceipts(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS connector_trigger_disable_receipts (
+      trigger_id TEXT PRIMARY KEY NOT NULL REFERENCES connector_triggers(id) ON DELETE CASCADE,
+      confirmed_at TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 41;
+  `));
+}

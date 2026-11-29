@@ -10,6 +10,7 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
   const secret = connector.webhookSecret;
   if (!secret) return;
   const { connectorTriggers } = store;
+  const changingTriggers = new Set<string>();
   const allowed = ({ principal }: FastifyRequest) => principal.scopes.includes("connections") && principal.scopes.includes("bots");
   const owned = (id: string, { principal }: FastifyRequest) => {
     const rule = connectorTriggers.get(id);
@@ -58,6 +59,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       && store.access.canUsePrincipal(principal, "connections")
       && store.canConfigureAutomation(principal, botId, target);
     if (!destinationAvailable()) return issue(reply, 404, "automation_destination_unavailable");
+    if (changingTriggers.has(connectionId)) return issue(reply, 409, "connector_trigger_change_in_progress");
+    changingTriggers.add(connectionId);
     try {
       const remoteId = await connector.transport.createTrigger(account, trigger, triggerConfig, destinationAvailable);
       if (!destinationAvailable()) return issue(reply, 409, "connector_trigger_unavailable");
@@ -68,6 +71,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       return rule ? reply.code(201).send(rule) : issue(reply, 409, "connector_trigger_conflict");
     } catch {
       return issue(reply, 502, "connector_trigger_unavailable");
+    } finally {
+      changingTriggers.delete(connectionId);
     }
   });
 
@@ -75,12 +80,18 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     if (!allowed(request)) return issue(reply, 403, "scope_required");
     const rule = owned(request.params.id, request);
     if (!rule) return issue(reply, 404, "connector_trigger_not_found");
+    if (changingTriggers.has(rule.connectionId)) return issue(reply, 409, "connector_trigger_change_in_progress");
+    if (rule.remoteDisable === "confirmed") return reply.code(204).send();
     connectorTriggers.disable(rule.id);
+    changingTriggers.add(rule.connectionId);
     try {
       await connector.transport.disableTrigger(rule.remoteId);
+      connectorTriggers.confirmRemoteDisable(rule.id);
       return reply.code(204).send();
     } catch {
       return issue(reply, 502, "connector_trigger_disabled_locally");
+    } finally {
+      changingTriggers.delete(rule.connectionId);
     }
   });
 

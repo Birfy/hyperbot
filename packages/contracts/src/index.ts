@@ -134,6 +134,7 @@ export interface ConnectorTrigger extends SavedAutomationDestination {
   instruction: string;
   payloadFields: string[];
   enabled: boolean;
+  remoteDisable?: "pending" | "confirmed";
 }
 export type WebhookAuthentication = "hmac-sha256" | "bearer";
 export interface WebhookSpec extends AutomationDestination {

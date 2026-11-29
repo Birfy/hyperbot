@@ -53,6 +53,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const sdkVerifier = new ComposioSdkTransport("test-project-key");
   let activeOnComposio = true;
   let canDisableOnComposio = true;
+  let pendingTriggerDisable;
   let pendingConfirmation;
   const transport = {
     async link(userId, authConfigId, callbackUrl) {
@@ -96,7 +97,14 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       assert.deepEqual(params, { owner: "acme", repo: "docs" });
       return "ti_repo";
     },
-    async disableTrigger(remoteId) { disabled.push(remoteId); },
+    async disableTrigger(remoteId) {
+      disabled.push(remoteId);
+      if (pendingTriggerDisable) {
+        pendingTriggerDisable.started.resolve();
+        await pendingTriggerDisable.release.promise;
+        throw new Error("Fixture provider is unavailable");
+      }
+    },
     verifyEvent(raw, headers, key) { return sdkVerifier.verifyEvent(raw, headers, key); },
   };
 
@@ -262,12 +270,29 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.deepEqual([run.triggerSource, run.triggerName], ["composio", "Commit"]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
 
-  await owner.disableConnectorTrigger(rule.id);
   const conversation = await owner.createConversation(bot.id);
-  const privateRule = await owner.createConnectorTrigger({
+  const privateSpec = {
     connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Private commits", botId: bot.id,
     conversationId: conversation.id, instruction: "Review the private event", payloadFields: ["message", "detail"],
-  });
+  };
+  const disabling = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+  pendingTriggerDisable = disabling;
+  const stoppedWithError = assert.rejects(owner.disableConnectorTrigger(rule.id),
+    { status: 502, code: "connector_trigger_disabled_locally" });
+  try {
+    await disabling.started.promise;
+    assert.equal((await owner.listConnectorTriggers())[0].enabled, false);
+    assert.equal((await owner.listConnectorTriggers())[0].remoteDisable, "pending");
+    assert.equal((await event("msg_after_disable")).status, 204);
+    await assert.rejects(owner.createConnectorTrigger(privateSpec), { status: 409, code: "connector_trigger_change_in_progress" });
+  } finally { disabling.release.resolve(); }
+  await stoppedWithError;
+  pendingTriggerDisable = undefined;
+  await owner.disableConnectorTrigger(rule.id);
+  await owner.disableConnectorTrigger(rule.id);
+  assert.equal((await owner.listConnectorTriggers())[0].remoteDisable, "confirmed");
+  const privateRule = await owner.createConnectorTrigger(privateSpec);
+  assert.equal(privateRule.remoteDisable, undefined);
   assert.deepEqual([privateRule.id, privateRule.conversationId, privateRule.groupId], [rule.id, conversation.id, null]);
   const privateDelivery = await event("msg_private", {}, { message: "Private release", conversationId: group.id });
   assert.equal(privateDelivery.status, 202);
@@ -311,7 +336,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await callback(0)).status, 400);
   assert.equal((await event("msg_after_revocation")).status, 204);
   await owner.disableConnectorTrigger(privateRule.id);
-  assert.deepEqual(disabled, ["ti_repo", links[0].remoteId, "ti_repo"]);
+  assert.deepEqual(disabled, ["ti_repo", "ti_repo", links[0].remoteId, "ti_repo"]);
   await assert.rejects(observer.revokeConnection(first.id), { status: 404 });
   await Promise.all([owner.revokeConnection(first.id), owner.revokeConnection(first.id)]);
   assert.equal((await owner.listConnections())[0].remoteRevocation, "confirmed");
@@ -365,32 +390,46 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await owner.listConnections()).length, 2);
 });
 
-test("a legacy revoked connection stays pending until a remote receipt survives restart", async (t) => {
+test("legacy connection and trigger revocations stay pending until remote receipts survive restart", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-revocation-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const path = join(folder, "hyperbot.sqlite");
   const owner = { userId: "local-owner", appId: null };
   let store = new Store(path);
   const link = randomUUID();
-  let accountId;
+  let accountId, triggerId;
   try {
     store.connections.saveLink(link, "pending-revocation-fixture", owner, "github", "ac_fixture", "ca_fixture", Date.now() + 60_000);
     assert(store.connections.activateLink(store.connections.link("pending-revocation-fixture")));
     accountId = store.connections.list(owner.userId)[0].id;
+    const bot = store.createBot("Automation Bot", "Read the fixture");
+    const rule = store.connectorTriggers.save({
+      name: "Fixture subscription", botId: bot.id, connectionId: accountId, trigger: commit,
+      triggerConfig: {}, instruction: "Read the event", payloadFields: [],
+    }, owner, "ti_fixture");
+    triggerId = rule.id;
+    store.connectorTriggers.disable(triggerId);
     store.revokeConnection(accountId);
   } finally { store.close(); }
 
   const legacy = new DatabaseSync(path);
-  try { legacy.exec("DROP TABLE connector_revocation_receipts; PRAGMA user_version = 39;"); }
+  try {
+    legacy.exec("DROP TABLE connector_revocation_receipts; DROP TABLE connector_trigger_disable_receipts; PRAGMA user_version = 39;");
+  }
   finally { legacy.close(); }
 
   store = new Store(path);
   try {
     assert.equal(store.connections.list(owner.userId)[0].remoteRevocation, "pending");
+    assert.equal(store.connectorTriggers.get(triggerId).remoteDisable, "pending");
     store.connections.confirmRemoteRevocation(accountId);
+    store.connectorTriggers.confirmRemoteDisable(triggerId);
   } finally { store.close(); }
 
   store = new Store(path);
-  try { assert.equal(store.connections.list(owner.userId)[0].remoteRevocation, "confirmed"); }
+  try {
+    assert.equal(store.connections.list(owner.userId)[0].remoteRevocation, "confirmed");
+    assert.equal(store.connectorTriggers.get(triggerId).remoteDisable, "confirmed");
+  }
   finally { store.close(); }
 });
