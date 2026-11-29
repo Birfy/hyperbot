@@ -89,11 +89,26 @@ test("native run Hooks supply scoped guidance, deny tools and invalidate a pause
 
   server = await launch("1");
   let client = new HyperbotClient(server.address, token);
-  const paused = await client.createRun(scoped.id, "Pause for clarification", randomUUID());
-  const before = AbortSignal.timeout(7_000);
-  let action;
-  while (!(action = (await client.listActions(paused.id))[0])) await sleep(30, undefined, { signal: before });
-  assert.equal(action.kind, "clarification");
+  async function pause() {
+    const run = await client.createRun(scoped.id, "Pause for clarification", randomUUID());
+    const deadline = AbortSignal.timeout(7_000);
+    let action;
+    while (!(action = (await client.listActions(run.id))[0])) await sleep(30, undefined, { signal: deadline });
+    assert.equal(action.kind, "clarification");
+    return { run, action };
+  }
+  const unchanged = await pause();
+  await stop(server.child);
+  await stop(worker.child);
+  worker = await startWorker();
+  server = await launch("1");
+  client = new HyperbotClient(server.address, token);
+  await client.resolveAction(unchanged.action.id, { decision: "answer", text: "Continue" });
+  const continued = await wait(client, unchanged.run.id);
+  assert.equal(continued.state, "succeeded", continued.error);
+  assert.equal(continued.output?.trim(), marker);
+
+  const { run: paused } = await pause();
   const previousCalls = seen.length;
   await stop(server.child);
   await stop(worker.child);
