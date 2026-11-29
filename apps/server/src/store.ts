@@ -27,7 +27,7 @@ import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type GroupMessage, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
+  type GroupChatPage, type GroupDispatch, type GroupMessage, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt } from "@hyperbot/contracts";
@@ -912,6 +912,21 @@ export class Store implements MemoryStore {
     return this.db.transaction(() => {
       if (!this.workspaces.removeMember(workspaceId, userId)) return undefined;
       return this.stopRevokedRuns("owner_id", userId);
+    });
+  }
+
+  removeGroupMember(groupId: string, kind: MemberKind, memberId: string): { runId: string; pause?: ToolPause }[] | undefined {
+    return this.db.transaction(() => {
+      if (!this.groups.removeMember(groupId, kind, memberId)) return undefined;
+      const jobs = kind === "user"
+        ? this.db.all<Run>(`SELECT ${runColumns} FROM runs WHERE group_id = ? AND owner_id = ?
+          AND state IN ('queued', 'running') AND NOT ${hasHandoffChild} ORDER BY rowid`, groupId, memberId)
+        : this.db.all<Run>(`SELECT ${runColumns} FROM runs WHERE group_id = ?
+          AND state IN ('queued', 'running') AND NOT ${hasHandoffChild}
+          AND (bot_id = ? OR handoff_bot_id = ? OR EXISTS (
+            SELECT 1 FROM runs parent WHERE parent.id = runs.parent_run_id AND parent.bot_id = ?
+          )) ORDER BY rowid`, groupId, memberId, memberId, memberId);
+      return this.settleRevokedRuns(jobs);
     });
   }
 

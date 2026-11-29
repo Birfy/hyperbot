@@ -5,6 +5,7 @@ import { serveEvents } from "./events.js";
 import { sendBotAvatar } from "./bot-api.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
+import type { ToolPause } from "./tool-store.js";
 import { featureUnavailable } from "./features.js";
 import { conversationMessage } from "./groups.js";
 
@@ -23,7 +24,8 @@ function isKind(kind: string): kind is MemberKind {
 }
 
 export function registerGroupApi(app: FastifyInstance, store: Store, wake: () => void,
-                                 authorize: (request: FastifyRequest) => Principal | undefined) {
+                                 authorize: (request: FastifyRequest) => Principal | undefined,
+                                 stop: (id: string, pause?: ToolPause) => void) {
   const { groups } = store;
 
   function canRead(id: string, { principal }: FastifyRequest): boolean {
@@ -71,7 +73,9 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (!isOwner(id, request)) return issue(reply, 404, "group_not_found");
     if (!isKind(kind)) return issue(reply, 400, "invalid_member_kind");
     if (kind === "user" && memberId === request.principal.userId) return issue(reply, 409, "cannot_remove_group_owner");
-    if (!groups.removeMember(id, kind, memberId)) return issue(reply, 404, "member_not_found");
+    const runs = store.removeGroupMember(id, kind, memberId);
+    if (!runs) return issue(reply, 404, "member_not_found");
+    for (const { runId, pause } of runs) stop(runId, pause);
     return reply.code(204).send();
   });
   app.get<{ Params: { id: string }; Querystring: { after?: unknown } }>("/v1/groups/:id/messages", async (request, reply) => {

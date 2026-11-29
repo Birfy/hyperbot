@@ -322,6 +322,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 群主可加入其他本地用户、服务主体和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息。私聊历史和 Bot 私有记忆只用于相应的私有执行。
 
+移除群成员时，基座会终止该用户在本群发起的未完成任务，或终止使用该 Bot 的本群任务及接力。重新加入时，原任务不会自动续跑，已交付记录仍保留。
+
 配置接手 Bot 后，父阶段可以通过 `delegate` 提交接手指令、摘要和选中的文件 ID。接手任务使用自己的 Bot 配置，通过 `read_artifact` 读取获准文件。纯文本接力转发阶段摘要。接手失败后，原发起人可用 `retryHandoff` 以相同的接手任务 ID 重新执行已保存的交付输入。重试请求支持幂等键。
 
 发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天和任务工作台提供文本及 Markdown 的纯文字预览，二进制文件可下载。SDK 的 `previewArtifact(id)` 与 `downloadArtifact(id)` 使用相同的权限，只返回 UTF-8 文件开头最多 64 KiB 的内容，并通过 `truncated` 标明是否有省略。

@@ -264,3 +264,94 @@ test("disabling an application closes its stream and rejects its pending executi
   assert.deepEqual(executed, [active.id]);
   assert.deepEqual((await seeing.listGroupMessages(group.id)).map(({ authorKind }) => authorKind), ["user", "user"]);
 });
+
+test("removing a group member ends affected executions and handoffs even if they rejoin", async (t) => {
+  const store = new Store(":memory:");
+  const token = "group-revocation-owner-fixture";
+  const active = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const cancelled = [];
+  const resumed = [];
+  const app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: {
+      async execute(request) {
+        const { runId, input, handoff } = request;
+        if (input === "Active") {
+          started.resolve(runId);
+          await active.promise;
+        }
+        if (handoff || input === "Wait for member") {
+          assert(request.tools?.some(({ name }) => name === "ask_user"));
+          return { protocol: 1, runId, continuation: runId, tools: [
+            { interruptId: "ask", callId: "one", name: "ask_user", parameters: { question: "Continue?" } },
+          ] };
+        }
+        return { protocol: 1, runId, output: "Finished " + input };
+      },
+      async resume(runId) { resumed.push(runId); return { protocol: 1, runId, output: "Resumed" }; },
+      async cancel(runId) { cancelled.push(runId); },
+    },
+  });
+  t.after(async () => { active.resolve(); await app.close(); });
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(base, token);
+  const group = await owner.createGroup("Membership changes");
+  const other = await owner.createGroup("Unaffected");
+  const source = await owner.createBot("Source", "Prepare the handoff.");
+  const target = await owner.createBot("Target", "Ask before publishing.");
+  await owner.setBotTool(target.id, "ask_user", true);
+  await owner.addGroupMember(group.id, "bot", source.id);
+  await owner.addGroupMember(group.id, "bot", target.id);
+  await owner.addGroupMember(other.id, "bot", source.id);
+  const member = await owner.createUser("Member");
+  const memberApp = await owner.createApplication("Group chat", ["groups"]);
+  const peer = new HyperbotClient(base, await owner.issueAppCredential(memberApp.id, member.id));
+  await owner.addGroupMember(group.id, "user", member.id);
+
+  async function send(client, room, bot, input, key, handoffBotId) {
+    const { runs: [run] } = await client.postGroupMessage(room.id, {
+      input, mentionedBotIds: [bot.id], handoffBotId,
+    }, key);
+    return run;
+  }
+
+  async function waitForState(id, state) {
+    for await (const event of owner.events(id, 0, AbortSignal.timeout(5_000))) {
+      if (event.state === state) return owner.getRun(id);
+    }
+    assert.fail("Run did not reach " + state);
+  }
+
+  const root = await send(owner, group, source, "Handoff", "handoff", target.id);
+  const { childRunId } = await waitForState(root.id, "waiting_child");
+  await waitForState(childRunId, "waiting_user");
+  const [handoffAction] = await owner.listActions(childRunId);
+  const running = await send(owner, group, source, "Active", "active");
+  assert.equal(await started.promise, running.id);
+  const queued = await send(owner, group, source, "Queued", "queued");
+  const outside = await send(owner, other, source, "Outside", "outside");
+  await owner.removeGroupMember(group.id, "bot", source.id);
+  await owner.addGroupMember(group.id, "bot", source.id);
+  const finish = (id) => owner.waitForRun(id, undefined, AbortSignal.timeout(5_000));
+  for (const id of [root.id, childRunId, running.id, queued.id]) {
+    const run = await finish(id);
+    assert.deepEqual([run.state, run.error], ["failed", "execution_authorization_revoked"]);
+  }
+  assert.deepEqual(new Set(cancelled), new Set([childRunId, running.id]));
+  await assert.rejects(owner.resolveAction(handoffAction.id, { decision: "answer", text: "Continue" }), { status: 409 });
+  active.resolve();
+  assert.equal((await finish(outside.id)).output, "Finished Outside");
+  assert.deepEqual((await owner.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot"), []);
+
+  const peerRun = await send(peer, group, target, "Wait for member", "peer");
+  await waitForState(peerRun.id, "waiting_user");
+  const [memberAction] = await peer.listActions(peerRun.id);
+  await owner.removeGroupMember(group.id, "user", member.id);
+  await owner.addGroupMember(group.id, "user", member.id);
+  assert.equal((await finish(peerRun.id)).error, "execution_authorization_revoked");
+  assert(cancelled.includes(peerRun.id));
+  await assert.rejects(peer.resolveAction(memberAction.id, { decision: "answer", text: "Continue" }), { status: 409 });
+  const next = await send(peer, group, target, "New task", "new");
+  assert.equal((await finish(next.id)).output, "Finished New task");
+  assert.deepEqual(resumed, []);
+});

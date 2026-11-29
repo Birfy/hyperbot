@@ -174,7 +174,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
 
   registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
   registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
-  if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize);
+  if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
   if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake(), webhookIngress);
   else {

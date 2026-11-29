@@ -320,12 +320,12 @@ test("native group handoff keeps scoped context and resumes after both processes
   await client.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
 
   const diagnostics = () => `${worker.diagnostics()}\n${host.diagnostics()}`;
-  async function waitFor(inspect) {
+  async function waitFor(inspect, runId = parent.id) {
     const signal = AbortSignal.timeout(12_000);
     while (!signal.aborted) {
       const found = await inspect();
       if (found) return found;
-      const run = await client.getRun(parent.id);
+      const run = await client.getRun(runId);
       if (["failed", "interrupted", "cancelled", "succeeded"].includes(run.state)) {
         assert.fail(`Parent became ${run.state} (${run.error})\n${diagnostics()}`);
       }
@@ -399,6 +399,22 @@ test("native group handoff keeps scoped context and resumes after both processes
     assert(sessionEvents.length && sessionEvents.every(({ proposal }) =>
       JSON.parse(proposal).session_id === sessions.find(({ botId }) => botId === writerId).id));
   } finally { db.close(); }
+
+  const { runs: [revoked] } = await client.postGroupMessage(group.id, {
+    input: "请先确认格式再开始新简报", mentionedBotIds: [writerId],
+  }, randomUUID());
+  const pendingAction = await waitFor(async () => (await client.listActions(revoked.id))
+    .find(({ kind }) => kind === "clarification"), revoked.id);
+  const beforeRevocation = requests.length;
+  await client.removeGroupMember(group.id, "bot", writerId);
+  await client.addGroupMember(group.id, "bot", writerId);
+  await stop(host.child);
+  host = await openHost();
+  client = new HyperbotClient(host.address, apiToken);
+  const rejected = await client.getRun(revoked.id);
+  assert.deepEqual([rejected.state, rejected.error], ["failed", "execution_authorization_revoked"]);
+  await assert.rejects(client.resolveAction(pendingAction.id, { decision: "answer", text: "简洁" }), { status: 409 });
+  assert.equal(requests.length, beforeRevocation);
 });
 
 test("native approval and attachment access are rechecked after a cold Worker and host replacement", { timeout: 65_000 }, async (t) => {
