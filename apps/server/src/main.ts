@@ -1,19 +1,16 @@
 import { dirname, join } from "node:path";
-import { agentServices, type ComputerBackend } from "@hyperbot/core";
+import { activatePlugins, agentServices, platformServices } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
 import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
-import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "./composio.js";
-import { ComputerManager } from "./computers.js";
-import { DockerComputerBackend } from "./docker-computer.js";
-import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 import { configureScheduleSource, loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
-import { RemoteComputerBackend } from "./remote-computer.js";
-import { desktopToken } from "./desktop-wire.js";
-import { activateAgentPlugins } from "./agent-plugins.js";
+import { agentPlugins } from "./agent-plugins.js";
+import { platformPlugins } from "./platform-plugins.js";
+import { loadProfile } from "./profile.js";
+import { openIntegrations } from "./server-integrations.js";
 
 process.umask(0o077);
 
@@ -33,8 +30,9 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 }
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
-const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-const { components: extension, modules, computerBackendRevision, toolProviderBindings, plugins } = await loadServerExtensions();
+const { features, extensions } = await loadProfile();
+const { components: extension, modules, computerBackendRevision, toolProviderBindings, plugins } =
+  await loadServerExtensions(process.env, extensions);
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
@@ -50,54 +48,32 @@ if (process.argv.includes("--migrate-only")) {
   process.exit(0);
 }
 const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
-const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
-const desktopSocket = process.env.HYPERBOT_DESKTOP_SOCKET;
-let computers: ComputerManager | undefined;
-if (features.enabled("desktop-cua")) {
-  let backend: ComputerBackend | undefined = extension?.computerBackend;
-  if (desktopSocket) {
-    const hostToken = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
-    if (hostToken === apiToken || hostToken === workerToken) {
-      throw new Error("Desktop host credentials must differ from public API and worker credentials");
-    }
-    backend = new RemoteComputerBackend(desktopSocket, hostToken);
-  } else if (!backend && desktopImage) {
-    backend = new DockerComputerBackend(desktopImage, process.env.HYPERBOT_DOCKER_COMMAND || "docker");
-  }
-  if (backend) computers = new ComputerManager(store, backend, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2),
-    Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000), Date.now, desktopSocket ? undefined : computerBackendRevision);
-}
-const composioKey = process.env.HYPERBOT_COMPOSIO_API_KEY;
-const policy = process.env.HYPERBOT_COMPOSIO_TOOLKITS;
-let connector: ComposioProvider | undefined;
-if (features.enabled("app-connections") && (composioKey || policy || extension.connectorTransport)) {
-  const address = process.env.HYPERBOT_PUBLIC_URL;
-  if (!policy || !address || (!extension.connectorTransport && !composioKey)) {
-    throw new Error("Configure the toolkit policy, Hyperbot public URL and either a connector transport or the Composio API key");
-  }
-  const url = new URL(address);
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password) {
-    throw new Error("Hyperbot public URL for Composio must use HTTPS outside loopback");
-  }
-  const transport = extension.connectorTransport ?? new ComposioSdkTransport(composioKey!);
-  connector = new ComposioProvider(store, transport, readConnectorPolicy(policy), url,
-    process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
-}
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
-const agentPlugins = await activateAgentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension, plugins,
-  !storage.memories || typeof storage.memories.captureMemories === "function").catch((error: unknown) => {
+const builtins = [
+  ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension,
+    !storage.memories || typeof storage.memories.captureMemories === "function"),
+  ...platformPlugins(process.env, features, extension, computerBackendRevision, [apiToken, workerToken]),
+];
+const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
+for (const plugin of plugins.values()) {
+  const provides = new Set(plugin.provides?.map(({ id }) => id));
+  if ((!features.enabled("desktop-cua") && provides.has(platformServices.computerBackend.id))
+    || (!features.enabled("app-connections") && provides.has(platformServices.connectorTransport.id))) continue;
+  composition.set(plugin.id, plugin);
+}
+const host = await activatePlugins([...composition.values()], Object.values(agentServices)).catch((error: unknown) => {
   closeUnstartedServer();
   throw error;
 });
 let app: ReturnType<typeof createApi>;
 try {
+  const { computers, connector } = await openIntegrations(store, host, plugins, process.env);
   app = createApi({
-    store, memories: storage.memories ?? store, token: apiToken, runtime: agentPlugins.require(agentServices.runtime),
-    modelCatalog: agentPlugins.require(agentServices.models),
-    memoryCapture: agentPlugins.require(agentServices.memoryCapture) ?? undefined,
-    compressor: agentPlugins.require(agentServices.context),
-    retriever: agentPlugins.require(agentServices.memoryRecall),
+    store, memories: storage.memories ?? store, token: apiToken, runtime: host.require(agentServices.runtime),
+    modelCatalog: host.require(agentServices.models),
+    memoryCapture: host.require(agentServices.memoryCapture) ?? undefined,
+    compressor: host.require(agentServices.context),
+    retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
     attachmentTextReader: extension.attachmentTextReader,
     localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
@@ -110,11 +86,11 @@ try {
     logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
   });
 } catch (error) {
-  try { await agentPlugins.close(); } finally { closeUnstartedServer(); }
+  try { await host.close(); } finally { closeUnstartedServer(); }
   throw error;
 }
 app.addHook("onClose", async () => {
-  try { await agentPlugins.close(); }
+  try { await host.close(); }
   finally { closeStorage(); }
 });
 

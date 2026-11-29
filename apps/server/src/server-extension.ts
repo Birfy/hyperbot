@@ -128,9 +128,9 @@ export function configureContextCompressor(extension: Pick<ServerComponents, "co
   return policy;
 }
 
-export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env) {
+export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env, profilePaths: readonly string[] = []) {
   const { HYPERBOT_SERVER_EXTENSION: legacy, HYPERBOT_SERVER_EXTENSIONS: list } = env;
-  const paths = legacy ? [legacy] : [];
+  const paths = [...profilePaths, ...(legacy ? [legacy] : [])];
   if (list) {
     let parsed: unknown;
     try { parsed = JSON.parse(list); } catch { throw new Error("HYPERBOT_SERVER_EXTENSIONS requires a JSON array of local module paths"); }

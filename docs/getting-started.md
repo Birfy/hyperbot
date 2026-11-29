@@ -16,6 +16,7 @@ Install and build as in the quickstart. Set these values in your ignored `.env` 
 | `HYPERBOT_WORKER_TOKEN` | Shared secret for the API and worker. Generate a separate random value. |
 | `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, `HYPERBOT_MODEL_KEY` | Model ID, API base URL, and model key. |
 | `HYPERBOT_DB` | Optional SQLite path. The default is `data/hyperbot.sqlite`. |
+| `HYPERBOT_PROFILE` | Optional startup profile. Use `minimal`, `application`, or a local [JSON profile](extensions.md#profiles). |
 
 Export the configuration in each terminal. The standalone API, worker, and reference apps read their process environment.
 

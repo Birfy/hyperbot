@@ -9,6 +9,10 @@ export function value(body: unknown, name: string): unknown {
   return body && typeof body === "object" ? Reflect.get(body, name) : undefined;
 }
 
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 export function field(body: unknown, name: string, max: number): string | undefined {
   const text = value(body, name);
   return typeof text === "string" && text.trim() && text.length <= max ? text.trim() : undefined;

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { isObject, type ComposioProvider } from "./composio.js";
-import { field, issue, value } from "./http.js";
+import type { ComposioProvider } from "./composio.js";
+import { field, isObject, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
 import type { ToolPause } from "./tool-store.js";

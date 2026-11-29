@@ -78,9 +78,10 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
-    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000", HYPERBOT_SERVER_EXTENSION: extension,
+    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000", HYPERBOT_SERVER_EXTENSION: extension, HYPERBOT_PROFILE: "minimal",
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
+  assert(!(await client.capabilities()).features.includes("app-connections"));
   await client.updateBot(conversation.botId, { modelId: cloud.model });
   const run = await client.sendMessage(conversation.id, "What reference code did I give earlier? Reply with only the code.", randomUUID());
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(95_000));

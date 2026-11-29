@@ -12,7 +12,7 @@ Use [.env.example](../.env.example) as a starting point. Keep secrets in the ser
 | Desktop | `HYPERBOT_DESKTOP_IMAGE`, `HYPERBOT_DESKTOP_SOCKET`, `HYPERBOT_DESKTOP_TOKEN`, `HYPERBOT_DESKTOP_LIMIT=2`, `HYPERBOT_DESKTOP_IDLE_MS=600000` |
 | Apps | `HYPERBOT_API_URL`, `HYPERBOT_CHAT_*`, `HYPERBOT_TASK_*` |
 | Connectors | `HYPERBOT_COMPOSIO_API_KEY`, `HYPERBOT_COMPOSIO_TOOLKITS`, `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`, `HYPERBOT_PUBLIC_URL` |
-| Customization | `HYPERBOT_DISABLED_FEATURES`, `HYPERBOT_SERVER_EXTENSION`, `HYPERBOT_SERVER_EXTENSIONS` |
+| Customization | `HYPERBOT_PROFILE`, `HYPERBOT_DISABLED_FEATURES`, `HYPERBOT_SERVER_EXTENSION`, `HYPERBOT_SERVER_EXTENSIONS` |
 
 Keep the worker on loopback. Stop the API before stopping the worker so active work has time to checkpoint. The standalone API gives in-flight work five seconds to drain. The personal launcher allows 25 seconds and manages shutdown order. After the drain window, the API asks the worker to stop remaining executions by execution ID. The [backup CLI](../apps/server/src/backup-cli.ts) and [server entry point](../apps/server/src/main.ts) are also included in the headless candidate.
 

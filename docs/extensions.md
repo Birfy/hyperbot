@@ -9,9 +9,23 @@ pnpm start
 
 Load only modules supplied by the deployment operator. They execute inside the server process. Each singleton port has one owner. Multiple custom tool providers can coexist when their tool names are distinct.
 
+## Profiles
+
+Set `HYPERBOT_PROFILE` to `application` (the default), `minimal`, or a local JSON filename. `application` enables the existing integration surfaces when configured. `minimal` starts the API for private chat and direct runs with Agent Core, model selection, context, Bot memory, files, and local tools. It omits Computer execution and connected apps, and disables groups, schedules, and webhooks. Persisted Bot computer IDs and integration records stay in the data directory.
+
+```json
+{
+  "base": "application",
+  "extensions": ["./plugins/example.mjs"],
+  "disableFeatures": ["webhooks"]
+}
+```
+
+Resolve extension paths relative to the profile file. The same profile can be used by the API, migration command, and backup and restore commands. The legacy extension and disabled-feature settings are applied after the profile. Disable a feature to omit its known provider services. When the API uses a dedicated desktop socket, configure the local backend on the desktop host's profile and retain the socket adapter in the API profile.
+
 ## Replace a plugin
 
-The current agent profile loads `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers.
+Core profiles load `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer` and `connector-composio`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
 
 ```ts
 import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";

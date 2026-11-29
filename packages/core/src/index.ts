@@ -2,7 +2,7 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
-import type { ModelCatalog } from "./server-extension.js";
+import type { ConnectorTransport, ModelCatalog } from "./server-extension.js";
 import { pluginService } from "./plugin-host.js";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
@@ -44,6 +44,11 @@ export const agentServices = Object.freeze({
   models: pluginService<ModelCatalog>("model-catalog"),
   memoryRecall: pluginService<MemoryRetriever>("memory-recall"),
   memoryCapture: pluginService<MemoryCapture | null>("memory-capture"),
+});
+
+export const platformServices = Object.freeze({
+  computerBackend: pluginService<Readonly<{ backend: ComputerBackend; revision?: string }> | null>("computer-backend"),
+  connectorTransport: pluginService<ConnectorTransport | null>("connector-transport"),
 });
 
 export interface ToolScope {

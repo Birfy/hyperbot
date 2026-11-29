@@ -5,6 +5,7 @@ import type { ConnectorToolkit, ToolDefinition } from "@hyperbot/contracts";
 import type { BoundTool, ConnectorTransport, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
 import type { AccountRecord, GrantRecord } from "./connections.js";
 import type { Store } from "./store.js";
+import { isObject } from "./http.js";
 
 interface ToolkitPolicy {
   authConfigId: string;
@@ -40,10 +41,6 @@ export function readConnectorPolicy(input: string): ConnectorPolicy {
     policy.set(slug, { authConfigId: value.authConfigId, tools, triggers: [...new Set(triggers)] });
   }
   return policy;
-}
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 export class ComposioSdkTransport implements ConnectorTransport {
@@ -142,17 +139,20 @@ export class ComposioSdkTransport implements ConnectorTransport {
 }
 
 export class ComposioProvider implements ScopedToolProvider {
-  private readonly transportIdentity: readonly [string, string] | undefined;
+  private readonly transportIdentity: readonly string[] | undefined;
 
   constructor(private store: Store, readonly transport: ConnectorTransport, readonly policy: ConnectorPolicy,
-              readonly publicUrl: URL, readonly webhookSecret?: string) {
+              readonly publicUrl: URL, readonly webhookSecret?: string, pluginIdentity?: readonly string[]) {
+    const identity = [...pluginIdentity ?? []];
     if ("id" in transport && typeof transport.id === "string" && "version" in transport && typeof transport.version === "string") {
-      this.transportIdentity = [transport.id, transport.version];
+      identity.push(transport.id, transport.version);
     }
+    this.transportIdentity = identity.length ? identity : undefined;
   }
 
   get triggerUpsertBinding(): string | null {
-    return this.transport instanceof ComposioSdkTransport ? "composio-trigger-upsert-v1" : null;
+    if (!(this.transport instanceof ComposioSdkTransport)) return null;
+    return this.executionVersion("composio-trigger-upsert-v1");
   }
 
   toolkits(): ConnectorToolkit[] {

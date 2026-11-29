@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { isObject, type ComposioProvider, type VerifiedTriggerEvent } from "./composio.js";
-import { field, issue, requestKey, value } from "./http.js";
+import type { ComposioProvider, VerifiedTriggerEvent } from "./composio.js";
+import { field, isObject, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";

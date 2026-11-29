@@ -1,10 +1,13 @@
 import { lstat, mkdir, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { dirname } from "node:path";
+import { activatePlugins, platformServices } from "@hyperbot/core";
 import { createDesktopHost } from "./desktop-host.js";
 import { desktopSocketOwner, desktopSocketPath, desktopToken } from "./desktop-wire.js";
 import { lockFile } from "./data-directory.js";
-import { DockerComputerBackend } from "./docker-computer.js";
+import { computerBackendPlugin } from "./platform-plugins.js";
+import { loadProfile } from "./profile.js";
+import { desktopProviderRevision } from "./server-integrations.js";
 import { loadServerExtensions } from "./server-extension.js";
 
 process.umask(0o077);
@@ -33,25 +36,30 @@ async function removeOrphan(path: string): Promise<void> {
 
 const socket = desktopSocketPath(process.env.HYPERBOT_DESKTOP_SOCKET ?? "");
 const token = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
-const { components: extension, computerBackendRevision } = await loadServerExtensions();
-const image = process.env.HYPERBOT_DESKTOP_IMAGE;
-const backend = extension?.computerBackend
-  ?? (image ? new DockerComputerBackend(image, process.env.HYPERBOT_DOCKER_COMMAND || "docker") : undefined);
-if (!backend) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computerBackend extension");
-const app = createDesktopHost(backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), computerBackendRevision);
-await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
-desktopSocketOwner(socket);
-const unlock = lockFile(`${socket}.sqlite`, "Another Hyperbot desktop host is using this socket");
-app.addHook("onClose", async () => unlock());
+const { features, extensions } = await loadProfile();
+if (!features.enabled("desktop-cua")) throw new Error("Desktop CUA is disabled by the Hyperbot profile");
+const { components: extension, computerBackendRevision, plugins } = await loadServerExtensions(process.env, extensions);
+const builtin = computerBackendPlugin(process.env, extension, computerBackendRevision);
+const composition = new Map([[builtin.id, builtin], ...plugins]);
+const host = await activatePlugins([...composition.values()], [platformServices.computerBackend], "required");
+let app: ReturnType<typeof createDesktopHost> | undefined;
 try {
+  const binding = host.require(platformServices.computerBackend);
+  if (!binding) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computerBackend extension");
+  app = createDesktopHost(binding.backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), desktopProviderRevision(host, plugins));
+  app.addHook("onClose", () => host.close());
+  await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
+  desktopSocketOwner(socket);
+  const unlock = lockFile(`${socket}.sqlite`, "Another Hyperbot desktop host is using this socket");
+  app.addHook("onClose", async () => unlock());
   await removeOrphan(socket);
   await app.listen({ path: socket });
   console.log(`Hyperbot desktop host listening at ${socket}`);
 } catch (error) {
-  await app.close();
+  try { await app?.close(); } finally { await host.close(); }
   throw error;
 }
 
-const stop = () => { void app.close().catch(() => { process.exitCode = 1; }); };
+const stop = () => { void app?.close().catch(() => { process.exitCode = 1; }); };
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);

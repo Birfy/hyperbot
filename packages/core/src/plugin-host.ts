@@ -27,7 +27,8 @@ export interface HyperbotPlugin {
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
-export async function activatePlugins(plugins: readonly HyperbotPlugin[], required: readonly PluginService<unknown>[] = []) {
+export async function activatePlugins(plugins: readonly HyperbotPlugin[], required: readonly PluginService<unknown>[] = [],
+                                      selection: "all" | "required" = "all") {
   const byId = new Map<string, HyperbotPlugin>();
   const owners = new Map<string, HyperbotPlugin>();
   for (const plugin of plugins) {
@@ -58,7 +59,9 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
     visiting.delete(plugin);
     ordered.add(plugin);
   }
-  for (const plugin of byId.values()) visit(plugin);
+  if (selection === "required") {
+    for (const service of required) visit(owners.get(service.id)!);
+  } else for (const plugin of byId.values()) visit(plugin);
 
   const services = new Map<string, unknown>();
   const cleanup: Dispose[] = [];
@@ -110,5 +113,13 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
     catch (cleanupError) { throw new AggregateError([error, cleanupError], "Plugin activation and rollback failed"); }
     throw error;
   }
-  return { require, close };
+  return {
+    require,
+    get<T>(service: PluginService<T>): T | undefined { return services.has(service.id) ? require(service) : undefined; },
+    provider(service: PluginService<unknown>): Readonly<{ id: string; version: string }> | undefined {
+      const plugin = services.has(service.id) ? owners.get(service.id) : undefined;
+      return plugin && { id: plugin.id, version: plugin.version };
+    },
+    close,
+  };
 }
