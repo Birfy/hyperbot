@@ -149,6 +149,8 @@ test("two real Linux desktops isolate files and login through host restart, slee
   const directory = await mkdtemp("/tmp/hb-desktop-backup-");
   const database = join(directory, "source.sqlite");
   const store = new Store(database);
+  const idleMs = 10_000;
+  let desktopClock = Date.now();
   const socket = join(directory, "host.sock");
   const desktopToken = randomBytes(32).toString("hex");
   let host = await desktopHost(t, socket, desktopToken);
@@ -174,7 +176,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
     async resume(runId, _continuation, [result]) { return { protocol: 1, runId, output: result.content }; },
   };
   let app = createApi({
-    store, token: accessToken, computers: new ComputerManager(store, backend), memories: store,
+    store, token: accessToken, computers: new ComputerManager(store, backend, 2, idleMs, () => desktopClock), memories: store,
     runtime,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
@@ -327,6 +329,26 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await client.sendComputerInput(alpha.id, revivedLease.token, { type: "open_url", url: `${fixtureUrl}/read` });
   await saw(first, "/read fixture=alpha");
   await client.returnComputer(alpha.id, revivedLease.token);
+
+  const betaLease = await client.takeOverComputer(beta.id);
+  desktopClock += idleMs - 1;
+  assert((await screenshot(await client.computerFrame(alpha.id))).length > 2_000);
+  desktopClock += 2;
+  await eventually("An idle preview kept the first Bot's computer awake", async () =>
+    await docker("inspect", first, "--format", "{{.State.Running}}") === "false");
+  await assert.rejects(client.computerFrame(alpha.id), { status: 409, code: "computer_not_ready" });
+  assert.equal((await client.botComputer(beta.id)).state, "takeover");
+  await client.sendComputerInput(beta.id, betaLease.token, { type: "move", x: 201, y: 201 });
+  assert.match(await pointer(second), /^X=201\nY=201/m);
+  assert.equal((await client.wakeComputer(alpha.id)).id, identities[0].id);
+  await docker("exec", first, "test", "-f", "/home/desktop/alpha-only");
+  await startFixture(first);
+  const afterAutoSleep = await client.takeOverComputer(alpha.id);
+  await client.sendComputerInput(alpha.id, afterAutoSleep.token, { type: "open_url", url: `${fixtureUrl}/idle-resumed` });
+  await saw(first, "/idle-resumed fixture=alpha");
+  await client.returnComputer(alpha.id, afterAutoSleep.token);
+  await client.returnComputer(beta.id, betaLease.token);
+
   const bundle = join(directory, "bundle");
   const restoredDatabase = join(directory, "restored", "hyperbot.sqlite");
   const archives = new DockerDesktopArchives(image, cli);

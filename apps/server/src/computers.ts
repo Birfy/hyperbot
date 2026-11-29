@@ -154,7 +154,7 @@ export class ComputerManager {
       const frame = await this.readFrame(desktop);
       assertAccess();
       return frame;
-    });
+    }, { refreshIdle: false });
   }
 
   async acquire(identity: Identity, principal: Principal, runId: string | null, actionId: string | null): Promise<ComputerLease> {
@@ -496,12 +496,12 @@ export class ComputerManager {
     }
   }
 
-  private use<T>(identity: Identity, operation: (desktop: Desktop) => Promise<T>): Promise<T> {
+  private use<T>(identity: Identity, operation: (desktop: Desktop) => Promise<T>, options?: { refreshIdle: boolean }): Promise<T> {
     const desktop = this.desktop(identity);
     desktop.uses++;
     return desktop.gate.with(() => operation(desktop)).finally(() => {
       desktop.uses--;
-      desktop.touched = this.clock();
+      if (options?.refreshIdle !== false) desktop.touched = this.clock();
     });
   }
 
