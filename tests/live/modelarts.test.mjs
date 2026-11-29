@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
@@ -76,6 +77,47 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   assert(context.modelHistory.historySummaries[0].includes(answer));
   assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));
   assert.equal(result.output?.trim(), answer);
+});
+
+test("Huawei Cloud captures a grounded Bot preference and recalls it in a new conversation", { timeout: 145_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-capture-"));
+  const workerToken = randomBytes(32).toString("hex");
+  const token = randomBytes(32).toString("hex");
+  let worker, server;
+  t.after(async () => {
+    if (server) await stop(server.child);
+    if (worker) await stop(worker.child);
+    await rm(folder, { recursive: true, force: true });
+  });
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "memory.sqlite"),
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const bot = await client.createBot("Preference guide", "Use the available Bot notes when asked. Follow the reply format.");
+  await client.setMemoryCapture(bot.id, true);
+  const original = await client.createConversation(bot.id);
+  const uniqueLabel = `LARCH-${randomInt(100000, 999999)}`;
+  const preference = `I always prefer the title ${uniqueLabel} for my setup instructions.`;
+  const source = await client.sendMessage(original.id, preference, randomUUID());
+  assert.equal((await client.waitForRun(source.id, undefined, AbortSignal.timeout(50_000))).state, "succeeded");
+  const signal = AbortSignal.timeout(45_000);
+  let captured;
+  while (!captured) {
+    captured = (await client.listMemories(bot.id)).find(({ text }) => text === preference);
+    if (!captured) await sleep(250, undefined, { signal });
+  }
+  assert.equal(captured.createdFrom.runId, source.id);
+  assert.equal(captured.visibility, "private");
+  const next = await client.createConversation(bot.id);
+  const query = await client.sendMessage(next.id, "What title do I prefer for my setup instructions? Return only the title.", randomUUID());
+  const result = await client.waitForRun(query.id, undefined, AbortSignal.timeout(45_000));
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output?.trim(), uniqueLabel);
 });
 
 async function requestClarification(client, conversationId, states) {

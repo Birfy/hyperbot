@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryEdit, MemoryRevision, MemorySettings, MemorySource, MemoryVisibility } from "@hyperbot/contracts";
 import { memoryKeywordMatcher, type PortableMemoryStore, type StoredMemory } from "@hyperbot/core";
@@ -57,12 +57,19 @@ export class SqliteMemories implements PortableMemoryStore {
   }
 
   addMemory(botId: string, text: string, settings: MemorySettings = {}, source: MemorySource = manual): Memory {
-    return this.db.transaction(() => {
-      const id = randomUUID();
-      this.db.prepare("INSERT INTO memories (id, bot_id, text, tags, visibility, pinned) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(id, botId, text, JSON.stringify(settings.tags ?? []), settings.visibility ?? "private", Number(settings.pinned ?? false));
-      this.record(id, 1, "created", source);
-      return this.get(botId, id)!;
+    return this.db.transaction(() => this.insert(botId, text, settings, source));
+  }
+
+  captureMemories(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void {
+    this.db.transaction(() => {
+      if (!this.db.prepare("INSERT OR IGNORE INTO memory_capture_receipts VALUES (?)").run(source.runId).changes) return;
+      const fingerprint = this.db.prepare("INSERT OR IGNORE INTO memory_capture_fingerprints VALUES (?, ?)");
+      for (const text of texts) {
+        const normalized = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+        const digest = createHash("sha256").update(normalized).digest("hex");
+        if (!fingerprint.run(botId, digest).changes || this.findMemories(botId, text).length) continue;
+        this.insert(botId, text, { tags: ["captured"] }, source);
+      }
     });
   }
 
@@ -154,6 +161,14 @@ export class SqliteMemories implements PortableMemoryStore {
   private get(botId: string, id: string): Memory | undefined {
     const row = this.db.get<MemoryRow>(`${select} WHERE m.bot_id = ? AND m.id = ? AND m.deleted_at IS NULL`, botId, id);
     return row && decode(row);
+  }
+
+  private insert(botId: string, text: string, settings: MemorySettings, source: MemorySource): Memory {
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO memories (id, bot_id, text, tags, visibility, pinned) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, botId, text, JSON.stringify(settings.tags ?? []), settings.visibility ?? "private", Number(settings.pinned ?? false));
+    this.record(id, 1, "created", source);
+    return this.get(botId, id)!;
   }
 
   private record(id: string, version: number, operation: MemoryRevision["operation"], source: MemorySource): void {

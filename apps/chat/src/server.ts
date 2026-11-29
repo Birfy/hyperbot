@@ -33,6 +33,9 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     await client.setBotTool(params.id, body.name, body.enabled);
     return reply.code(204).send();
   });
+  app.get<Id>("/api/bots/:id/memory-capture", ({ params, localClient: client }) => client.memoryCapture(params.id));
+  app.put<WithBody<{ enabled: boolean }>>("/api/bots/:id/memory-capture", ({ params, body, localClient: client }) =>
+    client.setMemoryCapture(params.id, body.enabled));
   app.get<Id>("/api/bots/:id/memories", ({ params, localClient: client }) => client.listMemories(params.id));
   app.get<{ Params: { id: string; memoryId: string } }>("/api/bots/:id/memories/:memoryId/history",
     ({ params, localClient: client }) => client.memoryHistory(params.id, params.memoryId));

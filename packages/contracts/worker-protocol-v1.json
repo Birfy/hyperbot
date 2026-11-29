@@ -1874,6 +1874,73 @@
       "title": "HostWindowWrite",
       "type": "object"
     },
+    "MemoryExtractionReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "indices": {
+          "items": {
+            "maximum": 4,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 5,
+          "title": "Indices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "indices"
+      ],
+      "title": "MemoryExtractionReply",
+      "type": "object"
+    },
+    "MemoryExtractionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "statements": {
+          "items": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "title": "Statements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "statements"
+      ],
+      "title": "MemoryExtractionRequest",
+      "type": "object"
+    },
     "MessageQuote": {
       "additionalProperties": false,
       "properties": {

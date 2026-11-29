@@ -17,6 +17,7 @@ import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
+import { MemoryCaptureQueue } from "./memory-capture.js";
 import { MemoryTools } from "./memory-tools.js";
 import { DesktopTools } from "./computer-tools.js";
 import type { ComputerManager } from "./computers.js";
@@ -27,7 +28,7 @@ import type { EventTopic } from "./event-updates.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
+import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore,
   ScheduleSource, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { failureStage } from "./run-diagnostics.js";
@@ -42,6 +43,7 @@ interface Options {
   compressor: ContextCompressor;
   memories: MemoryStore;
   retriever: MemoryRetriever;
+  memoryCapture?: MemoryCapture;
   token: string;
   clock?: () => number;
   schedulePollMs?: number;
@@ -63,7 +65,7 @@ interface Options {
   logger?: FastifyServerOptions["logger"];
 }
 
-export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
+export function createApi({ store, runtime, compressor, memories, retriever, memoryCapture, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
@@ -82,6 +84,10 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(features.enabled("local-tools") ? scopedToolProviders : [])], toolProviderBindings);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
+  const captureQueue = memoryEnabled && memoryCapture
+    ? new MemoryCaptureQueue(store, memories, memoryCapture, (runId) => {
+      app.log.warn({ event: "memory.capture_failed", runId }, "Background Bot memory capture failed");
+    }) : undefined;
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
@@ -92,6 +98,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     return issue(reply, 500, "internal_error");
   });
   store.observeRuns((diagnostic) => {
+    if (diagnostic.event === "run.state_changed" && diagnostic.state === "succeeded") captureQueue?.wake();
     if (diagnostic.event === "run.issue") {
       const level = diagnostic.code === "context_compressor_fallback" || diagnostic.code === "memory_retriever_fallback" ? "warn" : "error";
       app.log[level](diagnostic, "Run issue");
@@ -174,12 +181,13 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     });
     computers?.startMaintenance();
     queue.wake();
-    taskTimer = setInterval(() => queue.wake(), 5000).unref();
+    captureQueue?.wake();
+    taskTimer = setInterval(() => { queue.wake(); captureQueue?.wake(); }, 5000).unref();
   });
   app.addHook("preClose", async () => {
     shutdown.abort();
     clearInterval(taskTimer);
-    await Promise.all([queue.stop(shutdownDrainMs), computers?.stopMaintenance()]);
+    await Promise.all([queue.stop(shutdownDrainMs), computers?.stopMaintenance(), captureQueue?.stop()]);
   });
   app.addHook("onListen", async () => { if (agentState) queue.wake(); });
   app.addHook("onClose", async () => {
@@ -201,7 +209,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   if (!createSchedule) registerUnavailable(app, "schedules", "/v1/schedules");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   registerComputerApi(app, store, computers, () => queue.wake());
-  if (memoryEnabled) registerMemoryApi(app, store, memories);
+  if (memoryEnabled) registerMemoryApi(app, store, memories, !!captureQueue);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
   if (agentState) app.post(agentStateEndpoint, { config: { agentStateCallback: true }, bodyLimit: 1_600_000 }, async (request, reply) => {
     if (!request.ip || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)) return issue(reply, 404, "not_found");
@@ -270,6 +278,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(store.access.isHuman(principal.userId)
         && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["artifact-uploads"] : []),
+      ...(captureQueue && principal.scopes.includes("bots") ? ["bot-memory-capture"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),

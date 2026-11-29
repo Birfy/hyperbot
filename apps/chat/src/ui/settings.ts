@@ -20,12 +20,13 @@ async function encodeAvatar(file: File) {
   } finally { image.close(); }
 }
 
-export async function botSettings(botId: string, memoryEnabled: boolean, user: LocalUser, onSaved: (bot: Bot) => void, editingId?: string) {
+export async function botSettings(botId: string, memoryEnabled: boolean, captureAvailable: boolean, user: LocalUser, onSaved: (bot: Bot) => void, editingId?: string) {
   const path = `/api/bots/${segment(botId)}`;
-  const [bot, tools, memories] = await Promise.all([
+  const [bot, tools, memories, capture] = await Promise.all([
     api<Bot>(path), api<BotTool[]>(`${path}/tools`), memoryEnabled ? api<Memory[]>(`${path}/memories`) : [],
+    captureAvailable ? api<{ enabled: boolean }>(`${path}/memory-capture`) : undefined,
   ]);
-  const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, user, onSaved, memoryId);
+  const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, captureAvailable, user, onSaved, memoryId);
   const editing = memories.find(({ id }) => id === editingId);
   const visibility = (item: Memory) => item.visibility === "shared" ? "Available in the bot’s groups" : "Private to me";
   const dialog = controls(`${bot.name} settings`, `<div class="sheet-body">
@@ -40,7 +41,9 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
     <section class="settings-section"><h3>Tools</h3>
     <ul class="settings-list">${tools.map((tool) => `<li><label><input type="checkbox" data-tool="${h(tool.name)}" ${tool.enabled ? "checked" : ""}>
       <span><strong>${h(toolTitle(tool.name))}</strong><small>${h(tool.description)}</small></span></label></li>`).join("")}</ul></section>
-    ${memoryEnabled ? `<section class="settings-section"><h3>Bot Memory</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
+    ${memoryEnabled ? `<section class="settings-section"><h3>Bot Memory</h3>
+      ${capture ? `<label class="inline-form"><input type="checkbox" id="memory-capture" ${capture.enabled ? "checked" : ""}> Learn preferences from my private chats</label>` : ""}
+      ${memories.length ? `<ul class="settings-list">${memories.map((item) =>
       `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["Pinned preference"] : []), ...item.tags].join(" · "))}</small>
         <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">Edit</button>
         <button type="button" data-delete-memory="${h(item.id)}">Delete</button>
@@ -81,6 +84,13 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
     try { await api(`${path}/tools`, { name: box.dataset.tool, enabled: box.checked }, "PUT"); }
     catch (error) { box.checked = !box.checked; notice(error); }
     finally { box.disabled = false; }
+  };
+  const captureBox = dialog.querySelector<HTMLInputElement>("#memory-capture");
+  if (captureBox) captureBox.onchange = async () => {
+    captureBox.disabled = true;
+    try { await api(`${path}/memory-capture`, { enabled: captureBox.checked }, "PUT"); }
+    catch (error) { captureBox.checked = !captureBox.checked; notice(error); }
+    finally { captureBox.disabled = false; }
   };
   const form = dialog.querySelector<HTMLFormElement>("#memory-form");
   if (!form) return;

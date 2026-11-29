@@ -65,7 +65,7 @@ The TypeScript API is the application base. It owns sessions, runs, durable stat
 | Capability | How to extend it |
 | --- | --- |
 | Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. |
-| Context and Bot memory | Replace context selection policy, memory retrieval, or versioned memory storage. The bundled worker performs semantic compaction through Agent Core. |
+| Context and Bot memory | Replace context selection policy, Bot preference extraction, memory retrieval, or versioned storage. The bundled worker uses Agent Core for semantic compaction and opt-in preference extraction. |
 | Tools | Replace bundled local tools, add tools that can be enabled per Bot, or offer scoped tools for eligible runs. Agent Core requests tools and the host validates and dispatches them. |
 | Computers, files, and connectors | Supply a computer backend, desktop archive adapter, artifact store, or connected-app transport. |
 | Identity, routing, and delivery | Supply credential and authorization policies, group routing and handoff policies, a schedule source, webhook verification, or a result publisher. |

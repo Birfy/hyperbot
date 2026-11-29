@@ -14,6 +14,98 @@ import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 
+test("opt-in memory capture survives restart and only saves grounded private Bot preferences", { timeout: 25_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-memory-capture-"));
+  const topic = "I always prefer numbered steps for setup instructions.";
+  const token = "memory-capture-test-owner-token";
+  const entered = Promise.withResolvers();
+  const requests = [];
+  const disabling = Promise.withResolvers();
+  const releaseDisabled = Promise.withResolvers();
+  const discarded = "I always prefer YAML for incident reports.";
+  let pause = true;
+  let app, client;
+  t.after(async () => {
+    await app?.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  async function open(enabled = true) {
+    const store = new Store(join(folder, "memory.sqlite"));
+    app = createApi({ store, token, compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), logger: false,
+      runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "Acknowledged." }; } },
+      memoryCapture: enabled ? { id: "fixture-extractor", version: "1", async extract(message, signal) {
+        requests.push(message);
+        if (pause) {
+          entered.resolve();
+          await sleep(30_000, undefined, { signal });
+        }
+        if (message === discarded) {
+          disabling.resolve();
+          await releaseDisabled.promise;
+        }
+        return [...message.split("\n"), "I always prefer hallucinated details."];
+      } } : undefined,
+    });
+    client = new HyperbotClient(await app.listen({ port: 0, host: "127.0.0.1" }), token);
+  }
+  await open(false);
+  const bot = await client.createBot("Notes", "Help with setup.");
+  const other = await client.createBot("Other", "Separate notes.");
+  const conversation = await client.createConversation(bot.id);
+  const finish = async (run) => {
+    assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(5_000))).state, "succeeded");
+    return run;
+  };
+  const send = async (text) => finish(await client.sendMessage(conversation.id, text, randomUUID()));
+  await send("I always prefer material from before capture was enabled.");
+  await app.close();
+  await open();
+  assert.deepEqual(await client.memoryCapture(bot.id), { enabled: false });
+  assert.deepEqual(await client.setMemoryCapture(bot.id, true), { enabled: true });
+  const pending = await send(topic);
+  await Promise.race([entered.promise, sleep(6_000, undefined, { ref: false }).then(() => assert.fail("Extractor did not run"))]);
+  assert.deepEqual(await client.listMemories(bot.id), []);
+  await app.close();
+  pause = false;
+  await open();
+  const until = AbortSignal.timeout(8_000);
+  let entries = await client.listMemories(bot.id);
+  while (!entries.length) {
+    await sleep(30, undefined, { signal: until });
+    entries = await client.listMemories(bot.id);
+  }
+  const [saved] = entries;
+  assert.deepEqual(entries.map(({ text }) => text), [topic]);
+  assert.equal(saved.createdFrom.runId, pending.id);
+  assert.equal(saved.visibility, "private");
+  assert.deepEqual(await client.listMemories(other.id), []);
+
+  await send("I prefer password manager recovery code examples.");
+  await send("I always prefer a table for this setup?");
+  const group = await client.createGroup("Group");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  const dispatch = await client.postGroupMessage(group.id, { input: "I always prefer tables.", mentionedBotIds: [bot.id] }, randomUUID());
+  await finish(dispatch.runs[0]);
+  await finish(await client.createRun(bot.id, "I always prefer plain text.", randomUUID()));
+  await client.deleteMemory(bot.id, saved.id);
+  await send(topic);
+  const repeated = AbortSignal.timeout(8_000);
+  while (requests.length < 3) await sleep(30, undefined, { signal: repeated });
+  assert.deepEqual(requests, [topic, topic, topic]);
+  assert.deepEqual(await client.listMemories(bot.id), []);
+  await send(discarded);
+  await Promise.race([disabling.promise, sleep(6_000, undefined, { ref: false }).then(() => assert.fail("Extractor did not start"))]);
+  try {
+    await client.setMemoryCapture(bot.id, false);
+    await client.setMemoryCapture(bot.id, true);
+  } finally { releaseDisabled.resolve(); }
+  const nextTopic = "I always prefer brief security checklists.";
+  await send(nextTopic);
+  const deadline = AbortSignal.timeout(8_000);
+  while (!(await client.listMemories(bot.id)).length) await sleep(30, undefined, { signal: deadline });
+  assert.deepEqual((await client.listMemories(bot.id)).map(({ text }) => text), [nextTopic]);
+});
+
 test("Bot memory preserves provenance, scopes recall, and gates Agent Core proposals by owner approval", { timeout: 45_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-memory-"));
   t.after(() => rm(folder, { recursive: true, force: true }));

@@ -969,3 +969,25 @@ export function migrateArtifactUploads(db: Sqlite): void {
     db.exec("PRAGMA foreign_keys = ON");
   }
 }
+
+export function migrateMemoryCapture(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS bot_memory_capture (
+      bot_id TEXT PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS memory_capture_jobs (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      implementation TEXT NOT NULL, available_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0, lease TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS memory_capture_due ON memory_capture_jobs(implementation, available_at);
+    CREATE TABLE IF NOT EXISTS memory_capture_receipts (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS memory_capture_fingerprints (
+      bot_id TEXT NOT NULL REFERENCES bots(id), digest TEXT NOT NULL,
+      PRIMARY KEY (bot_id, digest)
+    ) STRICT;
+    PRAGMA user_version = 55;
+  `));
+}

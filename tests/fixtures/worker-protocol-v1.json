@@ -1,4 +1,7 @@
 [
+  {"name": "native memory extraction input", "schema": "MemoryExtractionRequest", "value": {"protocol": 1, "runId": "memory-1", "statements": ["I prefer short answers."]}, "valid": true},
+  {"name": "native memory extraction result", "schema": "MemoryExtractionReply", "value": {"protocol": 1, "runId": "memory-1", "indices": [0]}, "valid": true},
+  {"name": "native memory extraction rejects out of bounds index", "schema": "MemoryExtractionReply", "value": {"protocol": 1, "runId": "memory-1", "indices": [5]}, "valid": false},
   {
     "name": "native compaction input",
     "schema": "CompactContextRequest",

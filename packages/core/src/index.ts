@@ -122,6 +122,13 @@ export interface MemoryStore {
   deleteMemoryIfVersion?(botId: string, memoryId: string, expectedVersion: number, source?: MemorySource): boolean | "conflict";
   findMemories(botId: string, exactTextOrId: string): Memory[];
   memoryHistory(botId: string, memoryId: string): MemoryRevision[];
+  /** Apply a background capture batch once, even if its caller loses the completion receipt. */
+  captureMemories?(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void;
+}
+
+export interface MemoryCapture extends ContextStrategy {
+  /** Return verbatim statements from the owner's message. The host validates the evidence before saving it. */
+  extract(message: string, signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 }
 
 export interface MemoryRetriever {

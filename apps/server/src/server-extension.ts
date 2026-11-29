@@ -11,6 +11,7 @@ const methods = {
   handoffPolicy: ["allows"],
   contextCompressor: ["compact"],
   memoryRetriever: ["retrieve"],
+  memoryCapture: ["extract"],
   memoryStore: ["open"],
   artifactStore: ["open"],
   computerBackend: ["running", "start", "stop", "snapshot", "input", "clearClipboard"],
@@ -20,7 +21,7 @@ const methods = {
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
-const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "artifactStore", "connectorTransport", "desktopArchives"]);
+const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
 const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], "scheduleSource"] as const;
 

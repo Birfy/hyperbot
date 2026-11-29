@@ -1,6 +1,6 @@
 import type { AppConnection, AppScope, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { ContextCompressor } from "./context.js";
-import type { ArtifactStore, ComputerBackend, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
+import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
 
 export interface ApplicationSubject { userId: string; appId: string | null }
 
@@ -127,6 +127,7 @@ export interface ServerExtensionV1 {
   readonly handoffPolicy?: HandoffPolicy;
   readonly contextCompressor?: ContextCompressor;
   readonly memoryRetriever?: MemoryRetriever;
+  readonly memoryCapture?: MemoryCapture;
   readonly memoryStore?: StorageAdapter<PortableMemoryStore>;
   readonly artifactStore?: StorageAdapter<PortableArtifactStore>;
   readonly computerBackend?: ComputerBackend;

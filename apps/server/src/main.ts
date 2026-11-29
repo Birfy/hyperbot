@@ -13,6 +13,7 @@ import { configureScheduleSource, loadServerExtensions } from "./server-extensio
 import { openServerStorage } from "./data-storage.js";
 import { RemoteComputerBackend } from "./remote-computer.js";
 import { desktopToken } from "./desktop-wire.js";
+import { AgentCoreMemoryCapture } from "./memory-capture.js";
 
 process.umask(0o077);
 
@@ -84,6 +85,7 @@ const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const runtime = new WorkerRuntime(workerUrl, workerToken);
 const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime,
+  memoryCapture: extension?.memoryCapture ?? (!storage.memories || storage.memories.captureMemories ? new AgentCoreMemoryCapture(runtime) : undefined),
   compressor: extension?.contextCompressor ?? new RollingSummary(runtime.compactContext.bind(runtime), "agent-core-full-compact", "1"),
   retriever: extension?.memoryRetriever ?? new KeywordMemories(),
   artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,

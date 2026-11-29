@@ -33,7 +33,7 @@ from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from worker_protocol import (
     AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
-    ResumeRequest, RunRequest, WorkerAnswer, WorkerError, WorkerPause,
+    MemoryExtractionReply, MemoryExtractionRequest, ResumeRequest, RunRequest, WorkerAnswer, WorkerError, WorkerPause,
 )
 
 LOGGER = logging.getLogger("hyperbot.worker")
@@ -443,6 +443,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         routes = {
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
             "/internal/v1/compact-context": (CompactContextRequest, None),
+            "/internal/v1/extract-memory": (MemoryExtractionRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
@@ -479,6 +480,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 native = compact_history(request, self.runtime.model_name, self.runtime.api_base, self.runtime.api_key)
                 output = self.await_worker(asyncio.wait_for(native, timeout=21), 22)
                 response = CompactContextReply(protocol=1, runId=request.runId, output=output, processor=PROCESSOR)
+            elif isinstance(request, MemoryExtractionRequest):
+                from memory_extraction import extract_preferences
+                operation = extract_preferences(request, self.runtime.model_name, self.runtime.api_base, self.runtime.api_key)
+                indices = self.await_worker(asyncio.wait_for(operation, timeout=25), 26)
+                response = MemoryExtractionReply(protocol=1, runId=request.runId, indices=indices)
             elif is_step:
                 streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()

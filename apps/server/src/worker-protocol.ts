@@ -64,6 +64,8 @@ export interface WorkerMessages {
   ResumeRequest: Continuation & { replies: WorkerToolReply[] };
   HealthReply: { protocol: 1; workerId: string };
   CompactContextRequest: { protocol: 1; runId: string; budget: number; messages: { role: "user" | "assistant"; text: string }[] };
+  MemoryExtractionRequest: RunEnvelope & { statements: string[] };
+  MemoryExtractionReply: RunEnvelope & { indices: number[] };
   CompactContextReply: Answer & { processor: "FullCompactProcessor" };
   WorkerAnswer: Answer;
   WorkerPause: Pause;

@@ -19,11 +19,25 @@ function settings(body: unknown): MemorySettings | undefined {
   };
 }
 
-export function registerMemoryApi(app: FastifyInstance, store: Store, memories: MemoryStore): void {
+export function registerMemoryApi(app: FastifyInstance, store: Store, memories: MemoryStore, captureAvailable = false): void {
   type BotParams = { id: string };
   type EntryParams = BotParams & { memoryId: string };
   const owner = ({ principal }: FastifyRequest, botId: string) =>
     principal.scopes.includes("bots") && store.ownsBot(botId, principal.userId);
+  if (captureAvailable) {
+    app.get<{ Params: BotParams }>("/v1/bots/:id/memory-capture", async (request, reply) =>
+      owner(request, request.params.id) ? { enabled: store.memoryCaptureEnabled(request.params.id) }
+        : issue(reply, 404, "bot_not_found"));
+    app.put<{ Params: BotParams }>("/v1/bots/:id/memory-capture", async (request, reply) => {
+      if (!owner(request, request.params.id)) return issue(reply, 404, "bot_not_found");
+      if (!store.access.isHuman(request.principal.userId)) return issue(reply, 403, "human_required");
+      const enabled = value(request.body, "enabled");
+      if (typeof enabled !== "boolean") return issue(reply, 400, "invalid_memory_capture_setting");
+      store.setMemoryCapture(request.params.id, enabled);
+      return { enabled };
+    });
+  }
+
   function provenance(request: FastifyRequest, botId: string): MemorySource | undefined {
     const { body, principal } = request;
     const runId = field(body, "sourceRunId", 64);

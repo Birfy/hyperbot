@@ -548,6 +548,17 @@ export class HyperbotClient {
     return this.request(`/v1/runs/${encodeURIComponent(runId)}/retry-automation`, { expectedAttempt }, idempotencyKey);
   }
 
+  memoryCapture(botId: string): Promise<{ enabled: boolean }> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/memory-capture`);
+  }
+
+  async setMemoryCapture(botId: string, enabled: boolean): Promise<{ enabled: boolean }> {
+    const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memory-capture`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
+    });
+    return await response.json() as { enabled: boolean };
+  }
+
   listMemories(botId: string): Promise<Memory[]> {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories`);
   }

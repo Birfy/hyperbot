@@ -12,7 +12,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding, migrateArtifactUploads } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
@@ -21,6 +21,7 @@ import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from ".
 import { AgentState, AgentStateConflict, InvalidAgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
+import { eligibleStatements } from "./memory-capture.js";
 import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
@@ -138,6 +139,7 @@ type RunRecord = Run & {
   desktopInputStarted: 0 | 1;
 };
 type MessageReferenceError = "artifact_not_found" | "quoted_message_not_found";
+export type MemoryCaptureJob = { runId: string; lease: string; attempts: number };
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" | MessageReferenceError | "group_routing_unavailable" | "handoff_policy_denied" };
@@ -159,6 +161,7 @@ function artifactReference({ id, name, size, mediaType }: Artifact): ArtifactRef
 
 export class Store implements MemoryStore {
   private diagnosticObserver?: DiagnosticObserver;
+  private memoryCaptureImplementation?: string;
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
   private readonly agentState: AgentState;
@@ -191,7 +194,7 @@ export class Store implements MemoryStore {
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
       migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
       migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-      migrateConnectorTriggerRebinding, migrateArtifactUploads];
+      migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -1465,7 +1468,67 @@ export class Store implements MemoryStore {
       const bot = this.runBot(run.id);
       if (bot) this.conversations.insert({ conversationId: run.conversationId, authorKind: "bot", authorId: bot.id,
         authorName: bot.name, text: output, runId: run.id, artifacts: this.tools.artifacts(run.id, true).map(artifactReference) });
+      const captureImplementation = this.memoryCaptureImplementation;
+      const captureSource = captureImplementation && this.memoryCaptureSource(run.id);
+      if (captureImplementation && captureSource && eligibleStatements(captureSource.message).length) {
+        this.db.prepare("INSERT OR IGNORE INTO memory_capture_jobs (run_id, implementation, available_at) VALUES (?, ?, ?)")
+          .run(run.id, captureImplementation, Date.now());
+      }
     }
+  }
+
+  memoryCaptureEnabled(botId: string): boolean {
+    return !!this.db.get("SELECT 1 FROM bot_memory_capture WHERE bot_id = ?", botId);
+  }
+
+  setMemoryCapture(botId: string, enabled: boolean): void {
+    this.db.transaction(() => {
+      if (enabled) this.db.prepare("INSERT OR IGNORE INTO bot_memory_capture VALUES (?)").run(botId);
+      else {
+        this.db.prepare("DELETE FROM bot_memory_capture WHERE bot_id = ?").run(botId);
+        this.db.prepare("DELETE FROM memory_capture_jobs WHERE run_id IN (SELECT id FROM runs WHERE bot_id = ?)").run(botId);
+      }
+    });
+  }
+
+  configureMemoryCapture(implementation: ContextStrategy): void {
+    this.memoryCaptureImplementation = JSON.stringify([implementation.id, implementation.version]);
+  }
+
+  claimMemoryCapture(): MemoryCaptureJob | undefined {
+    if (!this.memoryCaptureImplementation) return undefined;
+    const now = Date.now();
+    return this.db.get<MemoryCaptureJob>(`
+      UPDATE memory_capture_jobs SET lease = ?, attempts = attempts + 1, available_at = ?
+      WHERE run_id = (SELECT run_id FROM memory_capture_jobs WHERE implementation = ? AND available_at <= ?
+        ORDER BY available_at, rowid LIMIT 1)
+      RETURNING run_id AS runId, lease, attempts
+    `, randomUUID(), now + 45_000, this.memoryCaptureImplementation, now);
+  }
+
+  memoryCaptureSource(runId: string) {
+    const run = this.runRecord(runId);
+    if (!run || run.state !== "succeeded" || !run.conversationId || !run.originMessageId || run.groupId
+      || !this.memoryCaptureEnabled(run.botId)
+      || run.triggerSource || !this.access.isHuman(run.ownerId) || !this.ownsBot(run.botId, run.ownerId) || !this.authorized(run)) return undefined;
+    if (this.db.get("SELECT 1 FROM runs WHERE id = ? AND memory_command = 1", runId)) return undefined;
+    const message = this.conversations.message(run.conversationId, run.originMessageId);
+    if (message?.authorKind !== "user" || message.authorId !== run.ownerId || message.artifacts?.length || message.replyTo) return undefined;
+    return { botId: run.botId, userId: run.ownerId, message: message.text };
+  }
+
+  finishMemoryCapture(job: MemoryCaptureJob, retryAfter?: number): void {
+    if (retryAfter !== undefined) {
+      this.db.prepare("UPDATE memory_capture_jobs SET lease = NULL, available_at = ? WHERE run_id = ? AND lease = ?")
+        .run(Date.now() + retryAfter, job.runId, job.lease);
+    } else {
+      this.db.prepare("DELETE FROM memory_capture_jobs WHERE run_id = ? AND lease = ?").run(job.runId, job.lease);
+    }
+  }
+
+  ownsMemoryCapture(job: MemoryCaptureJob): boolean {
+    return !!this.db.get("SELECT 1 FROM memory_capture_jobs WHERE run_id = ? AND lease = ? AND implementation = ?",
+      job.runId, job.lease, this.memoryCaptureImplementation ?? "");
   }
 
   interruptStaleRuns(persistentAgent = false,
@@ -1875,6 +1938,10 @@ export class Store implements MemoryStore {
 
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource) {
     return this.memories.addMemory(botId, text, settings, source);
+  }
+
+  captureMemories(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void {
+    this.memories.captureMemories(botId, texts, source);
   }
 
   updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource) {

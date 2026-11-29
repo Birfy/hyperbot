@@ -89,6 +89,14 @@ class CompactContextReply(RunRequest):
     output: str = Field(min_length=1, max_length=16_000)
 
 
+class MemoryExtractionRequest(RunRequest):
+    statements: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(min_length=1, max_length=5)
+
+
+class MemoryExtractionReply(RunRequest):
+    indices: list[Annotated[int, Field(ge=0, le=4)]] = Field(max_length=5)
+
+
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -400,7 +408,8 @@ HOST_REPLIES = {
 
 
 WIRE_MODELS = {model.__name__: model for model in (
-    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, CompactContextRequest, CompactContextReply, WorkerAnswer,
+    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, CompactContextRequest, CompactContextReply,
+    MemoryExtractionRequest, MemoryExtractionReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

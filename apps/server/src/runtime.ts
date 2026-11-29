@@ -22,6 +22,7 @@ const WORKER_STREAM = "application/x-ndjson";
 const REQUEST_SCHEMA = {
   execute: "ExecutionRequest",
   "compact-context": "CompactContextRequest",
+  "extract-memory": "MemoryExtractionRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
   discard: "Continuation",
@@ -74,6 +75,16 @@ export class WorkerRuntime implements AgentRuntime {
 
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
     return this.step("execute", request, target);
+  }
+
+  async extractMemory(statements: string[], signal?: AbortSignal): Promise<number[]> {
+    const runId = randomUUID();
+    const response = await this.send("extract-memory", { protocol: 1, runId, statements }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
+      || result.indices.some((index) => index >= statements.length)) throw new Error("Invalid Agent Core memory extraction reply");
+    return result.indices;
   }
 
   async compactContext({ previous, sources, budget }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
@@ -210,7 +221,7 @@ export class WorkerRuntime implements AgentRuntime {
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
     const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
-      : path === "compact-context" ? 23_000 : path === "continuation" && executionId ? 8_000 : 2_000);
+      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",
