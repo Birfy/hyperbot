@@ -56,10 +56,19 @@ async function idleResources(api, worker) {
 async function modelFixture(t) {
   let held;
   let calls = 0;
+  let compactions = 0;
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    const compacting = body.messages.some(({ role, content }) => role === "system" && typeof content === "string"
+      && content.includes("Respond with TEXT ONLY"));
+    if (compacting) {
+      assert(!body.tools?.length);
+      modelReply(response, body, { role: "assistant", content: "<summary>The earlier baseline tasks completed.</summary>" },
+        { id: `baseline-compact-${++compactions}`, model: modelName });
+      return;
+    }
     const call = ++calls;
     const batch = held;
     if (batch) {
@@ -92,6 +101,7 @@ async function modelFixture(t) {
   return {
     url: `http://127.0.0.1:${server.address().port}/v1`,
     calls: () => calls,
+    compactions: () => compactions,
     hold(expected, streamPreview = false) {
       assert.equal(held, undefined);
       const batch = { expected, streamPreview, arrivals: 0, admitted: Promise.withResolvers(),
@@ -243,6 +253,8 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
       }));
     }
     assert.equal(provider.calls(), 31);
+    assert(provider.compactions() > 0);
+    report.nativeCompactionCalls = provider.compactions();
     report.twoBotSubmitToCompletionMs = distribution(concurrent);
     const limits = { submitToQueueReceipt: 300, submitToSdkRunning: 1_000 };
     report.p95LimitsMs = limits;
