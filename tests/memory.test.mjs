@@ -116,6 +116,12 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
     for await (const part of request) parts.push(part);
     const body = JSON.parse(Buffer.concat(parts));
     const user = body.messages.findLast(({ role }) => role === "user")?.content;
+    if (user.includes("[HX-1]") && user.includes("[HX-3]")) {
+      const captured = JSON.stringify({ user_profile: ["[HX-1] The user prefers titles.",
+        "Combines distinct preferences [HX-2] [HX-3].", "Missing evidence [HX-4]."] });
+      modelReply(response, body, { role: "assistant", content: captured }, { id: "memory-extractor", model: "memory-fixture" });
+      return;
+    }
     const context = user.startsWith("{") ? JSON.parse(user) : { current_request: user, bot_notes: [] };
     const tools = (body.tools ?? []).map(({ function: fn }) => fn.name);
     const hasResult = body.messages.some(({ role }) => role === "tool");
@@ -270,6 +276,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   const runtime = native.require(agentServices.runtime);
   assert.deepEqual(await runtime.rankMemory("交付模板", ["选项甲", "使用交付模板", "模板"]), [1, 2]);
   assert.deepEqual(await runtime.rankMemory("delivery archive", ["delivery", "delivery archive", "another note"]), [1, 0]);
+  assert.deepEqual(await runtime.extractMemory(["I prefer titles.", "I prefer red.", "I prefer short replies."]), [0]);
 });
 
 test("revoked Bot memory interrupts paused work and asynchronous recall before the next model call", { timeout: 55_000 }, async (t) => {
