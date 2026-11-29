@@ -9,7 +9,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-  migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests } from "./database.js";
+  migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -26,7 +26,7 @@ import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
-import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationSource,
+import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
@@ -63,6 +63,12 @@ const visibleRunFilter = `(
   OR (? AND group_id IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_members
     WHERE conversation_id = runs.group_id AND kind = 'user' AND member_id = ? AND left_at IS NULL))
 )`;
+const automationHistory = {
+  schedule: { table: "schedule_occurrences", rule: "schedule_id", time: "scheduled_at" },
+  webhook: { table: "webhook_deliveries", rule: "webhook_id", time: "at" },
+  composio: { table: "connector_trigger_deliveries", rule: "trigger_id", time: "accepted_at" },
+} as const;
+
 const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("runs.owner_id")} AS canManage,
   (SELECT name FROM bots WHERE id = runs.bot_id) AS botName,
   (SELECT name FROM conversations WHERE id = runs.group_id) AS groupName,
@@ -145,7 +151,7 @@ export class Store implements MemoryStore {
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests];
+      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -494,6 +500,30 @@ export class Store implements MemoryStore {
       && this.groups.hasMember(groupId, "bot", botId)
       && (!handoffBotId || (handoffBotId !== botId && this.groups.hasMember(groupId, "bot", handoffBotId)
         && this.handoffAllowed(principal, groupId, botId, handoffBotId)));
+  }
+
+  withLatestAutomation<Rule extends { id: string }>(source: AutomationSource, rules: Rule[], principal: Principal):
+  (Rule & { latestResult: AutomationLatestResult | null })[] {
+    if (!rules.length) return [];
+    const { table, rule, time } = automationHistory[source];
+    const occurrenceStatus = source === "schedule" ? "d.status" : "NULL";
+    const noRun = source === "schedule" ? "candidate.run_id IS NULL OR" : "";
+    const rows = this.db.all<{ ruleId: string; at: string; runId: string | null; runState: RunState | null;
+      occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> | null }>(`
+      SELECT d.${rule} AS ruleId, d.${time} AS at, d.run_id AS runId,
+        ${projectedState} AS runState, ${occurrenceStatus} AS occurrenceStatus
+      FROM json_each(?) ids JOIN ${table} d ON d.rowid = (
+        SELECT candidate.rowid FROM ${table} candidate LEFT JOIN runs ON runs.id = candidate.run_id
+        WHERE candidate.${rule} = ids.value AND (${noRun} (runs.id IS NOT NULL AND ${visibleRunFilter}))
+        ORDER BY candidate.rowid DESC LIMIT 1
+      ) LEFT JOIN runs ON runs.id = d.run_id
+    `, JSON.stringify(rules.map(({ id }) => id)), ...visibility(principal));
+    const latest = new Map<string, AutomationLatestResult>();
+    for (const { ruleId, at, runId, runState, occurrenceStatus: status } of rows) {
+      if (runId && runState) latest.set(ruleId, { at, runId, runState });
+      else if (status) latest.set(ruleId, { at, occurrenceStatus: status });
+    }
+    return rules.map((rule) => ({ ...rule, latestResult: latest.get(rule.id) ?? null }));
   }
 
   automationDeliveries(source: "webhook" | "composio", ruleId: string, principal: Principal): AutomationDelivery[] {

@@ -265,6 +265,9 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await deliver()).status, 200);
   const run = await owner.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   const [entry] = await owner.connectorTriggerHistory(rule.id);
+  assert.deepEqual((await owner.listConnectorTriggers({ includeLatest: true }))[0].latestResult,
+    { at: entry.acceptedAt, runId: run.id, runState: "succeeded" });
+  await assert.rejects(observer.listConnectorTriggers({ includeLatest: true }), { status: 403, code: "scope_required" });
   assert.deepEqual([entry.eventId, entry.runId, entry.runState], ["msg_execution", run.id, "succeeded"]);
   assert.deepEqual(JSON.parse(run.input), { instruction: "Review the event", webhook_data: { message: "Ship" } });
   assert.deepEqual([run.triggerSource, run.triggerName], ["composio", "Commit"]);
@@ -304,6 +307,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const privateApp = await owner.createApplication("Private automation history", ["bots", "connections"]);
   const privateReader = new HyperbotClient(base, await owner.issueAppCredential(privateApp.id, (await owner.currentUser()).id));
   assert.deepEqual((await privateReader.connectorTriggerHistory(rule.id)).map(({ runId }) => runId), [privateRun.id]);
+  assert.equal((await privateReader.listConnectorTriggers({ includeLatest: true }))[0].latestResult.runId, privateRun.id);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
   const acceptedReplay = await deliver();
   assert.equal(acceptedReplay.status, 200);

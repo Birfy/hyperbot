@@ -1,4 +1,4 @@
-import type { AppConnection, AutomationDelivery, AutomationDestination, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
+import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
   Group, GroupMember, RunFailureStage, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
@@ -54,6 +54,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
     ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
       <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
+      ${latestSummary(schedule.latestResult)}
       <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
         ${schedule.enabled ? "暂停" : "恢复"}</button><button type="button" data-schedule="${h(schedule.id)}" data-mode="run">立即运行</button>
         <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">运行记录</button></div>
@@ -65,7 +66,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         <option value="weekly">每周</option></select></label><button type="submit" class="primary">创建日程</button></form></details>` : ""}</section>` : ""}
     ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
       <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.authentication === "bearer" ? "Bearer" : "HMAC"} · ${hook.enabled ? "启用" : "停用"}</small>
-      <code>/v1/hooks/${h(hook.id)}</code><div class="actions">
+      <code>/v1/hooks/${h(hook.id)}</code>${latestSummary(hook.latestResult)}<div class="actions">
         <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">运行记录</button>
         ${hook.enabled ? `<button type="button" data-disable-event="webhooks" data-id="${h(hook.id)}">停用</button>` : ""}</div>
       ${hook.enabled ? `<details><summary>${hook.authentication === "bearer" ? "轮换访问令牌" : "轮换签名密钥"}</summary>
@@ -80,6 +81,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     ${connectorsEnabled ? `<section class="settings-section"><h3>Composio 应用事件</h3>
       ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
         <small>${h(botName(trigger.botId))} · ${h(destination(trigger))} · ${trigger.enabled ? "启用" : "停用"}</small><code>${h(trigger.trigger)}</code>
+        ${latestSummary(trigger.latestResult)}
         <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">运行记录</button>
           ${trigger.enabled || trigger.remoteDisable === "pending" ? `<button type="button" data-disable-event="connector-triggers"
             data-id="${h(trigger.id)}">${trigger.enabled ? "停用" : "重试远端停用"}</button>` : ""}</div>
@@ -303,11 +305,27 @@ type HistoryRow = {
 
 const historyPageSize = 10;
 
+function recentResult(at: string, label: string): string {
+  return `最近结果 · ${label} · ${new Date(at).toLocaleString()}`;
+}
+
+function latestSummary(result: AutomationLatestResult | null | undefined): string {
+  const summary = result ? recentResult(result.at, "runState" in result ? labels[result.runState] : occurrence(result.occurrenceStatus))
+    : result === null ? "暂无运行记录" : "";
+  return `<small data-latest-result ${summary ? "" : "hidden"}>${h(summary)}</small>`;
+}
+
 async function showAutomationHistory(button: HTMLButtonElement, load: () => Promise<HistoryRow[]>, count = historyPageSize,
                                      focusRunId?: string) {
   const rows = await load();
-  const slot = button.closest("li")?.querySelector<HTMLElement>(".history");
+  const rule = button.closest("li");
+  const slot = rule?.querySelector<HTMLElement>(".history");
   if (!slot?.isConnected) return;
+  const latest = rule?.querySelector<HTMLElement>("[data-latest-result]");
+  if (latest) {
+    latest.textContent = rows.length ? recentResult(rows[0].at, rows[0].label) : "暂无运行记录";
+    latest.hidden = false;
+  }
   slot.hidden = false;
   if (!rows.length) {
     slot.innerHTML = "<p>还没有运行记录。</p>";

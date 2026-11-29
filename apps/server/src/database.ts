@@ -838,3 +838,12 @@ export function migrateArtifactDigests(db: Sqlite): void {
     PRAGMA user_version = 44;
   `));
 }
+
+export function migrateAutomationHistoryIndexes(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE INDEX IF NOT EXISTS schedule_history_by_rule ON schedule_occurrences(schedule_id);
+    CREATE INDEX IF NOT EXISTS webhook_history_by_rule ON webhook_deliveries(webhook_id);
+    CREATE INDEX IF NOT EXISTS connector_history_by_rule ON connector_trigger_deliveries(trigger_id);
+    PRAGMA user_version = 45;
+  `));
+}

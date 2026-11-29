@@ -226,6 +226,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await sdk.waitForRun(receipt.runId, undefined, AbortSignal.timeout(5_000));
   await page.getByText("Webhook · 私聊通知", { exact: true }).waitFor();
   await page.getByRole("button", { name: "自动化" }).click();
+  await automations.getByRole("listitem").filter({ hasText: "私聊通知" }).getByText(/^最近结果 · 完成 ·/).waitFor();
   await automations.getByRole("button", { name: "运行记录", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
   await automations.getByText("轮换访问令牌", { exact: true }).click();
@@ -300,6 +301,9 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   }
   const { runId } = await sendCommit(externalId);
   assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).state, "failed");
+  await automations.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await triggerRow.getByText(/^最近结果 · 执行失败 ·/).waitFor();
   for (let index = 1; index <= 11; index++) await sendCommit("msg_newer_commit_" + index);
   await triggerRow.getByRole("button", { name: "运行记录" }).click();
   await triggerRow.getByText("msg_newer_commit_11", { exact: true }).waitFor();
@@ -949,6 +953,10 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(history.length, 2);
   assert.equal(history[1].id, firstReceipt.id);
   assert.notEqual(history[0].runId, firstReceipt.runId);
+  await userClient.waitForRun(history[0].runId, undefined, AbortSignal.timeout(10_000));
+  await automations.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await scheduleRow.getByText(/^最近结果 · 完成 ·/).waitFor();
 
   const concurrentBot = await userClient.createBot("Parallel chat", "Reply.");
   const chats = await Promise.all([context.newPage(), context.newPage()]);

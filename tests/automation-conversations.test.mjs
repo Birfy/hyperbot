@@ -138,6 +138,10 @@ test("scheduled and signed events return to the selected private conversation th
   const occurrence = await owner.runScheduleNow(schedule.id, "run-on-demand");
   assert.deepEqual(await owner.runScheduleNow(schedule.id, "run-on-demand"), occurrence);
   const manual = await ended(sameUser, occurrence.runId);
+  assert.equal(Object.hasOwn((await sameUser.listSchedules())[0], "latestResult"), false);
+  assert.deepEqual((await sameUser.listSchedules({ includeLatest: true }))[0].latestResult,
+    { at: occurrence.scheduledAt, runId: manual.id, runState: "succeeded" });
+  assert.equal((await sameUser.listWebhooks({ includeLatest: true }))[0].latestResult, null);
   assert.deepEqual([manual.triggerSource, manual.triggerName, manual.conversationId, manual.groupId],
     ["schedule", schedule.name, conversation.id, null]);
 
@@ -162,6 +166,10 @@ test("scheduled and signed events return to the selected private conversation th
   assert.equal(duplicate.status, 200);
   assert.deepEqual(await duplicate.json(), { runId: receipt.runId, duplicate: true });
   const delivered = await ended(sameUser, receipt.runId);
+  const [delivery] = await sameUser.webhookHistory(hook.rule.id);
+  assert.deepEqual((await sameUser.listWebhooks({ includeLatest: true }))[0].latestResult,
+    { at: delivery.acceptedAt, runId: delivered.id, runState: "succeeded" });
+  assert.deepEqual(await otherUser.listWebhooks({ includeLatest: true }), []);
   assert.deepEqual([delivered.triggerSource, delivered.triggerName, delivered.conversationId, delivered.groupId],
     ["webhook", hook.rule.name, conversation.id, null]);
   assert.deepEqual(JSON.parse(delivered.input), {

@@ -17,9 +17,11 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     return rule?.userId === principal.userId && (!rule.groupId || principal.scopes.includes("groups")) ? rule : undefined;
   };
 
-  app.get("/v1/connector-triggers", async (request, reply) => {
+  app.get<{ Querystring: { includeLatest?: string } }>("/v1/connector-triggers", async (request, reply) => {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
-    return connectorTriggers.list(request.principal.userId, request.principal.scopes.includes("groups"));
+    const { principal, query } = request;
+    const rules = connectorTriggers.list(principal.userId, principal.scopes.includes("groups"));
+    return query.includeLatest === "1" ? store.withLatestAutomation("composio", rules, principal) : rules;
   });
 
   app.get<{ Params: { id: string } }>("/v1/connector-triggers/:id/history", async (request, reply) => {

@@ -14,9 +14,10 @@ const payloadFieldPattern = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
 
 export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void, verifier: WebhookIngress) {
   const { webhooks } = store;
-  app.get("/v1/webhooks", async ({ principal }, reply) => {
+  app.get<{ Querystring: { includeLatest?: string } }>("/v1/webhooks", async ({ principal, query }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    return webhooks.list(principal.userId, principal.scopes.includes("groups"));
+    const rules = webhooks.list(principal.userId, principal.scopes.includes("groups"));
+    return query.includeLatest === "1" ? store.withLatestAutomation("webhook", rules, principal) : rules;
   });
 
   app.get<{ Params: { id: string } }>("/v1/webhooks/:id/history", async ({ params, principal }, reply) => {

@@ -39,9 +39,10 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
       && (!record.groupId || principal.scopes.includes("groups")) ? record : undefined;
   }
 
-  app.get("/v1/schedules", async ({ principal }, reply) => {
+  app.get<{ Querystring: { includeLatest?: string } }>("/v1/schedules", async ({ principal, query }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    return schedules.list(principal.userId, principal.scopes.includes("groups"));
+    const rules = schedules.list(principal.userId, principal.scopes.includes("groups"));
+    return query.includeLatest === "1" ? store.withLatestAutomation("schedule", rules, principal) : rules;
   });
   app.post("/v1/schedules", async ({ body, principal }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");

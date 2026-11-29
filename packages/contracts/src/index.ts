@@ -116,6 +116,9 @@ interface SavedAutomationDestination {
   handoffBotId: string | null;
 }
 export type AutomationSource = "schedule" | "webhook" | "composio";
+export type AutomationLatestResult =
+  | { at: string; runId: string; runState: RunState }
+  | { at: string; occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> };
 export interface ConnectorTriggerSpec extends AutomationDestination {
   connectionId: string;
   trigger: string;
@@ -135,6 +138,7 @@ export interface ConnectorTrigger extends SavedAutomationDestination {
   payloadFields: string[];
   enabled: boolean;
   remoteDisable?: "pending" | "confirmed";
+  latestResult?: AutomationLatestResult | null;
 }
 export type WebhookAuthentication = "hmac-sha256" | "bearer";
 export interface WebhookSpec extends AutomationDestination {
@@ -152,6 +156,7 @@ export interface WebhookRule extends SavedAutomationDestination {
   payloadFields: string[];
   enabled: boolean;
   authentication?: WebhookAuthentication;
+  latestResult?: AutomationLatestResult | null;
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
 export interface WebhookReceipt { runId: string; duplicate: boolean }
@@ -178,6 +183,7 @@ export interface Schedule extends Omit<ScheduleSpec, keyof AutomationDestination
   id: string;
   enabled: boolean;
   nextRunAt: string | null;
+  latestResult?: AutomationLatestResult | null;
 }
 export interface ScheduleOccurrence {
   id: string;

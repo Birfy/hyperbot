@@ -176,8 +176,8 @@ export class HyperbotClient {
     await this.fetch(`/v1/connections/${encodeURIComponent(id)}/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
   }
 
-  listConnectorTriggers(): Promise<ConnectorTrigger[]> {
-    return this.request("/v1/connector-triggers");
+  listConnectorTriggers(options?: { includeLatest?: boolean }): Promise<ConnectorTrigger[]> {
+    return this.request(options?.includeLatest ? "/v1/connector-triggers?includeLatest=1" : "/v1/connector-triggers");
   }
 
   connectorTriggerHistory(id: string): Promise<AutomationDelivery[]> {
@@ -196,8 +196,8 @@ export class HyperbotClient {
     return this.request("/v1/webhooks", spec);
   }
 
-  listWebhooks(): Promise<WebhookRule[]> {
-    return this.request("/v1/webhooks");
+  listWebhooks(options?: { includeLatest?: boolean }): Promise<WebhookRule[]> {
+    return this.request(options?.includeLatest ? "/v1/webhooks?includeLatest=1" : "/v1/webhooks");
   }
 
   webhookHistory(id: string): Promise<AutomationDelivery[]> {
@@ -218,8 +218,8 @@ export class HyperbotClient {
     return this.request("/v1/schedules", spec);
   }
 
-  listSchedules(): Promise<Schedule[]> {
-    return this.request("/v1/schedules");
+  listSchedules(options?: { includeLatest?: boolean }): Promise<Schedule[]> {
+    return this.request(options?.includeLatest ? "/v1/schedules?includeLatest=1" : "/v1/schedules");
   }
 
   async setScheduleEnabled(id: string, enabled: boolean): Promise<Schedule> {

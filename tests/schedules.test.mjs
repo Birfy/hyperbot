@@ -244,6 +244,8 @@ test("SDK schedules a group run, pauses and resumes, and makes run-now idempoten
   now = ms("2026-11-28T12:02Z");
   assert.equal((await client.setScheduleEnabled(recurring.id, true)).nextRunAt, "2026-11-29T12:01:00.000Z");
   assert.deepEqual((await client.scheduleHistory(recurring.id)).map(({ status }) => status), ["missed"]);
+  assert.deepEqual((await client.listSchedules({ includeLatest: true }))[0].latestResult,
+    { at: "2026-11-28T12:01:00.000Z", occurrenceStatus: "missed" });
 
   const manual = await client.runScheduleNow(recurring.id, "manual-run");
   assert.deepEqual(await client.runScheduleNow(recurring.id, "manual-run"), manual);

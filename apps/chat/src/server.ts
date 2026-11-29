@@ -83,12 +83,12 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   mountActions(app);
   mountDesktop(app);
 
-  app.get("/api/schedules", ({ localClient: client }) => client.listSchedules());
+  app.get("/api/schedules", ({ localClient: client }) => client.listSchedules({ includeLatest: true }));
   app.post<{ Body: ScheduleSpec }>("/api/schedules", ({ body, localClient: client }) => client.createSchedule(body));
   app.get<Id>("/api/schedules/:id/history", ({ params, localClient: client }) => client.scheduleHistory(params.id));
   app.put<WithBody<{ enabled: boolean }>>("/api/schedules/:id", ({ params, body, localClient: client }) => client.setScheduleEnabled(params.id, body.enabled));
   app.post<WithBody<Key>>("/api/schedules/:id/run", ({ params, body, localClient: client }) => client.runScheduleNow(params.id, body.key));
-  app.get("/api/webhooks", ({ localClient: client }) => client.listWebhooks());
+  app.get("/api/webhooks", ({ localClient: client }) => client.listWebhooks({ includeLatest: true }));
   app.post<{ Body: WebhookSpec }>("/api/webhooks", ({ body, localClient: client }) => client.createWebhook(body));
   app.get<Id>("/api/webhooks/:id/history", ({ params, localClient: client }) => client.webhookHistory(params.id));
   app.post<Id>("/api/webhooks/:id/rotate-secret", async ({ params, localClient: client }) => ({ secret: await client.rotateWebhookSecret(params.id) }));
@@ -97,7 +97,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return reply.code(204).send();
   });
   app.get("/api/connectors", ({ localClient: client }) => client.connectorToolkits());
-  app.get("/api/connector-triggers", ({ localClient: client }) => client.listConnectorTriggers());
+  app.get("/api/connector-triggers", ({ localClient: client }) => client.listConnectorTriggers({ includeLatest: true }));
   app.post<{ Body: ConnectorTriggerSpec }>("/api/connector-triggers", ({ body, localClient: client }) => client.createConnectorTrigger(body));
   app.get<Id>("/api/connector-triggers/:id/history", ({ params, localClient: client }) => client.connectorTriggerHistory(params.id));
   app.delete<Id>("/api/connector-triggers/:id", async ({ params, localClient: client }, reply) => {
