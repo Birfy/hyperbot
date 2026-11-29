@@ -30,6 +30,11 @@ export interface ScheduleSource {
   due(now: number): readonly { id: string }[];
 }
 
+export interface SchedulePoller {
+  /** Select candidate IDs. Return no credentials or run parameters. The host rechecks each rule at dispatch. */
+  due(now: number, signal: AbortSignal): readonly { id: string }[] | Promise<readonly { id: string }[]>;
+}
+
 export type ContextCompressorFactory = (engine: Readonly<{
   defaultCompressor: ContextCompressor;
   summarize: SummarizeContext;

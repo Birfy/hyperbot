@@ -36,21 +36,28 @@ export default {
   memoryRetriever: {
     retrieve: (_input, candidates) => candidates.filter(({ tags }) => tags.includes("extension-fixture")).map(({ text }) => text),
   },
-  scheduleSource: (native) => ({
-    due(now) {
-      if (!existsSync(process.env.HYPERBOT_TEST_SCHEDULE_ENABLED)) return [];
-      const due = native.due(now);
-      return [...due, ...due];
+  plugins: [{
+    id: "automation-schedule", version: "1", provides: [{ id: "schedule-poller" }], requires: [{ id: "schedule-candidates" }],
+    activate(host) {
+      const native = host.require({ id: "schedule-candidates" });
+      host.provide({ id: "schedule-poller" }, { async due(now, signal) {
+        signal.throwIfAborted();
+        if (!existsSync(process.env.HYPERBOT_TEST_SCHEDULE_ENABLED)) return [];
+        const due = native.due(now);
+        return [...due, ...due];
+      } });
     },
-  }),
-  webhookIngress: {
-    verify({ secret, body, eventId, timestamp, signature }) {
-      if (!/^\d{1,12}$/.test(timestamp ?? "") || !/^v2=[a-f0-9]{64}$/.test(signature ?? "")) return false;
-      if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
-      const expected = createHmac("sha256", secret).update(`fixture\n${timestamp}\n${eventId}\n`).update(body).digest();
-      return timingSafeEqual(expected, Buffer.from(signature.slice(3), "hex"));
+  }, {
+    id: "automation-webhook", version: "1", provides: [{ id: "webhook-ingress" }],
+    activate(host) {
+      host.provide({ id: "webhook-ingress" }, { verify({ secret, body, eventId, timestamp, signature }) {
+        if (!/^\d{1,12}$/.test(timestamp ?? "") || !/^v2=[0-9a-f]{64}$/.test(signature ?? "")) return false;
+        if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+        const expected = createHmac("sha256", secret).update(`fixture\n${timestamp}\n${eventId}\n`).update(body).digest();
+        return timingSafeEqual(expected, Buffer.from(signature.slice(3), "hex"));
+      } });
     },
-  },
+  }],
   resultPublisher: {
     id: "custom-publisher",
     version: "2",

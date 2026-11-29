@@ -1,32 +1,49 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
-import type { ScheduleSource } from "@hyperbot/core";
+import type { SchedulePoller } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
 import { validWallClock } from "./schedules.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
+import { withDeadline } from "./async.js";
 
 function isCadence(input: unknown): input is ScheduleCadence {
   return input === "once" || input === "daily" || input === "weekly" || input === "weekdays";
 }
 
 export function registerScheduleApi(app: FastifyInstance, store: Store, wake: () => void, clock: () => number,
-                                    shutdown: AbortSignal, interval = 1_000, source: ScheduleSource = store.schedules) {
+                                    shutdown: AbortSignal, interval = 1_000, source: SchedulePoller = store.schedules) {
   const { schedules } = store;
   let timer: ReturnType<typeof setInterval> | undefined;
   app.addHook("onReady", async () => {
     const activeSince = clock();
+    let polling = false;
     function tick() {
-      if (shutdown.aborted) return;
-      try {
+      if (shutdown.aborted || polling) return;
+      polling = true;
+      const signal = AbortSignal.any([shutdown, AbortSignal.timeout(5_000)]);
+      const pending = Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return source.due(clock(), signal);
+      });
+      const release = () => { polling = false; };
+      // Keep one underlying poll even if an adapter takes longer to acknowledge cancellation.
+      void pending.then(release, release);
+      void withDeadline(pending, signal).then((candidates) => {
+        if (signal.aborted) return;
+        if (!Array.isArray(candidates)) throw new Error("Schedule poller must return an array");
         const now = clock();
-        for (const due of source.due(now)) {
-          if (store.processScheduledRun(due.id, now, activeSince)?.runId) wake();
+        const ids = new Set<string>();
+        for (const candidate of candidates.slice(0, 1000)) {
+          if (typeof candidate?.id !== "string" || !candidate.id || candidate.id.length > 64 || ids.has(candidate.id)) continue;
+          ids.add(candidate.id);
+          if (store.processScheduledRun(candidate.id, now, activeSince)?.runId) wake();
+          if (ids.size === 100) break;
         }
-      } catch (error) {
-        app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed");
-      }
+      }).catch((error: unknown) => {
+        if (!shutdown.aborted) app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed");
+      });
     }
     tick();
     timer = setInterval(tick, interval).unref();

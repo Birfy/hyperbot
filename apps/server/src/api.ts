@@ -6,9 +6,7 @@ import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { attachmentMessageInput, isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
-import { registerWebhookApi } from "./webhook-api.js";
 import { nativeWebhookIngress } from "./webhooks.js";
-import { registerScheduleApi } from "./schedule-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "./task-materials.js";
 import { ContextBuilder } from "./context.js";
@@ -29,7 +27,7 @@ import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, AttachmentTextReader, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
-  ScheduleSource, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
+  SchedulePoller, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { failureStage } from "./run-diagnostics.js";
 import { Store } from "./store.js";
@@ -48,7 +46,7 @@ interface Options {
   clock?: () => number;
   schedulePollMs?: number;
   shutdownDrainMs?: number;
-  scheduleSource?: ScheduleSource;
+  scheduleSource?: SchedulePoller;
   identity?: IdentityProvider;
   webhookIngress?: WebhookIngress;
   maxActiveRuns?: number;
@@ -200,15 +198,6 @@ export function createApi({ store, runtime, compressor, memories, retriever, mem
   registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
-  const createWebhook = features.enabled("webhooks")
-    ? registerWebhookApi(app, store, () => queue.wake(), webhookIngress, shutdown.signal) : undefined;
-  if (!createWebhook) {
-    registerUnavailable(app, "webhooks", "/v1/webhooks");
-    app.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));
-  }
-  const createSchedule = features.enabled("schedules")
-    ? registerScheduleApi(app, store, () => queue.wake(), clock, shutdown.signal, schedulePollMs, scheduleSource) : undefined;
-  if (!createSchedule) registerUnavailable(app, "schedules", "/v1/schedules");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories, !!captureQueue);
@@ -239,19 +228,29 @@ export function createApi({ store, runtime, compressor, memories, retriever, mem
     registerUnavailable(app, "connector-triggers", "/v1/connector-triggers");
     app.post("/v1/hooks/composio", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "connector-triggers"));
   }
-  const automationCreators = {
-    schedule: { create: createSchedule, feature: "schedules" },
-    webhook: { create: createWebhook, feature: "webhooks" },
-    composio: { create: createConnectorTrigger, feature: "connector-triggers" },
-  } as const;
-  app.post("/v1/automations", async ({ body, principal, headers }, reply) => {
-    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    const source = value(body, "source");
-    if (source !== "schedule" && source !== "webhook" && source !== "composio") {
-      return issue(reply, 400, "invalid_automation_source");
+  app.register(async (automations) => {
+    const createSchedule = features.enabled("schedules")
+      ? (await import("./schedule-api.js")).registerScheduleApi(automations, store, () => queue.wake(), clock, shutdown.signal,
+        schedulePollMs, scheduleSource) : undefined;
+    if (!createSchedule) registerUnavailable(automations, "schedules", "/v1/schedules");
+    const createWebhook = features.enabled("webhooks")
+      ? (await import("./webhook-api.js")).registerWebhookApi(automations, store, () => queue.wake(), webhookIngress, shutdown.signal) : undefined;
+    if (!createWebhook) {
+      registerUnavailable(automations, "webhooks", "/v1/webhooks");
+      automations.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));
     }
-    const { create, feature } = automationCreators[source];
-    return create ? create({ body: value(body, "spec"), principal, headers }, reply) : featureUnavailable(reply, feature);
+    const automationCreators = {
+      schedule: { create: createSchedule, feature: "schedules" },
+      webhook: { create: createWebhook, feature: "webhooks" },
+      composio: { create: createConnectorTrigger, feature: "connector-triggers" },
+    } as const;
+    automations.post("/v1/automations", async ({ body, principal, headers }, reply) => {
+      if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+      const source = value(body, "source");
+      if (source !== "schedule" && source !== "webhook" && source !== "composio") return issue(reply, 400, "invalid_automation_source");
+      const { create, feature } = automationCreators[source];
+      return create ? create({ body: value(body, "spec"), principal, headers }, reply) : featureUnavailable(reply, feature);
+    });
   });
   app.get<{ Params: { id: string } }>("/v1/bots/:id/automation-destinations", async ({ params: { id }, principal }, reply) => {
     if (!principal.scopes.includes("bots") || !store.ownsBot(id, principal.userId)) return issue(reply, 404, "bot_not_found");

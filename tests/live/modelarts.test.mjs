@@ -19,6 +19,83 @@ import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
 
+test("Huawei Cloud runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-automation-"));
+  let worker, server;
+  t.after(async () => {
+    if (server) await stop(server.child);
+    if (worker) await stop(worker.child);
+    await rm(folder, { recursive: true, force: true });
+  });
+  await writeFile(join(folder, "profile.json"), JSON.stringify({ base: "application", extensions: ["./automation.mjs"] }));
+  await writeFile(join(folder, "automation.mjs"), `import { automationServices as services } from ${
+    JSON.stringify(new URL("../../packages/core/dist/index.js", import.meta.url).href)};
+export default { apiVersion: 1, id: "live-automation", version: "1", plugins: [{
+  id: "automation-schedule", version: "1", provides: [services.schedulePoller], requires: [services.scheduleCandidates],
+  activate(host) {
+    const source = host.require(services.scheduleCandidates);
+    host.provide(services.schedulePoller, { async due(now, signal) {
+      signal.throwIfAborted();
+      const due = source.due(now);
+      return [...due, ...due];
+    } });
+  },
+}, {
+  id: "automation-webhook", version: "1", provides: [services.webhookIngress], requires: [services.nativeWebhookIngress],
+  activate(host) {
+    const native = host.require(services.nativeWebhookIngress);
+    host.provide(services.webhookIngress, { verify: native.verify.bind(native), async verifyBearer(receipt, signal) {
+      return native.verifyBearer(receipt, signal);
+    } });
+  },
+}] };`);
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "runs.sqlite"),
+    HYPERBOT_PROFILE: join(folder, "profile.json"),
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const bot = await client.createBot("Automation fixture", "Follow the requested reply format exactly.");
+  const scheduled = `SCHED-${randomBytes(4).toString("hex")}`;
+  const hook = `HOOK-${randomBytes(4).toString("hex")}`;
+  const startAtLocal = new Date(Math.ceil((Date.now() + 10_000) / 60_000) * 60_000).toISOString().slice(0, 16);
+  const schedule = await client.createAutomation("schedule", { name: "Live schedule", botId: bot.id, startAtLocal, timeZone: "UTC",
+    cadence: "once", instruction: `Reply with only this ID: ${scheduled}` }, randomUUID());
+  const { rule, secret } = await client.createAutomation("webhook", { name: "Live webhook", botId: bot.id, authentication: "bearer",
+    instruction: `Reply with only this ID: ${hook}` }, randomUUID());
+  const eventId = randomUUID();
+  const post = () => fetch(new URL(`/v1/hooks/${rule.id}`, server.address), {
+    method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json", "x-hyperbot-event-id": eventId }, body: "{}",
+  });
+  const first = await post();
+  assert.equal(first.status, 202);
+  const { runId } = await first.json();
+  const replay = await post();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { runId, duplicate: true });
+  const event = await client.waitForRun(runId, undefined, AbortSignal.timeout(45_000));
+  assert.equal(event.output?.trim(), hook);
+  const deadline = AbortSignal.timeout(80_000);
+  let history = await client.scheduleHistory(schedule.id);
+  while (!history.length) {
+    await sleep(500, undefined, { signal: deadline });
+    history = await client.scheduleHistory(schedule.id);
+  }
+  assert.equal(history.length, 1);
+  assert.equal(history[0].mode, "automatic");
+  assert(history[0].runId);
+  const result = await client.waitForRun(history[0].runId, undefined, AbortSignal.timeout(45_000));
+  assert.equal(result.output?.trim(), scheduled);
+  assert.equal((await client.scheduleHistory(schedule.id)).length, 1);
+});
+
 test("Huawei Cloud recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {
   const cloud = modelArtsSettings();
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));

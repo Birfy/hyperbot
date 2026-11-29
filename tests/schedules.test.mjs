@@ -15,6 +15,62 @@ import { HyperbotClient } from "../packages/sdk/dist/index.js";
 const ms = (value) => Date.parse(value);
 const iso = (value) => new Date(value).toISOString();
 
+test("an asynchronous schedule provider cannot overlap, enqueue stale candidates or dispatch after close", { timeout: 10_000 }, async (t) => {
+  let now = ms("2027-01-07T00:00Z");
+  const store = new Store(":memory:");
+  const token = "async-schedule-test-credential";
+  const polled = Promise.withResolvers();
+  const latePoll = Promise.withResolvers();
+  const due = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  let count = 0;
+  const app = createApi({
+    store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(), logger: false,
+    clock: () => now, schedulePollMs: 10,
+    scheduleSource: { due(timestamp, signal) {
+      if (timestamp < ms("2027-01-07T00:01Z")) return [];
+      count++;
+      if (count === 1) { polled.resolve(signal); return due.promise; }
+      latePoll.resolve(signal);
+      return late.promise;
+    } },
+    runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "ready" }; } },
+  });
+  t.after(async () => {
+    due.resolve([]);
+    late.resolve([]);
+    await app.close();
+  });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  const client = new HyperbotClient(address, token);
+  const bot = await client.createBot("Report", "Summarize.");
+  const spec = { botId: bot.id, instruction: "Report", startAtLocal: "2027-01-07T00:01", timeZone: "UTC", cadence: "once" };
+  const denied = await client.createSchedule({ ...spec, name: "Disable while selecting" });
+  const accepted = await client.createSchedule({ ...spec, name: "Run once" });
+  const future = await client.createSchedule({ ...spec, name: "Still in the future", startAtLocal: "2027-01-07T00:02" });
+  now = ms("2027-01-07T00:01Z");
+  const signal = await polled.promise;
+  await client.setScheduleEnabled(denied.id, false);
+  await sleep(35);
+  assert.equal(count, 1);
+  assert(!signal.aborted);
+  due.resolve([denied, accepted, accepted, future, { id: "unknown" }]);
+  const deadline = AbortSignal.timeout(5_000);
+  let history;
+  do {
+    history = await client.scheduleHistory(accepted.id);
+    if (!history.length) await sleep(15, undefined, { signal: deadline });
+  } while (!history.length);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].mode, "automatic");
+  assert.deepEqual(await client.scheduleHistory(denied.id), []);
+  assert.deepEqual(await client.scheduleHistory(future.id), []);
+  const stoppingSignal = await latePoll.promise;
+  await app.close();
+  assert(stoppingSignal.aborted);
+  late.resolve([future]);
+});
+
 test("calendar schedules preserve local time across DST and skip weekends", () => {
   const spring = { startAtLocal: "2027-03-14T02:30", timeZone: "America/New_York", cadence: "daily" };
   const fall = { startAtLocal: "2026-11-01T01:30", timeZone: "America/New_York", cadence: "daily" };

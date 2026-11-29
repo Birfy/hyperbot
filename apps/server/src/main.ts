@@ -1,13 +1,14 @@
 import { dirname, join } from "node:path";
-import { activatePlugins, agentServices, platformServices } from "@hyperbot/core";
+import { activatePlugins, agentServices, automationServices, platformServices } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
 import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
-import { configureScheduleSource, loadServerExtensions } from "./server-extension.js";
+import { loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
 import { agentPlugins } from "./agent-plugins.js";
+import { automationPlugins } from "./automation-plugins.js";
 import { platformPlugins } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
 import { openIntegrations } from "./server-integrations.js";
@@ -53,15 +54,25 @@ const builtins = [
   ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension,
     !storage.memories || typeof storage.memories.captureMemories === "function"),
   ...platformPlugins(process.env, features, extension, computerBackendRevision, [apiToken, workerToken]),
+  ...automationPlugins(store, extension),
 ];
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
+const disabledServices = new Set([
+  ...(!features.enabled("desktop-cua") ? [platformServices.computerBackend.id] : []),
+  ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
+  ...(!features.enabled("schedules") ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id] : []),
+  ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
+]);
 for (const plugin of plugins.values()) {
-  const provides = new Set(plugin.provides?.map(({ id }) => id));
-  if ((!features.enabled("desktop-cua") && provides.has(platformServices.computerBackend.id))
-    || (!features.enabled("app-connections") && provides.has(platformServices.connectorTransport.id))) continue;
+  if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
   composition.set(plugin.id, plugin);
 }
-const host = await activatePlugins([...composition.values()], Object.values(agentServices)).catch((error: unknown) => {
+const required = [
+  ...Object.values(agentServices),
+  ...(features.enabled("schedules") ? [automationServices.schedulePoller] : []),
+  ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : []),
+];
+const host = await activatePlugins([...composition.values()], required).catch((error: unknown) => {
   closeUnstartedServer();
   throw error;
 });
@@ -74,11 +85,11 @@ try {
     memoryCapture: host.require(agentServices.memoryCapture) ?? undefined,
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
-    artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
+    artifacts, connector, computers, identity: extension?.identity, webhookIngress: host.get(automationServices.webhookIngress),
     attachmentTextReader: extension.attachmentTextReader,
     localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
     toolProviderBindings,
-    scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
+    scheduleSource: host.get(automationServices.schedulePoller),
     maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
     shutdownDrainMs: watchParent ? 25_000 : undefined,
     contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),

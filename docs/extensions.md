@@ -25,7 +25,7 @@ Resolve extension paths relative to the profile file. The same profile can be us
 
 ## Replace a plugin
 
-Core profiles load `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer` and `connector-composio`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
+Core profiles load `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer`, `connector-composio`, `automation-schedule`, and `automation-webhook`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
 
 ```ts
 import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";
@@ -48,6 +48,12 @@ export default {
 ```
 
 The existing port configuration below remains available. New services can be declared with `pluginService<T>(id)`. See [the development goal](development-goal.md) for the profile migration and verification requirements.
+
+### Automation providers
+
+`automation-schedule` provides `automationServices.schedulePoller`. Its `due(now, signal)` method may query an application scheduler asynchronously and return Hyperbot schedule IDs. Use `automationServices.scheduleCandidates` to query the built-in due IDs. Polls are serialized. Each poll receives an abort signal with a five-second deadline and shutdown cancellation. The host considers at most 100 unique candidates from the first 1,000 entries and validates timing, rule state, ownership, destination, and idempotency when enqueueing.
+
+`automation-webhook` provides `automationServices.webhookIngress`. It can delegate to `automationServices.nativeWebhookIngress` for built-in HMAC and Bearer verification. The host enforces request liveness, current rule and credential checks, payload mapping, and event deduplication. The legacy `scheduleSource` and `webhookIngress` ports continue to supply the default providers.
 
 ## Example tool
 

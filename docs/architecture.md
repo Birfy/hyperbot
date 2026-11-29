@@ -2,7 +2,7 @@
 
 Hyperbot is a TypeScript application server with a Python agent worker. The server can run without either reference app. External clients use a versioned HTTP API or the TypeScript SDK. The worker and a separately deployed desktop host use private protocols.
 
-The composition model follows the [development goal](development-goal.md). The plugin host assembles Agent Core execution, model discovery, context compaction, Bot memory policies, Computer backends, and connector transports. Profiles choose the loaded providers. The server also exposes versioned ports for capabilities such as storage, routing, and delivery as they move into the same lifecycle.
+The composition model follows the [development goal](development-goal.md). The plugin host assembles Agent Core execution, model discovery, context compaction, Bot memory policies, Computer backends, connector transports, schedule polling, and Webhook verification. Profiles choose the loaded providers and mount only the enabled automation routes. The server also exposes versioned ports for capabilities such as storage, routing, and delivery as they move into the same lifecycle.
 
 ```mermaid
 flowchart TB
