@@ -334,6 +334,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 `addMemory`、`updateMemory`、`deleteMemory` 和 `memoryHistory` 供 Bot 所有者管理条目。编辑请求可携带 `expectedVersion` 防止覆盖其他客户端的修改。`sourceRunId` 可关联该 Bot 的一条授权私聊记录。历史保留修改人、来源和时间。删除会清除记忆正文和标签，并立即停止召回。旧库迁移后的记忆默认为私有。
 
+暂停的任务恢复前会重新核对已经召回的记忆。原条目被删除、改写或失去可见权限时，任务以 `memory_context_unavailable` 中断，原运行和已交付的文件仍可查询。新任务按当前权限重新召回。
+
 Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使用它提出一条私有记忆，待所有者对原内容作出确认后才保存。
 
 ## 会话上下文压缩

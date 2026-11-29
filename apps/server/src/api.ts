@@ -140,8 +140,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
-    store.interruptStaleRuns(persistentAgent, (run, pause, specification) => {
-      if (!memoryEnabled && specification.memories.length) return false;
+    store.interruptStaleRuns(persistentAgent, (run, pause, { request: specification, memoryIds }) => {
+      if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
       if (!contextEnabled && (specification.history.length || specification.groupHistory?.length || specification.historySummaries?.length)) return false;
       const scope = store.toolScope(run.id);
       if (!scope) return false;

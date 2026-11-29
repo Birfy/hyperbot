@@ -85,7 +85,7 @@ test("durable connector work keeps its original transport and authorization bind
   const stable = await begin("Approve after inserting an independent module.");
   await stop(host.child);
   const legacy = new DatabaseSync(database);
-  try { legacy.exec("ALTER TABLE agent_requests DROP COLUMN tool_bindings; PRAGMA user_version = 35"); }
+  try { legacy.exec("ALTER TABLE agent_requests DROP COLUMN tool_bindings; ALTER TABLE agent_requests DROP COLUMN memory_ids; PRAGMA user_version = 35"); }
   finally { legacy.close(); }
   host = await launch("1", [toolPath, connectorPath]);
   owner = new HyperbotClient(host.address, token);

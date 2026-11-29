@@ -7,7 +7,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
-  migrateDesktopRevision, migrateAgentToolBindings } from "./database.js";
+  migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -67,7 +67,7 @@ const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("ru
   (SELECT at FROM events WHERE run_id = runs.id ORDER BY id LIMIT 1) AS createdAt`;
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string; resumingComputerWait?: true };
-export type NativeAgentSnapshot = { request: ExecutionRequest; toolBindings: Readonly<Record<string, string>> };
+export type NativeAgentSnapshot = { request: ExecutionRequest; toolBindings: Readonly<Record<string, string>>; memoryIds?: readonly string[] };
 
 function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
   return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
@@ -140,7 +140,7 @@ export class Store implements MemoryStore {
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
-      migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings];
+      migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -1145,7 +1145,7 @@ export class Store implements MemoryStore {
   }
 
   interruptStaleRuns(persistentAgent = false,
-                     continuationAvailable?: (run: Run, pause: ToolPause, request: ExecutionRequest) => boolean): void {
+                     continuationAvailable?: (run: Run, pause: ToolPause, snapshot: NativeAgentSnapshot) => boolean | "memory_context_unavailable"): void {
     this.db.transaction(() => {
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
@@ -1162,8 +1162,9 @@ export class Store implements MemoryStore {
         const snapshot = persistentAgent && pause?.nativeExecutionId ? this.nativeAgentSnapshot(run) : undefined;
         if (snapshot && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
           && this.agentState.hasPause(run, pause.nativeExecutionId)) {
-          if (!continuationAvailable || continuationAvailable(run, pause, snapshot.request)) continue;
-          this.settle(run, "interrupted", null, "continuation_unavailable");
+          const compatible = continuationAvailable?.(run, pause, snapshot) ?? true;
+          if (compatible === true) continue;
+          this.settle(run, "interrupted", null, compatible || "continuation_unavailable");
           continue;
         }
         this.settle(run, "interrupted", null, "host_restarted");
@@ -1283,15 +1284,16 @@ export class Store implements MemoryStore {
 
   nativeAgentSnapshot(run: Run): NativeAgentSnapshot | undefined {
     const attempt = run.attempt ?? 0;
-    const stored = this.db.get<{ body: string; toolBindings: string | null }>(
-      "SELECT body, tool_bindings AS toolBindings FROM agent_requests WHERE run_id = ? AND attempt = ?", run.id, attempt);
+    const stored = this.db.get<{ body: string; toolBindings: string | null; memoryIds: string | null }>(
+      "SELECT body, tool_bindings AS toolBindings, memory_ids AS memoryIds FROM agent_requests WHERE run_id = ? AND attempt = ?", run.id, attempt);
     if (!stored) return undefined;
     // Before bindings were snapshotted, only a recorded tool call can prove which grant was used.
     const toolBindings = stored.toolBindings === null ? Object.fromEntries(this.db.all<{ name: string; binding: string }>(`
       SELECT name, MIN(binding) AS binding FROM tool_calls WHERE run_id = ? AND attempt = ? AND binding IS NOT NULL
       GROUP BY name HAVING COUNT(DISTINCT binding) = 1`, run.id, attempt).map(({ name, binding }) => [name, binding]))
       : JSON.parse(stored.toolBindings) as NativeAgentSnapshot["toolBindings"];
-    return { request: JSON.parse(stored.body) as ExecutionRequest, toolBindings };
+    return { request: JSON.parse(stored.body) as ExecutionRequest, toolBindings,
+      ...(stored.memoryIds !== null ? { memoryIds: JSON.parse(stored.memoryIds) as string[] } : {}) };
   }
 
   nativeAgentSessionId(run: ClaimedRun): string {
@@ -1310,9 +1312,10 @@ export class Store implements MemoryStore {
         sessionId = this.db.get<{ id: string }>("SELECT id FROM bot_sessions WHERE conversation_id = ? AND bot_id = ?",
           conversationId, run.botId)!.id;
       }
-      this.db.prepare(`INSERT INTO agent_requests (run_id, attempt, body, context_execution_id, session_id, tool_bindings)
-        VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(run.id, run.attempt ?? 0, JSON.stringify(snapshot.request), run.leaseId, sessionId, JSON.stringify(snapshot.toolBindings));
+      this.db.prepare(`INSERT INTO agent_requests (run_id, attempt, body, context_execution_id, session_id, tool_bindings, memory_ids)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(run.id, run.attempt ?? 0, JSON.stringify(snapshot.request), run.leaseId, sessionId, JSON.stringify(snapshot.toolBindings),
+          snapshot.memoryIds ? JSON.stringify(snapshot.memoryIds) : null);
       return snapshot;
     });
   }

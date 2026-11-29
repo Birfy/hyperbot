@@ -58,6 +58,7 @@ function revertAutomationRetries(db) {
       ALTER TABLE webhooks DROP COLUMN authentication;
       ALTER TABLE runs DROP COLUMN desktop_revision;
       ALTER TABLE agent_requests DROP COLUMN tool_bindings;
+      ALTER TABLE agent_requests DROP COLUMN memory_ids;
       ALTER TABLE bot_computers DROP COLUMN reserved_run_id;
       ALTER TABLE tool_pauses DROP COLUMN desktop_retry_at;
       DROP TABLE automation_retries;

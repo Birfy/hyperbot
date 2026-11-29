@@ -146,3 +146,109 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text]);
   assert.deepEqual(requests.at(-1).prior_turns, []);
 });
+
+test("revoked Bot memory interrupts paused work before its next model call", { timeout: 55_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-memory-resume-"));
+  const database = join(folder, "hyperbot.sqlite");
+  const requests = [];
+  const model = createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts));
+    const input = body.messages.filter(({ role, content }) => role === "user" && typeof content === "string");
+    const contexts = input.flatMap(({ content }) => content.startsWith("{") ? [JSON.parse(content)] : []);
+    const current = contexts.findLast(({ current_request }) => typeof current_request === "string")?.current_request ?? input.at(-1)?.content;
+    const pause = current?.startsWith("Pause with recalled memory") && !body.messages.some(({ role }) => role === "tool");
+    requests.push(contexts.flatMap(({ bot_notes }) => bot_notes ?? []));
+    const message = pause ? { role: "assistant", content: null, tool_calls: [{ id: "confirm-memory", type: "function",
+      function: { name: "ask_user", arguments: JSON.stringify({ question: "Continue?" }) } }] }
+      : { role: "assistant", content: "Finished." };
+    modelReply(response, body, message, { id: randomUUID(), model: "memory-resume-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const key = "memory-resume-owner-token";
+  const workerToken = "memory-resume-worker-token";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "memory-resume-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  let app;
+  t.after(async () => { await app?.close(); await rm(folder, { recursive: true, force: true }); });
+  async function open(persistentAgent) {
+    const store = new Store(database);
+    app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+      compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), persistentAgent });
+    const base = await app.listen({ host: "127.0.0.1", port: 0 });
+    return { base, admin: new HyperbotClient(base, key) };
+  }
+  async function actionFor(client, run) {
+    const signal = AbortSignal.timeout(9_000);
+    for (;;) {
+      const [action] = await client.listActions(run.id);
+      if (action) return action;
+      assert.notEqual((await client.getRun(run.id)).state, "failed");
+      await sleep(30, undefined, { signal });
+    }
+  }
+  let { base, admin } = await open(true);
+  const bot = await admin.createBot("Memory worker", "Follow the requested task.", { enabledTools: ["ask_user"] });
+  const room = await admin.createGroup("Memory review");
+  const participant = await admin.createUser("Reader");
+  const application = await admin.createApplication("Group app", ["groups"]);
+  const credential = await admin.issueAppCredential(application.id, participant.id);
+  await admin.addGroupMember(room.id, "user", participant.id);
+  await admin.addGroupMember(room.id, "bot", bot.id);
+  let reader = new HyperbotClient(base, credential);
+  const shared = await admin.addMemory(bot.id, "Originally shared note", { visibility: "shared", pinned: true });
+  const { runs: [groupRun] } = await reader.postGroupMessage(room.id, {
+    input: "Pause with recalled memory for the group", mentionedBotIds: [bot.id],
+  }, randomUUID());
+  const groupAction = await actionFor(reader, groupRun);
+  assert(requests.at(-1).includes(shared.text));
+  await admin.updateMemory(bot.id, shared.id, { visibility: "private" });
+  const beforeRestart = requests.length;
+  await app.close();
+  ({ base, admin } = await open(true));
+  reader = new HyperbotClient(base, credential);
+  const interrupted = await reader.getRun(groupRun.id);
+  assert.deepEqual([interrupted.state, interrupted.error], ["interrupted", "memory_context_unavailable"]);
+  assert.equal((await reader.runSummary(groupRun.id)).failureStage, "context");
+  assert.deepEqual(await reader.listActions(groupRun.id), []);
+  await assert.rejects(reader.resolveAction(groupAction.id, { decision: "answer", text: "Continue" }), { status: 409 });
+  assert.equal(requests.length, beforeRestart);
+  const { runs: [fresh] } = await reader.postGroupMessage(room.id, { input: "New group task", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal((await reader.waitForRun(fresh.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
+  assert(!requests.at(-1).includes(shared.text));
+
+  await app.close();
+  ({ admin } = await open(false));
+  const privateNote = await admin.addMemory(bot.id, "Delete before resuming", { pinned: true });
+  const chat = await admin.createConversation(bot.id);
+  const privateRun = await admin.sendMessage(chat.id, "Pause with recalled memory in private", randomUUID());
+  const privateAction = await actionFor(admin, privateRun);
+  assert(requests.at(-1).includes(privateNote.text));
+  await admin.deleteMemory(bot.id, privateNote.id);
+  const beforeAnswer = requests.length;
+  await admin.resolveAction(privateAction.id, { decision: "answer", text: "Continue" });
+  const stopped = await admin.waitForRun(privateRun.id, undefined, AbortSignal.timeout(9_000));
+  assert.deepEqual([stopped.state, stopped.error], ["interrupted", "memory_context_unavailable"]);
+  assert.equal(requests.length, beforeAnswer);
+
+  const unchanged = await admin.sendMessage(chat.id, "Pause with recalled memory and retain its text", randomUUID());
+  const unchangedAction = await actionFor(admin, unchanged);
+  assert(requests.at(-1).includes(shared.text));
+  await admin.updateMemory(bot.id, shared.id, { tags: ["format"] });
+  await admin.resolveAction(unchangedAction.id, { decision: "answer", text: "Continue" });
+  const finished = await admin.waitForRun(unchanged.id, undefined, AbortSignal.timeout(9_000));
+  assert.deepEqual([finished.state, finished.output], ["succeeded", "Finished."]);
+
+  const outdated = await admin.sendMessage(chat.id, "Pause with recalled memory before a revision", randomUUID());
+  const outdatedAction = await actionFor(admin, outdated);
+  await admin.updateMemory(bot.id, shared.id, { text: "Revised note" });
+  const beforeRevision = requests.length;
+  await admin.resolveAction(outdatedAction.id, { decision: "answer", text: "Continue" });
+  const revised = await admin.waitForRun(outdated.id, undefined, AbortSignal.timeout(9_000));
+  assert.deepEqual([revised.state, revised.error], ["interrupted", "memory_context_unavailable"]);
+  assert.equal(requests.length, beforeRevision);
+});

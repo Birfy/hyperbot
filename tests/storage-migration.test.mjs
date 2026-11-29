@@ -147,7 +147,6 @@ test("move a live data set from native storage to extensions and restore it back
     assert.deepEqual(await switched.memoryHistory(bot.id, removed.id), deletedHistory);
     await assert.rejects(switched.updateMemory(bot.id, removed.id, { text: "Restore deleted state" }), { status: 404 });
     await assert.rejects(switched.updateMemory(bot.id, memory.id, { expectedVersion: 1, text: "Stale edit" }), { status: 409 });
-    const revised = await switched.updateMemory(bot.id, memory.id, { expectedVersion: 2, text: "Use the newest portable briefing format." });
     const replay = await switched.postGroupMessage(group.id, { input: "Previous input", mentionedBotIds: [bot.id] }, "old-run-key");
     assert.equal(replay.message.id, previous.message.id);
     assert.equal(replay.runs[0].id, previousRun.id);
@@ -157,6 +156,7 @@ test("move a live data set from native storage to extensions and restore it back
     assert.deepEqual(await switched.listActions(run.id), [action]);
     await switched.resolveAction(action.id, { decision: "approve" });
     assert.equal((await switched.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))).output, "File delivered.");
+    const revised = await switched.updateMemory(bot.id, memory.id, { expectedVersion: 2, text: "Use the newest portable briefing format." });
     const recall = await switched.createRun(bot.id, "Recall my latest briefing format", randomUUID());
     assert.equal((await switched.waitForRun(recall.id, undefined, AbortSignal.timeout(8_000))).output, "Format recalled.");
     assert(requests.find((input) => input.includes("Recall my latest briefing format")).includes(revised.text));

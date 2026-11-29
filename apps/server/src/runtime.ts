@@ -28,6 +28,7 @@ const REQUEST_SCHEMA = {
 type WorkerRoute = keyof typeof REQUEST_SCHEMA;
 
 class ContinuationUnavailable extends Error {}
+class MemoryContextUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
 class WorkerUnavailable extends Error {}
 class WorkerInterrupted extends Error {
@@ -201,13 +202,22 @@ function transportCode(error: unknown): "worker_disconnected" | "worker_timeout"
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
     ? "worker_timeout" : "worker_disconnected";
 }
+
+const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
+
+type PreparedContext = {
+  tools: ReadonlyMap<string, ToolOffer>;
+  memoryTexts: readonly string[];
+  memoryIds?: readonly string[];
+};
+
 export class Queue {
   private scheduled?: Promise<void>;
   private wakeRequested = false;
   private stopping = false;
   private retryAfter = 0;
   private computerRetry?: ReturnType<typeof setTimeout>;
-  private readonly offered = new Map<string, ReadonlyMap<string, ToolOffer>>();
+  private readonly offered = new Map<string, PreparedContext>();
   private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
   private readonly controls = new Set<Promise<void>>();
 
@@ -366,7 +376,7 @@ export class Queue {
       if ("tools" in result) {
         continuation = result.continuation;
         stage = "tool";
-        const allowed = this.offered.get(run.id);
+        const allowed = this.offered.get(run.id)?.tools;
         const current = this.currentTools(run);
         this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
           const offer = allowed?.get(call.name);
@@ -395,14 +405,17 @@ export class Queue {
         }
         return;
       }
-      const interrupted = error instanceof ContinuationUnavailable || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
+      const interrupted = error instanceof ContinuationUnavailable || error instanceof MemoryContextUnavailable
+        || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
         this.store.finish(run.id, "succeeded", durableOutput, null);
         return;
       }
-      const code = error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
+      if (error instanceof MemoryContextUnavailable) stage = "context";
+      const code = error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
+        : error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
       this.offered.delete(run.id);
@@ -434,20 +447,22 @@ export class Queue {
     const offers = this.runtime.resume ? this.currentTools(run)
       .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
-    if (offers.length) this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const candidates = this.memories?.listMemories(bot.id, 100, sharedOnly ? "shared" : undefined)
       .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared")) ?? [];
-    const eligibleNotes = new Set(candidates.map(({ text }) => text));
-    const notes = new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : []);
+    const eligibleNotes = new Map(candidates.map(({ id, text }) => [text, id]));
+    const notes = [...new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : [])].slice(0, 5);
+    const memoryTexts = notes.map(memoryText);
+    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
+      memoryTexts, memoryIds: notes.map((text) => eligibleNotes.get(text)!) });
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
-      memories: [...notes].slice(0, 5).map((text) => text.slice(0, 1_000).toWellFormed()),
+      memories: memoryTexts,
       ...context, ...(tools.length ? { tools } : {}),
     };
     return { request, principalId: scope.userId };
@@ -458,10 +473,12 @@ export class Queue {
     if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       return this.runtime.execute(request, target);
     }
-    const toolBindings = Object.fromEntries(Array.from(this.offered.get(run.id)?.values() ?? [])
+    const prepared = this.offered.get(run.id);
+    const toolBindings = Object.fromEntries(Array.from(prepared?.tools.values() ?? [])
       .flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]));
-    const frozen = this.store.rememberNativeRequest(run, { request, toolBindings });
+    const frozen = this.store.rememberNativeRequest(run, { request, toolBindings, memoryIds: prepared?.memoryIds });
     this.restoreToolOffers(run, frozen);
+    this.requireMemoryContext(run);
     const connection = this.agentState.open(run, principalId);
     try {
       const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
@@ -485,14 +502,32 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
-  private restoreToolOffers(run: Run, { request, toolBindings }: NativeAgentSnapshot): void {
+  private restoreToolOffers(run: Run, { request, toolBindings, memoryIds }: NativeAgentSnapshot): void {
     const frozen = new Map(request.tools?.map((tool) => [tool.name, tool]));
     const offers = this.currentTools(run).filter(({ definition, binding }) => {
       const original = frozen.get(definition.name);
       const expectedBinding = Object.hasOwn(toolBindings, definition.name) ? toolBindings[definition.name] : undefined;
       return original?.version === definition.version && original.effect === definition.effect && binding === expectedBinding;
     });
-    this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
+    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds });
+  }
+
+  memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
+    if (!texts.length) return true;
+    const scope = this.store.toolScope(run.id);
+    const store = this.memories;
+    if (!scope || !store || (ids && ids.length !== texts.length)) return false;
+    const sharedOnly = !!scope.groupId || !this.store.ownsBot(scope.botId, scope.userId);
+    return texts.every((text, index) => {
+      const id = ids?.[index];
+      return store.findMemories(scope.botId, id ?? text).some((memory) => memory.botId === scope.botId
+        && (!id || memory.id === id) && (!sharedOnly || memory.visibility === "shared") && memoryText(memory.text) === text);
+    });
+  }
+
+  private requireMemoryContext(run: Run): void {
+    const prepared = this.offered.get(run.id);
+    if (prepared && !this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
   }
 
   private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
@@ -519,11 +554,13 @@ export class Queue {
   private async continueTools(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
                              enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume) throw new ContinuationUnavailable();
+    this.requireMemoryContext(run);
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
       if (call.status === "ready") {
         await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId, target.nativeResume ? target : undefined);
         control.throwIfAborted();
+        this.requireMemoryContext(run);
         if (await this.executeTool(run, call, control)) {
           await this.discard(run.id, pause.continuation, target.workerId);
           return undefined;
@@ -536,6 +573,7 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
+    this.requireMemoryContext(run);
     this.resumeComputerWait(run);
     enterExecution();
     return this.runtime.resume(run.id, pause.continuation, replies, target);
@@ -560,6 +598,7 @@ export class Queue {
       offer = this.matchingTool(run, call);
     }
     control.throwIfAborted();
+    this.requireMemoryContext(run);
     this.resumeComputerWait(run);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);

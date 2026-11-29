@@ -761,3 +761,10 @@ export function migrateAgentToolBindings(db: Sqlite): void {
     PRAGMA user_version = 36;
   `));
 }
+
+export function migrateAgentMemoryReferences(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE agent_requests ADD COLUMN memory_ids TEXT;
+    PRAGMA user_version = 37;
+  `));
+}
