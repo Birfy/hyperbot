@@ -2,7 +2,7 @@ import { persistenceServices, sqlitePlugin, sqliteScheduleCandidates, sqliteStat
 import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
-import { executionPlugin, toolsFromPlugins } from "@hyperbot/execution";
+import { executionPlugin, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
 import { loadServerExtensions } from "./server-extension.js";
 import { platformPlugins } from "./platform-plugins.js";
@@ -85,6 +85,7 @@ try {
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
     ...toolsFromPlugins(host),
+    resolveRunHooks: runHooksFromPlugins(host),
     scheduleSource: host.get(automationServices.schedulePoller),
     maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
     shutdownDrainMs: watchParent ? 25_000 : undefined,

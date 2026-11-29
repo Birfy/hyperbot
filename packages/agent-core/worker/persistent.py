@@ -23,6 +23,7 @@ from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
 from persistent_group import HostGroupChat, native_message
+from run_hooks import RUN_HOOK, build_run_hooks
 from worker_protocol import HOST_REPLIES, HostRequest
 
 
@@ -41,6 +42,10 @@ class HostToolGate(BaseInterruptRail):
         self.interrupt_owner = HOST_GATE
         self.results = results
 
+    async def before_tool_call(self, ctx):
+        if not ctx.extra.get("_skip_tool"):
+            await super().before_tool_call(ctx)
+
     async def resolve_interrupt(self, ctx, tool_call, user_input, auto_confirm_config=None):
         if user_input is None:
             return self.interrupt(InterruptRequest(message="Hyperbot will resolve this tool call.",
@@ -58,6 +63,7 @@ def build_host_gate(params, context):
 
 
 register_rail_provider(HOST_GATE, build_host_gate)
+register_rail_provider(RUN_HOOK, build_run_hooks)
 
 
 class HostPorts:
@@ -167,10 +173,12 @@ def persistent_spec(request, system, model_name, api_base, api_key):
     )
     tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
                       input_params=tool.parameters, execution="client", stateless=True, parallel_safe=False) for tool in request.tools]
-    rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else None
+    rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else []
+    if request.runHooks:
+        rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
-                               max_iterations=12 if tools else 4, tools=tools, rails=rails)
+                               max_iterations=12 if tools else 4, tools=tools, rails=rails or None)
 
 
 def host_client(grant):

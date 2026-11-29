@@ -1,5 +1,5 @@
 import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
-  MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
+  MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, RunHooks, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
@@ -94,6 +94,14 @@ export interface ToolScope {
   conversationId?: string | null;
   triggerSource?: AutomationSource | null;
 }
+
+export type RunHookSelection = Pick<RunHooks, "guidance" | "deniedTools">;
+export type RunHookProvider = (scope: Readonly<ToolScope>) => Readonly<Partial<RunHookSelection>> | undefined;
+export type ResolveRunHooks = (scope: Readonly<ToolScope>) => RunHooks | undefined;
+
+export const runHookServices = Object.freeze({
+  policies: pluginCollection<RunHookProvider>("agent-run-hooks"),
+});
 
 export interface ToolContext extends ToolScope {
   callId: string;

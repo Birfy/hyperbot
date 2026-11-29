@@ -97,6 +97,32 @@ The Worker must be reachable at activation. Agent Core discovers the staged docu
 
 A grant matches its Bot and user exactly. Omitted `applicationId`, `groupId`, and `automationSource` restrict the grant to direct, operator-initiated runs. Supply those fields explicitly to grant access to a shared context. This provider exposes the staged Markdown and uses the existing run tool approval flow for any separate action.
 
+## Restricted run hooks
+
+Install `@hyperbot/hooks` in your extension package and add `nativeRunHooksPlugin` to the profile.
+
+```js
+import { nativeRunHooksPlugin } from "@hyperbot/hooks";
+
+export default {
+  apiVersion: 1,
+  id: "review-hooks",
+  version: "1",
+  plugins: [nativeRunHooksPlugin([{
+    botId: "REPLACE_WITH_BOT_ID",
+    userId: "local-owner",
+    guidance: ["For a review request, report findings and cite the file names."],
+    deniedTools: ["save_text_artifact"],
+  }])],
+};
+```
+
+A rule matches the Bot, user, application, group, and automation source. Omitted `applicationId`, `groupId`, and `automationSource` match direct, operator-initiated runs. Matching rules can contribute up to eight guidance strings of 600 characters each and up to 32 denied tool names per run.
+
+Agent Core applies guidance in `before_model_call` and rejects matching calls in `before_tool_call`. The same rail runs in PersistentAgent and ReAct. Hyperbot also checks the restrictions before host-side tool dispatch. Persistent runs bind the active hook revision to their checkpoint. Startup interrupts a paused run with `run_hooks_changed` if its selected policy has changed.
+
+A downstream plugin can contribute a synchronous selector to `runHookServices.policies`. It receives only the run scope and should return the same declarative guidance or tool names for the same scope until the policy changes. The Worker receives data over its private protocol. Policy rules grant no tool access and approvals still follow the host flow.
+
 ## Example tool
 
 ```js

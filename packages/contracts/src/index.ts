@@ -484,7 +484,14 @@ export interface AgentHostGrant {
   groupId?: string;
 }
 
+export interface RunHooks {
+  revision: string;
+  guidance: string[];
+  deniedTools: string[];
+}
+
 export interface ExecutionRequest extends ContextModelInput {
+  runHooks?: RunHooks;
   protocol: 1;
   runId: string;
   bot: Pick<Bot, "id" | "name" | "instructions">;

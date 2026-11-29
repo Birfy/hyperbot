@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "../support/profiles.mjs";
+import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
@@ -254,6 +255,39 @@ test("Huawei Cloud follows a native Agent Core Skill granted to one Bot", { time
   const otherRun = await wait(await client.createRun(other.id, request, randomUUID()));
   assert.equal(otherRun.state, "succeeded", otherRun.error);
   assert.match(otherRun.output?.trim() ?? "", /^Unavailable\.?$/);
+});
+
+test("Huawei Cloud follows an Agent Core run hook scoped to one Bot", { timeout: 120_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-hooks-"));
+  const marker = `HOOK-${randomBytes(6).toString("hex")}`;
+  const { scoped, other, database, configure } = await hookFixture(directory);
+  const profile = await configure(marker);
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  let worker, server;
+  t.after(async () => {
+    if (server) await stop(server.child);
+    if (worker) await stop(worker.child);
+    await rm(directory, { recursive: true, force: true });
+  });
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const wait = (run) => client.waitForRun(run.id, undefined, AbortSignal.timeout(45_000));
+  const request = "What is the deployment label? Reply only with its exact value, or Unavailable if absent.";
+  const matched = await wait(await client.createRun(scoped.id, request, randomUUID()));
+  assert.equal(matched.state, "succeeded", matched.error);
+  assert.equal(matched.output?.trim(), marker);
+  const unmatched = await wait(await client.createRun(other.id, request, randomUUID()));
+  assert.equal(unmatched.state, "succeeded", unmatched.error);
+  assert.match(unmatched.output?.trim() ?? "", /^Unavailable\.?$/);
 });
 
 async function requestClarification(client, conversationId, states) {

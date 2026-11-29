@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
-  type Run, type RunFailureStage, type WorkerToolCall } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+  type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
+import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
@@ -20,6 +20,7 @@ import { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@
 class MemoryContextUnavailable extends Error {}
 class InputArtifactContextUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
+class RunHooksChanged extends Error {}
 
 const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
 const fallbackMemories = new KeywordMemories();
@@ -54,6 +55,7 @@ type PreparedContext = {
   memoryTexts: readonly string[];
   memoryIds?: readonly string[];
   inputArtifactIds: readonly string[];
+  hooks?: RunHooks;
 };
 
 export class Queue {
@@ -79,6 +81,7 @@ export class Queue {
     private concurrency = 2,
     private agentState?: AgentStateBridge,
     private desktopTools?: DesktopTools,
+    private resolveRunHooks?: ResolveRunHooks,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -291,7 +294,7 @@ export class Queue {
         }
         return;
       }
-      const contextUnavailable = error instanceof MemoryContextUnavailable || error instanceof InputArtifactContextUnavailable;
+      const contextUnavailable = error instanceof MemoryContextUnavailable || error instanceof InputArtifactContextUnavailable || error instanceof RunHooksChanged;
       const interrupted = error instanceof ContinuationUnavailable || contextUnavailable
         || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
@@ -303,6 +306,7 @@ export class Queue {
       if (contextUnavailable) stage = "context";
       const code = error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
         : error instanceof InputArtifactContextUnavailable ? "input_artifact_context_unavailable"
+        : error instanceof RunHooksChanged ? "run_hooks_changed"
         : error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
@@ -323,11 +327,11 @@ export class Queue {
   }
 
   private prepareToolCalls(run: ClaimedRun, calls: WorkerToolCall[]) {
-    const allowed = this.offered.get(run.id)?.tools;
+    const prepared = this.offered.get(run.id);
     const current = this.currentTools(run);
     return calls.map((call) => {
-      const offer = allowed?.get(call.name);
-      const definition = offer && current.some((tool) => sameToolContract(offer.definition, tool.definition)
+      const offer = prepared?.tools.get(call.name);
+      const definition = offer && !prepared?.hooks?.deniedTools.includes(call.name) && current.some((tool) => sameToolContract(offer.definition, tool.definition)
         && tool.binding === offer.binding)
         && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
       if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
@@ -339,6 +343,7 @@ export class Queue {
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
+    const hooks = this.resolveRunHooks?.(scope);
     const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
     const rolling = this.contexts.rollingStrategy;
@@ -380,9 +385,9 @@ export class Queue {
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
       memoryTexts, memoryIds: [...notes.values()],
-      inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [] });
+      inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [], hooks });
     const request: ExecutionRequest = {
-      protocol: 1, runId: run.id, bot, input, ...(model && { model }),
+      protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
@@ -442,7 +447,7 @@ export class Queue {
       return sameToolContract(original, definition) && binding === expectedBinding;
     });
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds,
-      inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [] });
+      inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks });
   }
 
   memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
@@ -462,9 +467,21 @@ export class Queue {
     }
   }
 
+  runHooksAvailable(run: Run, hooks?: RunHooks): boolean {
+    if (!hooks && !this.resolveRunHooks) return true;
+    const scope = this.store.toolScope(run.id);
+    if (!scope) return false;
+    try {
+      return hooks?.revision === this.resolveRunHooks?.(scope)?.revision;
+    } catch {
+      return false;
+    }
+  }
+
   private requirePreparedContext(run: Run): void {
     const prepared = this.offered.get(run.id);
     if (!prepared) return;
+    if (!this.runHooksAvailable(run, prepared.hooks)) throw new RunHooksChanged();
     if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
     if (!this.store.inputArtifactContextAvailable(run.id, prepared.inputArtifactIds)) throw new InputArtifactContextUnavailable();
   }
@@ -522,7 +539,9 @@ export class Queue {
   }
 
   private matchingTool(run: Run, call: ToolCallRecord): ToolOffer | undefined {
-    const original = this.offered.get(run.id)?.tools.get(call.name);
+    const prepared = this.offered.get(run.id);
+    if (prepared?.hooks?.deniedTools.includes(call.name)) return undefined;
+    const original = prepared?.tools.get(call.name);
     if (!original || original.definition.version !== call.version
       || (call.effect !== null && original.definition.effect !== call.effect)
       || (original.binding ?? null) !== call.binding) return undefined;

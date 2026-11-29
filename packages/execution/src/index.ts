@@ -14,3 +14,5 @@ export const executionPlugin: HyperbotPlugin = {
 };
 
 export { toolsFromPlugins } from "./tool-plugins.js";
+
+export { runHooksFromPlugins } from "./run-hooks.js";

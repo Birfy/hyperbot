@@ -163,6 +163,18 @@ importers:
         specifier: 8.20.0
         version: 8.20.0
 
+  packages/hooks:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/http:
     dependencies:
       '@hyperbot/agent-core':

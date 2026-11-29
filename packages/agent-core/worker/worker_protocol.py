@@ -133,8 +133,15 @@ class AgentHostGrant(ProtocolModel):
     groupId: str | None = Field(default=None, min_length=1, max_length=64)
 
 
+class RunHooks(ProtocolModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    guidance: list[Annotated[str, Field(min_length=1, max_length=600)]] = Field(max_length=8)
+    deniedTools: list[Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]] = Field(max_length=32)
+
+
 class ExecutionRequest(RunRequest):
     bot: Bot
+    runHooks: RunHooks | None = None
     model: ModelSelection | None = None
     botProfileVersion: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     input: str = Field(min_length=1, max_length=12000)

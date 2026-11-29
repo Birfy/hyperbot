@@ -18,6 +18,7 @@ import { registerMemoryApi } from "./memory-api.js";
 import { MemoryCaptureQueue } from "@hyperbot/execution/memory-capture";
 import { MemoryTools } from "@hyperbot/execution/memory-tools";
 import { DesktopTools } from "@hyperbot/execution/computer-tools";
+import type { ResolveRunHooks } from "@hyperbot/core";
 import type { ComputerManager } from "@hyperbot/execution/computers";
 import type { ComposioProvider } from "@hyperbot/composio/gateway";
 import { LocalTextTools, sameToolContract, ToolRegistry } from "@hyperbot/execution/tools";
@@ -42,6 +43,7 @@ const runStates: readonly RunState[] =
 
 interface Options {
   queueFactory?: QueueFactory;
+  resolveRunHooks?: ResolveRunHooks;
   store: Store;
   closeStoreOnClose?: boolean;
   runtime: AgentRuntime;
@@ -72,7 +74,7 @@ interface Options {
   logger?: FastifyServerOptions["logger"];
 }
 
-export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, token, clock = Date.now, schedulePollMs, scheduleSource,
+export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, resolveRunHooks, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), attachmentTextReader, modelCatalog, tools: installedTools, identity = nativeIdentity, webhookIngress,
@@ -118,7 +120,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
     else app.log.error({ event: "queue.error", code }, "Job queue failed");
-  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools);
+  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools, resolveRunHooks);
   const expected = Buffer.from(`Bearer ${token}`);
   const shutdown = new AbortController();
   let taskTimer: ReturnType<typeof setInterval> | undefined;
@@ -165,6 +167,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     store.interruptStaleRuns(persistentAgent, (run, pause, { request: specification, memoryIds }) => {
+      if (!queue.runHooksAvailable(run, specification.runHooks)) return "run_hooks_changed";
       if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
       if (!store.inputArtifactContextAvailable(run.id, specification.inputArtifacts?.map(({ id }) => id) ?? [])) {
         return "input_artifact_context_unavailable";

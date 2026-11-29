@@ -290,6 +290,9 @@ class JiuwenRuntime:
         config.configure_prompt_template([{"role": "system", "content": system}])
         agent = ReActAgent(AgentCard(id=request.runId, name=request.bot.name, description="Hyperbot task"))
         agent.configure(config)
+        if request.runHooks:
+            from run_hooks import RunHooksRail
+            await agent.register_rail(RunHooksRail(request.runHooks))
         for tool in tools:
             agent.ability_manager.add(ToolCard(
                 id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,

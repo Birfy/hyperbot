@@ -1384,5 +1384,84 @@
       "content": ""
     },
     "valid": false
+  },
+  {
+    "name": "execution with declarative run hooks",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "runHooks": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "guidance": [
+          "Use the deployment label."
+        ],
+        "deniedTools": [
+          "save_text_artifact"
+        ]
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "run hooks reject arbitrary shell fields",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "runHooks": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "guidance": [
+          "Use the deployment label."
+        ],
+        "deniedTools": [
+          "save_text_artifact"
+        ],
+        "command": "unauthorized"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "run hooks require a revision digest",
+    "schema": "ExecutionRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "run-001",
+      "input": "Summarize the handoff",
+      "bot": {
+        "id": "bot-001",
+        "name": "Scout",
+        "instructions": "Summarize findings."
+      },
+      "history": [],
+      "memories": [],
+      "runHooks": {
+        "revision": "1",
+        "guidance": [
+          "Use the deployment label."
+        ],
+        "deniedTools": [
+          "save_text_artifact"
+        ]
+      }
+    },
+    "valid": false
   }
 ]

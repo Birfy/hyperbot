@@ -69,6 +69,7 @@ flowchart LR
 | `@hyperbot/execution` | Run queue, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
+| `@hyperbot/hooks` | Optional, declarative Agent Core runtime hooks scoped to a Bot and operator. |
 | `@hyperbot/skills` | Optional, grant-scoped Skills loaded by the Agent Core worker. |
 | `@hyperbot/automation` | Schedule polling and Webhook verification. |
 | `@hyperbot/computer`, `@hyperbot/composio` | Per-Bot persistent desktop and CUA, plus account-bound connectors and app triggers. |
@@ -92,6 +93,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
 | Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
 | Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
+| Runtime hooks | Add `nativeRunHooksPlugin` to provide bounded model guidance and deny selected tools through native Agent Core rails. |
 | Skills | Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile to grant operator-reviewed `SKILL.md` instructions to individual Bots. Agent Core loads the document and the Bot retrieves it on demand. |
 | Tools | `toolServices.local` replaces the bundled set. Contribute to `toolServices.registered` for per-Bot tools or `toolServices.scoped` for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
 | Files and images | `storageServices.artifactAdapter` replaces byte storage. `toolServices.attachmentReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |

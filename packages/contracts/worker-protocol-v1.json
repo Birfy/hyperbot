@@ -400,6 +400,17 @@
         "bot": {
           "$ref": "#/$defs/Bot"
         },
+        "runHooks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunHooks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "model": {
           "anyOf": [
             {
@@ -2185,6 +2196,42 @@
         "replies"
       ],
       "title": "ResumeRequest",
+      "type": "object"
+    },
+    "RunHooks": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Revision",
+          "type": "string"
+        },
+        "guidance": {
+          "items": {
+            "maxLength": 600,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Guidance",
+          "type": "array"
+        },
+        "deniedTools": {
+          "items": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Deniedtools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "guidance",
+        "deniedTools"
+      ],
+      "title": "RunHooks",
       "type": "object"
     },
     "RunRequest": {
