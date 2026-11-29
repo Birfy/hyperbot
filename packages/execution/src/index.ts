@@ -13,6 +13,6 @@ export const executionPlugin: HyperbotPlugin = {
   activate(host) { host.provide(executionServices.queue, createQueue); },
 };
 
-export { toolsFromPlugins } from "./tool-plugins.js";
+export { builtinToolPlugins, createRunTools, executionToolServices, toolsFromPlugins, type DesktopToolFactory, type RunToolOptions } from "./tool-plugins.js";
 
 export { runHooksFromPlugins } from "./run-hooks.js";

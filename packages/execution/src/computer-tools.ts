@@ -48,6 +48,8 @@ const stageArtifact = {
 
 export class WaitingForComputer extends Error {}
 
+export type DesktopToolProvider = Pick<DesktopTools, keyof DesktopTools>;
+
 function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
   const image = imageMediaType(bytes);
   if (image) return image;

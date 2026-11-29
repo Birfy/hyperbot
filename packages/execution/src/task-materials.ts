@@ -14,13 +14,13 @@ const readArtifact = {
     properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: maxOffset } } },
 } satisfies ToolDefinition;
 
-export class TaskMaterialTools implements ScopedToolProvider {
-  constructor(private store: Store, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
+export class HandoffTools implements ScopedToolProvider {
+  constructor(private store: Store) {}
 
   definitions(scope: ToolScope): BoundTool[] {
-    const offers: BoundTool[] = [];
     const target = scope.groupId ? this.store.handoffTarget(scope.runId) : undefined;
-    if (target) offers.push({ binding: `handoff:${target.id}`, definition: {
+    if (!target) return [];
+    return [{ binding: `handoff:${target.id}`, definition: {
       name: "delegate", version: "1", effect: "handoff",
       description: `Hand off once to the authorized Bot ${target.name} (ID ${target.id}). Finish your stage first. Provide the next task, a brief summary, and the IDs of the exact files to pass. A successful handoff ends your stage.`,
       parameters: { type: "object", additionalProperties: false, required: ["bot_id", "instruction", "summary", "artifact_ids"],
@@ -30,22 +30,32 @@ export class TaskMaterialTools implements ScopedToolProvider {
           summary: { type: "string", minLength: 1, maxLength: 12_000, pattern: "\\S" },
           artifact_ids: { type: "array", maxItems: 8, uniqueItems: true, items: artifactId },
         } },
-    } });
-    const files = this.store.authorizedInputArtifacts(scope.runId);
-    if (files.length) offers.push(this.reader ? {
-      binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
-      definition: { ...readArtifact, description: "Read an explicitly attached file by ID. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
-    } : { binding: "read-input-artifact", definition: readArtifact });
-    return offers;
+    } }];
   }
 
-  async execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+  async execute(_tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     context.signal.throwIfAborted();
-    if (tool.definition.name === "delegate") return { content: "Delegation requested.", delegation: {
+    return { content: "Delegation requested.", delegation: {
       botId: parameters.bot_id as string,
       instruction: (parameters.instruction as string).trim(), summary: (parameters.summary as string).trim(),
       artifactIds: parameters.artifact_ids as string[],
     } };
+  }
+}
+
+export class AttachmentTools implements ScopedToolProvider {
+  constructor(private store: Store, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
+
+  definitions(scope: ToolScope): BoundTool[] {
+    if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];
+    return [this.reader ? {
+      binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
+      definition: { ...readArtifact, description: "Read an explicitly attached file by ID. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
+    } : { binding: "read-input-artifact", definition: readArtifact }];
+  }
+
+  async execute(_tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+    context.signal.throwIfAborted();
 
     const file = this.store.authorizedInputArtifacts(context.runId).find(({ id }) => id === parameters.artifact_id);
     if (!file) throw new Error("Artifact is unavailable to this task");

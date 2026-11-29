@@ -9,7 +9,6 @@ import { attachmentMessageInput, isConversationResourceId, readArtifactIds, regi
 import { registerUsageApi } from "./usage-api.js";
 import { registerSteeringApi } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
-import { TaskMaterialTools } from "@hyperbot/execution/task-materials";
 import { ContextBuilder } from "@hyperbot/execution/context";
 import { AgentStateBridge, agentStateEndpoint } from "@hyperbot/execution/agent-state";
 import { AgentStateConflict, InvalidAgentState } from "@hyperbot/persistence/agent-state";
@@ -18,21 +17,19 @@ import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
 import { MemoryCaptureQueue } from "@hyperbot/execution/memory-capture";
-import { MemoryTools } from "@hyperbot/execution/memory-tools";
-import { DesktopTools } from "@hyperbot/execution/computer-tools";
 import type { ResolveRunHooks, SteeringPolicy } from "@hyperbot/core";
 import type { ComputerManager } from "@hyperbot/execution/computers";
 import type { ComposioProvider } from "@hyperbot/composio/gateway";
-import { LocalTextTools, sameToolContract, ToolRegistry } from "@hyperbot/execution/tools";
+import { sameToolContract } from "@hyperbot/execution/tools";
 import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { serveEvents } from "./events.js";
 import type { EventTopic } from "@hyperbot/persistence/event-updates";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, AttachmentTextReader, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
-  SchedulePoller, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
-import { createQueue, type QueueFactory } from "@hyperbot/execution";
+import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryCapture, MemoryRetriever, MemoryStore, ModelCatalog,
+  SchedulePoller, WebhookIngress } from "@hyperbot/core";
+import { createQueue, createRunTools, type QueueFactory, type RunToolOptions } from "@hyperbot/execution";
 import { failureStage } from "@hyperbot/persistence/run-diagnostics";
 import { Store } from "@hyperbot/persistence/store";
 
@@ -43,7 +40,7 @@ declare module "fastify" {
 const runStates: readonly RunState[] =
   ["queued", "running", "waiting_user", "waiting_computer", "waiting_child", "succeeded", "failed", "interrupted", "cancelled"];
 
-interface Options {
+interface Options extends RunToolOptions {
   queueFactory?: QueueFactory;
   resolveRunHooks?: ResolveRunHooks;
   steeringPolicy?: SteeringPolicy;
@@ -63,13 +60,7 @@ interface Options {
   webhookIngress?: WebhookIngress;
   maxActiveRuns?: number;
   contextTokenBudget?: number;
-  tools?: ToolRegistry;
-  localTools?: ToolProvider;
-  toolProviders?: readonly ToolProvider[];
-  scopedToolProviders?: readonly ScopedToolProvider[];
-  toolProviderBindings?: ReadonlyMap<ToolProvider | ScopedToolProvider, string>;
   artifacts?: ArtifactStore;
-  attachmentTextReader?: AttachmentTextReader;
   modelCatalog?: ModelCatalog;
   connector?: ComposioProvider;
   computers?: ComputerManager;
@@ -79,20 +70,14 @@ interface Options {
 export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, resolveRunHooks, steeringPolicy, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, connector: installedConnector, computers: installedComputers,
-  artifacts = new MemoryArtifactStore(), attachmentTextReader, modelCatalog, tools: installedTools, identity = nativeIdentity, webhookIngress,
-  localTools = new LocalTextTools(), toolProviders = [], scopedToolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
+  artifacts = new MemoryArtifactStore(), modelCatalog, identity = nativeIdentity, webhookIngress,
+  logger = { level: "warn" }, ...toolOptions }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
   const memoryEnabled = features.enabled("bot-memory");
   const contextEnabled = features.enabled("context-history");
-  const desktopTools = computers && new DesktopTools(store, computers, artifacts);
-  const tools = installedTools ?? new ToolRegistry([
-    ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
-    ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
-    ...(desktopTools ? [desktopTools] : []),
-  ], [new TaskMaterialTools(store, artifacts, attachmentTextReader), ...(connector ? [connector] : []),
-    ...(features.enabled("local-tools") ? scopedToolProviders : [])], toolProviderBindings);
+  const { registry: tools, desktopTools, desktopBinding } = createRunTools({ store, memories, artifacts, computers, connector }, toolOptions);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
   const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address(), steeringPolicy) : undefined;
@@ -122,7 +107,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
     else app.log.error({ event: "queue.error", code }, "Job queue failed");
-  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
+  }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
   const expected = Buffer.from(`Bearer ${token}`);
   const shutdown = new AbortController();
   let taskTimer: ReturnType<typeof setInterval> | undefined;
@@ -188,7 +173,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
         || offers.some(({ definition, binding }) => sameToolContract(original.get(call.name), definition) && definition.version === call.version
           && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
         || (desktopRevision && computers && !computers.available && desktopTools?.available(call.name, scope)
-          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some((definition) =>
+          && enabled.has(call.name) && call.binding === desktopBinding && desktopTools.definitions().some((definition) =>
             sameToolContract(original.get(call.name), definition) && definition.version === call.version
             && (call.effect === null || definition.effect === call.effect))));
     });

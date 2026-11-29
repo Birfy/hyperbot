@@ -11,7 +11,7 @@ import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persist
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
-import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
+import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
 import { ComputerBackendChanged } from "./computers.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
@@ -82,7 +82,7 @@ export class Queue {
     private artifacts: ArtifactStore,
     private concurrency = 2,
     private agentState?: AgentStateBridge,
-    private desktopTools?: DesktopTools,
+    private desktopTools?: DesktopToolProvider,
     private resolveRunHooks?: ResolveRunHooks,
     private steeringPolicy?: SteeringPolicy,
   ) {

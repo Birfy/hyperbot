@@ -2,7 +2,7 @@ import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteS
 import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
-import { executionPlugin, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
+import { builtinToolPlugins, executionPlugin, executionToolServices, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
 import { loadServerExtensions } from "./server-extension.js";
 import { platformPlugins } from "./platform-plugins.js";
@@ -31,9 +31,10 @@ const { modules, plugins } = await loadServerExtensions(extensions);
 const migrateOnly = process.argv.includes("--migrate-only");
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
 const builtins = [...sqliteStatePlugins, sqlitePlugin(configuredPath, features)];
+const nativeTools = migrateOnly ? [] : builtinToolPlugins(features);
 if (!migrateOnly) {
   builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
-    ...platformPlugins(process.env, features, [apiToken, workerToken]));
+    ...nativeTools, ...platformPlugins(process.env, features, [apiToken, workerToken]));
   const schedules = features.enabled("schedules");
   const webhooks = features.enabled("webhooks");
   if (schedules || webhooks) {
@@ -45,9 +46,10 @@ if (!migrateOnly) {
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
   ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),
-  ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id] : []),
+  ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id] : []),
   ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
-  ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id] : []),
+  ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id, toolServices.handoff.id] : []),
+  ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id] : []),
   ...(!features.enabled("desktop-cua") || process.env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
   ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
   ...(!features.enabled("schedules")
@@ -58,6 +60,11 @@ for (const plugin of plugins.values()) {
   if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
   if (!features.enabled("local-tools") && plugin.contributes?.some(({ id }) =>
     id === toolServices.registered.id || id === toolServices.scoped.id)) continue;
+  for (const provider of nativeTools) {
+    if (composition.get(provider.id) === provider && plugin.provides?.some(({ id }) => id === provider.provides?.[0]?.id)) {
+      composition.delete(provider.id);
+    }
+  }
   composition.set(plugin.id, plugin);
 }
 const storage = Object.values(persistenceServices);
@@ -85,7 +92,7 @@ try {
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
-    ...toolsFromPlugins(host),
+    ...toolsFromPlugins(host, { profile: true }),
     resolveRunHooks: runHooksFromPlugins(host),
     steeringPolicy: host.get(steeringServices.policy),
     scheduleSource: host.get(automationServices.schedulePoller),

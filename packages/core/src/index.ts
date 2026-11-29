@@ -129,6 +129,9 @@ export const automationServices = Object.freeze({
 
 export const toolServices = Object.freeze({
   local: pluginService<ToolProvider>("local-tools"),
+  memory: pluginService<ToolProvider>("bot-memory-tools"),
+  handoff: pluginService<ScopedToolProvider>("handoff-tools"),
+  attachments: pluginService<ScopedToolProvider>("attachment-tools"),
   registered: pluginCollection<ToolProvider>("registered-tools"),
   scoped: pluginCollection<ScopedToolProvider>("scoped-tools"),
   attachmentReader: pluginService<AttachmentTextReader>("attachment-text-reader"),
