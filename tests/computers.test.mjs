@@ -358,6 +358,54 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   assert.deepEqual(backend.inputByDesktop.get(a.id), [move, move]);
 });
 
+test("revoking a takeover credential or closing its input request cancels pending desktop work", { timeout: 20_000 }, async (t) => {
+  const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
+  const { backend, address, client } = await host(t, runtime);
+  const bot = await client.createBot("Controlled desktop", "Wait for the human.");
+  const { id: computerId } = await client.botComputer(bot.id);
+  const app = await client.createApplication("Desktop client", ["computers"]);
+  const [primary, backup] = await Promise.all(["First", "Second"].map((label) => client.createAppCredential(app.id, localOwnerId, label)));
+  const first = new HyperbotClient(address, primary.token);
+  const second = new HyperbotClient(address, backup.token);
+  const move = { type: "move", x: 230, y: 170 };
+  const applyInput = backend.input.bind(backend);
+  function delayNextInput() {
+    const entered = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    backend.input = async (id, input, signal) => {
+      backend.input = applyInput;
+      entered.resolve();
+      try {
+        await sleep(2_000, undefined, { signal });
+        await applyInput(id, input);
+      } finally { stopped.resolve(signal?.aborted); }
+    };
+    return { entered: entered.promise, stopped: stopped.promise };
+  }
+
+  const lease = await first.takeOverComputer(bot.id);
+  const revoked = delayNextInput();
+  const rejected = assert.rejects(first.sendComputerInput(bot.id, lease.token, move), { status: 409, code: "computer_lease_invalid" });
+  await revoked.entered;
+  await client.revokeAppCredential(app.id, primary.credential.id);
+  await rejected;
+  assert.equal(await revoked.stopped, true);
+
+  const nextLease = await second.takeOverComputer(bot.id);
+  const disconnected = delayNextInput();
+  const abort = new AbortController();
+  const request = assert.rejects(second.sendComputerInput(bot.id, nextLease.token, move, abort.signal), { name: "AbortError" });
+  await disconnected.entered;
+  abort.abort();
+  await request;
+  assert.equal(await disconnected.stopped, true);
+
+  assert(!backend.inputByDesktop.has(computerId));
+  const fresh = await second.takeOverComputer(bot.id);
+  await second.sendComputerInput(bot.id, fresh.token, move);
+  assert.deepEqual(backend.inputByDesktop.get(computerId), [move]);
+});
+
 test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive human takeover", { timeout: 40_000 }, async (t) => {
   const messages = [];
   const model = createServer(async (request, response) => {

@@ -326,8 +326,8 @@ export class HyperbotClient {
     return this.request(`${this.computerPath(botId)}/lease`, target);
   }
 
-  async sendComputerInput(botId: string, leaseToken: string, input: ComputerInput): Promise<void> {
-    await this.fetch(`${this.computerPath(botId)}/input`, { method: "POST",
+  async sendComputerInput(botId: string, leaseToken: string, input: ComputerInput, signal?: AbortSignal): Promise<void> {
+    await this.fetch(`${this.computerPath(botId)}/input`, { method: "POST", signal,
       headers: { "content-type": "application/json", "x-hyperbot-computer-lease": leaseToken }, body: JSON.stringify(input) });
   }
 

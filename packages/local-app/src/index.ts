@@ -165,26 +165,35 @@ export function mountActions(app: FastifyInstance) {
 export function mountDesktop(app: FastifyInstance) {
   type DesktopQuery = Id & { Querystring: { runId?: string } };
   app.get<DesktopQuery>("/api/bots/:id/computer", ({ params, query, localClient }) => localClient.botComputer(params.id, query.runId));
-  app.get<DesktopQuery>("/api/bots/:id/computer/frame", async (request, reply) => {
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    reply.raw.once("close", abort);
-    const signal = AbortSignal.any([controller.signal, request.localSessionSignal]);
-    try { return await bytes(reply, await request.localClient.computerFrame(request.params.id, signal, request.query.runId)); }
-    finally { reply.raw.off("close", abort); }
-  });
+  app.get<DesktopQuery>("/api/bots/:id/computer/frame", (request, reply) =>
+    withDesktopRequest(request.localSessionSignal, reply, async (signal) =>
+      bytes(reply, await request.localClient.computerFrame(request.params.id, signal, request.query.runId))));
   app.post<Id>("/api/bots/:id/computer/wake", ({ params, localClient }) => localClient.wakeComputer(params.id));
   app.post<Id>("/api/bots/:id/computer/sleep", ({ params, localClient }) => localClient.sleepComputer(params.id));
   app.post<WithBody<{ runId?: string; actionId?: string }>>("/api/bots/:id/computer/lease", ({ params, body, localClient }) =>
     localClient.takeOverComputer(params.id, body));
-  app.post<WithBody<{ token: string; input: ComputerInput }>>("/api/bots/:id/computer/input", async ({ params, body, localClient }, reply) => {
-    await localClient.sendComputerInput(params.id, body.token, body.input);
-    return reply.code(204).send();
-  });
+  app.post<WithBody<{ token: string; input: ComputerInput }>>("/api/bots/:id/computer/input", ({ params, body, localClient, localSessionSignal }, reply) =>
+    withDesktopRequest(localSessionSignal, reply, async (signal) => {
+      try { await localClient.sendComputerInput(params.id, body.token, body.input, signal); }
+      catch (error) {
+        if (signal.aborted) return reply.code(409).send({ error: "computer_input_cancelled" });
+        throw error;
+      }
+      return reply.code(204).send();
+    }));
   app.delete<WithBody<{ token: string }>>("/api/bots/:id/computer/lease", async ({ params, body, localClient }, reply) => {
     await localClient.returnComputer(params.id, body.token);
     return reply.code(204).send();
   });
+}
+
+async function withDesktopRequest<T>(session: AbortSignal, reply: FastifyReply, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (reply.raw.destroyed) abort();
+  else reply.raw.once("close", abort);
+  try { return await operation(AbortSignal.any([controller.signal, session])); }
+  finally { reply.raw.off("close", abort); }
 }
 
 export async function bytes(reply: FastifyReply, response: Response) {

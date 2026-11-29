@@ -113,8 +113,16 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     const input = parseComputerInput(request.body, computers.width, computers.height);
     if (!input) return issue(reply, 400, "invalid_computer_input");
     return perform(reply, async () => {
-      await computers.humanInput(id, request.principal, lease, input);
-      return reply.code(204).send();
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      if (reply.raw.destroyed) disconnect();
+      else reply.raw.once("close", disconnect);
+      try {
+        await computers.humanInput(id, request.principal, lease, input, controller.signal);
+        return reply.code(204).send();
+      } finally {
+        reply.raw.off("close", disconnect);
+      }
     });
   });
   app.delete<BotRoute>("/v1/bots/:id/computer/lease", async (request, reply) => {

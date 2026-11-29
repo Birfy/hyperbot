@@ -80,6 +80,36 @@ async function message(page, text) {
   await page.getByRole("button", { name: "发送", exact: false }).click();
 }
 
+test("signing out cancels pending desktop input through the chat plugin", { timeout: 12_000 }, async (t) => {
+  const entered = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const upstream = createServer(async (request, response) => {
+    if (request.url === "/v1/me") return response.writeHead(200, { "content-type": "application/json" }).end('{"id":"user","name":"Tester"}');
+    assert.equal(request.url, "/v1/bots/desktop-bot/computer/input");
+    const timer = setTimeout(() => response.writeHead(204).end(), 3_000);
+    response.on("close", () => { clearTimeout(timer); closed.resolve(!response.writableFinished); });
+    request.resume();
+    entered.resolve();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  const chat = createChatApp({ baseUrl: `http://127.0.0.1:${upstream.address().port}`, credential: adminToken, accessKey });
+  t.after(() => chat.close());
+  const origin = await chat.listen({ port: 0, host: "127.0.0.1" });
+  const signIn = await fetch(new URL("/api/sign-in", origin), { method: "POST", body: JSON.stringify({ key: accessKey }),
+    headers: { origin, "content-type": "application/json" } });
+  assert.equal(signIn.status, 204);
+  const cookie = signIn.headers.get("set-cookie").split(";", 1)[0];
+  const input = fetch(new URL("/api/bots/desktop-bot/computer/input", origin), { method: "POST",
+    body: JSON.stringify({ token: "fixture-lease", input: { type: "move", x: 20, y: 30 } }), headers: { origin, cookie, "content-type": "application/json" } });
+  await entered.promise;
+  assert.equal((await fetch(new URL("/api/sign-out", origin), { method: "POST", headers: { origin, cookie } })).status, 204);
+  const response = await input;
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "computer_input_cancelled" });
+  assert.equal(await closed.promise, true);
+});
+
 test("chat adapts when schedules and Bot memory are disabled separately from webhooks and tools", { timeout: 30_000 }, async (t) => {
   const store = new Store(":memory:", new FeatureSwitches("schedules,bot-memory"));
   const triggerSlug = "GITHUB_COMMIT_EVENT";

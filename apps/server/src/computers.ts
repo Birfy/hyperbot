@@ -181,11 +181,28 @@ export class ComputerManager {
     });
   }
 
-  async humanInput(identity: Identity, principal: Principal, token: string, input: ComputerInput): Promise<void> {
+  async humanInput(identity: Identity, principal: Principal, token: string, input: ComputerInput, disconnected: AbortSignal): Promise<void> {
     await this.use(identity, async (desktop) => {
+      disconnected.throwIfAborted();
       const lease = this.requireLease(desktop, principal, token);
-      if (lease.runId) this.store.recordHumanDesktopInput(lease.runId);
-      await this.performInput(desktop, input);
+      const revoked = new AbortController();
+      const signal = AbortSignal.any([disconnected, revoked.signal]);
+      const monitor = setInterval(() => {
+        if (signal.aborted) return;
+        try { this.requireLease(desktop, principal, token); }
+        catch (error) { revoked.abort(error); }
+      }, 100).unref();
+      try {
+        if (lease.runId) this.store.recordHumanDesktopInput(lease.runId);
+        await this.performInput(desktop, input, signal);
+        signal.throwIfAborted();
+        this.requireLease(desktop, principal, token);
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      } finally {
+        clearInterval(monitor);
+      }
     });
   }
 
