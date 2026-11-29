@@ -5,7 +5,7 @@ import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
-  segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+  PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
@@ -30,13 +30,7 @@ let inboxRefresh: ReturnType<typeof setTimeout> | undefined;
 let inboxVersion = 0;
 let generation = 0;
 const drafts = new Map<string, Draft>();
-const pendingStorageKey = "hyperbot.pending-chat-dispatches";
-const pendingDispatches = new Map<string, string>();
-try {
-  for (const [fingerprint, key] of JSON.parse(sessionStorage.getItem(pendingStorageKey) ?? "[]") as [string, string][]) {
-    if (/^[a-f0-9]{64}$/.test(fingerprint) && /^[a-f0-9-]{36}$/.test(key)) pendingDispatches.set(fingerprint, key);
-  }
-} catch { /* The current tab can still retry using in-memory keys. */ }
+const pendingDispatches = new PendingSubmissions("hyperbot.pending-chat-dispatches");
 const has = (feature: string) => overview.features.includes(feature);
 const ownedBots = () => overview.bots.filter(({ shared }) => !shared);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
@@ -318,13 +312,6 @@ function saveDraft(current: Thread, input: string) {
     references: [...current.references.values()], quote: current.quote });
 }
 
-function persistPendingDispatches() {
-  try {
-    if (pendingDispatches.size) sessionStorage.setItem(pendingStorageKey, JSON.stringify([...pendingDispatches]));
-    else sessionStorage.removeItem(pendingStorageKey);
-  } catch { /* The current tab can still retry using in-memory keys. */ }
-}
-
 function draftText(current: Thread) {
   const draft = drafts.get(draftId(current));
   if (!draft) return "";
@@ -345,14 +332,10 @@ async function send(current: Thread) {
   const artifactIds = [...current.references.keys()];
   const mentionedBotIds = [...current.mentions];
   const handoffBotId = current.handoff || undefined;
-  const signature = JSON.stringify([overview.user.id, draftId(current), input,
+  const pending = await pendingDispatches.prepare([overview.user.id, draftId(current), input,
     [...mentionedBotIds].sort(), handoffBotId, replyToMessageId, [...artifactIds].sort()]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature));
-  const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   if (current !== thread) return;
-  const key = pendingDispatches.get(fingerprint) ?? crypto.randomUUID();
-  pendingDispatches.set(fingerprint, key);
-  persistPendingDispatches();
+  const { key } = pending;
   if (current.kind === "bot" && current.conversationId) {
     const path = `/api/conversations/${segment(current.conversationId)}`;
     if (has("message-quotes")) {
@@ -371,8 +354,7 @@ async function send(current: Thread) {
     current.mentions.clear();
     current.handoff = "";
   }
-  pendingDispatches.delete(fingerprint);
-  persistPendingDispatches();
+  pendingDispatches.complete(pending);
   for (const id of artifactIds) current.references.delete(id);
   if (current.quote?.messageId === replyToMessageId) current.quote = undefined;
   drafts.delete(draftId(current));
@@ -932,7 +914,6 @@ async function perform(button: HTMLButtonElement) {
       inbox = [];
       drafts.clear();
       pendingDispatches.clear();
-      persistPendingDispatches();
       return signIn();
     case "select": return select({ kind: button.dataset.kind === "group" ? "group" : "bot", id }, "push");
     case "refresh-thread": if (current) return select(current); break;

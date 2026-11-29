@@ -134,6 +134,55 @@ export function formValues(form: HTMLFormElement) {
   return (name: string) => String(data.get(name) ?? "").trim();
 }
 
+type PendingSubmission = { fingerprint: string; key: string; conversationId?: string };
+
+export class PendingSubmissions {
+  private entries = new Map<string, Omit<PendingSubmission, "fingerprint">>();
+
+  constructor(private storageKey: string) {
+    try {
+      const entries = JSON.parse(sessionStorage.getItem(storageKey) ?? "[]") as [string, PendingSubmission | string][];
+      for (const [fingerprint, stored] of entries) {
+        const entry = typeof stored === "string" ? { key: stored } : stored;
+        if (/^[a-f0-9]{64}$/.test(fingerprint) && /^[a-f0-9-]{36}$/.test(entry?.key)) this.entries.set(fingerprint, entry);
+      }
+    } catch { /* Retry keys still work in memory when session storage is unavailable. */ }
+  }
+
+  async prepare(fields: readonly unknown[]): Promise<PendingSubmission> {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(fields)));
+    const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const existing = this.entries.get(fingerprint);
+    if (existing) return { ...existing, fingerprint };
+    const submission = { fingerprint, key: crypto.randomUUID() };
+    this.save(submission);
+    return submission;
+  }
+
+  save({ fingerprint, ...entry }: PendingSubmission): void {
+    this.entries.set(fingerprint, entry);
+    this.persist();
+  }
+
+  complete({ fingerprint, key }: PendingSubmission): void {
+    if (this.entries.get(fingerprint)?.key !== key) return;
+    this.entries.delete(fingerprint);
+    this.persist();
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.persist();
+  }
+
+  private persist(): void {
+    try {
+      if (this.entries.size) sessionStorage.setItem(this.storageKey, JSON.stringify([...this.entries]));
+      else sessionStorage.removeItem(this.storageKey);
+    } catch { /* Retry keys still work in memory when session storage is unavailable. */ }
+  }
+}
+
 export async function submitted(form: HTMLFormElement, action: () => Promise<unknown>) {
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
   if (submit?.disabled) return;

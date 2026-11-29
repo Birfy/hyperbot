@@ -3,7 +3,7 @@ import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDeliv
 import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
-  mergeRunPreview, notice, observeEvents, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+  mergeRunPreview, notice, observeEvents, PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 type Selection = {
@@ -13,6 +13,7 @@ type Selection = {
 };
 
 const root = $("#app");
+const pendingTasks = new PendingSubmissions("hyperbot.pending-workbench-tasks");
 const rendered = new WeakMap<HTMLElement, string>();
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 let workspace: Workspace | undefined;
@@ -325,6 +326,7 @@ function newBot(initialFile?: Artifact) {
 
 function newTask(botId = "", initialFile?: Artifact) {
   if (!workspace?.bots.length) return newBot(initialFile);
+  const activeWorkspace = workspace;
   const dialog = controls("新建任务", `<form id="new-task" class="sheet-body">
     <label>执行 Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
     <label>任务说明<textarea name="input" rows="5" required maxlength="12000" placeholder="描述你希望 Bot 交付的结果"></textarea></label>
@@ -344,7 +346,6 @@ function newTask(botId = "", initialFile?: Artifact) {
     form.querySelector("textarea")?.focus();
   };
   let lookup = 0;
-  let draft: { signature: string; key: string; conversationId?: string } | undefined;
   if (botId) bots.value = botId;
   async function loadConversations() {
     const serial = ++lookup;
@@ -369,14 +370,17 @@ function newTask(botId = "", initialFile?: Artifact) {
       const input = get("input");
       const target = get("conversationId");
       const artifactIds = file ? [file.id] : undefined;
-      const signature = JSON.stringify([bot, input, target, artifactIds]);
-      if (draft?.signature !== signature) draft = { signature, key: crypto.randomUUID() };
-      if (target === "new" && !draft.conversationId) {
-        draft.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, {})).id;
+      const pending = await pendingTasks.prepare([activeWorkspace.user.id, bot, input, target, artifactIds]);
+      if (workspace !== activeWorkspace || !form.isConnected || !dialog.open) return;
+      if (target === "new" && !pending.conversationId) {
+        pending.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, {})).id;
+        if (workspace !== activeWorkspace || !form.isConnected || !dialog.open) return;
+        pendingTasks.save(pending);
       }
-      const run = await api<Run>("/api/runs", { botId: bot, input, key: draft.key,
-        conversationId: target === "new" ? draft.conversationId : target || undefined,
+      const run = await api<Run>("/api/runs", { botId: bot, input, key: pending.key,
+        conversationId: target === "new" ? pending.conversationId : target || undefined,
         artifactIds });
+      pendingTasks.complete(pending);
       dialog.close();
       state = undefined;
       $<HTMLSelectElement>("#state-filter").value = "";
@@ -399,6 +403,7 @@ async function perform(button: HTMLButtonElement) {
     case "retry-boot": return boot();
     case "sign-out":
       await api("/api/sign-out", {});
+      pendingTasks.clear();
       clearSelection();
       clearInterval(timer);
       workspace = undefined;
