@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ScheduleSource, ScopedToolProvider, ServerExtensionV1, ToolProvider } from "@hyperbot/core";
+import { RollingSummary, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
+  type ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -14,6 +15,7 @@ const methods = {
   memoryCapture: ["extract"],
   memoryStore: ["open"],
   artifactStore: ["open"],
+  attachmentTextReader: ["supports", "read"],
   computerBackend: ["running", "start", "stop", "snapshot", "input", "clearClipboard"],
   desktopArchives: ["captureIds", "capture", "checkRestore", "restore"],
   localTools: ["definitions", "execute"],
@@ -21,7 +23,8 @@ const methods = {
   webhookIngress: ["verify"],
   resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
-const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore", "connectorTransport", "desktopArchives"]);
+const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore",
+  "attachmentTextReader", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
 const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], "scheduleSource"] as const;
 
@@ -54,6 +57,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   }
   for (const [key, required] of Object.entries(methods)) {
     const component: unknown = Reflect.get(loaded, key);
+    if (key === "contextCompressor" && typeof component === "function") continue;
     if (component !== undefined && (!hasMethods(component, required)
       || (versioned.has(key) && !hasIdentity(component)))) {
       throw new Error(`Invalid server extension component: ${key}`);
@@ -99,6 +103,17 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     throw new Error("Invalid server extension component: memoryRetriever");
   }
   return loaded;
+}
+
+export function configureContextCompressor(extension: Pick<ServerComponents, "contextCompressor">, summarize: SummarizeContext) {
+  const defaultCompressor = new RollingSummary(summarize, "agent-core-full-compact", "1");
+  const custom = extension.contextCompressor;
+  if (typeof custom !== "function") return custom ?? defaultCompressor;
+  const policy = custom({ defaultCompressor, summarize });
+  if (!hasMethods(policy, methods.contextCompressor) || !hasIdentity(policy)) {
+    throw new Error("Server extension contextCompressor must return a versioned context policy");
+  }
+  return policy;
 }
 
 export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env) {

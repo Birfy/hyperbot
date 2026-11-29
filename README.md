@@ -11,7 +11,7 @@
   </p>
 </div>
 
-Hyperbot gives each bot its own instructions, memory, tools, and optional Linux desktop. Bots can respond in a private chat, hand work off in a group, or run unattended from a schedule or webhook. Use the HTTP API, resumable SSE, or TypeScript SDK to build your own application. The chat and task workbench in this repository are optional reference clients.
+Hyperbot is a headless application base for building bot products. Each bot has its own instructions, memory, tools, and computer identity. A desktop backend supplies its Linux desktop when configured. Bots can respond in a private chat, hand work off in a group, or run unattended from a schedule or webhook. Build your application on the HTTP API, resumable SSE, or TypeScript SDK. The chat and task workbench are optional reference clients that use the same public interfaces.
 
 ## Quickstart
 
@@ -58,19 +58,24 @@ flowchart LR
   API --> Tools["Tools · Composio · bot desktops"]
 ```
 
-The TypeScript API is the application base. It owns sessions, runs, durable state, authorization, approvals, and delivery. The Python worker runs agents through openJiuwen Agent Core. It also uses Agent Core's `ContextEngine` and `FullCompactProcessor` when older history needs compaction. The API retains the authorized source references and recent messages. Applications can host their own user interface or use the reference chat and workbench.
+The TypeScript server owns the public API, Bot and group membership, conversations, run state, permissions, approvals, recovery, and delivery receipts. It stores that state in SQLite. The Python worker delegates Agent execution, interruption and continuation to openJiuwen Agent Core. It also uses Agent Core's `ContextEngine` and `FullCompactProcessor` for older conversation history and `LongTermMemoryExtractor` for optional Bot preference capture. The personal launcher is single-user by default. Applications that need shared groups and separate credentials can use the full server setup.
 
 ## Plugins
 
-| Capability | How to extend it |
+| Capability | Built-in behavior and extension points |
 | --- | --- |
-| Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. |
-| Context and Bot memory | Replace context selection policy, Bot preference extraction, memory retrieval, or versioned storage. The bundled worker uses Agent Core for semantic compaction and opt-in preference extraction. |
-| Tools | Replace bundled local tools, add tools that can be enabled per Bot, or offer scoped tools for eligible runs. Agent Core requests tools and the host validates and dispatches them. |
-| Computers, files, and connectors | Supply a computer backend, desktop archive adapter, artifact store, or connected-app transport. |
-| Identity, routing, and delivery | Supply credential and authorization policies, group routing and handoff policies, a schedule source, webhook verification, or a result publisher. |
+| Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. |
+| Context | `contextCompressor` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
+| Bot memory | `memoryStore`, `memoryRetriever`, and `memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
+| Tools | `localTools` replaces the bundled set. `toolProviders` adds tools enabled per Bot. `scopedToolProviders` adds tools for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
+| Files and images | `artifactStore` replaces byte storage. `attachmentTextReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
+| Bot computers | `computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `desktopArchives` handles offline profiles. The bundled backend uses Docker. |
+| Connected apps | `connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
+| Groups and handoff | `messageRouter` selects eligible Bot members. `handoffPolicy` constrains who can receive delegated work. The host checks membership and records the handoff. |
+| Schedules, webhooks, and delivery | `scheduleSource` selects due candidates, `webhookIngress` verifies signed input, and `resultPublisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
+| Identity and authorization | `identity` resolves application credentials. `authorization` constrains scopes. The host checks resource grants and revocation. |
 
-The base supplies run state, session history, permission checks, tool approvals, and delivery recovery for every application. Model selection currently comes from the worker configuration. The [server extension contract](packages/core/src/server-extension.ts) lists the available operator-installed ports.
+Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Model selection is currently deployment-wide and configured on the worker.
 
 ### Add a tool
 
@@ -106,6 +111,30 @@ HYPERBOT_SERVER_EXTENSIONS='["./release-tools.mjs"]' pnpm bot:serve
 ```
 
 Enable the tool in the Bot's settings or call `client.setBotTool(botId, "release_channel", true)` from an authorized SDK client. Ask the Bot which release channel it uses. Multiple tool providers can coexist with distinct names. Policies and storage adapters have one provider per port. Install only modules you trust to run in the server process. See [server extensions](docs/extensions.md) for versioning, access scopes, and storage migration.
+
+### Customize context with Agent Core
+
+An extension can set a smaller history budget and delegate compaction to the installed worker using the same model configuration as the Bot.
+
+```js
+export default {
+  apiVersion: 1,
+  id: "short-history",
+  version: "1",
+  contextCompressor({ defaultCompressor }) {
+    return {
+      id: "short-agent-core-history",
+      version: "1",
+      reuseSummary: true,
+      compact(history, budget, signal, previous) {
+        return defaultCompressor.compact(history, Math.min(3_000, budget), signal, previous);
+      },
+    };
+  },
+};
+```
+
+Save it as `short-history.mjs` and list it alongside the tool plugin in `HYPERBOT_SERVER_EXTENSIONS`. New runs use the policy automatically. The deployment's existing model credentials are shared by the Worker and its Agent Core capabilities.
 
 ## Documentation
 

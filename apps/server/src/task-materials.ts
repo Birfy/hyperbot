@@ -1,19 +1,21 @@
 import { isArtifactImage, type ToolDefinition } from "@hyperbot/contracts";
-import type { ArtifactStore, BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
+import type { ArtifactStore, AttachmentTextReader, BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
 import type { Store } from "./store.js";
 import { imageMediaType } from "./artifact-media.js";
 import { maxComputerFrameBytes } from "./computer-frame.js";
 
 const artifactId = { type: "string", pattern: "^[a-f0-9-]{36}$" };
+const maxOffset = 100_000;
+const pageSize = 1_000;
 const readArtifact = {
   name: "read_artifact", version: "1", effect: "read",
   description: "Read an explicitly attached text file or image by ID. If next_offset is set, call again at that offset. For other binary attachments use computer_stage_artifact when available.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
-    properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: 100_000 } } },
+    properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: maxOffset } } },
 } satisfies ToolDefinition;
 
 export class TaskMaterialTools implements ScopedToolProvider {
-  constructor(private store: Store, private artifacts: ArtifactStore) {}
+  constructor(private store: Store, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
 
   definitions(scope: ToolScope): BoundTool[] {
     const offers: BoundTool[] = [];
@@ -29,7 +31,11 @@ export class TaskMaterialTools implements ScopedToolProvider {
           artifact_ids: { type: "array", maxItems: 8, uniqueItems: true, items: artifactId },
         } },
     } });
-    if (this.store.authorizedInputArtifacts(scope.runId).length) offers.push({ binding: "read-input-artifact", definition: readArtifact });
+    const files = this.store.authorizedInputArtifacts(scope.runId);
+    if (files.length) offers.push(this.reader ? {
+      binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
+      definition: { ...readArtifact, description: "Read an explicitly attached file by ID. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
+    } : { binding: "read-input-artifact", definition: readArtifact });
     return offers;
   }
 
@@ -43,19 +49,32 @@ export class TaskMaterialTools implements ScopedToolProvider {
 
     const file = this.store.authorizedInputArtifacts(context.runId).find(({ id }) => id === parameters.artifact_id);
     if (!file) throw new Error("Artifact is unavailable to this task");
-    if (file.mediaType === "application/octet-stream") return { content: JSON.stringify({
+    const { id, name, size, mediaType } = file;
+    const reference = Object.freeze({ id, name, size, mediaType });
+    const reader = !isArtifactImage(mediaType) && this.reader?.supports(reference) ? this.reader : undefined;
+    if (!reader && mediaType === "application/octet-stream") return { content: JSON.stringify({
       media_type: file.mediaType, size: file.size, message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop.",
     }) };
     const offset = (parameters.offset ?? 0) as number;
     const bytes = this.store.tools.readContent(this.artifacts, file);
     if (!bytes) throw new Error("The artifact file could not be read");
+    if (reader) {
+      const page = await reader.read(reference, bytes, offset, context.signal);
+      context.signal.throwIfAborted();
+      if (!this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
+      if (typeof page?.text !== "string" || page.text.length > 2 * pageSize || Array.from(page.text).length > pageSize
+          || (page.nextOffset !== null && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > maxOffset))) {
+        throw new Error("Invalid attachment text page");
+      }
+      return { content: JSON.stringify({ text: page.text.toWellFormed(), next_offset: page.nextOffset }) };
+    }
     if (isArtifactImage(file.mediaType)) {
       if (imageMediaType(bytes) !== file.mediaType) throw new Error("Invalid image content");
       if (bytes.byteLength > maxComputerFrameBytes) return { content: "This image is too large for direct model inspection. Use computer_stage_artifact if available or ask for a smaller image." };
       return { content: `Attached image: ${file.name}`, image: bytes };
     }
     const characters = Array.from(new TextDecoder().decode(bytes));
-    const end = Math.min(offset + 1_000, characters.length);
+    const end = Math.min(offset + pageSize, characters.length);
     return { content: JSON.stringify({ text: characters.slice(offset, end).join(""),
       next_offset: end < characters.length ? end : null }) };
   }

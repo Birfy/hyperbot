@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { KeywordMemories, RollingSummary, type ComputerBackend } from "@hyperbot/core";
+import { KeywordMemories, type ComputerBackend } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
@@ -9,7 +9,7 @@ import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
-import { configureScheduleSource, loadServerExtensions } from "./server-extension.js";
+import { configureContextCompressor, configureScheduleSource, loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
 import { RemoteComputerBackend } from "./remote-computer.js";
 import { desktopToken } from "./desktop-wire.js";
@@ -86,9 +86,10 @@ const runtime = new WorkerRuntime(workerUrl, workerToken);
 const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime,
   memoryCapture: extension?.memoryCapture ?? (!storage.memories || storage.memories.captureMemories ? new AgentCoreMemoryCapture(runtime) : undefined),
-  compressor: extension?.contextCompressor ?? new RollingSummary(runtime.compactContext.bind(runtime), "agent-core-full-compact", "1"),
+  compressor: configureContextCompressor(extension, runtime.compactContext.bind(runtime)),
   retriever: extension?.memoryRetriever ?? new KeywordMemories(),
   artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
+  attachmentTextReader: extension.attachmentTextReader,
   localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
   toolProviderBindings,
   scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,

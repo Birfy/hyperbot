@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +23,12 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   const cloud = modelArtsSettings();
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));
   const database = join(folder, "history.sqlite");
+  const extension = join(folder, "context.mjs");
+  await writeFile(extension, `export default { apiVersion: 1, id: "live-context-policy", version: "1",
+    contextCompressor({ defaultCompressor }) {
+      return { id: "custom-agent-core-context", version: "1", reuseSummary: true,
+        compact: defaultCompressor.compact.bind(defaultCompressor) };
+    } };`);
   const answer = `BOX-${randomInt(100000, 999999)}`;
   let nativeModelCall = false;
   const relay = createServer(async (request, response) => {
@@ -64,7 +70,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
-    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000",
+    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000", HYPERBOT_SERVER_EXTENSION: extension,
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
   const run = await client.sendMessage(conversation.id, "What reference code did I give earlier? Reply with only the code.", randomUUID());
@@ -72,7 +78,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   assert.equal(result.state, "succeeded", result.error);
   const context = await client.runContext(run.id);
   assert(nativeModelCall, "Agent Core's native compactor must call the real Huawei model");
-  assert.equal(context.strategy.id, "agent-core-full-compact");
+  assert.equal(context.strategy.id, "custom-agent-core-context");
   assert(context.fragments[0].sourceIds.includes(oldRunId));
   assert(context.modelHistory.historySummaries[0].includes(answer));
   assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));

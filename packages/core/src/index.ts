@@ -3,7 +3,8 @@ import type { Artifact, ArtifactReference, AutomationSource, ComputerInput, Cont
   WorkerToolReply } from "@hyperbot/contracts";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
-export type { ApplicationSubject, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
+export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, ContextCompressorFactory,
+  DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
   PortableArtifactStore, PortableMemoryStore, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
   VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
 

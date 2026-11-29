@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
+import { configureContextCompressor, loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
@@ -24,6 +24,35 @@ async function until(check) {
     await sleep(30, undefined, { signal });
   }
 }
+
+test("a context policy can compose the installed Agent Core summarizer", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-context-factory-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const module = join(directory, "context.mjs");
+  await writeFile(module, `export default { apiVersion: 1, id: "context", version: "1",
+    contextCompressor({ defaultCompressor }) {
+      return { id: "bounded-agent-core", version: "1", reuseSummary: defaultCompressor.reuseSummary,
+        compact(history, budget, signal, previous) {
+          return defaultCompressor.compact(history, Math.min(budget, 3000), signal, previous);
+        } };
+    } };`);
+  const { components } = await loadServerExtensions({ HYPERBOT_SERVER_EXTENSION: module });
+  const control = new AbortController();
+  const history = Array.from({ length: 10 }, (_, index) => ({ id: `run-${index}`, kind: "turn",
+    value: { input: `Input ${index}`, output: `Answer ${index}` } }));
+  const compressor = configureContextCompressor(components, ({ sources, budget }, signal) => {
+    assert.deepEqual(sources.map(({ id }) => id), history.slice(0, 6).map(({ id }) => id));
+    assert.equal(budget, 1_000);
+    assert.equal(signal, control.signal);
+    return "Agent Core summary";
+  });
+  assert.equal(compressor.id, "bounded-agent-core");
+  const fragments = await compressor.compact(history, 5_000, control.signal);
+  assert.equal(fragments[0].text, "Agent Core summary");
+  assert.deepEqual(fragments[0].sourceIds, history.slice(0, 6).map(({ id }) => id));
+  assert.deepEqual(await compressor.compact(history, 5_000, control.signal, fragments[0]), fragments);
+  assert.throws(() => configureContextCompressor({ contextCompressor: () => ({}) }, () => "summary"), /versioned context policy/);
+});
 
 test("server extensions can offer tools scoped to one authorized run and receive their original binding", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-scoped-extension-"));

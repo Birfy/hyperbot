@@ -1,5 +1,5 @@
-import type { AppConnection, AppScope, Memory, MemoryRevision } from "@hyperbot/contracts";
-import type { ContextCompressor } from "./context.js";
+import type { AppConnection, AppScope, ArtifactReference, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
+import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
 
 export interface ApplicationSubject { userId: string; appId: string | null }
@@ -27,6 +27,18 @@ export interface HandoffPolicy {
 export interface ScheduleSource {
   /** Select candidate schedule IDs. The host checks current rules, due time and idempotency. */
   due(now: number): readonly { id: string }[];
+}
+
+export type ContextCompressorFactory = (engine: Readonly<{
+  defaultCompressor: ContextCompressor;
+  summarize: SummarizeContext;
+}>) => ContextCompressor;
+
+export interface AttachmentTextReader extends ContextStrategy {
+  supports(file: Readonly<ArtifactReference>): boolean;
+  /** Return at most 1,000 Unicode characters. Offsets are measured in characters in the extracted text. */
+  read(file: Readonly<ArtifactReference>, bytes: Uint8Array, offset: number, signal: AbortSignal):
+    { text: string; nextOffset: number | null } | Promise<{ text: string; nextOffset: number | null }>;
 }
 
 export interface WebhookIngress {
@@ -125,11 +137,12 @@ export interface ServerExtensionV1 {
   readonly authorization?: AuthorizationPolicy;
   readonly messageRouter?: MessageRouter;
   readonly handoffPolicy?: HandoffPolicy;
-  readonly contextCompressor?: ContextCompressor;
+  readonly contextCompressor?: ContextCompressor | ContextCompressorFactory;
   readonly memoryRetriever?: MemoryRetriever;
   readonly memoryCapture?: MemoryCapture;
   readonly memoryStore?: StorageAdapter<PortableMemoryStore>;
   readonly artifactStore?: StorageAdapter<PortableArtifactStore>;
+  readonly attachmentTextReader?: AttachmentTextReader;
   readonly computerBackend?: ComputerBackend;
   readonly desktopArchives?: DesktopArchives;
   readonly localTools?: ToolProvider;

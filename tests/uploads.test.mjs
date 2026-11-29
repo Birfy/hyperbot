@@ -1,30 +1,46 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { Store } from "../apps/server/dist/store.js";
-import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKz0AAAAASUVORK5CYII=";
 
-test("uploaded text and images reach the Worker, and group uploads are shared only by sending", { timeout: 35_000 }, async (t) => {
+test("uploaded text, images and plugin-read files reach Agent Core with attachment authorization", { timeout: 45_000 }, async (t) => {
   const requests = [];
-  let image, note;
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-attachment-reader-"));
+  const extension = join(folder, "attachment-reader.mjs");
+  const reads = join(folder, "reads.log");
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await writeFile(extension, `
+    import { appendFile } from "node:fs/promises";
+    export default { apiVersion: 1, id: "fixture-reader", version: "1", attachmentTextReader: {
+      id: "sample-document", version: "1", supports: ({ name }) => name.endsWith(".sample"),
+      async read(file, bytes, offset, signal) {
+        signal.throwIfAborted();
+        const words = new TextDecoder().decode(bytes).split("|");
+        await appendFile(${JSON.stringify(reads)}, file.id + ":" + offset + "\\n");
+        return { text: words[offset ? 1 : 0], nextOffset: offset ? null : words[0].length };
+      },
+    } };
+  `);
+  let image, note, file, detached;
   const model = createServer(async (request, response) => {
     const chunks = await Array.fromAsync(request);
     const body = JSON.parse(Buffer.concat(chunks));
     requests.push(body);
     const sent = new Set(body.messages.flatMap(({ tool_calls = [] }) => tool_calls.map(({ id }) => id)));
-    const next = !sent.has("read-image") ? ["read-image", image.id] : !sent.has("read-note") ? ["read-note", note.id] : undefined;
+    const next = [["read-image", image.id], ["read-note", note.id], ["read-file", file.id], ["read-next", file.id, 13],
+      ["read-detached", detached.id]].find(([id]) => !sent.has(id));
     const message = next ? { role: "assistant", content: null, tool_calls: [{
-      id: next[0], type: "function", function: { name: "read_artifact", arguments: JSON.stringify({ artifact_id: next[1] }) },
-    }] } : { role: "assistant", content: "Read both files." };
+      id: next[0], type: "function", function: { name: "read_artifact", arguments: JSON.stringify({ artifact_id: next[1], offset: next[2] }) },
+    }] } : { role: "assistant", content: "Read authorized files." };
     modelReply(response, body, message, { id: randomUUID(), model: "upload-fixture" });
   });
   model.listen(0, "127.0.0.1");
@@ -35,12 +51,11 @@ test("uploaded text and images reach the Worker, and group uploads are shared on
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
     HYPERBOT_MODEL: "upload-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
-  const store = new Store(":memory:");
   const token = "hyperbot-upload-owner-fixture";
-  const app = createApi({ store, token, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
-    memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: true });
-  t.after(() => app.close());
-  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const { address: base } = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_SERVER_EXTENSION: extension,
+  }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(base, token);
   const bot = await admin.createBot("Reader", "Read attachments.");
   const conversation = await admin.createConversation(bot.id);
@@ -60,15 +75,21 @@ test("uploaded text and images reach the Worker, and group uploads are shared on
   await assert.rejects(guest.artifactImage(image.id), { status: 404 });
   assert.deepEqual(Buffer.from(await (await admin.artifactImage(image.id)).arrayBuffer()), Buffer.from(png, "base64"));
   note = await admin.uploadArtifact("notes.md", new Blob(["Attachment contents for the model."]), "note");
+  file = await admin.uploadArtifact("document.sample", new Blob(["Document page|Second page"]), "document");
+  detached = await admin.uploadArtifact("detached.sample", new Blob(["Unattached secret|Other data"]), "detached");
+  assert.equal(file.mediaType, "application/octet-stream");
   assert.equal((await admin.previewArtifact(note.id)).text, "Attachment contents for the model.");
   const { message, runs: [run] } = await admin.postMessage(conversation.id, {
-    input: "Read these files", artifactIds: [image.id, note.id],
+    input: "Read these files", artifactIds: [image.id, note.id, file.id],
   }, "chat");
-  assert.deepEqual(new Set(message.artifacts.map(({ id }) => id)), new Set([image.id, note.id]));
+  assert.deepEqual(new Set(message.artifacts.map(({ id }) => id)), new Set([image.id, note.id, file.id]));
   const result = await admin.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
-  assert.equal(result.output, "Read both files.", worker.diagnostics());
+  assert.equal(result.output, "Read authorized files.", worker.diagnostics());
   assert(JSON.stringify(requests.at(-1).messages).includes(`data:image/png;base64,${png}`));
   assert(JSON.stringify(requests.at(-1).messages).includes("Attachment contents for the model."));
+  assert(JSON.stringify(requests.at(-1).messages).includes("Second page"));
+  assert(!JSON.stringify(requests.at(-1).messages).includes("Unattached secret"));
+  assert.equal(await readFile(reads, "utf8"), `${file.id}:0\n${file.id}:13\n`);
 
   const upload = await admin.uploadArtifact("group.png", photo, "group-image", group.id);
   await assert.rejects(guest.downloadArtifact(upload.id), { status: 404 });
