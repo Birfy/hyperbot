@@ -401,7 +401,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   } finally { db.close(); }
 });
 
-test("native tool approval survives a cold Worker and host replacement", { timeout: 55_000 }, async (t) => {
+test("native approval and attachment access are rechecked after a cold Worker and host replacement", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "review.sqlite");
@@ -416,11 +416,16 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
       function: { name, arguments: JSON.stringify(parameters) } }] });
     const user = body.messages.findLast(({ role, content }) => role === "user"
       && typeof content === "string" && content.startsWith("{"));
-    const materials = user && JSON.parse(user.content).input_artifacts;
+    const context = user && JSON.parse(user.content);
+    const materials = context?.input_artifacts;
     let message = { role: "assistant", content: "文件已交付。" };
     if (materials?.length) {
       const result = body.messages.find(({ tool_call_id }) => tool_call_id === "read-note");
       if (!result) message = call("read-note", "read_artifact", { artifact_id: materials[0].id });
+      else if (context.current_request === "读取共享文件后暂停" && !tools.has("confirm-shared-note")) {
+        assert(String(result.content).includes("确认过的文字"));
+        message = call("confirm-shared-note", "ask_user", { question: "继续处理共享文件吗？" });
+      }
       else message = { role: "assistant", content: String(result.content).includes("确认过的文字") ? "已读取原文件。" : "文件无法读取。" };
     } else if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
     else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "报告用什么格式？", options: ["详细", "简洁"] });
@@ -469,12 +474,12 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
   await client.setBotTool(bot.id, "save_text_artifact", true);
   await client.setBotTool(bot.id, "ask_user", true);
   const run = await client.createRun(bot.id, "保存备忘录", randomUUID());
-  async function actionOf(kind, runId = run.id) {
+  async function actionOf(kind, runId = run.id, observer = client) {
     const deadline = AbortSignal.timeout(12_000);
     for (;;) {
-      const action = (await client.listActions(runId)).find((item) => item.kind === kind);
+      const action = (await observer.listActions(runId)).find((item) => item.kind === kind);
       if (action) return action;
-      const status = await client.getRun(runId);
+      const status = await observer.getRun(runId);
       if (["failed", "interrupted", "cancelled", "succeeded"].includes(status.state)) {
         assert.fail(`Run became ${status.state} (${status.error}) before ${kind}\n${worker.diagnostics()}\n${host.diagnostics()}`);
       }
@@ -564,4 +569,27 @@ test("native tool approval survives a cold Worker and host replacement", { timeo
   const read = await client.waitForRun(followup.id, undefined, AbortSignal.timeout(10_000));
   assert.equal(read.output, "已读取原文件。", worker.diagnostics());
   assert.deepEqual((await client.listInputArtifacts(followup.id)).map(({ id }) => id), [artifact.id]);
+
+  await stop(host.child);
+  host = await startHost();
+  client = new HyperbotClient(host.address, apiToken);
+  const recipient = await client.createUser("Attachment reviewer");
+  const application = await client.createApplication("Private review app", ["bots"]);
+  const credential = await client.issueAppCredential(application.id, recipient.id);
+  let reader = new HyperbotClient(host.address, credential);
+  const readerBot = await reader.createBot("Reviewer", "Read the shared attachment.", { enabledTools: ["ask_user"] });
+  const shared = await client.shareArtifact(artifact.id, application.id, recipient.id);
+  const waiting = await reader.createRun(readerBot.id, "读取共享文件后暂停", randomUUID(), { artifactIds: [artifact.id] });
+  const waitingQuestion = await actionOf("clarification", waiting.id, reader);
+  assert.equal(waitingQuestion.parameters.question, "继续处理共享文件吗？");
+  const beforeRevocation = requests.length;
+  await client.revokeArtifactShare(artifact.id, shared.id);
+  await stop(host.child);
+  host = await startHost();
+  reader = new HyperbotClient(host.address, credential);
+  const revoked = await reader.getRun(waiting.id);
+  assert.deepEqual([revoked.state, revoked.error], ["interrupted", "input_artifact_context_unavailable"]);
+  assert.deepEqual(await reader.listActions(waiting.id), []);
+  await assert.rejects(reader.resolveAction(waitingQuestion.id, { decision: "answer", text: "继续" }), { status: 409 });
+  assert.equal(requests.length, beforeRevocation);
 });

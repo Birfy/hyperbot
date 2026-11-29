@@ -129,12 +129,14 @@ test("workspace invitations bind one human credential to a registered app and of
 
 test("sharing a workspace artifact grants only that file to one subject in one application", async (t) => {
   const attachmentRequests = [];
+  let resumedRevokedAttachment = false;
   const { base, admin } = await serve(t, new Store(":memory:"), {
     async execute(request) {
-      if (request.input === "Read the private attachment") {
-        attachmentRequests.push(request);
+      const park = request.input === "Pause after reading the private attachment";
+      if (request.input === "Read the private attachment" || park) {
+        if (!park) attachmentRequests.push(request);
         assert(request.tools.some(({ name }) => name === "read_artifact"));
-        return { protocol: 1, runId: request.runId, continuation: "read-artifact", tools: [{
+        return { protocol: 1, runId: request.runId, continuation: park ? "read-and-pause" : "read-artifact", tools: [{
           interruptId: "read", callId: "read-file", name: "read_artifact",
           parameters: { artifact_id: request.inputArtifacts[0].id },
         }] };
@@ -146,6 +148,13 @@ test("sharing a workspace artifact grants only that file to one subject in one a
       }] };
     },
     async resume(runId, continuation, replies) {
+      if (continuation === "read-and-pause") {
+        assert.equal(JSON.parse(replies[0].content).text, "# Authorized copy");
+        return { protocol: 1, runId, continuation: "file-confirmation", tools: [{
+          interruptId: "confirm-file", callId: "confirm-file", name: "ask_user", parameters: { question: "Continue?" },
+        }] };
+      }
+      if (continuation === "file-confirmation") resumedRevokedAttachment = true;
       const output = continuation === "read-artifact" ? JSON.parse(replies[0].content).text : "Saved";
       return { protocol: 1, runId, output };
     },
@@ -201,6 +210,7 @@ test("sharing a workspace artifact grants only that file to one subject in one a
   await assert.rejects(peer.postGroupMessage(group.id, { input: "Forward unapproved file", artifactIds: [artifact.id] }, randomUUID()),
     { status: 404, code: "artifact_not_found" });
   const readerBot = await privateReader.createBot("Private reader", "Read authorized input.");
+  await privateReader.setBotTool(readerBot.id, "ask_user", true);
   const privateChat = await privateReader.createConversation(readerBot.id);
   const input = { input: "Read the private attachment", artifactIds: [artifact.id] };
   await assert.rejects(privateReader.postMessage(privateChat.id, input, randomUUID()), { status: 404, code: "artifact_not_found" });
@@ -222,7 +232,14 @@ test("sharing a workspace artifact grants only that file to one subject in one a
     { status: 400, code: "invalid_artifact_references" });
   assert.deepEqual(attachmentRequests.map(({ inputArtifacts }) => inputArtifacts.map(({ id }) => id)), [[artifact.id], [artifact.id]]);
   assert.deepEqual((await privateReader.listInputArtifacts(standalone.id)).map(({ id }) => id), [artifact.id]);
+  const waiting = await privateReader.createRun(readerBot.id, "Pause after reading the private attachment", randomUUID(), material);
+  const fileConfirmation = await action(privateReader, waiting.id);
   await owner.revokeArtifactShare(artifact.id, privateShare.id);
+  await privateReader.resolveAction(fileConfirmation.id, { decision: "answer", text: "Continue" });
+  const stopped = await finish(waiting.id);
+  assert.deepEqual([stopped.state, stopped.error], ["interrupted", "input_artifact_context_unavailable"]);
+  assert.equal((await privateReader.runSummary(waiting.id)).failureStage, "context");
+  assert.equal(resumedRevokedAttachment, false);
   assert.deepEqual(await privateReader.listInputArtifacts(attached.id), []);
   assert.deepEqual(await privateReader.listInputArtifacts(standalone.id), []);
   assert.equal((await privateReader.createRun(readerBot.id, input.input, "standalone-file", material)).id, standalone.id);

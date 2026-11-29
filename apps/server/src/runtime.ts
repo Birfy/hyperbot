@@ -29,6 +29,7 @@ type WorkerRoute = keyof typeof REQUEST_SCHEMA;
 
 class ContinuationUnavailable extends Error {}
 class MemoryContextUnavailable extends Error {}
+class InputArtifactContextUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
 class WorkerUnavailable extends Error {}
 class WorkerInterrupted extends Error {
@@ -209,6 +210,7 @@ type PreparedContext = {
   tools: ReadonlyMap<string, ToolOffer>;
   memoryTexts: readonly string[];
   memoryIds?: readonly string[];
+  inputArtifactIds: readonly string[];
 };
 
 export class Queue {
@@ -405,7 +407,8 @@ export class Queue {
         }
         return;
       }
-      const interrupted = error instanceof ContinuationUnavailable || error instanceof MemoryContextUnavailable
+      const contextUnavailable = error instanceof MemoryContextUnavailable || error instanceof InputArtifactContextUnavailable;
+      const interrupted = error instanceof ContinuationUnavailable || contextUnavailable
         || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
@@ -413,8 +416,9 @@ export class Queue {
         this.store.finish(run.id, "succeeded", durableOutput, null);
         return;
       }
-      if (error instanceof MemoryContextUnavailable) stage = "context";
+      if (contextUnavailable) stage = "context";
       const code = error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
+        : error instanceof InputArtifactContextUnavailable ? "input_artifact_context_unavailable"
         : error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
@@ -456,7 +460,8 @@ export class Queue {
     const notes = [...new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : [])].slice(0, 5);
     const memoryTexts = notes.map(memoryText);
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
-      memoryTexts, memoryIds: notes.map((text) => eligibleNotes.get(text)!) });
+      memoryTexts, memoryIds: notes.map((text) => eligibleNotes.get(text)!),
+      inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [] });
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
@@ -478,7 +483,7 @@ export class Queue {
       .flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]));
     const frozen = this.store.rememberNativeRequest(run, { request, toolBindings, memoryIds: prepared?.memoryIds });
     this.restoreToolOffers(run, frozen);
-    this.requireMemoryContext(run);
+    this.requirePreparedContext(run);
     const connection = this.agentState.open(run, principalId);
     try {
       const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
@@ -509,7 +514,8 @@ export class Queue {
       const expectedBinding = Object.hasOwn(toolBindings, definition.name) ? toolBindings[definition.name] : undefined;
       return original?.version === definition.version && original.effect === definition.effect && binding === expectedBinding;
     });
-    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds });
+    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds,
+      inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [] });
   }
 
   memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
@@ -525,9 +531,11 @@ export class Queue {
     });
   }
 
-  private requireMemoryContext(run: Run): void {
+  private requirePreparedContext(run: Run): void {
     const prepared = this.offered.get(run.id);
-    if (prepared && !this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
+    if (!prepared) return;
+    if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
+    if (!this.store.inputArtifactContextAvailable(run.id, prepared.inputArtifactIds)) throw new InputArtifactContextUnavailable();
   }
 
   private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
@@ -554,13 +562,13 @@ export class Queue {
   private async continueTools(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
                              enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume) throw new ContinuationUnavailable();
-    this.requireMemoryContext(run);
+    this.requirePreparedContext(run);
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
       if (call.status === "ready") {
         await this.runtime.validateContinuation?.(run.id, pause.continuation, target.workerId, target.nativeResume ? target : undefined);
         control.throwIfAborted();
-        this.requireMemoryContext(run);
+        this.requirePreparedContext(run);
         if (await this.executeTool(run, call, control)) {
           await this.discard(run.id, pause.continuation, target.workerId);
           return undefined;
@@ -573,7 +581,7 @@ export class Queue {
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
-    this.requireMemoryContext(run);
+    this.requirePreparedContext(run);
     this.resumeComputerWait(run);
     enterExecution();
     return this.runtime.resume(run.id, pause.continuation, replies, target);
@@ -598,7 +606,7 @@ export class Queue {
       offer = this.matchingTool(run, call);
     }
     control.throwIfAborted();
-    this.requireMemoryContext(run);
+    this.requirePreparedContext(run);
     this.resumeComputerWait(run);
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);

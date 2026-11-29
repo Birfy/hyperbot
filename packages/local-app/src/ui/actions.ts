@@ -77,6 +77,7 @@ export function failure(error: string) {
     computer_backend_changed: "电脑后端已切换。请核对已有文件，再从新任务继续。",
     continuation_unavailable: "原任务的继续状态不可用。", host_restarted: "服务重启时中断。",
     memory_context_unavailable: "原任务引用的 Bot 记忆已变更，无法继续。",
+    input_artifact_context_unavailable: "原任务引用的文件已失去访问权限，无法继续。",
     worker_disconnected: "执行进程中断。已交付的结果仍可查看。",
     worker_timeout: "执行超时。已交付的结果仍可查看。",
     handoff_invalid: "接力材料或目标无法使用。可在文件列表查看已保存的阶段文件。",

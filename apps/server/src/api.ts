@@ -142,6 +142,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     store.interruptStaleRuns(persistentAgent, (run, pause, { request: specification, memoryIds }) => {
       if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
+      if (!store.inputArtifactContextAvailable(run.id, specification.inputArtifacts?.map(({ id }) => id) ?? [])) {
+        return "input_artifact_context_unavailable";
+      }
       if (!contextEnabled && (specification.history.length || specification.groupHistory?.length || specification.historySummaries?.length)) return false;
       const scope = store.toolScope(run.id);
       if (!scope) return false;

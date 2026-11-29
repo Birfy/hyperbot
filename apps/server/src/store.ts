@@ -68,6 +68,7 @@ const summaryColumns = `${runColumns}, owner_id AS ownerId, ${subjectManages("ru
 type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { canManage: number; ownerId: string };
 export type ClaimedRun = Run & { leaseId: string; workerId?: string; resumingComputerWait?: true };
 export type NativeAgentSnapshot = { request: ExecutionRequest; toolBindings: Readonly<Record<string, string>>; memoryIds?: readonly string[] };
+type ContinuationCompatibility = boolean | "memory_context_unavailable" | "input_artifact_context_unavailable";
 
 function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
   return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
@@ -973,6 +974,12 @@ export class Store implements MemoryStore {
       : files.filter((file) => this.canReferencePrivateArtifact(file, { userId: run.ownerId, appId: run.appId }));
   }
 
+  inputArtifactContextAvailable(runId: string, ids: readonly string[]): boolean {
+    if (!ids.length) return true;
+    const authorized = new Set(this.authorizedInputArtifacts(runId).map(({ id }) => id));
+    return ids.every((id) => authorized.has(id));
+  }
+
   private canReferencePrivateArtifact(file: Artifact, subject: ApplicationSubject): boolean {
     const { userId, appId } = subject;
     if (appId && this.workspaces.canReadSharedArtifact(file.id, appId, userId)) return true;
@@ -1145,7 +1152,7 @@ export class Store implements MemoryStore {
   }
 
   interruptStaleRuns(persistentAgent = false,
-                     continuationAvailable?: (run: Run, pause: ToolPause, snapshot: NativeAgentSnapshot) => boolean | "memory_context_unavailable"): void {
+                     continuationAvailable?: (run: Run, pause: ToolPause, snapshot: NativeAgentSnapshot) => ContinuationCompatibility): void {
     this.db.transaction(() => {
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
