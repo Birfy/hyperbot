@@ -497,6 +497,27 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   assert.ok(JSON.stringify(messages.at(-1)).includes("The user handed the computer back"));
   assert.ok(JSON.stringify(messages.at(-1)).includes(`data:image/png;base64,${png}`), "handback screen should reach the model");
 
+  const noPreview = await client.createRun(bot.id, "Inspect desktop", randomUUID());
+  const noPreviewAction = await pendingAction(client, noPreview.id);
+  const noPreviewLease = await client.takeOverComputer(bot.id, { actionId: noPreviewAction.id });
+  const capture = backend.snapshot.bind(backend);
+  backend.snapshot = async () => { throw new Error("Display capture unavailable"); };
+  try {
+    await assert.rejects(client.computerFrame(bot.id), { status: 503, code: "computer_frame_unavailable" });
+    const status = await client.botComputer(bot.id);
+    assert.deepEqual([status.state, status.runId], ["takeover", noPreview.id]);
+    await client.returnComputer(bot.id, noPreviewLease.token);
+    assert.equal((await client.waitForRun(noPreview.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
+    const handback = messages.at(-1).find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "takeover");
+    assert.equal(typeof handback?.content, "string");
+    assert.match(handback.content, /The user handed the computer back.*computer_read_window/);
+    assert.equal((await client.listActions(noPreview.id)).length, 0);
+    await assert.rejects(client.sendComputerInput(bot.id, noPreviewLease.token, input), { status: 409 });
+    assert.deepEqual(backend.cleared, [identity.id, identity.id]);
+  } finally {
+    backend.snapshot = capture;
+  }
+
   const cancelled = await client.createRun(bot.id, "Cancel while parked", randomUUID());
   const cancelledAction = await pendingAction(client, cancelled.id);
   const closedLease = await client.takeOverComputer(bot.id, { actionId: cancelledAction.id });

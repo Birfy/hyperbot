@@ -324,10 +324,15 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await remote.close();
   const inputs = [];
   const running = new Set();
+  let captureUnavailable = false;
   const backend = {
     width: 1024, height: 768, running: async () => [...running],
     start: async (id) => { running.add(id); }, stop: async (id) => { running.delete(id); },
-    snapshot: async () => png, input: async (id, event) => { inputs.push({ id, event }); }, clearClipboard: async () => {},
+    snapshot: async () => {
+      if (captureUnavailable) throw new Error("Display capture unavailable");
+      return png;
+    },
+    input: async (id, event) => { inputs.push({ id, event }); }, clearClipboard: async () => {},
   };
   const model = await fixtureModel(t);
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
@@ -628,9 +633,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const desktop = page.getByRole("dialog", { name: "Atlas的电脑" });
   await desktop.getByRole("button", { name: "接管电脑", exact: true }).click();
   await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
-  const framePath = "**/api/bots/*/computer/frame?*";
-  await page.route(framePath, (route) =>
-    route.fulfill({ status: 503, json: { error: "computer_frame_unavailable" } }));
+  captureUnavailable = true;
   await desktop.getByText("当前无法查看桌面画面。", { exact: true }).waitFor();
   assert.equal(await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).count(), 0);
   assert.equal(await desktop.getByRole("textbox", { name: "输入到电脑" }).count(), 0);
@@ -639,7 +642,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
 
   await context.setOffline(true);
   await desktop.getByText("连接已断开", { exact: true }).waitFor();
-  await page.unroute(framePath);
+  captureUnavailable = false;
   await context.setOffline(false);
   await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
   await desktop.getByRole("textbox", { name: "输入到电脑" }).fill("浏览器验收");
@@ -756,8 +759,12 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const withoutLease = await page.request.get(`${website}/api/bots/${serviceBot.id}/computer/frame?runId=${delegatedDesktopRun.id}`);
   assert.equal(withoutLease.status(), 409);
   assert.equal((await withoutLease.json()).error, "computer_lease_required");
-  await delegatedDesktop.getByRole("button", { name: "归还电脑", exact: true }).click();
-  assert.equal((await serviceClient.waitForRun(delegatedDesktopRun.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  captureUnavailable = true;
+  try {
+    await delegatedDesktop.getByText("当前无法查看桌面画面。", { exact: true }).waitFor();
+    await delegatedDesktop.getByRole("button", { name: "归还电脑", exact: true }).click();
+    assert.equal((await serviceClient.waitForRun(delegatedDesktopRun.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  } finally { captureUnavailable = false; }
   await delegatedDesktop.getByRole("button", { name: "关闭" }).click();
   await serviceTask.getByRole("button", { name: "关闭" }).click();
 

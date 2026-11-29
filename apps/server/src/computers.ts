@@ -216,7 +216,10 @@ export class ComputerManager {
       const { actionId, runId } = this.requireLease(desktop, principal, token);
       await this.clearHumanClipboard(desktop);
       const durable = runId && this.store.tools.pause(runId)?.nativeExecutionId;
-      const frame = actionId && !durable ? await this.readFrame(desktop) : undefined;
+      const frame = actionId && !durable ? await this.readFrame(desktop).catch((error: unknown) => {
+        if (!(error instanceof ComputerError) || error.code !== "computer_frame_unavailable") throw error;
+        return undefined;
+      }) : undefined;
       this.requireLease(desktop, principal, token);
       desktop.human = undefined;
       return { actionId, frame };
@@ -436,8 +439,8 @@ export class ComputerManager {
       return await this.callBackend(() => this.backend.snapshot(desktop.id, signal));
     } catch {
       signal?.throwIfAborted();
-      desktop.state = "fault";
-      desktop.human = undefined;
+      // A capture failure alone does not invalidate a human lease. A lost host connection does.
+      if (!desktop.human) desktop.state = "fault";
       throw new ComputerError("computer_frame_unavailable", 503);
     }
   }
