@@ -357,7 +357,7 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 发布文件会在原群生成一条附件消息。群成员可以通过 `listGroupArtifacts` 获取可引用的文件，并在 `postGroupMessage` 的 `artifactIds` 中引用。`listInputArtifacts` 返回当前用户可查看的运行输入文件。未经群发布的阶段文件可交给接手任务，由原运行发起人管理。聊天和任务工作台提供文本及 Markdown 的纯文字预览，二进制文件可下载。SDK 的 `previewArtifact(id)` 与 `downloadArtifact(id)` 使用相同的权限，只返回 UTF-8 文件开头最多 64 KiB 的内容，并通过 `truncated` 标明是否有省略。
 
-文件发布失败后，原发起人回到任务就能看到待投递的文件，通过「重试投递」补发已保存的文件。发布成功后，群内只会出现一条对应的附件消息。
+文件发布失败后，原发起人回到任务就能看到待投递的文件，通过「重试投递」补发已保存的文件。发布成功后，群内只会出现一条对应的附件消息。原发起人使用 `follow=1` 订阅单任务时，可收到 `run.delivery_changed` 并重新读取投递回执。工作台据此更新当前打开的任务，包括从聊天补发的结果。
 
 `events`、`conversationEvents` 和 `groupEvents` 支持用最后处理的事件 ID 续订。对单任务开启 `GET /v1/runs/{id}/events?follow=1` 或 `events(runId, cursor, signal, { follow: true })` 后，可在同一订阅窗口中继续接收终态之后的新事件。连接窗口结束后，用已收到的事件 ID 续订。运行流的 `run.output_changed` 与群流的 `group.run.output_changed` 携带相同的输出版本 `change.revision`。将 `change.delta` 中的文本追加到预览，收到 `null` 时清除预览。`getRun` 和 `groupChat` 快照返回 `outputPreview` 和 `outputRevision`。基座从 Agent Core 接收回复片段，并在任务暂停或结束时清空预览。群聊最终回复以 `group.message.created` 提交。
 

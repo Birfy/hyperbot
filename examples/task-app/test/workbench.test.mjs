@@ -422,7 +422,10 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert(page.url().endsWith(`#run/${childId}`));
   assert.equal((await sdk.getRun(childId)).attempt, 1);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
-  await page.getByRole("button", { name: "重试投递 群聊回复" }).click();
+  await page.getByRole("button", { name: "重试投递 群聊回复" }).waitFor();
+  await childCard.getByRole("button", { name: "重试投递", exact: true }).click();
+  await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
+  await page.locator("#timeline").getByText("群聊投递完成", { exact: true }).waitFor();
   await chatPage.getByText("接手任务已完成。", { exact: true }).waitFor();
   assert.deepEqual((await sdk.listGroupMessages(group.id)).filter(({ runId }) => runId === childId)
     .map(({ authorId }) => authorId), [editor.id]);

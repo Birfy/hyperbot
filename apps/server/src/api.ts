@@ -434,7 +434,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       return !!principal && !!store.visibleRun(id, principal);
     }, (cursor) => {
       const terminal = isTerminal(store.getRun(id)!.state);
-      return { events: store.eventsAfter(id, cursor), done: terminal && !follow, idlePollMs: terminal ? 1000 : undefined };
+      return { events: store.eventsAfter(id, cursor, follow ? authorize(request) : undefined),
+        done: terminal && !follow, idlePollMs: terminal ? 1000 : undefined };
     });
   });
 

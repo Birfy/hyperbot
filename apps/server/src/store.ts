@@ -890,6 +890,9 @@ export class Store implements MemoryStore {
   private traceDelivery(previous: ResultDelivery, current: ResultDelivery, started: number): void {
     if (current.attempts === previous.attempts) return;
     const { runId, id, artifactId, attempts, messageId, status } = current;
+    this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.delivery_changed', ?)")
+      .run(runId, new Date().toISOString(), JSON.stringify({ id, artifactId, status }));
+    this.runEventChanged(runId, undefined);
     this.recordRunDiagnostic(runId, { event: "run.delivery", deliveryId: id, deliveryAttempt: attempts, artifactId, messageId, status,
       elapsedMs: Math.round(performance.now() - started), ...(status === "pending" ? { error: "result_delivery_pending" } : {}) });
   }
@@ -1522,24 +1525,28 @@ export class Store implements MemoryStore {
     if (conversationId) this.db.eventChanged(`conversation:${conversationId}`);
   }
 
-  eventsAfter(runId: string, cursor: number): RunEvent[] {
-    return this.readRunEvents("run_id = ?", runId, cursor);
+  eventsAfter(runId: string, cursor: number, deliveryPrincipal?: Principal): RunEvent[] {
+    return this.readRunEvents("run_id = ?", runId, cursor, !!deliveryPrincipal && this.deliveryOwner(runId, deliveryPrincipal));
   }
 
   conversationEventsAfter(conversationId: string, cursor: number): RunEvent[] {
     return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor);
   }
 
-  private readRunEvents(scope: string, id: string, cursor: number): RunEvent[] {
+  private readRunEvents(scope: string, id: string, cursor: number, includeDeliveries = false): RunEvent[] {
     return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string; payload: string | null }>(`
       SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId, payload FROM events
-      WHERE ${scope} AND id > ? ORDER BY id
-    `, id, cursor).map(({ id, type, runId, state, at, referenceId, payload }) => {
+      WHERE ${scope} AND id > ? AND (? OR kind <> 'run.delivery_changed') ORDER BY id
+    `, id, cursor, Number(includeDeliveries)).map(({ id, type, runId, state, at, referenceId, payload }) => {
       if (type === "action.required" || type === "action.resolved" || type === "action.expired") {
         return { id, runId, at, type, actionId: referenceId };
       }
       if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
       if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
+      if (type === "run.delivery_changed") {
+        const delivery = JSON.parse(payload!) as Pick<ResultDelivery, "id" | "artifactId" | "status">;
+        return { id, runId, at, type, delivery };
+      }
       const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string; failureStage?: RunFailureStage } : undefined;
       return { id, runId, at, type, state, ...(details?.attempt ? { attempt: details.attempt } : {}),
         ...(details?.error ? { error: details.error, failureStage: details.failureStage ?? failureStage(details.error) } : {}) };

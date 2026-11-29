@@ -276,7 +276,9 @@ function drawTimeline(current: Selection) {
     const label = event.type === "run.state_changed" ? labels[event.state]
       : event.type === "action.required" ? "请求用户处理"
       : event.type === "action.resolved" ? "用户已处理"
-      : event.type === "action.expired" ? "处理请求已关闭" : "已共享产物";
+      : event.type === "action.expired" ? "处理请求已关闭"
+      : event.type === "run.delivery_changed" ? (event.delivery.status === "published" ? "群聊投递完成" : "群聊投递待重试")
+      : "已共享产物";
     const error = event.type === "run.state_changed" && event.error;
     const stage = event.type === "run.state_changed" && event.failureStage;
     return `<li><span>${h(label)}${stage ? ` · ${h(failureStageName[stage])}` : ""}${error ? ` · ${h(failure(error))}` : ""}</span>

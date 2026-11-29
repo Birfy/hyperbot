@@ -308,6 +308,7 @@ export type RunEvent = {
   at: string;
 } & ({ type: "run.state_changed"; state: RunState; attempt?: number; error?: string; failureStage?: RunFailureStage }
   | { type: "run.output_changed"; change: RunOutputChange }
+  | { type: "run.delivery_changed"; delivery: Pick<ResultDelivery, "id" | "artifactId" | "status"> }
   | { type: "artifact.published"; artifactId: string }) | ActionInboxEvent;
 
 export interface ToolDefinition {

@@ -155,6 +155,19 @@ test("local publication rolls back partial effects and replays the saved result 
   assert.deepEqual([executes, resumes], [1, 1]);
   const updates = await Array.fromAsync(owner.events(run.id));
   assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
+  assert(!updates.some(({ type }) => type === "run.delivery_changed"));
+  const deliveryEvents = [];
+  for await (const event of owner.events(run.id, 0, AbortSignal.timeout(4_000), { follow: true })) {
+    if (event.type === "run.delivery_changed") deliveryEvents.push(event.delivery);
+    if (deliveryEvents.length === 4) break;
+  }
+  for (const receipt of [reply, file]) {
+    assert.deepEqual(deliveryEvents.filter(({ id }) => id === receipt.id).map(({ status }) => status), ["pending", "published"]);
+  }
+  const publicUpdates = await Array.fromAsync(observer.events(run.id));
+  const publicFollow = observer.events(run.id, 0, AbortSignal.timeout(1_500), { follow: true });
+  for (const event of publicUpdates) assert.deepEqual(await publicFollow.next(), { value: event, done: false });
+  await assert.rejects(publicFollow.next(), { name: "TimeoutError" });
 
   await active.close();
   active = undefined;
@@ -165,6 +178,7 @@ test("local publication rolls back partial effects and replays the saved result 
     // Retain only the schema and publication events that existed in database v18.
     revertApplicationCredentials(legacy);
     legacy.exec(`
+      DELETE FROM events WHERE kind = 'run.delivery_changed';
       DROP TABLE bot_profile_revisions;
       ALTER TABLE bots DROP COLUMN profile_version;
       ALTER TABLE bots DROP COLUMN avatar;
