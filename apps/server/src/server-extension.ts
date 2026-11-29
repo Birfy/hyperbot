@@ -74,6 +74,9 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   if (loaded.webhookIngress?.verifyBearer !== undefined && typeof loaded.webhookIngress.verifyBearer !== "function") {
     throw new Error("Invalid server extension component: webhookIngress");
   }
+  if (loaded.memoryRetriever?.retrieveIds !== undefined && typeof loaded.memoryRetriever.retrieveIds !== "function") {
+    throw new Error("Invalid server extension component: memoryRetriever");
+  }
   return loaded;
 }
 

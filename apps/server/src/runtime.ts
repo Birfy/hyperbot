@@ -1,4 +1,4 @@
-import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Run, RunFailureStage, WorkerToolReply } from "@hyperbot/contracts";
+import type { Artifact, ExecutionRequest, ExecutionResult, HyperbotHealth, Memory, Run, RunFailureStage, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
 import { maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
@@ -205,6 +205,27 @@ function transportCode(error: unknown): "worker_disconnected" | "worker_timeout"
 }
 
 const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
+
+function recallMemories(retriever: MemoryRetriever, input: string, candidates: readonly Memory[]) {
+  const recalled = new Map<string, string>();
+  if (!candidates.length) return recalled;
+  const selectIds = retriever.retrieveIds?.bind(retriever);
+  const eligible = new Map<string, Pick<Memory, "id" | "text">>();
+  for (const { id, text } of candidates) {
+    const key = selectIds ? id : text;
+    if (!eligible.has(key)) eligible.set(key, { id, text });
+  }
+  const selected = selectIds ? selectIds(input, candidates) : retriever.retrieve(input, candidates);
+  for (const key of selected) {
+    const candidate = eligible.get(key);
+    if (!candidate) continue;
+    const text = memoryText(candidate.text);
+    if (recalled.has(text)) continue;
+    recalled.set(text, candidate.id);
+    if (recalled.size === 5) break;
+  }
+  return recalled;
+}
 
 type PreparedContext = {
   tools: ReadonlyMap<string, ToolOffer>;
@@ -456,11 +477,10 @@ export class Queue {
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const candidates = this.memories?.listMemories(bot.id, 100, sharedOnly ? "shared" : undefined)
       .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared")) ?? [];
-    const eligibleNotes = new Map(candidates.map(({ id, text }) => [text, id]));
-    const notes = [...new Set(candidates.length ? this.retriever.retrieve(input, candidates).filter((text) => eligibleNotes.has(text)) : [])].slice(0, 5);
-    const memoryTexts = notes.map(memoryText);
+    const notes = recallMemories(this.retriever, input, candidates);
+    const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
-      memoryTexts, memoryIds: notes.map((text) => eligibleNotes.get(text)!),
+      memoryTexts, memoryIds: [...notes.values()],
       inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [] });
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input,

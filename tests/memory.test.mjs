@@ -175,10 +175,10 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   }, "Hyperbot worker listening at ");
   let app;
   t.after(async () => { await app?.close(); await rm(folder, { recursive: true, force: true }); });
-  async function open(persistentAgent) {
+  async function open(persistentAgent, retriever = new KeywordMemories()) {
     const store = new Store(database);
     app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
-      compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), persistentAgent });
+      compressor: new RecentTurns(), memories: store, retriever, persistentAgent });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
     return { base, admin: new HyperbotClient(base, key) };
   }
@@ -201,11 +201,12 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   await admin.addGroupMember(room.id, "bot", bot.id);
   let reader = new HyperbotClient(base, credential);
   const shared = await admin.addMemory(bot.id, "Originally shared note", { visibility: "shared", pinned: true });
+  const sharedCopy = await admin.addMemory(bot.id, shared.text, { visibility: "shared" });
   const { runs: [groupRun] } = await reader.postGroupMessage(room.id, {
     input: "Pause with recalled memory for the group", mentionedBotIds: [bot.id],
   }, randomUUID());
   const groupAction = await actionFor(reader, groupRun);
-  assert(requests.at(-1).includes(shared.text));
+  assert.equal(requests.at(-1).filter((text) => text === shared.text).length, 1);
   await admin.updateMemory(bot.id, shared.id, { visibility: "private" });
   const beforeRestart = requests.length;
   await app.close();
@@ -220,20 +221,25 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   const { runs: [fresh] } = await reader.postGroupMessage(room.id, { input: "New group task", mentionedBotIds: [bot.id] }, randomUUID());
   assert.equal((await reader.waitForRun(fresh.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
   assert(!requests.at(-1).includes(shared.text));
+  assert((await admin.listMemories(bot.id)).some(({ id }) => id === sharedCopy.id));
+  await admin.deleteMemory(bot.id, sharedCopy.id);
 
   await app.close();
   ({ admin } = await open(false));
   const privateNote = await admin.addMemory(bot.id, "Delete before resuming", { pinned: true });
+  const privateCopy = await admin.addMemory(bot.id, privateNote.text);
   const chat = await admin.createConversation(bot.id);
   const privateRun = await admin.sendMessage(chat.id, "Pause with recalled memory in private", randomUUID());
   const privateAction = await actionFor(admin, privateRun);
-  assert(requests.at(-1).includes(privateNote.text));
+  assert.equal(requests.at(-1).filter((text) => text === privateNote.text).length, 1);
   await admin.deleteMemory(bot.id, privateNote.id);
   const beforeAnswer = requests.length;
   await admin.resolveAction(privateAction.id, { decision: "answer", text: "Continue" });
   const stopped = await admin.waitForRun(privateRun.id, undefined, AbortSignal.timeout(9_000));
   assert.deepEqual([stopped.state, stopped.error], ["interrupted", "memory_context_unavailable"]);
   assert.equal(requests.length, beforeAnswer);
+  assert((await admin.listMemories(bot.id)).some(({ id }) => id === privateCopy.id));
+  await admin.deleteMemory(bot.id, privateCopy.id);
 
   const unchanged = await admin.sendMessage(chat.id, "Pause with recalled memory and retain its text", randomUUID());
   const unchangedAction = await actionFor(admin, unchanged);
@@ -251,4 +257,21 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   const revised = await admin.waitForRun(outdated.id, undefined, AbortSignal.timeout(9_000));
   assert.deepEqual([revised.state, revised.error], ["interrupted", "memory_context_unavailable"]);
   assert.equal(requests.length, beforeRevision);
+
+  const preferredText = "Shared text between two entries";
+  const preferred = await admin.addMemory(bot.id, preferredText);
+  const otherCopy = await admin.addMemory(bot.id, preferredText, { pinned: true });
+  const unrelatedBot = await admin.createBot("Other personal Bot", "Keep your own notes.");
+  const unrelated = await admin.addMemory(unrelatedBot.id, "This note belongs to another Bot.", { pinned: true });
+  await app.close();
+  ({ admin } = await open(false, {
+    retrieve() { assert.fail("Use the exact ID selector"); },
+    retrieveIds() { return [unrelated.id, preferred.id, otherCopy.id]; },
+  }));
+  const selected = await admin.sendMessage(chat.id, "Pause with recalled memory chosen by ID", randomUUID());
+  const selectedAction = await actionFor(admin, selected);
+  assert.deepEqual(requests.at(-1), [preferredText]);
+  await admin.deleteMemory(bot.id, otherCopy.id);
+  await admin.resolveAction(selectedAction.id, { decision: "answer", text: "Continue" });
+  assert.equal((await admin.waitForRun(selected.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
 });

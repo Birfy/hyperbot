@@ -118,10 +118,20 @@ export interface MemoryStore {
 
 export interface MemoryRetriever {
   retrieve(input: string, candidates: readonly Memory[]): string[];
+  /** Select the original entries when several candidates have the same text. */
+  retrieveIds?(input: string, candidates: readonly Memory[]): readonly string[];
 }
 
 export class KeywordMemories implements MemoryRetriever {
   retrieve(input: string, candidates: readonly Memory[]): string[] {
+    return this.rank(input, candidates).slice(0, 5).map(({ text }) => text);
+  }
+
+  retrieveIds(input: string, candidates: readonly Memory[]): string[] {
+    return this.rank(input, candidates).map(({ id }) => id);
+  }
+
+  private rank(input: string, candidates: readonly Memory[]): Memory[] {
     const normalizedInput = input.toLocaleLowerCase();
     const words = normalizedInput.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]{2,}/gu) ?? [];
     const terms = new Set(words.slice(0, 128));
@@ -137,6 +147,6 @@ export class KeywordMemories implements MemoryRetriever {
       const haystack = [note, ...item.tags.map((tag) => tag.toLocaleLowerCase())].join(" ");
       return keywords.some((term) => haystack.includes(term)) || (note.length >= 2 && normalizedInput.includes(note));
     });
-    return [...pinned, ...relevant].slice(0, 5).map(({ text }) => text);
+    return [...pinned, ...relevant];
   }
 }

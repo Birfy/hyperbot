@@ -348,6 +348,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 暂停的任务恢复前会重新核对已经召回的记忆。原条目被删除、改写或失去可见权限时，任务以 `memory_context_unavailable` 中断，原运行和已交付的文件仍可查询。新任务按当前权限重新召回。
 
+默认检索器按条目 ID 召回。自定义检索器可以增加 `retrieveIds(input, candidates)` 来选择同文条目中的具体一条，并继续提供 `retrieve` 以兼容原接口。仅返回正文的检索器遇到同文条目时，基座采用候选中的第一条。模型只接收去重的正文，基座保存选中的条目 ID 供续跑时核对。
+
 Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使用它提出一条私有记忆，待所有者对原内容作出确认后才保存。
 
 ## 会话上下文压缩
