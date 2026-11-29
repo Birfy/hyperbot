@@ -128,13 +128,13 @@ export class ComputerManager {
     });
   }
 
-  async sleep(identity: Identity): Promise<BotComputer> {
+  async sleep(identity: Identity, options?: { refreshIdle: boolean }): Promise<BotComputer> {
     return this.use(identity, async (desktop) => {
       this.prune(desktop);
       if (desktop.human || desktop.agentRunId) throw new ComputerError("computer_in_use");
       await this.activation.with(() => this.stop(desktop));
       return this.describe(identity);
-    });
+    }, options);
   }
 
   async view(identity: Identity, principal: Principal, delegated?: { runId: string; token?: string }): Promise<Uint8Array> {
@@ -380,8 +380,11 @@ export class ComputerManager {
     for (const desktop of this.desktops.values()) {
       if (desktop.uses > 0) continue;
       this.prune(desktop);
-      if (desktop.human || desktop.agentRunId || desktop.state !== "ready" || this.clock() - desktop.touched < this.idleMs) continue;
-      jobs.push(this.sleep(desktop).catch(() => {}));
+      if (desktop.human || desktop.agentRunId || this.clock() - desktop.touched < this.idleMs) continue;
+      // Failed desktop operations can leave their container running.
+      if (desktop.state === "ready" || desktop.state === "fault") {
+        jobs.push(this.sleep(desktop, { refreshIdle: false }).catch(() => {}));
+      }
     }
     await Promise.all(jobs);
   }

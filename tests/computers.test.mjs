@@ -427,6 +427,43 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   assert.deepEqual(backend.inputByDesktop.get(a.id), [move, move]);
 });
 
+test("idle maintenance reclaims a faulted desktop and retries a failed stop", { timeout: 10_000 }, async (t) => {
+  let now = Date.now();
+  const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
+  const { backend, client } = await host(t, runtime, { idleMs: 500, clock: () => now });
+  const faulted = await client.createBot("Faulted desktop", "Use this Bot's own desktop.");
+  const occupied = await client.createBot("Held desktop", "Wait for the human.");
+  const { id } = await client.wakeComputer(faulted.id);
+  const lease = await client.takeOverComputer(occupied.id);
+  const snapshot = backend.snapshot.bind(backend);
+  backend.snapshot = async (target) => {
+    if (target === id) throw new Error("Fixture capture failure");
+    return snapshot(target);
+  };
+  await assert.rejects(client.computerFrame(faulted.id), { status: 503, code: "computer_frame_unavailable" });
+  assert.equal((await client.botComputer(faulted.id)).state, "fault");
+  assert.deepEqual(backend.live, new Set([id, lease.computerId]));
+
+  const stop = backend.stop.bind(backend);
+  const attempts = [];
+  backend.stop = async (target) => {
+    attempts.push(target);
+    if (attempts.length === 1) throw new Error("Fixture stop failure");
+    await stop(target);
+  };
+  now += 501;
+  const signal = AbortSignal.timeout(4_000);
+  while ((await client.botComputer(faulted.id)).state !== "sleeping" || backend.live.has(id)) {
+    await sleep(25, undefined, { signal });
+  }
+  assert.deepEqual(attempts, [id, id]);
+  assert.deepEqual(backend.live, new Set([lease.computerId]));
+  await client.sendComputerInput(occupied.id, lease.token, { type: "move", x: 12, y: 34 });
+  backend.snapshot = snapshot;
+  assert.equal((await client.wakeComputer(faulted.id)).id, id);
+  assert.equal((await client.computerFrame(faulted.id)).status, 200);
+});
+
 test("revoking a takeover credential, disconnecting or stopping the host cancels pending desktop input", { timeout: 20_000 }, async (t) => {
   const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
   const { backend, address, client, computers } = await host(t, runtime);
