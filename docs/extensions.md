@@ -64,6 +64,39 @@ Add a plugin in the profile for each service you supply. Use the exported `acces
 
 `@hyperbot/persistence` exports `stateServices.conversation`, `stateServices.approvals`, and `stateServices.agentSession`. The default plugins are `sqlite-conversations`, `sqlite-approvals`, and `sqlite-agent-sessions`. A replacement provides a synchronous factory that receives the host’s opened SQLite connection after migrations. Reuse `sqliteStateFactories` to delegate to the standard implementation. Keep writes, receipts, and event cursors on the supplied connection so they commit with the host transaction.
 
+## Native Agent Core Skills
+
+Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile extension. Supply a local Markdown file with YAML `name` and `description`, plus explicit grants for each Bot and operator. Declare `@hyperbot/skills` as a dependency of your extension package.
+
+```js
+import { nativeSkillsPlugin } from "@hyperbot/skills";
+
+export default {
+  apiVersion: 1,
+  id: "status-skill",
+  version: "1",
+  plugins: [
+    nativeSkillsPlugin([{
+      name: "status-report",
+      file: new URL("./skills/status-report/SKILL.md", import.meta.url),
+      grants: [{ botId: "REPLACE_WITH_BOT_ID", userId: "local-owner" }],
+    }]),
+  ],
+};
+```
+
+```markdown
+---
+name: status-report
+description: Organize a status report for the operator.
+---
+Start with the current status. Then list blockers and the next action.
+```
+
+The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent and ReAct use the same permission-scoped tool. The plugin stages up to 16 standalone UTF-8 documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
+
+A grant matches its Bot and user exactly. Omitted `applicationId`, `groupId`, and `automationSource` restrict the grant to direct, operator-initiated runs. Supply those fields explicitly to grant access to a shared context. This provider exposes the staged Markdown and uses the existing run tool approval flow for any separate action.
+
 ## Example tool
 
 ```js

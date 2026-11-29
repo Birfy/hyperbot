@@ -26,6 +26,7 @@ flowchart TB
 | --- | --- |
 | [`@hyperbot/runtime`](../packages/runtime) | Plugin dependency resolution, activation, and lifecycle cleanup |
 | [`@hyperbot/agent-core`](../packages/agent-core) | Agent Core transport, model and context providers, execution protocol, and Python worker |
+| [`@hyperbot/skills`](../packages/skills) | Grant-scoped reading of operator-curated Skills using Agent Core |
 | [`@hyperbot/automation`](../packages/automation) | Schedule polling and Webhook verification |
 | [`@hyperbot/computer`](../packages/computer) | Computer protocol, desktop host, and Docker and socket adapters |
 | [`@hyperbot/composio`](../packages/composio) | Composio account-bound transport and trigger adapter |

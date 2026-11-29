@@ -46,7 +46,7 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core, runtime, automation] = ["contracts", "sdk", "core", "runtime", "automation"].map((name) => {
+  const [contracts, sdk, core, runtime, automation, skills] = ["contracts", "sdk", "core", "runtime", "automation", "skills"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -90,16 +90,19 @@ test("previous and installed SDKs and independently built extensions work with t
   await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
   await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
     `overrides:\n  "@hyperbot/contracts": "file:./${contracts}"\n  "@hyperbot/runtime": "file:./${runtime}"\n  "@hyperbot/core": "file:./${core}"\n`);
-  const pluginPacks = [contracts, core, runtime, automation];
+  const pluginPacks = [contracts, core, runtime, automation, skills];
   await Promise.all(pluginPacks.map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
   await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", ...pluginPacks.map((file) => `./${file}`)], {
     cwd: extensionDirectory, timeout: 15_000,
   });
   const toolName = "read_release_status";
   const extensionReply = "The packaged extension is active.";
+  await writeFile(join(extensionDirectory, "SKILL.md"),
+    "---\nname: release-status\ndescription: Format a release status.\n---\nUse the configured release channel.");
   await writeFile(join(extensionDirectory, "extension.mts"), `
     import { agentServices, automationServices, KeywordMemories, toolServices, type ServerExtensionV1 } from "@hyperbot/core";
     import { nativeWebhookIngress } from "@hyperbot/automation";
+    import { nativeSkillsPlugin } from "@hyperbot/skills";
     import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
@@ -116,7 +119,10 @@ test("previous and installed SDKs and independently built extensions work with t
           parameters: { type: "object", properties: {}, additionalProperties: false } }],
         async execute() { return { content: ${JSON.stringify(extensionReply)} }; },
       }); },
-    }] satisfies HyperbotPlugin[];
+    }, nativeSkillsPlugin([{
+      name: "release-status", file: new URL("./SKILL.md", import.meta.url),
+      grants: [{ botId: "legacy-bot", userId: "local-owner" }],
+    }])] satisfies HyperbotPlugin[];
     export default { apiVersion: 1, id: "release-check", version: "1", plugins } satisfies ServerExtensionV1;
   `);
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
@@ -126,14 +132,17 @@ test("previous and installed SDKs and independently built extensions work with t
   seedLegacyDatabase(db);
 
   let modelCalls = 0;
-  let extensionNotes;
+  let extensionNotes, installedSkills;
   const server = createServer(async (request, response) => {
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
     if (body.tools?.some(({ function: definition }) => definition.name === toolName)) {
       const result = body.messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "release-status");
-      if (!result) extensionNotes = JSON.parse(body.messages.findLast(({ role }) => role === "user").content).bot_notes;
+      if (!result) {
+        extensionNotes = JSON.parse(body.messages.findLast(({ role }) => role === "user").content).bot_notes;
+        installedSkills = body.tools.find(({ function: definition }) => definition.name === "read_skill")?.function.parameters.properties.name.enum;
+      }
       const message = result ? { role: "assistant", content: result.content }
         : { role: "assistant", content: null, tool_calls: [{ id: "release-status", type: "function", function: {
           name: toolName, arguments: "{}",
@@ -283,5 +292,6 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.deepEqual((await installed.runContext(extensionRun.id)).memoryRecall,
     { strategy: { id: "release-keyword", version: "2" }, selectedCount: 1 });
   assert.deepEqual(extensionNotes, ["old note"]);
+  assert.deepEqual(installedSkills, ["release-status"]);
   assert.equal(modelCalls, 4);
 });

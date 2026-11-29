@@ -2209,6 +2209,77 @@
       "title": "RunRequest",
       "type": "object"
     },
+    "SkillLoadReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 180,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "description",
+        "content"
+      ],
+      "title": "SkillLoadReply",
+      "type": "object"
+    },
+    "SkillLoadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "markdown": {
+          "maxLength": 7168,
+          "minLength": 1,
+          "title": "Markdown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "name",
+        "markdown"
+      ],
+      "title": "SkillLoadRequest",
+      "type": "object"
+    },
     "ToolDefinition": {
       "additionalProperties": false,
       "properties": {

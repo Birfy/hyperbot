@@ -1328,5 +1328,61 @@
       }
     },
     "valid": false
+  },
+  {
+    "name": "native Skill load",
+    "schema": "SkillLoadRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "skill-load",
+      "name": "status-report",
+      "markdown": "---\nname: status-report\ndescription: Status report\n---\nList blockers."
+    },
+    "valid": true
+  },
+  {
+    "name": "native Skill rejects a path as a name",
+    "schema": "SkillLoadRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "skill-load",
+      "name": "../status-report",
+      "markdown": "---\nname: status-report\ndescription: Status report\n---\nList blockers."
+    },
+    "valid": false
+  },
+  {
+    "name": "native Skill does not expose a file path argument",
+    "schema": "SkillLoadRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "skill-load",
+      "name": "status-report",
+      "markdown": "---\nname: status-report\ndescription: Status report\n---\nList blockers.",
+      "path": "SKILL.md"
+    },
+    "valid": false
+  },
+  {
+    "name": "native Skill instructions",
+    "schema": "SkillLoadReply",
+    "value": {
+      "protocol": 1,
+      "runId": "skill-load",
+      "description": "Status report",
+      "content": "List blockers."
+    },
+    "valid": true
+  },
+  {
+    "name": "native Skill requires instructions",
+    "schema": "SkillLoadReply",
+    "value": {
+      "protocol": 1,
+      "runId": "skill-load",
+      "description": "Status report",
+      "content": ""
+    },
+    "valid": false
   }
 ]

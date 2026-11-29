@@ -36,6 +36,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]>;
   listModels: ModelCatalog["list"];
+  loadSkill?(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }>;
 }
 
 export const agentServices = Object.freeze({

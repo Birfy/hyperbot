@@ -112,6 +112,16 @@ class MemoryExtractionReply(RunRequest):
     indices: list[Annotated[int, Field(ge=0, le=4)]] = Field(max_length=5)
 
 
+class SkillLoadRequest(RunRequest):
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    markdown: str = Field(min_length=1, max_length=7168)
+
+
+class SkillLoadReply(RunRequest):
+    description: str = Field(min_length=1, max_length=180)
+    content: str = Field(min_length=1, max_length=8192)
+
+
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -425,7 +435,7 @@ HOST_REPLIES = {
 
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
-    MemoryExtractionRequest, MemoryExtractionReply, WorkerAnswer,
+    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

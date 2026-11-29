@@ -8,6 +8,7 @@ const REQUEST_SCHEMA = {
   execute: "ExecutionRequest",
   "compact-context": "CompactContextRequest",
   "extract-memory": "MemoryExtractionRequest",
+  "load-skill": "SkillLoadRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
   discard: "Continuation",
@@ -86,6 +87,15 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
       || result.indices.some((index) => index >= statements.length)) throw new Error("Invalid Agent Core memory extraction reply");
     return result.indices;
+  }
+
+  async loadSkill(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }> {
+    const runId = randomUUID();
+    const response = await this.send("load-skill", { protocol: 1, runId, name, markdown }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("SkillLoadReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core Skill reply");
+    return { description: result.description, content: result.content };
   }
 
   async compactContext({ previous, sources, budget, model }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {

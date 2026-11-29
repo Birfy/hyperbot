@@ -68,6 +68,8 @@ export interface WorkerMessages {
   CompactContextRequest: RunEnvelope & { model?: BotModel; budget: number; messages: { role: "user" | "assistant"; text: string }[] };
   MemoryExtractionRequest: RunEnvelope & { model?: BotModel; statements: string[] };
   MemoryExtractionReply: RunEnvelope & { indices: number[] };
+  SkillLoadRequest: RunEnvelope & { name: string; markdown: string };
+  SkillLoadReply: RunEnvelope & { description: string; content: string };
   CompactContextReply: Answer & { processor: "FullCompactProcessor" };
   WorkerAnswer: Answer;
   WorkerPause: Pause;
