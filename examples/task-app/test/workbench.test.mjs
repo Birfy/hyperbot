@@ -411,9 +411,17 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await inbox.getByRole("heading", { name: "需要接管电脑 · Field Notes" }).waitFor();
   await inbox.getByRole("button", { name: /^打开任务/ }).click();
   await page.waitForURL(`**/#run/${desktopRun.id}`);
+  const desktop = page.getByRole("dialog", { name: "Field Notes的电脑" });
+  await page.route(`**/api/bots/${bot.id}/computer/lease`, (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { runId: desktopRun.id, expectedAttempt: 0 });
+    return route.continue({ postData: { runId: desktopRun.id, expectedAttempt: 1 } });
+  }, { times: 1 });
+  await page.locator("#detail-heading").getByRole("button", { name: "电脑", exact: true }).click();
+  await desktop.getByRole("button", { name: "接管电脑" }).click();
+  await desktop.getByText("任务已进入新的执行轮次。请查看当前状态后再操作。", { exact: true }).waitFor();
+  await desktop.getByRole("button", { name: "关闭", exact: true }).click();
   const takeover = page.getByRole("region", { name: "需要接管电脑" });
   await takeover.getByRole("button", { name: "打开电脑并接管" }).click();
-  const desktop = page.getByRole("dialog", { name: "Field Notes的电脑" });
   await desktop.getByRole("button", { name: "接管电脑" }).click();
   await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
   const input = desktop.getByRole("textbox", { name: "输入到电脑" });

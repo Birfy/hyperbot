@@ -1,7 +1,7 @@
-import type { BotComputer, ComputerInput, ComputerLease } from "@hyperbot/contracts";
+import type { BotComputer, ComputerInput, ComputerLease, ComputerTakeoverTarget } from "@hyperbot/contracts";
 import { $, api, ChatError, controls, h, notice, request, segment, submitted } from "./view.js";
 
-type Target = { botId: string; name: string; runId?: string; actionId?: string };
+type Target = { botId: string; name: string } & ComputerTakeoverTarget;
 type ActiveLease = ComputerLease & Pick<Target, "runId" | "actionId">;
 const statusLabels: Record<BotComputer["state"], string> = {
   disabled: "桌面未启用", sleeping: "休眠中", starting: "正在启动", ready: "已就绪",
@@ -58,7 +58,8 @@ export function openDesktop(target: Target, returned: () => void) {
   }
 
   function localLease(lease = heldLease()) {
-    if (lease && lease.runId === target.runId && (!target.actionId || lease.actionId === target.actionId)) return lease;
+    if (lease && lease.runId === target.runId && (!target.actionId || lease.actionId === target.actionId)
+      && (target.expectedAttempt === undefined || target.expectedAttempt === lease.runAttempt)) return lease;
   }
 
   function forget(lease: ActiveLease) {
@@ -175,8 +176,9 @@ export function openDesktop(target: Target, returned: () => void) {
   wake.onclick = () => void command(async () => { computer = await api(`${path}/wake`, {}); });
   sleep.onclick = () => void command(async () => { computer = await api(`${path}/sleep`, {}); });
   take.onclick = () => void command(async () => {
-    const lease = await api<ComputerLease>(`${path}/lease`, { runId: target.runId, actionId: target.actionId });
-    leases.set(target.botId, { ...lease, runId: target.runId, actionId: target.actionId });
+    const { runId, actionId, expectedAttempt } = target;
+    const lease = await api<ComputerLease>(`${path}/lease`, { runId, actionId, expectedAttempt });
+    leases.set(target.botId, { ...lease, runId, actionId, runAttempt: lease.runAttempt ?? expectedAttempt });
   });
   release.onclick = () => void command(async () => {
     const lease = localLease();
@@ -245,7 +247,7 @@ export function openDesktop(target: Target, returned: () => void) {
   void poll();
 }
 
-export function desktopButton(botId: string, name: string, runId?: string, actionId?: string) {
+export function desktopButton(botId: string, name: string, runId?: string, actionId?: string, attempt?: number) {
   return `<button type="button" data-cmd="desktop" data-id="${h(botId)}" data-name="${h(name)}"
-    data-run="${h(runId)}" data-action="${h(actionId)}">${actionId ? "打开电脑并接管" : "电脑"}</button>`;
+    data-run="${h(runId)}" data-action="${h(actionId)}" data-attempt="${h(runId ? attempt : undefined)}">${actionId ? "打开电脑并接管" : "电脑"}</button>`;
 }

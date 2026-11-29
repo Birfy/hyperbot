@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import type { ActionResolution, ComputerInput, MemberKind } from "@hyperbot/contracts";
+import type { ActionResolution, ComputerInput, ComputerTakeoverTarget, MemberKind } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
 type LocalAppAccount = { credential: string; accessKey: string };
@@ -188,7 +188,7 @@ export function mountDesktop(app: FastifyInstance) {
   });
   app.post<Id>("/api/bots/:id/computer/wake", ({ params, localClient }) => localClient.wakeComputer(params.id));
   app.post<Id>("/api/bots/:id/computer/sleep", ({ params, localClient }) => localClient.sleepComputer(params.id));
-  app.post<WithBody<{ runId?: string; actionId?: string }>>("/api/bots/:id/computer/lease", ({ params, body, localClient }) =>
+  app.post<WithBody<ComputerTakeoverTarget>>("/api/bots/:id/computer/lease", ({ params, body, localClient }) =>
     localClient.takeOverComputer(params.id, body));
   app.post<WithBody<{ token: string; input: ComputerInput }>>("/api/bots/:id/computer/input", ({ params, body, localClient, localSessionSignal }, reply) =>
     withDesktopRequest(localSessionSignal, reply, async (signal) => {

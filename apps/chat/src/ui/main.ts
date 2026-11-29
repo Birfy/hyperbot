@@ -655,7 +655,8 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
     <span class="status" data-state="${h(run.state)}">${h(labels[run.state])}</span>
     <div class="actions">
-      ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
+      ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared)
+        ? desktopButton(run.botId, nameOf(run.botId), run.id, undefined, runAttempt(run)) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">停止任务</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
@@ -1144,6 +1145,7 @@ async function perform(button: HTMLButtonElement) {
     }
     case "desktop": return openDesktop({
       botId: id, name: button.dataset.name ?? nameOf(id), runId: button.dataset.run || undefined, actionId: button.dataset.action || undefined,
+      expectedAttempt: button.dataset.attempt ? Number(button.dataset.attempt) : undefined,
     }, () => void refreshInbox());
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
     case "cancel": {

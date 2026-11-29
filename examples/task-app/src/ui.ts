@@ -295,7 +295,7 @@ function drawDetail(current: Selection) {
     <div class="heading-controls">${statusTag(run.state)}</div></div>
     <h2>${h(taskLabel(run.input))}</h2>
     <div class="actions run-controls">
-      ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
+      ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined, undefined, run.attempt ?? 0) : ""}
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">停止任务</button>` : ""}
       ${supports("handoff-retry") && (canRetryHandoff ?? (canPublish && run.parentRunId && run.state === "failed"))
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
@@ -599,7 +599,8 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "desktop":
       return openDesktop({ botId: id, name: button.dataset.name ?? "Bot", runId: button.dataset.run || undefined,
-        actionId: button.dataset.action || undefined }, () => { if (current) void refreshDetail(current).catch(notice); });
+        actionId: button.dataset.action || undefined, expectedAttempt: button.dataset.attempt ? Number(button.dataset.attempt) : undefined,
+      }, () => { if (current) void refreshDetail(current).catch(notice); });
   }
 }
 

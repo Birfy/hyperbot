@@ -3,7 +3,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
-  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
+  ComputerInput, ComputerLease, ComputerTakeoverTarget, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
@@ -364,7 +364,7 @@ export class HyperbotClient {
     });
   }
 
-  takeOverComputer(botId: string, target: { runId?: string; actionId?: string } = {}): Promise<ComputerLease> {
+  takeOverComputer(botId: string, target: ComputerTakeoverTarget = {}): Promise<ComputerLease> {
     return this.request(`${this.computerPath(botId)}/lease`, target);
   }
 

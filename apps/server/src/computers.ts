@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease } from "@hyperbot/contracts";
+import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease, type Run } from "@hyperbot/contracts";
 import type { ComputerBackend, DesktopBrowserCommand, ToolContext, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Store } from "./store.js";
@@ -9,7 +9,7 @@ type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
 type HumanPrincipal = Pick<Principal, "userId" | "appId" | "credentialId" | "requestOrigin">;
 type HumanLease = HumanPrincipal & {
-  digest: Buffer; runId: string | null; actionId: string | null; expiresAt: number;
+  digest: Buffer; runId: string | null; runAttempt?: number; actionId: string | null; expiresAt: number;
   botOperatorRevision?: number; runOperatorRevision?: number;
 };
 type Desktop = Identity & {
@@ -157,16 +157,22 @@ export class ComputerManager {
     }, { refreshIdle: false });
   }
 
-  async acquire(identity: Identity, principal: Principal, runId: string | null, actionId: string | null): Promise<ComputerLease> {
+  async acquire(identity: Identity, principal: Principal, runId: string | null, actionId: string | null,
+                expectedAttempt?: number): Promise<ComputerLease> {
+    const attempt = runId ? expectedAttempt ?? this.store.getRun(runId)?.attempt ?? 0 : undefined;
     return this.use(identity, async (desktop) => {
-      const valid = () => this.allowedHuman(principal, desktop.botId)
-        && (runId ? this.allowedRun(runId, principal, desktop.botId) : this.store.ownsBot(desktop.botId, principal.userId))
-        && (!actionId || this.pendingTakeover(desktop.botId, runId, actionId));
-      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      const requireTarget = () => {
+        const run = runId ? this.allowedRun(runId, principal, desktop.botId) : undefined;
+        if (!this.allowedHuman(principal, desktop.botId)
+          || (runId ? !run : !this.store.ownsBot(desktop.botId, principal.userId))
+          || (actionId && !this.pendingTakeover(desktop.botId, runId, actionId))) throw new ComputerError("computer_not_found", 404);
+        if (run && (run.attempt ?? 0) !== attempt) throw new ComputerError("run_attempt_changed");
+      };
+      requireTarget();
       if (runId && !this.compatible(runId)) throw new ComputerBackendChanged();
       await this.ensureReady(desktop);
       if (runId && !this.compatible(runId)) throw new ComputerBackendChanged();
-      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      requireTarget();
       this.prune(desktop);
       if (desktop.human && (!sameHolder(desktop.human, principal)
         || desktop.human.actionId !== actionId || desktop.human.runId !== runId)) throw new ComputerError("computer_already_leased");
@@ -174,17 +180,18 @@ export class ComputerManager {
       const token = randomBytes(32).toString("base64url");
       const expiresAt = this.clock() + 5 * 60_000;
       if (!desktop.human) await this.clearHumanClipboard(desktop);
-      if (!valid()) throw new ComputerError("computer_not_found", 404);
+      requireTarget();
       if (runId) {
         this.bindRun(runId);
         this.reserve(desktop, runId);
       }
       desktop.humanClipboard = true;
       desktop.human = { digest: this.leaseDigest(token), userId: principal.userId, appId: principal.appId,
-        credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, actionId,
+        credentialId: principal.credentialId, requestOrigin: principal.requestOrigin, expiresAt, runId, runAttempt: attempt, actionId,
         botOperatorRevision: this.store.operatorRevision("bots", desktop.botId, principal.userId),
         runOperatorRevision: runId ? this.store.operatorRevision("runs", runId, principal.userId) : undefined };
-      return { token, computerId: desktop.id, expiresAt: new Date(expiresAt).toISOString() };
+      return { token, computerId: desktop.id, expiresAt: new Date(expiresAt).toISOString(),
+        ...(attempt === undefined ? {} : { runAttempt: attempt }) };
     });
   }
 
@@ -405,9 +412,10 @@ export class ComputerManager {
 
   private prune(desktop: Desktop): void {
     const lease = desktop.human;
+    const permittedRun = lease?.runId ? this.allowedRun(lease.runId, lease, desktop.botId) : undefined;
     if (lease && (lease.expiresAt <= this.clock() || !this.allowedHuman(lease, desktop.botId)
       || this.store.operatorRevision("bots", desktop.botId, lease.userId) !== lease.botOperatorRevision
-      || (lease.runId && !this.allowedRun(lease.runId, lease, desktop.botId))
+      || (lease.runId && (!permittedRun || (permittedRun.attempt ?? 0) !== lease.runAttempt))
       || (lease.runId && !this.compatible(lease.runId))
       || (lease.runId && this.store.operatorRevision("runs", lease.runId, lease.userId) !== lease.runOperatorRevision)
       || (lease.actionId && !this.pendingTakeover(desktop.botId, lease.runId, lease.actionId)))) desktop.human = undefined;
@@ -422,16 +430,17 @@ export class ComputerManager {
       && this.store.canOperateBot(botId, principal.userId);
   }
 
-  private activeRun(id: string, botId: string): boolean {
+  private activeRun(id: string, botId: string): Run | undefined {
     const run = this.store.getRun(id);
-    return !!run && run.botId === botId && !isTerminal(run.state) && run.state !== "waiting_child" && this.store.canExecute(id);
+    if (run && run.botId === botId && !isTerminal(run.state) && run.state !== "waiting_child" && this.store.canExecute(id)) return run;
   }
 
-  private allowedRun(id: string, principal: HumanPrincipal, botId: string): boolean {
-    if (!this.activeRun(id, botId) || !this.store.canManageRun(id, principal.userId)) return false;
-    const group = this.store.getRun(id)?.groupId;
-    return group ? this.store.access.canUsePrincipal(principal, "groups") && this.store.groups.hasMember(group, "user", principal.userId)
+  private allowedRun(id: string, principal: HumanPrincipal, botId: string): Run | undefined {
+    const run = this.activeRun(id, botId);
+    if (!run || !this.store.canManageRun(id, principal.userId)) return undefined;
+    const allowed = run.groupId ? this.store.access.canUsePrincipal(principal, "groups") && this.store.groups.hasMember(run.groupId, "user", principal.userId)
       : this.store.access.canUsePrincipal(principal, "bots");
+    return allowed ? run : undefined;
   }
 
   private leaseDigest(token: string): Buffer {

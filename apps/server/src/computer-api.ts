@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ComputerError, type ComputerManager } from "./computers.js";
 import { parseComputerInput } from "./computer-input.js";
 import { validComputerFrame } from "./computer-frame.js";
-import { field, issue, value } from "./http.js";
+import { field, issue, validExpectedAttempt, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
 
@@ -94,7 +94,9 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     const body = request.body;
     const explicitRun = field(body, "runId", 64);
     const actionId = field(body, "actionId", 64);
-    if ((value(body, "runId") !== undefined && !explicitRun) || (value(body, "actionId") !== undefined && !actionId)) {
+    const expectedAttempt = value(body, "expectedAttempt");
+    if ((value(body, "runId") !== undefined && !explicitRun) || (value(body, "actionId") !== undefined && !actionId)
+      || !validExpectedAttempt(expectedAttempt) || (expectedAttempt !== undefined && !explicitRun && !actionId)) {
       return issue(reply, 400, "invalid_takeover_target");
     }
     const action = actionId ? store.actions.get(actionId) : undefined;
@@ -104,7 +106,7 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     if (runId && !managedRun(request, runId)) {
       return issue(reply, 404, "run_not_found");
     }
-    return perform(reply, async () => reply.code(201).send(await computers.acquire(id, request.principal, runId, actionId ?? null)));
+    return perform(reply, async () => reply.code(201).send(await computers.acquire(id, request.principal, runId, actionId ?? null, expectedAttempt)));
   });
   app.post<BotRoute>("/v1/bots/:id/computer/input", async (request, reply) => {
     const id = humanComputer(request);

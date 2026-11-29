@@ -427,6 +427,86 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   assert.deepEqual(backend.inputByDesktop.get(a.id), [move, move]);
 });
 
+test("a desktop takeover and its input token are bound to a single run attempt", { timeout: 15_000 }, async (t) => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const started = [Promise.withResolvers(), Promise.withResolvers()];
+  let calls = 0;
+  const runtime = { async execute({ runId }) {
+    const index = calls++;
+    started[index].resolve();
+    if (index === 0) {
+      await first.promise;
+      throw new Error("Fixture failure before any desktop input");
+    }
+    await second.promise;
+    return { protocol: 1, runId, output: "Finished the retry" };
+  } };
+  const { backend, client, computers } = await host(t, runtime);
+  const bot = await client.createBot("Retry observer", "Perform a desktop task.");
+  const schedule = await client.createSchedule({ name: "Desktop run", botId: bot.id, instruction: "Inspect this window.",
+    startAtLocal: "2099-03-01T09:00", timeZone: "UTC", cadence: "once" });
+  const run = await client.runScheduleNow(schedule.id, randomUUID());
+  const deadline = AbortSignal.timeout(5_000);
+  const target = { runId: run.runId, expectedAttempt: 0 };
+  const frameStarted = Promise.withResolvers();
+  const renderFrame = Promise.withResolvers();
+  try {
+    await started[0].promise;
+    const old = await client.takeOverComputer(bot.id, target);
+    const snapshot = backend.snapshot.bind(backend);
+    backend.snapshot = async (id) => {
+      frameStarted.resolve();
+      await renderFrame.promise;
+      return snapshot(id);
+    };
+    const frame = client.computerFrame(bot.id);
+    await frameStarted.promise;
+    const queuedTakeover = Promise.withResolvers();
+    const acquire = computers.acquire.bind(computers);
+    const acquisition = t.mock.method(computers, "acquire", (...args) => {
+      const request = acquire(...args);
+      queuedTakeover.resolve();
+      return request;
+    });
+    const staleTakeover = assert.rejects(client.takeOverComputer(bot.id, { runId: target.runId }),
+      { status: 409, code: "run_attempt_changed" });
+    await queuedTakeover.promise;
+    acquisition.mock.restore();
+    first.resolve();
+    assert.equal((await client.waitForRun(run.runId, undefined, deadline)).state, "failed");
+    const key = randomUUID();
+    for (;;) {
+      try { await client.retryAutomation(run.runId, key, 0); break; }
+      catch (error) {
+        if (error.code !== "automation_retry_unavailable") throw error;
+        await sleep(25, undefined, { signal: deadline });
+      }
+    }
+    await started[1].promise;
+    renderFrame.resolve();
+    await (await frame).arrayBuffer();
+    await staleTakeover;
+    const move = { type: "move", x: 12, y: 34 };
+    await assert.rejects(client.sendComputerInput(bot.id, old.token, move), { status: 409, code: "computer_lease_invalid" });
+    await assert.rejects(client.returnComputer(bot.id, old.token), { status: 409, code: "computer_lease_invalid" });
+    await assert.rejects(client.takeOverComputer(bot.id, target), { status: 409, code: "run_attempt_changed" });
+    assert.equal(backend.inputByDesktop.size, 0);
+    const fresh = await client.takeOverComputer(bot.id, { ...target, expectedAttempt: 1 });
+    assert.equal(fresh.runAttempt, 1);
+    assert.equal(fresh.computerId, old.computerId);
+    await client.sendComputerInput(bot.id, fresh.token, move);
+    await client.returnComputer(bot.id, fresh.token);
+    assert.deepEqual(backend.inputByDesktop.get(fresh.computerId), [move]);
+    second.resolve();
+    assert.equal((await client.waitForRun(run.runId, undefined, deadline)).output, "Finished the retry");
+  } finally {
+    renderFrame.resolve();
+    first.resolve();
+    second.resolve();
+  }
+});
+
 test("idle maintenance reclaims a faulted desktop and retries a failed stop", { timeout: 10_000 }, async (t) => {
   let now = Date.now();
   const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };

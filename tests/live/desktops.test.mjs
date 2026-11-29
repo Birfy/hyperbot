@@ -301,7 +301,8 @@ test("two real Linux desktops isolate files and login through host restart, slee
     takeover = (await client.listActions(runA.id)).find(({ kind }) => kind === "takeover");
     return !!takeover;
   });
-  const activeLease = await client.takeOverComputer(alpha.id, { actionId: takeover.id });
+  const activeLease = await client.takeOverComputer(alpha.id, { actionId: takeover.id, expectedAttempt: runA.attempt ?? 0 });
+  assert.equal(activeLease.runAttempt, runA.attempt ?? 0);
   async function browserTabs(bot) {
     const run = await client.createRun(bot.id, "List browser tabs", randomUUID());
     return (await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000))).output;

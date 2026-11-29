@@ -228,8 +228,9 @@ export interface BotComputer {
   requiresLeaseForFrame?: true;
 }
 export interface ComputerLease {
-  token: string; computerId: string; expiresAt: string;
+  token: string; computerId: string; expiresAt: string; runAttempt?: number;
 }
+export interface ComputerTakeoverTarget { runId?: string; actionId?: string; expectedAttempt?: number }
 export type ComputerInput =
   | { type: "move"; x: number; y: number }
   | { type: "click"; x: number; y: number; button?: "left" | "middle" | "right"; count?: 1 | 2 }
