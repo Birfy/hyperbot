@@ -72,7 +72,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
       await client.removeGroupMember(params.id, params.kind, params.memberId);
       return reply.code(204).send();
     });
-  app.get<Id & { Querystring: { before?: string } }>("/api/groups/:id/chat", ({ params, query, localClient: client }) => client.groupChat(params.id, query.before));
+  app.get<Id & { Querystring: { before?: string } }>("/api/groups/:id/chat", ({ params, query, localClient: client }) =>
+    client.groupChat(params.id, query.before, { includePendingDeliveries: true }));
   app.get<{ Params: { id: string; runId: string } }>("/api/groups/:id/runs/:runId/context",
     ({ params, localClient: client }) => client.groupRunContext(params.id, params.runId));
   app.get<Id>("/api/groups/:id/artifacts", ({ params, localClient: client }) => client.listGroupArtifacts(params.id));

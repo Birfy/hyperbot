@@ -81,11 +81,12 @@ export class GroupStore {
   }
 
   chatPage(groupId: string, before?: string) {
-    const page = this.conversations.page(groupId, before);
-    if (!page) return undefined;
+    // Later commits may already be in the page and must also remain eligible for SSE replay.
     const eventCursor = this.db.get<{ cursor: number }>(
       "SELECT COALESCE(MAX(id), 0) AS cursor FROM group_events WHERE group_id = ?", groupId,
     )!.cursor;
+    const page = this.conversations.page(groupId, before);
+    if (!page) return undefined;
     return { ...page, messages: page.messages.map(groupMessage), eventCursor };
   }
 

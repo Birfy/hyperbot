@@ -45,6 +45,13 @@ export class ResultDeliveries {
     return this.db.all<DeliveryRow>(`${select} WHERE d.run_id = ? ORDER BY d.rowid`, runId).map(view);
   }
 
+  pendingInGroup(groupId: string, ownerId: string, runIds: readonly string[]): ResultDelivery[] {
+    if (!runIds.length) return [];
+    return this.db.all<DeliveryRow>(`${select} JOIN runs r ON r.id = d.run_id
+      WHERE d.group_id = ? AND r.owner_id = ? AND d.message_id IS NULL
+      AND d.run_id IN (SELECT value FROM json_each(?)) ORDER BY d.rowid`, groupId, ownerId, JSON.stringify(runIds)).map(view);
+  }
+
   get(runId: string, id: string): ResultDelivery | undefined {
     const row = this.db.get<DeliveryRow>(`${select} WHERE d.run_id = ? AND d.id = ?`, runId, id);
     return row && view(row);

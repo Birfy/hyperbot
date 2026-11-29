@@ -839,11 +839,26 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByRole("button", { name: "完成", exact: true }).click();
   await page.locator("#composer").getByLabel("接手 Bot").selectOption({ label: "Quill" });
   await message(page, "发起群聊接力");
+  const pendingReply = page.locator("[data-pending-reply]").getByText("Quill 已接手并完成发布。", { exact: true });
+  await pendingReply.waitFor();
   await page.getByText("群聊回复待投递", { exact: true }).waitFor();
-  await page.reload();
-  await page.getByRole("button", { name: "重试投递", exact: true }).click();
-  await page.getByText("Quill 已接手并完成发布。", { exact: true }).waitFor();
-  assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
+  const { id: briefingGroupId } = (await userClient.listGroups()).find(({ name }) => name === "简报小组");
+  const { pendingDeliveries: [pendingDelivery] } = await userClient.groupChat(briefingGroupId, undefined, { includePendingDeliveries: true });
+  await Promise.all(Array.from({ length: 9 }, async (_, index) => {
+    const { runs: [run] } = await userClient.postGroupMessage(briefingGroupId,
+      { input: `后续简报任务 ${index}`, mentionedBotIds: [atlas.id] }, randomUUID());
+    await userClient.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
+  }));
+  const receiptsPath = `**/api/runs/${pendingDelivery.runId}/deliveries`;
+  await page.route(receiptsPath, (route) => route.abort());
+  try {
+    await page.reload();
+    await pendingReply.waitFor();
+    await page.getByRole("button", { name: "重试投递", exact: true }).click();
+    await page.locator("[data-message-id] > .message-text").filter({ hasText: /^Quill 已接手并完成发布。$/ }).waitFor();
+    await pendingReply.waitFor({ state: "hidden" });
+    assert.equal(await page.getByText("Quill 已接手并完成发布。", { exact: true }).count(), 1);
+  } finally { await page.unroute(receiptsPath); }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByText("Quill 已接手并完成发布。", { exact: true }).evaluate((reply) => reply.scrollIntoView({ block: "nearest" }));
   await page.screenshot({ path: join(output, "mobile-handoff.png") });
@@ -1110,7 +1125,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await pendingRow.getByRole("button", { name: "打开任务" }).click();
   const scheduledChild = page.locator(`[data-run-id="${scheduled.childRunId}"]`);
   await scheduledChild.getByRole("button", { name: "重试投递", exact: true }).click();
-  await page.getByText("工作日晨报已投递。", { exact: true }).waitFor();
+  await page.locator("[data-message-id] > .message-text").filter({ hasText: /^工作日晨报已投递。$/ }).waitFor();
   assert.equal((await scheduleHistory())[0].replyDeliveryStatus, "published");
   await page.getByRole("button", { name: "自动化" }).click();
   await scheduleRow.getByText(/^最近结果 · 完成 ·/).waitFor();

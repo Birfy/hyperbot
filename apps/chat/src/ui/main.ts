@@ -194,7 +194,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       drawMentions(current);
       drawLog(current);
       const runs = Array.from(current.runs.values());
-      void refreshArtifacts(current, runs.slice(-8).map(({ id }) => id));
+      void refreshArtifacts(current, [...new Set([...runs.slice(-8).map(({ id }) => id), ...current.pendingDeliveries.keys()])]);
       for (const run of runs.slice(0, -8)) {
         if (handoffEndedEarly(run)) void refreshGroupRun(current, run.id);
       }
@@ -387,6 +387,17 @@ function loadPage(current: Thread, page: GroupChatPage | ConversationPage, prepe
     if (!current.runs.has(run.id)) current.runs.set(run.id, run);
     current.source.set(run.id, sourceMessageId);
   }
+  if ("pendingDeliveries" in page && page.pendingDeliveries?.length) {
+    const replies = new Set([...current.messages.values()].map(({ runId }) => runId));
+    const publishedFiles = new Set([...current.messages.values()].flatMap(({ artifacts }) => artifacts ?? []).map(({ id }) => id));
+    for (const delivery of page.pendingDeliveries) {
+      const { runId, artifactId } = delivery;
+      if (artifactId ? publishedFiles.has(artifactId) || current.artifacts.get(runId)?.some(({ id, published }) => id === artifactId && published)
+        : replies.has(runId)) continue;
+      const pending = current.pendingDeliveries.get(runId) ?? [];
+      if (!pending.some(({ id }) => id === delivery.id)) current.pendingDeliveries.set(runId, [...pending, delivery]);
+    }
+  }
   if (prepend || first === undefined || first === page.messages[0]?.id) current.before = page.before;
 }
 
@@ -575,6 +586,7 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
         ? !current.artifacts.get(id)?.some((file) => file.id === artifactId && file.published) : !hasReply));
       if (pending.length) current.pendingDeliveries.set(id, pending);
       else current.pendingDeliveries.delete(id);
+      if (!current.runs.get(id)?.output && pending.some(({ artifactId }) => artifactId === null)) void refreshGroupRun(current, id);
     }
   }));
   if (thread === current) drawLog(current);
@@ -645,6 +657,8 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>
     ${current.kind === "group" ? outputPreview(run) : ""}
+    ${run.output && pending.some(({ artifactId }) => artifactId === null)
+      ? `<p class="message-text" data-pending-reply>${h(run.output)}</p>` : ""}
     ${pending.map(({ id, artifactId }) => {
       const file = artifacts.find((item) => item.id === artifactId);
       const label = artifactId ? file?.name ?? "群聊文件" : "群聊回复";

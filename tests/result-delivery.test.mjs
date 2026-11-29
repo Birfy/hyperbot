@@ -111,7 +111,12 @@ test("local publication rolls back partial effects and replays the saved result 
   await assert.rejects(observer.listResultDeliveries(run.id), { status: 404 });
   await assert.rejects(observer.retryResultDelivery(run.id, reply.id), { status: 404 });
 
-  const beforeRestart = (await owner.groupChat(group.id)).eventCursor;
+  const plainPage = await owner.groupChat(group.id);
+  assert(!Object.hasOwn(plainPage, "pendingDeliveries"));
+  const includePending = { includePendingDeliveries: true };
+  assert.deepEqual((await owner.groupChat(group.id, undefined, includePending)).pendingDeliveries, [reply, file]);
+  assert.deepEqual((await observer.groupChat(group.id, undefined, includePending)).pendingDeliveries, []);
+  const beforeRestart = plainPage.eventCursor;
   address = await boot({
     id: "test-publisher", version: "2",
     publish({ delivery, kind }, commit) {
@@ -153,6 +158,7 @@ test("local publication rolls back partial effects and replays the saved result 
   assert.deepEqual([postedReply.id, postedReply.text, postedReply.authorId], [repeats[0].messageId, output, bot.id]);
   assert.deepEqual([postedFile.id, postedFile.artifacts[0].id], [repeats[2].messageId, artifact.id]);
   assert.equal(await (await observer.downloadArtifact(artifact.id)).text(), document);
+  assert.deepEqual((await owner.groupChat(group.id, undefined, includePending)).pendingDeliveries, []);
   assert.deepEqual(await owner.getRun(run.id), final);
   assert.deepEqual([executes, resumes], [1, 1]);
   const updates = await Array.fromAsync(owner.events(run.id));

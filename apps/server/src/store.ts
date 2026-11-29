@@ -352,10 +352,14 @@ export class Store implements MemoryStore {
     return this.db.all(`SELECT ${runColumns} FROM runs WHERE conversation_id = ? ORDER BY rowid`, conversationId);
   }
 
-  groupChatPage(groupId: string, before?: string): GroupChatPage | undefined {
+  groupChatPage(groupId: string, before?: string, principal?: Principal): GroupChatPage | undefined {
     const page = this.groups.chatPage(groupId, before);
     if (!page) return undefined;
-    return { ...page, runs: this.messageRuns(groupId, page.messages.map(({ id }) => id)) };
+    const runs = this.messageRuns(groupId, page.messages.map(({ id }) => id));
+    if (!principal) return { ...page, runs };
+    const pendingDeliveries = this.access.canUse(principal, "groups") && this.groups.hasMember(groupId, "user", principal.userId)
+      ? this.deliveries.pendingInGroup(groupId, principal.userId, runs.map(({ run }) => run.id)) : [];
+    return { ...page, runs, pendingDeliveries };
   }
 
   groupRunContext(groupId: string, runId: string, principal: Principal): GroupRunContext | undefined {

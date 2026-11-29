@@ -454,7 +454,7 @@ Composio 重投通过签名和当前订阅授权校验后，相同事件 ID 和�
 
 定时、Webhook 或 Composio 任务失败后，运行记录会按权限和执行情况显示「重试任务」。SDK 使用 `retryAutomation(runId, idempotencyKey)`。重试沿用原任务、会话和已接收的输入，增加一次执行尝试并排在已入队任务之后。常规执行失败后，清理期间也可排队，执行器会等旧租约释放再领取。原事件重投仍返回同一个任务 ID。任务时间线保留先前失败原因。已经启动的接力通过接手任务恢复，已生成的结果通过投递回执恢复。已执行的写入、桌面操作和结果未知的工具调用会阻止任务重试。
 
-定时、Webhook 和 Composio 的历史以及最近结果通过 `replyDeliveryStatus` 报告群聊回复的投递状态。Bot 执行完成后，回复仍可能待投递。聊天插件将这类任务标为「回复待投递」，可从原群任务重试投递已生成的回复。
+定时、Webhook 和 Composio 的历史以及最近结果通过 `replyDeliveryStatus` 报告群聊回复的投递状态。Bot 执行完成后，回复仍可能待投递。聊天插件将这类任务标为「回复待投递」。发起者可以在原任务卡查看已保存的回复并重试投递。应用可用 `groupChat(groupId, before, { includePendingDeliveries: true })` 在群聊分页里取得当前发起者的待投递回执。
 
 群任务发起者可通过 `groupEvents(groupId, cursor, signal, { includeDeliveries: true })` 订阅回复与文件投递变化，并从保存的事件游标续接。已发布的消息和文件仍会通过普通群事件送达成员。
 

@@ -45,6 +45,24 @@ test("group chat snapshots retain source runs, page stable history and resume at
     ["group.message.created", "group.run.state_changed"]);
 });
 
+test("a group snapshot retains the cursor before a concurrent message commit", async (t) => {
+  const path = await tempDb(t);
+  const store = new Store(path);
+  const writer = new Store(path);
+  t.after(() => { store.close(); writer.close(); });
+  const group = store.groups.create("Shared room", localAdmin.userId);
+  store.postGroup(group.id, "Before snapshot", [], null, "before", localAdmin);
+  const page = store.conversations.page.bind(store.conversations);
+  t.mock.method(store.conversations, "page", (id, before) => {
+    const snapshot = page(id, before);
+    writer.postGroup(group.id, "Concurrent message", [], null, "concurrent", localAdmin);
+    return snapshot;
+  });
+  const snapshot = store.groupChatPage(group.id);
+  assert.deepEqual(snapshot.messages.map(({ text }) => text), ["Before snapshot"]);
+  assert.deepEqual(store.groups.eventsAfter(group.id, snapshot.eventCursor).map(({ message }) => message.text), ["Concurrent message"]);
+});
+
 test("schema v1 upgrades in place and migrated private submissions stay idempotent", async (t) => {
   const path = await tempDb(t);
   seedLegacyDatabase(path);

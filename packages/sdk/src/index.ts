@@ -277,9 +277,11 @@ export class HyperbotClient {
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/runs/${encodeURIComponent(runId)}/context`);
   }
 
-  groupChat(groupId: string, before?: string): Promise<GroupChatPage> {
-    const cursor = before ? `?before=${encodeURIComponent(before)}` : "";
-    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/chat${cursor}`);
+  groupChat(groupId: string, before?: string, options?: { includePendingDeliveries?: boolean }): Promise<GroupChatPage> {
+    const query = new URLSearchParams();
+    if (before) query.set("before", before);
+    if (options?.includePendingDeliveries) query.set("pendingDeliveries", "1");
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/chat${query.size ? `?${query}` : ""}`);
   }
 
   listGroupArtifacts(groupId: string): Promise<Artifact[]> {

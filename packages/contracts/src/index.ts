@@ -274,6 +274,7 @@ export interface GroupMessageInput {
 export interface GroupChatPage {
   messages: GroupMessage[];
   runs: { sourceMessageId: string; run: Run }[];
+  pendingDeliveries?: ResultDelivery[];
   eventCursor: number;
   before: string | null;
 }
