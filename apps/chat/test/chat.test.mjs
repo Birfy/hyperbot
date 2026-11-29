@@ -283,29 +283,49 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await triggerRow.getByRole("button", { name: "运行记录" }).click();
   await triggerRow.getByText("还没有运行记录。", { exact: true }).waitFor();
   const externalId = "msg_browser_commit";
-  const raw = JSON.stringify({
-    id: externalId, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Updates" },
-    metadata: { log_id: "log_browser", trigger_slug: triggerSlug, trigger_id: "ti_browser_github",
-      connected_account_id: "ca_browser_github", auth_config_id: "ac_browser", user_id: user.id },
-  });
-  const sentAt = String(Math.floor(Date.now() / 1000));
-  const signed = createHmac("sha256", signingKey).update(`${externalId}.${sentAt}.${raw}`).digest("base64");
-  const eventResponse = await fetch(new URL("/v1/hooks/composio", address), { method: "POST", body: raw, headers: {
-    "content-type": "application/json", "webhook-id": externalId, "webhook-timestamp": sentAt,
-    "webhook-signature": `v1,${signed}`, "x-composio-webhook-version": "V3",
-  } });
-  assert.equal(eventResponse.status, 202);
-  const { runId } = await eventResponse.json();
+  async function sendCommit(id) {
+    const raw = JSON.stringify({
+      id: id, type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Updates" },
+      metadata: { log_id: "log_browser", trigger_slug: triggerSlug, trigger_id: "ti_browser_github",
+        connected_account_id: "ca_browser_github", auth_config_id: "ac_browser", user_id: user.id },
+    });
+    const sentAt = String(Math.floor(Date.now() / 1000));
+    const signed = createHmac("sha256", signingKey).update(`${id}.${sentAt}.${raw}`).digest("base64");
+    const eventResponse = await fetch(new URL("/v1/hooks/composio", address), { method: "POST", body: raw, headers: {
+      "content-type": "application/json", "webhook-id": id, "webhook-timestamp": sentAt,
+      "webhook-signature": `v1,${signed}`, "x-composio-webhook-version": "V3",
+    } });
+    assert.equal(eventResponse.status, 202);
+    return eventResponse.json();
+  }
+  const { runId } = await sendCommit(externalId);
   assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).state, "failed");
+  for (let index = 1; index <= 11; index++) await sendCommit("msg_newer_commit_" + index);
   await triggerRow.getByRole("button", { name: "运行记录" }).click();
-  await triggerRow.getByText(externalId, { exact: true }).waitFor();
-  await triggerRow.getByText("执行器返回失败。", { exact: true }).waitFor();
-  await triggerRow.getByRole("button", { name: "重试任务" }).click();
-  await triggerRow.getByRole("button", { name: "重试任务" }).waitFor({ state: "hidden" });
+  await triggerRow.getByText("msg_newer_commit_11", { exact: true }).waitFor();
+  assert.equal(await triggerRow.getByRole("button", { name: "打开任务" }).count(), 10);
+  assert.equal(await triggerRow.getByText(externalId, { exact: true }).count(), 0);
+  await triggerRow.getByRole("button", { name: "显示更多", exact: true }).press("Enter");
+  const older = triggerRow.locator(".history p").filter({ hasText: externalId });
+  await older.getByText("执行器返回失败。", { exact: true }).waitFor();
+  assert.equal(await triggerRow.getByRole("button", { name: "打开任务" }).count(), 12);
+  assert.match(await page.locator(":focus").textContent(), /msg_newer_commit_1\b/);
+  await page.route("**/api/runs/" + runId + "/retry-automation", async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.ok(), true);
+    await sendCommit("msg_newer_commit_12");
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await older.getByRole("button", { name: "重试任务" }).click();
+  await older.getByRole("button", { name: "重试任务" }).waitFor({ state: "hidden" });
+  const openRetried = older.getByRole("button", { name: "打开任务" });
+  await openRetried.waitFor();
+  assert.equal(await triggerRow.getByRole("button", { name: "打开任务" }).count(), 13);
+  assert.equal(await openRetried.evaluate((element) => document.activeElement === element), true);
   assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).attempt, 1);
-  assert.deepEqual((await sdk.connectorTriggerHistory(trigger.id)).map((entry) => [entry.eventId, entry.runId, entry.runState]),
-    [[externalId, runId, "succeeded"]]);
-  await triggerRow.getByRole("button", { name: "打开任务" }).click();
+  assert.deepEqual((await sdk.connectorTriggerHistory(trigger.id)).filter((entry) => entry.eventId === externalId)
+    .map((entry) => [entry.eventId, entry.runId, entry.runState]), [[externalId, runId, "succeeded"]]);
+  await openRetried.click();
   const finished = page.getByRole("dialog", { name: "Field Scout", exact: true });
   await finished.getByText("会话仍可运行。", { exact: true }).waitFor();
   await finished.getByRole("button", { name: "关闭" }).click();

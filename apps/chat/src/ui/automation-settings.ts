@@ -301,31 +301,55 @@ type HistoryRow = {
   failureStage?: RunFailureStage;
 };
 
-async function showAutomationHistory(button: HTMLButtonElement, load: () => Promise<HistoryRow[]>) {
+const historyPageSize = 10;
+
+async function showAutomationHistory(button: HTMLButtonElement, load: () => Promise<HistoryRow[]>, count = historyPageSize,
+                                     focusRunId?: string) {
   const rows = await load();
   const slot = button.closest("li")?.querySelector<HTMLElement>(".history");
   if (!slot?.isConnected) return;
   slot.hidden = false;
-  slot.innerHTML = rows.length ? rows.slice(0, 10).map((row) => `<p>${h(new Date(row.at).toLocaleString())} · ${h(row.label)}
-    ${row.eventId ? `<code>${h(row.eventId)}</code>` : ""}
-    ${row.runId ? `<button type="button" data-cmd="open-action" data-id="${h(row.runId)}">打开任务</button>` : ""}
-    ${row.canRetry && row.runId ? `<button type="button" data-retry-run="${h(row.runId)}" data-attempt="${h(row.runAttempt)}">重试任务</button>` : ""}
-    ${row.failureStage ? `<small>${h(failureStageName[row.failureStage])}</small>` : ""}
-    ${row.error && row.error !== "cancelled" ? `<small>${h(failure(row.error))}</small>` : ""}</p>`).join("")
-    : "<p>还没有运行记录。</p>";
-  for (const retry of slot.querySelectorAll<HTMLButtonElement>("button[data-retry-run]")) {
-    const runId = retry.dataset.retryRun!;
-    const expectedAttempt = retry.dataset.attempt ? Number(retry.dataset.attempt) : undefined;
-    const key = crypto.randomUUID();
-    retry.onclick = async () => {
-      retry.disabled = true;
-      try {
-        await api(`/api/runs/${segment(runId)}/retry-automation`, { key, expectedAttempt });
-        await showAutomationHistory(button, load);
-        slot.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(runId)}"]`)?.focus();
-      } catch (error) { notice(error); }
-      finally { retry.disabled = false; }
-    };
+  if (!rows.length) {
+    slot.innerHTML = "<p>还没有运行记录。</p>";
+    return;
+  }
+  slot.innerHTML = '<div data-history-rows></div><button type="button" data-history-more hidden>显示更多</button>';
+  const list = $("[data-history-rows]", slot);
+  const more = $<HTMLButtonElement>("[data-history-more]", slot);
+
+  const append = (pageSize: number) => {
+    for (const row of rows.slice(list.childElementCount, list.childElementCount + pageSize)) {
+      const { runId, runAttempt: expectedAttempt } = row;
+      list.insertAdjacentHTML("beforeend", `<p tabindex="-1">${h(new Date(row.at).toLocaleString())} · ${h(row.label)}
+        ${row.eventId ? `<code>${h(row.eventId)}</code>` : ""}
+        ${runId ? `<button type="button" data-cmd="open-action" data-id="${h(runId)}">打开任务</button>` : ""}
+        ${row.canRetry && runId ? '<button type="button" data-retry-run>重试任务</button>' : ""}
+        ${row.failureStage ? `<small>${h(failureStageName[row.failureStage])}</small>` : ""}
+        ${row.error && row.error !== "cancelled" ? `<small>${h(failure(row.error))}</small>` : ""}</p>`);
+      const retry = list.lastElementChild?.querySelector<HTMLButtonElement>("[data-retry-run]");
+      if (!retry || !runId) continue;
+      const key = crypto.randomUUID();
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try {
+          await api(`/api/runs/${segment(runId)}/retry-automation`, { key, expectedAttempt });
+          await showAutomationHistory(button, load, list.childElementCount, runId);
+        } catch (error) { notice(error); }
+        finally { retry.disabled = false; }
+      };
+    }
+    more.hidden = list.childElementCount >= rows.length;
+  };
+
+  more.onclick = () => {
+    const firstAdded = list.childElementCount;
+    append(historyPageSize);
+    list.querySelectorAll<HTMLParagraphElement>("p")[firstAdded]?.focus();
+  };
+  const focusedRow = focusRunId ? rows.findIndex(({ runId }) => runId === focusRunId) : -1;
+  append(Math.max(count, focusedRow + 1));
+  if (focusRunId) {
+    (list.children[focusedRow]?.querySelector<HTMLButtonElement>('button[data-cmd="open-action"]') ?? button).focus();
   }
 }
 function localSchedule(schedule: Schedule) {
