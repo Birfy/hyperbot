@@ -452,6 +452,8 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 
 用户通过 `connectToolkit("github")` 打开 Connect Link，然后在 `listConnections` 查看已绑定的连接。基座核对回调状态、原连接 ID、归属用户、授权配置和连接状态。应用用 `grantConnection` 把连接下的指定工具授予 Bot，可用 `fixedArguments` 锁定如 `owner`、`repo` 的目标参数。群授权由群主配置，可供本群成员发起读取。账号所有者发起的写操作需要本人审批。撤销授权会使等待中的旧工具请求失效。
 
+持久任务记录首次执行时提供给 Bot 的连接授权。收到澄清答复、审批结果或重启后，只有当初提供且仍有效的授权可用于同一次执行。升级前的任务可继续使用已留下调用记录的授权。
+
 应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。规则可绑定同一 Bot 的私聊，或绑定群聊并指定接手 Bot。[Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
 
 运行 `pnpm test:composio`，用已授权的 Composio 账号从 Hyperbot 群聊经 Agent Core 读取测试仓库。验收通过回调确认账号状态，并核对固定仓库参数、独立应用的权限和本地授权撤销。测试使用本地确定性模型。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发此只读验收。

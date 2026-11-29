@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -16,10 +17,11 @@ const toolPath = fileURLToPath(new URL("./support/tool-extension.mjs", import.me
 const tool = "GITHUB_CREATE_AN_ISSUE";
 const input = { title: "Fixture issue title" };
 
-test("switch connector versions without losing grants or executing approvals against the wrong transport", { timeout: 45_000 }, async (t) => {
+test("durable connector work keeps its original transport and authorization binding", { timeout: 75_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-connector-extension-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const calls = join(folder, "calls.ndjson");
+  const database = join(folder, "connector.sqlite");
   const token = "connector-extension-api-token";
   const workerToken = "connector-extension-worker-token";
   const modelName = "connector-extension-fixture";
@@ -27,10 +29,15 @@ test("switch connector versions without losing grants or executing approvals aga
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const result = body.messages.findLast(({ role }) => role === "tool");
+    const clarification = body.messages.some(({ content }) => typeof content === "string" && content.includes("Clarify before connector"));
+    const answered = body.messages.some(({ tool_call_id }) => tool_call_id === "confirm-connector");
+    const result = body.messages.findLast(({ tool_call_id }) => tool_call_id === "write-fixture");
     const offered = body.tools?.some(({ function: entry }) => entry.name === tool);
     let message = { role: "assistant", content: result?.content ?? "Connector tool unavailable." };
-    if (!result && offered) message = { role: "assistant", content: null, tool_calls: [{
+    if (clarification && !answered) message = { role: "assistant", content: null, tool_calls: [{
+      id: "confirm-connector", type: "function", function: { name: "ask_user", arguments: JSON.stringify({ question: "Continue?" }) },
+    }] };
+    else if (!result && offered) message = { role: "assistant", content: null, tool_calls: [{
       id: "write-fixture", type: "function", function: { name: tool, arguments: JSON.stringify(input) },
     }] };
     modelReply(response, body, message, { id: randomUUID(), model: modelName });
@@ -42,7 +49,7 @@ test("switch connector versions without losing grants or executing approvals aga
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
   }, "Hyperbot worker listening at ");
   const launch = (version, paths) => start(t, process.execPath, "apps/server/dist/main.js", {
-    HYPERBOT_DB: join(folder, "connector.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: database, HYPERBOT_PORT: "0", HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PERSISTENT_AGENT: "1",
     HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_PUBLIC_URL: "https://hyperbot.example",
     HYPERBOT_COMPOSIO_TOOLKITS: JSON.stringify({ github: { authConfigId: "ac_fixture", tools: { [tool]: "write" } } }),
@@ -77,6 +84,9 @@ test("switch connector versions without losing grants or executing approvals aga
   const finish = (run) => owner.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
   const stable = await begin("Approve after inserting an independent module.");
   await stop(host.child);
+  const legacy = new DatabaseSync(database);
+  try { legacy.exec("ALTER TABLE agent_requests DROP COLUMN tool_bindings; PRAGMA user_version = 35"); }
+  finally { legacy.close(); }
   host = await launch("1", [toolPath, connectorPath]);
   owner = new HyperbotClient(host.address, token);
   assert.deepEqual(await owner.listActions(stable.run.id), [stable.action]);
@@ -100,4 +110,27 @@ test("switch connector versions without losing grants or executing approvals aga
   await owner.resolveAction(current.action.id, { decision: "approve" });
   assert.match((await finish(current.run)).output, /Fixture transport 2 completed/);
   assert.deepEqual(await readCalls(), [{ version: "1", tool, input }, { version: "2", tool, input }]);
+
+  await stop(host.child);
+  host = await launch("2", [connectorPath]);
+  owner = new HyperbotClient(host.address, token);
+  await owner.setBotTool(bot.id, "ask_user", true);
+  const paused = await begin("Clarify before connector execution.");
+  assert.equal(paused.action.kind, "clarification");
+  await owner.removeConnectionGrant(account.id, grant.id);
+  const replacement = await owner.grantConnection(account.id, { botId: bot.id, tool, fixedArguments: input });
+  assert.notEqual(replacement.id, grant.id);
+  await stop(host.child);
+  host = await launch("2", [connectorPath]);
+  owner = new HyperbotClient(host.address, token);
+  await owner.resolveAction(paused.action.id, { decision: "answer", text: "Continue" });
+  assert.match((await finish(paused.run)).output, /Tool unavailable/);
+  assert.deepEqual(await owner.listActions(paused.run.id), []);
+  assert.equal((await readCalls()).length, 2);
+
+  const withReplacement = await begin("Approve a new run using the renewed grant.");
+  assert.equal(withReplacement.action.kind, "approval");
+  await owner.resolveAction(withReplacement.action.id, { decision: "approve" });
+  assert.match((await finish(withReplacement.run)).output, /Fixture transport 2 completed/);
+  assert.deepEqual(await readCalls(), [{ version: "1", tool, input }, { version: "2", tool, input }, { version: "2", tool, input }]);
 });

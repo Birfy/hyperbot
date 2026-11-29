@@ -754,3 +754,10 @@ export function migrateDesktopRevision(db: Sqlite): void {
     PRAGMA user_version = 35;
   `));
 }
+
+export function migrateAgentToolBindings(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    ALTER TABLE agent_requests ADD COLUMN tool_bindings TEXT;
+    PRAGMA user_version = 36;
+  `));
+}

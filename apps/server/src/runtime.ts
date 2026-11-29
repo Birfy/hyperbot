@@ -4,7 +4,7 @@ import { maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import type { ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
-import type { ClaimedRun, Store } from "./store.js";
+import type { ClaimedRun, NativeAgentSnapshot, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
 import type { ToolOffer, ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
@@ -371,7 +371,8 @@ export class Queue {
         this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
           const offer = allowed?.get(call.name);
           const definition = offer && current.some((tool) => tool.definition.name === call.name
-            && tool.definition.version === offer.definition.version && tool.binding === offer.binding)
+            && tool.definition.version === offer.definition.version && tool.definition.effect === offer.definition.effect
+            && tool.binding === offer.binding)
             && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
           if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
           return { ...call, definition, binding: definition ? offer?.binding : undefined };
@@ -457,10 +458,13 @@ export class Queue {
     if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       return this.runtime.execute(request, target);
     }
-    const frozen = this.store.rememberNativeRequest(run, request);
+    const toolBindings = Object.fromEntries(Array.from(this.offered.get(run.id)?.values() ?? [])
+      .flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]));
+    const frozen = this.store.rememberNativeRequest(run, { request, toolBindings });
+    this.restoreToolOffers(run, frozen);
     const connection = this.agentState.open(run, principalId);
     try {
-      const result = await this.runtime.execute({ ...frozen, agentHost: connection.grant }, target);
+      const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
       return this.durableResult(run, result);
     } finally {
       connection.close();
@@ -481,22 +485,27 @@ export class Queue {
     return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
   }
 
+  private restoreToolOffers(run: Run, { request, toolBindings }: NativeAgentSnapshot): void {
+    const frozen = new Map(request.tools?.map((tool) => [tool.name, tool]));
+    const offers = this.currentTools(run).filter(({ definition, binding }) => {
+      const original = frozen.get(definition.name);
+      const expectedBinding = Object.hasOwn(toolBindings, definition.name) ? toolBindings[definition.name] : undefined;
+      return original?.version === definition.version && original.effect === definition.effect && binding === expectedBinding;
+    });
+    this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
+  }
+
   private async resume(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
                        enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (pause.nativeExecutionId) {
-      const request = this.store.nativeAgentRequest(run);
+      const snapshot = this.store.nativeAgentSnapshot(run);
       const scope = this.store.toolScope(run.id);
-      if (!this.agentState || !request || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
+      if (!this.agentState || !snapshot || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
         || this.store.tools.hasExecutingCalls(run.id) || !this.runtime.validateContinuation) throw new ContinuationUnavailable();
       const connection = this.agentState.open(run, scope.userId);
       try {
-        const nativeTarget = { ...target, nativeResume: { request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
-        const frozen = new Map(request.tools?.map((tool) => [tool.name, tool]));
-        const offers = this.currentTools(run).filter(({ definition }) => {
-          const original = frozen.get(definition.name);
-          return original?.version === definition.version && original.effect === definition.effect;
-        });
-        this.offered.set(run.id, new Map(offers.map((tool) => [tool.definition.name, tool])));
+        const nativeTarget = { ...target, nativeResume: { request: snapshot.request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
+        this.restoreToolOffers(run, snapshot);
         const result = await this.continueTools(run, pause, control, nativeTarget, enterExecution);
         return result && this.durableResult(run, result);
       } finally { connection.close(); }
