@@ -3,14 +3,15 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Bo
 import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
-  mergeRunPreview, notice, observeEvents, PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+  mergeRunPreview, notice, observeEvents, PendingSubmissions, request, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 const connectionLabels = { connecting: "Connecting", connected: "Live updates", reconnecting: "Reconnecting…",
   offline: "Disconnected", unavailable: "Task unavailable" };
 type Selection = {
   id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[];
-  deliveries: ResultDelivery[]; events: Map<number, RunEvent>;
+  deliveries: ResultDelivery[]; deliveryTargets: string[]; deliverySequence: number;
+  deliveryStatus: "checking" | "current" | "unavailable"; events: Map<number, RunEvent>;
   cursor: number; terminalAttempt?: number; sequence: number; connection: keyof typeof connectionLabels;
   stream?: EventFeed; handoffDelivery?: { runId: string; feed: EventFeed }; reload?: ReturnType<typeof setTimeout>;
 };
@@ -218,7 +219,8 @@ async function select(id: string, updateHistory = true) {
     return;
   }
   clearSelection();
-  const current: Selection = { id, actions: [], artifacts: [], inputs: [], deliveries: [], events: new Map(),
+  const current: Selection = { id, actions: [], artifacts: [], inputs: [], deliveries: [], deliveryTargets: [],
+    deliverySequence: 0, deliveryStatus: "current", events: new Map(),
     cursor: 0, sequence: 0, connection: "connecting" };
   selection = current;
   const destination = `#run/${id}`;
@@ -251,32 +253,48 @@ async function select(id: string, updateHistory = true) {
 async function refreshDetail(current: Selection) {
   const generation = ++current.sequence;
   const path = pathOf(current.id);
-  const summaryResult = api<RunSummary>(`${path}/summary`);
-  const [summary, actions, artifacts, inputs, deliveries] = await Promise.all([
-    summaryResult, api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
+  const [summary, actions, artifacts, inputs] = await Promise.all([
+    api<RunSummary>(`${path}/summary`), api<ActionRequest[]>(`/api/actions?runId=${segment(current.id)}`),
     api<Artifact[]>(`${path}/artifacts`), supports("group-artifacts") ? api<Artifact[]>(`${path}/input-artifacts`) : [],
-    summaryResult.then(async ({ canManage, delegated, run }) => {
-      if (!canManage || delegated || !run.groupId || !supports("result-delivery")) return [];
-      const [own, handoff] = await Promise.all([
-        api<ResultDelivery[]>(`${path}/deliveries`),
-        run.childRunId && run.state === "succeeded" ? api<ResultDelivery[]>(`${pathOf(run.childRunId)}/deliveries`) : [],
-      ]);
-      return [...own, ...handoff.filter(({ artifactId }) => artifactId === null)];
-    }),
   ]);
   if (selection !== current || generation !== current.sequence) return;
   current.summary = { ...summary, run: mergeRunPreview(summary.run, current.summary?.run) };
   current.actions = actions;
   current.artifacts = artifacts;
   current.inputs = inputs;
-  current.deliveries = deliveries;
+  updateDeliveryTargets(current, summary);
   if (page.items.some(({ run }) => run.id === current.id)) {
     page.items = page.items.flatMap((entry) => entry.run.id !== current.id ? [entry] : !state || summary.run.state === state ? [summary] : []);
     drawList();
   }
   drawDetail(current);
   drawTimeline(current);
-  followHandoffDelivery(current, deliveries.find(({ runId }) => runId !== current.id)?.runId);
+  void refreshDeliveryStatus(current);
+}
+
+function updateDeliveryTargets(current: Selection, { canManage, delegated, run }: RunSummary) {
+  const targets = canManage && !delegated && run.groupId && supports("result-delivery") ? [run.id] : [];
+  if (targets.length && run.childRunId && run.state === "succeeded") targets.push(run.childRunId);
+  if (targets.length === current.deliveryTargets.length && targets.every((id, index) => id === current.deliveryTargets[index])) return;
+  current.deliveryTargets = targets;
+  current.deliveries = current.deliveries.filter(({ runId }) => targets.includes(runId));
+  current.deliveryStatus = targets.length ? "checking" : "current";
+  followHandoffDelivery(current, targets[1]);
+}
+
+async function refreshDeliveryStatus(current: Selection) {
+  const targets = current.deliveryTargets;
+  if (!targets.length) return;
+  const sequence = ++current.deliverySequence;
+  const signal = AbortSignal.timeout(8_000);
+  const snapshots = await Promise.allSettled(targets.map(async (id) =>
+    (await request(`${pathOf(id)}/deliveries`, { signal })).json() as Promise<ResultDelivery[]>));
+  if (selection !== current || targets !== current.deliveryTargets || sequence !== current.deliverySequence) return;
+  current.deliveries = snapshots.flatMap((snapshot, index) =>
+    snapshot.status === "fulfilled" ? snapshot.value.filter(({ artifactId }) => index === 0 || artifactId === null) : []);
+  current.deliveryStatus = snapshots.some(({ status }) => status === "rejected") ? "unavailable" : "current";
+  drawDetail(current);
+  drawTimeline(current);
 }
 
 function drawDetail(current: Selection) {
@@ -313,6 +331,9 @@ function drawDetail(current: Selection) {
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
       ${current.artifacts.map((item) => artifactLink(item, { ...fileActions,
         canPublish: canPublish && !!run.groupId && !pending.some(({ artifactId }) => artifactId === item.id) })).join("")}</section>` : ""}
+    ${current.deliveryStatus === "unavailable" ? `<section class="panel"><h3>Delivery status</h3>
+      <p role="status">Some delivery receipts could not be loaded.</p>
+      <button type="button" data-cmd="refresh-delivery">Refresh delivery status</button></section>` : ""}
     ${pending.length ? `<section class="panel"><h3>Pending delivery</h3>${pending.map((item) => {
       const title = item.runId !== run.id ? "Group reply from the receiving bot"
         : item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "Task file" : "Group reply";
@@ -324,9 +345,11 @@ function drawDetail(current: Selection) {
 function drawTimeline(current: Selection) {
   const run = current.summary?.run;
   const archived = run && isDone(run.state) && current.terminalAttempt === (run.attempt ?? 0);
-  const waitingForDelivery = current.deliveries.some(({ status }) => status === "pending");
+  const deliveryLabel = current.deliveryStatus === "unavailable" ? "Delivery status unavailable"
+    : current.deliveryStatus === "checking" ? "Checking delivery"
+    : current.deliveries.some(({ status }) => status === "pending") ? "Awaiting delivery" : "Complete";
   $("#event-status").textContent = current.connection === "connected" && archived
-    ? (waitingForDelivery ? "Awaiting delivery" : "Complete") : connectionLabels[current.connection];
+    ? deliveryLabel : connectionLabels[current.connection];
   const events = [...current.events.values()].sort((left, right) => left.id - right.id);
   markup($("#timeline"), events.length ? events.map((event) => {
     const label = event.type === "run.state_changed" ? labels[event.state]
@@ -584,11 +607,12 @@ async function perform(button: HTMLButtonElement) {
       if (current?.id === id && selection === current) await refreshDetail(current);
       break;
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
+    case "refresh-delivery": if (current) return refreshDeliveryStatus(current); break;
     case "retry-delivery": {
       const pending = current?.deliveries.find((delivery) => delivery.id === id && delivery.status === "pending");
       if (current && pending) {
         const delivery = await api<ResultDelivery>(`${pathOf(pending.runId)}/deliveries/${segment(id)}/retry`, {});
-        if (selection === current) await refreshDetail(current);
+        if (selection === current) await refreshDeliveryStatus(current);
         if (delivery.status === "pending") notice("Delivery is pending. Saved results are still available.");
       }
       break;

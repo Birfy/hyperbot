@@ -572,9 +572,17 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal((await sdk.getRun(childId)).attempt, 2);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
   await page.getByRole("button", { name: "Retry delivery Group reply" }).waitFor();
-  await page.getByRole("button", { name: "Open parent task" }).click();
-  await page.waitForURL(`**/#run/${handoff.id}`);
-  await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
+  const childReceiptsPath = `**/api/runs/${childId}/deliveries`;
+  const unavailableReceipts = (route) => route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } });
+  await page.route(childReceiptsPath, unavailableReceipts);
+  try {
+    await page.getByRole("button", { name: "Open parent task" }).click();
+    await page.waitForURL(`**/#run/${handoff.id}`);
+    await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
+    await page.getByText("Some delivery receipts could not be loaded.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Could not open task" }).count(), 0);
+  } finally { await page.unroute(childReceiptsPath, unavailableReceipts); }
+  await page.getByRole("button", { name: "Refresh delivery status", exact: true }).click();
   await page.locator("#event-status").getByText("Awaiting delivery", { exact: true }).waitFor();
   const handoffDelivery = page.getByRole("button", { name: "Retry delivery Group reply from the receiving bot", exact: true });
   await handoffDelivery.waitFor();
