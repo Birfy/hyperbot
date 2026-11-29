@@ -116,7 +116,13 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const signingKey = "browser-project-signing-key";
   const verifier = new ComposioSdkTransport("browser-project-fixture");
   const disabledTriggers = [];
+  let authorizationCallback;
   const connector = new ComposioProvider(store, {
+    async link(_userId, _authConfigId, callback) {
+      authorizationCallback = callback;
+      return { url: "https://connect.example.test/browser-authorization", remoteId: "ca_browser_second" };
+    },
+    async isActive(account) { return account.remoteId === "ca_browser_second"; },
     async createTrigger(account, slug, config) {
       assert.deepEqual([account.remoteId, slug, config], ["ca_browser_github", triggerSlug, { owner: "demo", repo: "updates" }]);
       return "ti_browser_github";
@@ -309,6 +315,24 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await connections.getByText("还没有已授权账号。", { exact: true }).waitFor();
   await connections.getByText("本地访问已撤销，Composio 尚未确认远端撤销。", { exact: true }).waitFor();
   assert.equal((await sdk.listConnections())[0].status, "revoked");
+  await connections.getByRole("button", { name: "获取授权链接", exact: true }).click();
+  const authorizeLink = connections.getByRole("link", { name: "打开授权页面", exact: true });
+  assert.equal(await authorizeLink.getAttribute("href"), "https://connect.example.test/browser-authorization");
+  const refreshLink = connections.getByRole("button", { name: "授权后刷新", exact: true });
+  const checkedLink = page.waitForResponse((response) => new URL(response.url()).pathname.startsWith("/api/connections/link/"));
+  await refreshLink.click();
+  assert.deepEqual(await (await checkedLink).json(), { status: "pending" });
+  await connections.getByText("仍在等待授权完成。", { exact: true }).waitFor();
+  assert.equal(await authorizeLink.getAttribute("href"), "https://connect.example.test/browser-authorization");
+  const callback = new URL(authorizationCallback);
+  callback.searchParams.set("status", "success");
+  callback.searchParams.set("connected_account_id", "ca_browser_second");
+  assert.equal((await fetch(new URL(callback.pathname + callback.search, address))).status, 200);
+  await refreshLink.click();
+  await connections.getByText("授权完成，账号已连接。", { exact: true }).waitFor();
+  await connections.getByRole("button", { name: "撤销账号", exact: true }).waitFor();
+  assert.equal(await authorizeLink.count(), 0);
+  assert.equal((await sdk.listConnections()).filter(({ status }) => status === "active").length, 1);
   await connections.getByRole("button", { name: "关闭" }).click();
 
   const shared = await admin.createBot("Shared Scout", "Available in the recipient's app.");

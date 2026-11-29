@@ -505,7 +505,7 @@ HYPERBOT_PUBLIC_URL=https://hyperbot.example.com
 HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GITHUB_GET_A_REPOSITORY":"read","GITHUB_CREATE_AN_ISSUE":"write"},"triggers":["GITHUB_COMMIT_EVENT"]}}'
 ```
 
-用户通过 `connectToolkit("github")` 打开 Connect Link，然后在 `listConnections` 查看已绑定的连接。基座核对回调状态、原连接 ID、归属用户、授权配置和连接状态。应用用 `grantConnection` 把连接下的指定工具授予 Bot，可用 `fixedArguments` 锁定如 `owner`、`repo` 的目标参数。群授权由群主配置，可供本群成员发起读取。账号所有者发起的写操作需要本人审批。撤销授权会使等待中的旧工具请求失效。
+用户通过 `connectToolkit("github")` 打开 Connect Link，然后在 `listConnections` 查看已绑定的连接。应用可以用 `connectionLinkStatus(link.id)` 核对本次授权是否完成，并取得对应的本地账号 ID。状态查询限于发起授权的用户和应用。聊天插件在回调完成前会保留当前面板上的授权链接。基座核对回调状态、原连接 ID、归属用户、授权配置和连接状态。应用用 `grantConnection` 把连接下的指定工具授予 Bot，可用 `fixedArguments` 锁定如 `owner`、`repo` 的目标参数。群授权由群主配置，可供本群成员发起读取。账号所有者发起的写操作需要本人审批。撤销授权会使等待中的旧工具请求失效。
 
 持久任务记录首次执行时提供给 Bot 的连接授权。收到澄清答复、审批结果或重启后，只有当初提供且仍有效的授权可用于同一次执行。升级前的任务可继续使用已留下调用记录的授权。
 

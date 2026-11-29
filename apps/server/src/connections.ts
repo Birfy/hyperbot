@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AppConnection, ConnectionGrant, ToolDefinition } from "@hyperbot/contracts";
+import type { AppConnection, ConnectionGrant, ConnectionLinkStatus, ToolDefinition } from "@hyperbot/contracts";
 import type { ConnectorAccount, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
@@ -50,6 +50,21 @@ export class ConnectionStore {
         credential_id AS credentialId, request_origin AS requestOrigin
       FROM connector_links WHERE state_hash = ?
     `, this.digest(state));
+  }
+
+  linkStatus(id: string, principal: Principal): ConnectionLinkStatus | undefined {
+    const link = this.db.get<{ expiresAt: number; completedAt: string | null; connectionId: string | null;
+      accountStatus: AppConnection["status"] | null }>(`
+      SELECT l.expires_at AS expiresAt, l.completed_at AS completedAt, c.id AS connectionId, c.status AS accountStatus
+      FROM connector_links l LEFT JOIN connector_accounts c ON c.remote_account_id = l.remote_account_id
+        AND c.owner_id = l.owner_id AND c.toolkit = l.toolkit AND c.auth_config_id = l.auth_config_id
+      WHERE l.id = ? AND l.owner_id = ? AND l.application_id IS ?
+    `, id, principal.userId, principal.appId);
+    if (!link) return undefined;
+    if (link.completedAt && link.connectionId && link.accountStatus) {
+      return { status: link.accountStatus, connectionId: link.connectionId };
+    }
+    return { status: link.expiresAt <= Date.now() ? "expired" : "pending" };
   }
 
   activateLink(link: LinkRecord): boolean {

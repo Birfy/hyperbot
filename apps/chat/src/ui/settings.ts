@@ -1,4 +1,4 @@
-import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, LocalUser, Memory,
+import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, Group, LocalUser, Memory,
   MemoryRevision } from "@hyperbot/contracts";
 import { $, ChatError, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
@@ -153,16 +153,26 @@ function toolTitle(tool: string) {
   return names[tool] ?? tool;
 }
 
-export async function connections(bots: Bot[], groups: Group[], link?: ConnectionLink) {
-  const [toolkits, accounts] = await Promise.all([api<ConnectorToolkit[]>("/api/connectors"), api<AppConnection[]>("/api/connections")]);
+function authorizationPanel(link: ConnectionLink, status: ConnectionLinkStatus["status"]) {
+  const labels = { pending: "仍在等待授权完成。", active: "授权完成，账号已连接。", expired: "授权链接已过期，请获取新链接。",
+    revoked: "这次授权的账号已撤销。" };
+  const url = status === "pending" ? new URL(link.url) : undefined;
+  return `<section class="action-card"><h3>应用授权</h3><p role="status">${labels[status]}</p>
+    ${url?.protocol === "https:" ? `<a class="button primary" href="${h(url.href)}" target="_blank" rel="noopener noreferrer">打开授权页面</a>
+      <button id="refresh-connections" type="button">授权后刷新</button>` : ""}</section>`;
+}
+
+export async function connections(bots: Bot[], groups: Group[], link?: ConnectionLink, previousView?: HTMLElement): Promise<void> {
+  const status = link ? await api<ConnectionLinkStatus>(`/api/connections/link/${segment(link.id)}`) : undefined;
+  const [toolkits, accounts] = await Promise.all([
+    api<ConnectorToolkit[]>("/api/connectors"), api<AppConnection[]>("/api/connections"),
+  ]);
   const active = accounts.filter(({ status }) => status === "active");
   const permissions = new Map(await Promise.all(active.map(async ({ id }) =>
     [id, await api<ConnectionGrant[]>(`/api/connections/${segment(id)}/grants`)] as const)));
-  const safeLink = link ? new URL(link.url) : null;
-  const dialog = controls("已连接应用", `<div class="sheet-body">
-    ${safeLink?.protocol === "https:" ? `<section class="action-card"><h3>应用授权</h3>
-      <a class="button primary" href="${h(safeLink.href)}" target="_blank" rel="noopener noreferrer">打开授权页面</a>
-      <button id="refresh-connections" type="button">授权后刷新</button></section>` : ""}
+  if (previousView && (!previousView.isConnected || !previousView.closest("dialog")?.open)) return;
+  const dialog = controls("已连接应用", `<div class="sheet-body" data-connection-view>
+    <div data-authorization ${link && status ? "" : "hidden"}>${link && status ? authorizationPanel(link, status.status) : ""}</div>
     <form id="connect-toolkit" class="inline-form"><label>连接应用<select name="toolkit" required>${toolkits.map(({ slug }) =>
       `<option value="${h(slug)}">${h(slug)}</option>`).join("")}</select></label>
       <button type="submit" ${toolkits.length ? "" : "disabled"}>获取授权链接</button></form>
@@ -178,15 +188,39 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
           `<option value="${h(tool)}">${h(tool)}</option>`).join("")}</select></label>
         <label>固定参数（JSON，可选）<input name="args" placeholder='{"owner":"team","repo":"example"}'></label>
         <button type="submit">授权</button></form></details>` : ""}</section>`).join("") : '<p class="muted">还没有已授权账号。</p>'}</div>`);
-  const form = $<HTMLFormElement>("#connect-toolkit");
+  let pending = status?.status === "pending" ? link : undefined;
+  const view = $("[data-connection-view]", dialog);
+  const authorization = $("[data-authorization]", view);
+  const reload = () => connections(bots, groups, pending, view);
+  function bindRefresh() {
+    const button = authorization.querySelector<HTMLButtonElement>("#refresh-connections");
+    if (button) button.onclick = async () => {
+      button.disabled = true;
+      try { await reload(); }
+      catch (error) { if (view.isConnected && dialog.open) notice(error); }
+      finally { button.disabled = false; }
+    };
+  }
+  bindRefresh();
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    pending = undefined;
+    authorization.replaceChildren();
+    dialog.onclose = null;
+  };
+  const form = $<HTMLFormElement>("#connect-toolkit", dialog);
   form.onsubmit = (event) => {
     event.preventDefault();
     void submitted(form, async () => {
       const created = await api<ConnectionLink>("/api/connections", { toolkit: formValues(form)("toolkit") });
-      await connections(bots, groups, created);
+      if (!view.isConnected || !dialog.open) return;
+      pending = created;
+      authorization.innerHTML = authorizationPanel(created, "pending");
+      authorization.hidden = false;
+      bindRefresh();
+      $("a", authorization).focus();
     });
   };
-  dialog.querySelector("#refresh-connections")?.addEventListener("click", () => void connections(bots, groups).catch(notice));
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-disconnect], button[data-revoke]")) button.onclick = () => {
     const [account, grant] = (button.dataset.revoke ?? button.dataset.disconnect ?? "").split("/");
     const path = `/api/connections/${segment(account)}${grant ? `/grants/${segment(grant)}` : ""}`;
@@ -199,7 +233,7 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
         if (grant || !(error instanceof ChatError) || error.code !== "connection_revoked_locally") throw error;
         remoteRevocationUnconfirmed = true;
       }
-      await connections(bots, groups);
+      await reload();
       if (remoteRevocationUnconfirmed) notice("本地访问已撤销，Composio 尚未确认远端撤销。");
     })().catch(notice).finally(() => { button.disabled = false; });
   };
@@ -213,7 +247,7 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
         || Object.values(fixedArguments).some((item) => typeof item !== "string"))) throw new Error("固定参数应为 JSON 对象，每个值使用字符串。");
       await api(`/api/connections/${segment(grant.dataset.grant!)}`, { botId: value("botId"), tool: value("tool"),
         groupId: value("groupId") || undefined, fixedArguments });
-      await connections(bots, groups);
+      await reload();
     });
   };
 }

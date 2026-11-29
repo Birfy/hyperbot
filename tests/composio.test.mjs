@@ -149,6 +149,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
 
   const link = await owner.connectToolkit("github");
   assert.equal(link.url, "https://connect.example/ca_example_1");
+  assert.deepEqual(await owner.connectionLinkStatus(link.id), { status: "pending" });
+  await assert.rejects(observer.connectionLinkStatus(link.id), { status: 404 });
+  const alternateOwner = new HyperbotClient(base, await owner.issueAppCredential(scoped.id, (await owner.currentUser()).id));
+  await assert.rejects(alternateOwner.connectionLinkStatus(link.id), { status: 404 });
   assert.equal((await callback(0, "ca_wrong")).status, 400);
   assert.equal((await callback(0, links[0].remoteId, "invalid-state")).status, 400);
   activeOnComposio = false;
@@ -160,13 +164,16 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal(accounts.length, 1);
   const [first] = accounts;
   assert.equal(first.status, "active");
+  assert.deepEqual(await owner.connectionLinkStatus(link.id), { status: "active", connectionId: first.id });
   assert.equal(first.remoteId, undefined);
   assert.deepEqual(await observer.listConnections(), []);
   await assert.rejects(observer.revokeConnection(first.id), { status: 404 });
-  await owner.connectToolkit("github");
+  const secondLink = await owner.connectToolkit("github");
+  assert.deepEqual(await owner.connectionLinkStatus(secondLink.id), { status: "pending" });
   assert.equal((await callback(1)).status, 200);
   const [, second] = await owner.listConnections();
   assert.notEqual(second.id, first.id);
+  assert.deepEqual(await owner.connectionLinkStatus(secondLink.id), { status: "active", connectionId: second.id });
 
   const bot = await owner.createBot("Repo Bot", "Review repository updates");
   const group = await owner.createGroup("Repository");
@@ -286,6 +293,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await owner.getRun(queuedId)).state, "queued");
   canDisableOnComposio = false;
   await assert.rejects(owner.revokeConnection(first.id), { status: 502, code: "connection_revoked_locally" });
+  assert.deepEqual(await owner.connectionLinkStatus(link.id), { status: "revoked", connectionId: first.id });
   canDisableOnComposio = true;
   for (const id of [activeId, queuedId]) {
     const stopped = await owner.getRun(id);

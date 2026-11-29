@@ -35,6 +35,11 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
     return connections.list(request.principal.userId);
   });
 
+  app.get<{ Params: { id: string } }>("/v1/connections/link/:id", async (request, reply) => {
+    if (!canAccess(request)) return issue(reply, 403, "scope_required");
+    return connections.linkStatus(request.params.id, request.principal) ?? issue(reply, 404, "connection_not_found");
+  });
+
   app.post("/v1/connections/link", async (request, reply) => {
     if (!canAccess(request)) return issue(reply, 403, "scope_required");
     const toolkit = field(request.body, "toolkit", 32);

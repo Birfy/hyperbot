@@ -3,7 +3,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
-  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
+  ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
   GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
@@ -150,6 +150,10 @@ export class HyperbotClient {
 
   listConnections(): Promise<AppConnection[]> {
     return this.request("/v1/connections");
+  }
+
+  connectionLinkStatus(id: string): Promise<ConnectionLinkStatus> {
+    return this.request(`/v1/connections/link/${encodeURIComponent(id)}`);
   }
 
   connectToolkit(toolkit: string): Promise<ConnectionLink> {

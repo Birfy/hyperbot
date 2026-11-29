@@ -106,6 +106,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   });
   app.get("/api/connections", ({ localClient: client }) => client.listConnections());
   app.post<{ Body: { toolkit: string } }>("/api/connections", ({ body, localClient: client }) => client.connectToolkit(body.toolkit));
+  app.get<Id>("/api/connections/link/:id", ({ params, localClient: client }) => client.connectionLinkStatus(params.id));
   app.get<Id>("/api/connections/:id/grants", ({ params, localClient: client }) => client.listConnectionGrants(params.id));
   app.post<WithBody<ConnectionGrantSpec>>("/api/connections/:id/grants", ({ params, body, localClient: client }) => client.grantConnection(params.id, body));
   app.delete<{ Params: { id: string; grantId: string } }>("/api/connections/:id/grants/:grantId", async ({ params, localClient: client }, reply) => {
