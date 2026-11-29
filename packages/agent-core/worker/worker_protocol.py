@@ -122,6 +122,44 @@ class SkillLoadReply(RunRequest):
     content: str = Field(min_length=1, max_length=8192)
 
 
+McpName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]
+McpRevision = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class McpEndpoint(ProtocolModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    url: str = Field(min_length=1, max_length=2048)
+    authorization: str | None = Field(default=None, max_length=4096, pattern=r"^[ -~]+$")
+
+
+class McpDiscoverRequest(RunRequest):
+    server: McpEndpoint
+    names: list[McpName] = Field(min_length=1, max_length=32)
+
+
+class McpCatalogTool(ProtocolModel):
+    name: McpName
+    description: str = Field(min_length=1, max_length=3000)
+    parameters: dict
+    revision: McpRevision
+
+
+class McpDiscoverReply(RunRequest):
+    tools: list[McpCatalogTool] = Field(max_length=32)
+
+
+class McpCallRequest(RunRequest):
+    server: McpEndpoint
+    name: McpName
+    revision: McpRevision
+    arguments: dict
+
+
+class McpCallReply(RunRequest):
+    status: Literal["completed", "changed", "unavailable"]
+    content: str = Field(max_length=4096)
+
+
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -442,7 +480,7 @@ HOST_REPLIES = {
 
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
-    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, WorkerAnswer,
+    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

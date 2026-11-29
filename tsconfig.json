@@ -42,6 +42,9 @@
     },
     {
       "path": "./packages/hooks"
+    },
+    {
+      "path": "./packages/mcp"
     }
   ]
 }

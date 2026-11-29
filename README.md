@@ -69,6 +69,7 @@ flowchart LR
 | `@hyperbot/execution` | Run queue, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
+| `@hyperbot/mcp` | Optional Agent Core MCP tools with explicit grants and write approvals. |
 | `@hyperbot/hooks` | Optional, declarative Agent Core runtime hooks scoped to a Bot and operator. |
 | `@hyperbot/skills` | Optional, grant-scoped Skills loaded by the Agent Core worker. |
 | `@hyperbot/automation` | Schedule polling and Webhook verification. |
@@ -98,6 +99,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Tools | `toolServices.local` replaces the bundled set. Contribute to `toolServices.registered` for per-Bot tools or `toolServices.scoped` for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
 | Files and images | `storageServices.artifactAdapter` replaces byte storage. `toolServices.attachmentReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
 | Bot computers | `platformServices.computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `platformServices.desktopArchives` handles offline profiles. The bundled backend uses Docker. |
+| MCP tools | Add `mcpPlugin` from `@hyperbot/mcp` to connect a Streamable HTTP server and grant selected tools to Bots. |
 | Connected apps | `platformServices.connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
 | Schedules, webhooks, and delivery | `automationServices.schedulePoller` selects due candidates, `automationServices.webhookIngress` verifies signed input, and `groupServices.publisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |

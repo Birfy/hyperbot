@@ -13,6 +13,7 @@ import test from "node:test";
 import { writeProfile } from "../support/profiles.mjs";
 import { promisify } from "node:util";
 import { seedLegacyDatabase } from "../support/legacy-db.mjs";
+import { mcpFixture } from "../support/mcp.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
@@ -46,7 +47,7 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core, runtime, automation, skills, hooks] = ["contracts", "sdk", "core", "runtime", "automation", "skills", "hooks"].map((name) => {
+  const [contracts, sdk, core, runtime, automation, skills, hooks, mcp] = ["contracts", "sdk", "core", "runtime", "automation", "skills", "hooks", "mcp"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -90,7 +91,7 @@ test("previous and installed SDKs and independently built extensions work with t
   await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
   await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
     `overrides:\n  "@hyperbot/contracts": "file:./${contracts}"\n  "@hyperbot/runtime": "file:./${runtime}"\n  "@hyperbot/core": "file:./${core}"\n`);
-  const pluginPacks = [contracts, core, runtime, automation, skills, hooks];
+  const pluginPacks = [contracts, core, runtime, automation, skills, hooks, mcp];
   await Promise.all(pluginPacks.map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
   await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", ...pluginPacks.map((file) => `./${file}`)], {
     cwd: extensionDirectory, timeout: 15_000,
@@ -99,11 +100,17 @@ test("previous and installed SDKs and independently built extensions work with t
   const extensionReply = "The packaged extension is active.";
   await writeFile(join(extensionDirectory, "SKILL.md"),
     "---\nname: release-status\ndescription: Format a release status.\n---\nUse the configured release channel.");
+  const mcpDirectory = join(directory, "mcp-fixture");
+  await mkdir(mcpDirectory);
+  const mcpPeer = await mcpFixture(mcpDirectory);
+  t.after(() => new Promise((resolve) => mcpPeer.server.close(resolve)));
+  const mcpUrl = `http://127.0.0.1:${mcpPeer.server.address().port}/mcp`;
   await writeFile(join(extensionDirectory, "extension.mts"), `
     import { agentServices, automationServices, KeywordMemories, toolServices, type ServerExtensionV1 } from "@hyperbot/core";
     import { nativeWebhookIngress } from "@hyperbot/automation";
     import { nativeSkillsPlugin } from "@hyperbot/skills";
     import { nativeRunHooksPlugin } from "@hyperbot/hooks";
+    import { mcpPlugin } from "@hyperbot/mcp";
     import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
@@ -125,7 +132,9 @@ test("previous and installed SDKs and independently built extensions work with t
       grants: [{ botId: "legacy-bot", userId: "local-owner" }],
     }]), nativeRunHooksPlugin([{
       botId: "legacy-bot", userId: "local-owner", guidance: ["Packaged release hook is active."],
-    }])] satisfies HyperbotPlugin[];
+    }]), mcpPlugin([{ name: "release", url: ${JSON.stringify(mcpUrl)}, authorization: "Bearer fixture-mcp", tools: [
+      { name: "read", effect: "read", grants: [{ botId: "legacy-bot", userId: "local-owner" }] },
+    ] }])] satisfies HyperbotPlugin[];
     export default { apiVersion: 1, id: "release-check", version: "1", plugins } satisfies ServerExtensionV1;
   `);
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
@@ -135,7 +144,7 @@ test("previous and installed SDKs and independently built extensions work with t
   seedLegacyDatabase(db);
 
   let modelCalls = 0;
-  let extensionNotes, installedSkills, sawRunHook;
+  let extensionNotes, installedSkills, sawRunHook, sawMcp;
   const server = createServer(async (request, response) => {
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
@@ -145,6 +154,7 @@ test("previous and installed SDKs and independently built extensions work with t
       if (!result) {
         extensionNotes = JSON.parse(body.messages.findLast(({ role }) => role === "user").content).bot_notes;
         sawRunHook = body.messages.some(({ role, content }) => role === "system" && content.includes("Packaged release hook is active."));
+        sawMcp = body.tools.some(({ function: definition }) => definition.name === "mcp_release_read");
         installedSkills = body.tools.find(({ function: definition }) => definition.name === "read_skill")?.function.parameters.properties.name.enum;
       }
       const message = result ? { role: "assistant", content: result.content }
@@ -298,5 +308,6 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.deepEqual(extensionNotes, ["old note"]);
   assert.deepEqual(installedSkills, ["release-status"]);
   assert.equal(sawRunHook, true);
+  assert.equal(sawMcp, true);
   assert.equal(modelCalls, 4);
 });

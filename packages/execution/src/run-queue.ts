@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, ToolResult } from "@hyperbot/core";
-import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
+import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
@@ -593,6 +593,10 @@ export class Queue {
     } catch (error) {
       // Startup recovery classifies an executing tool as an unknown outcome.
       if (this.stopping && control.aborted) throw error;
+      if (error instanceof ToolNotDispatched) {
+        this.store.finishTool(call.id, "failed", error.message.slice(0, 8192).toWellFormed());
+        return false;
+      }
       if (error instanceof ComputerBackendChanged) {
         this.store.finishTool(call.id, "failed", "The desktop backend changed before this tool executed.");
         throw error;

@@ -32,11 +32,32 @@ export interface AgentRuntime {
   cancelExecution?(runId: string, executionId: string, workerId?: string): Promise<void>;
 }
 
+export interface McpEndpoint {
+  name: string;
+  url: string;
+  authorization?: string;
+}
+
+export interface McpCatalogTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  revision: string;
+}
+
+export interface McpCallReply {
+  status: "completed" | "changed" | "unavailable";
+  content: string;
+}
+
 export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]>;
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }>;
+  discoverMcp?(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
+  invokeMcp?(server: McpEndpoint, tool: Pick<McpCatalogTool, "name" | "revision">,
+             parameters: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply>;
 }
 
 export const agentServices = Object.freeze({
@@ -110,6 +131,8 @@ export interface ToolContext extends ToolScope {
 
 export const maxDesktopArtifactBytes = 8 * 1024 * 1024;
 export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
+
+export class ToolNotDispatched extends Error {}
 
 export interface ToolResult {
   content: string;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentCoreRuntime, ExecutionTarget, SummarizeContext } from "@hyperbot/core";
+import type { AgentCoreRuntime, ExecutionTarget, McpEndpoint, McpCatalogTool, McpCallReply, SummarizeContext } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -9,6 +9,8 @@ const REQUEST_SCHEMA = {
   "compact-context": "CompactContextRequest",
   "extract-memory": "MemoryExtractionRequest",
   "load-skill": "SkillLoadRequest",
+  "mcp-discover": "McpDiscoverRequest",
+  "mcp-call": "McpCallRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
   discard: "Continuation",
@@ -96,6 +98,26 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const result: unknown = await response.json();
     if (!isWorkerMessage("SkillLoadReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core Skill reply");
     return { description: result.description, content: result.content };
+  }
+
+  async discoverMcp(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]> {
+    const runId = randomUUID();
+    const response = await this.send("mcp-discover", { protocol: 1, runId, server, names }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("McpDiscoverReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP catalog");
+    return result.tools;
+  }
+
+  async invokeMcp(server: McpEndpoint, { name, revision }: Pick<McpCatalogTool, "name" | "revision">,
+                  input: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply> {
+    const runId = randomUUID();
+    const response = await this.send("mcp-call", { protocol: 1, runId, server, name, revision, arguments: input },
+      undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("McpCallReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP response");
+    return { status: result.status, content: result.content };
   }
 
   async compactContext({ previous, sources, budget, model }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {

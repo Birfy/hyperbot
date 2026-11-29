@@ -1,0 +1,14 @@
+{
+  "name": "@hyperbot/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": "./dist/index.js",
+  "files": ["dist"],
+  "dependencies": {
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/runtime": "workspace:*"
+  }
+}

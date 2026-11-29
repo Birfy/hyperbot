@@ -1907,6 +1907,226 @@
       "title": "HostWindowWrite",
       "type": "object"
     },
+    "McpCallReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "changed",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 4096,
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "status",
+        "content"
+      ],
+      "title": "McpCallReply",
+      "type": "object"
+    },
+    "McpCallRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpEndpoint"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Revision",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": true,
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "server",
+        "name",
+        "revision",
+        "arguments"
+      ],
+      "title": "McpCallRequest",
+      "type": "object"
+    },
+    "McpCatalogTool": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 3000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "title": "Parameters",
+          "type": "object"
+        },
+        "revision": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters",
+        "revision"
+      ],
+      "title": "McpCatalogTool",
+      "type": "object"
+    },
+    "McpDiscoverReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/McpCatalogTool"
+          },
+          "maxItems": 32,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "tools"
+      ],
+      "title": "McpDiscoverReply",
+      "type": "object"
+    },
+    "McpDiscoverRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpEndpoint"
+        },
+        "names": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "server",
+        "names"
+      ],
+      "title": "McpDiscoverRequest",
+      "type": "object"
+    },
+    "McpEndpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9-]{0,39}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "authorization": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "pattern": "^[ -~]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authorization"
+        }
+      },
+      "required": [
+        "name",
+        "url"
+      ],
+      "title": "McpEndpoint",
+      "type": "object"
+    },
     "MemoryExtractionReply": {
       "additionalProperties": false,
       "properties": {

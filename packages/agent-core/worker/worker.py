@@ -35,7 +35,7 @@ from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from worker_protocol import (
     AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
-    MemoryExtractionReply, MemoryExtractionRequest, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
+    MemoryExtractionReply, MemoryExtractionRequest, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
     WorkerAnswer, WorkerError, WorkerPause,
 )
 
@@ -514,6 +514,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/compact-context": (CompactContextRequest, None),
             "/internal/v1/extract-memory": (MemoryExtractionRequest, None),
             "/internal/v1/load-skill": (SkillLoadRequest, None),
+            "/internal/v1/mcp-discover": (McpDiscoverRequest, None),
+            "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
@@ -563,6 +565,14 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     self.send_error_reply(400, "invalid_skill")
                     return
                 response = SkillLoadReply(protocol=1, runId=request.runId, description=description, content=content)
+            elif isinstance(request, McpDiscoverRequest):
+                from native_mcp import discover
+                tools = self.await_worker(discover(request), 12)
+                response = McpDiscoverReply(protocol=1, runId=request.runId, tools=tools)
+            elif isinstance(request, McpCallRequest):
+                from native_mcp import call
+                status, content = self.await_worker(call(request), 22)
+                response = McpCallReply(protocol=1, runId=request.runId, status=status, content=content)
             elif is_step:
                 streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()

@@ -220,6 +220,18 @@ importers:
         specifier: ^5.6.2
         version: 5.12.8
 
+  packages/mcp:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/persistence:
     dependencies:
       '@hyperbot/agent-core':

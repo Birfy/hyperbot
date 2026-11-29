@@ -1,3 +1,4 @@
+import type { McpEndpoint, McpCatalogTool, McpCallReply } from "@hyperbot/core";
 import type { BotModel, BotModelCatalog, ExecutionRequest, GroupMessage, NativeToolResume, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import schema from "@hyperbot/contracts/worker-protocol-v1.json" with { type: "json" };
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -68,6 +69,10 @@ export interface WorkerMessages {
   CompactContextRequest: RunEnvelope & { model?: BotModel; budget: number; messages: { role: "user" | "assistant"; text: string }[] };
   MemoryExtractionRequest: RunEnvelope & { model?: BotModel; statements: string[] };
   MemoryExtractionReply: RunEnvelope & { indices: number[] };
+  McpDiscoverRequest: RunEnvelope & { server: McpEndpoint; names: readonly string[] };
+  McpDiscoverReply: RunEnvelope & { tools: McpCatalogTool[] };
+  McpCallRequest: RunEnvelope & { server: McpEndpoint; name: string; revision: string; arguments: Record<string, unknown> };
+  McpCallReply: RunEnvelope & McpCallReply;
   SkillLoadRequest: RunEnvelope & { name: string; markdown: string };
   SkillLoadReply: RunEnvelope & { description: string; content: string };
   CompactContextReply: Answer & { processor: "FullCompactProcessor" };

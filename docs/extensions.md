@@ -123,6 +123,36 @@ Agent Core applies guidance in `before_model_call` and rejects matching calls in
 
 A downstream plugin can contribute a synchronous selector to `runHookServices.policies`. It receives only the run scope and should return the same declarative guidance or tool names for the same scope until the policy changes. The Worker receives data over its private protocol. Policy rules grant no tool access and approvals still follow the host flow.
 
+## MCP tools
+
+Add `mcpPlugin` from `@hyperbot/mcp` to the profile. Each entry describes a Streamable HTTP MCP server, its allowed tool names, and the Bot and operator grants for each tool.
+
+```js
+import { mcpPlugin } from "@hyperbot/mcp";
+
+const grant = [{ botId: "REPLACE_WITH_BOT_ID", userId: "local-owner" }];
+
+export default {
+  apiVersion: 1,
+  id: "bulletin-mcp",
+  version: "1",
+  plugins: [mcpPlugin([{
+    name: "bulletin",
+    url: "https://bulletin.example/mcp",
+    tools: [
+      { name: "read", effect: "read", grants: grant },
+      { name: "append", grants: grant },
+    ],
+  }])],
+};
+```
+
+Tools appear as `mcp_bulletin_read` and `mcp_bulletin_append`. Set an explicit `exposedName` beginning with `mcp_` if generated names collide. Omitted `applicationId`, `groupId`, and `automationSource` match direct, operator-initiated runs. Assign `effect: "read"` only for tools the operator has verified as read-only. Write approval is the default, independent of MCP server annotations. [MCP tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/)
+
+Use HTTPS or literal loopback HTTP. An optional `authorization` value supplies the fixed credential for that server. Resolve the value privately in deployment configuration. The Agent Core Worker connects directly to the configured origin, discovers only explicitly named tools from the server catalog, and uses its MCP client lifecycle for each call. The catalog must be reachable when the profile activates. Hyperbot rechecks the selected schema and scope before dispatch. Changing the endpoint, credential, or tool definition invalidates old approvals. A write with an unknown outcome is recorded for verification, with one outbound submission.
+
+This plugin exposes MCP tools and their text or structured results. Additional transports, OAuth flows, MCP resources, and server prompts remain separate capabilities.
+
 ## Example tool
 
 ```js

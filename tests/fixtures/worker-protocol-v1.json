@@ -1463,5 +1463,118 @@
       }
     },
     "valid": false
+  },
+  {
+    "name": "MCP discovery",
+    "schema": "McpDiscoverRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "server": {
+        "name": "bulletin",
+        "url": "https://fixtures.example/mcp"
+      },
+      "names": [
+        "read"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "MCP discovery requires names",
+    "schema": "McpDiscoverRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "server": {
+        "name": "bulletin",
+        "url": "https://fixtures.example/mcp"
+      },
+      "names": []
+    },
+    "valid": false
+  },
+  {
+    "name": "MCP catalog",
+    "schema": "McpDiscoverReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read a bulletin.",
+          "parameters": {
+            "type": "object"
+          },
+          "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "MCP catalog cannot carry credentials",
+    "schema": "McpDiscoverReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "tools": [],
+      "authorization": "Bearer synthetic"
+    },
+    "valid": false
+  },
+  {
+    "name": "MCP call",
+    "schema": "McpCallRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "server": {
+        "name": "bulletin",
+        "url": "https://fixtures.example/mcp"
+      },
+      "name": "read",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "arguments": {}
+    },
+    "valid": true
+  },
+  {
+    "name": "MCP call requires a catalog revision",
+    "schema": "McpCallRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "server": {
+        "name": "bulletin",
+        "url": "https://fixtures.example/mcp"
+      },
+      "name": "read",
+      "arguments": {}
+    },
+    "valid": false
+  },
+  {
+    "name": "MCP reply",
+    "schema": "McpCallReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "status": "completed",
+      "content": "Bulletin."
+    },
+    "valid": true
+  },
+  {
+    "name": "MCP reply rejects a retry instruction",
+    "schema": "McpCallReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "status": "retry",
+      "content": ""
+    },
+    "valid": false
   }
 ]
