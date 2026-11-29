@@ -2,7 +2,7 @@
 
 Hyperbot is a TypeScript application server with a Python agent worker. The server can run without either reference app. External clients use a versioned HTTP API or the TypeScript SDK. The worker and a separately deployed desktop host use private protocols.
 
-The composition model follows the [development goal](development-goal.md). The plugin host assembles Agent Core execution, model discovery, context compaction, Bot memory policies, Computer backends, connector transports, schedule polling, and Webhook verification. Profiles choose the loaded providers and mount only the enabled automation routes. The server also exposes versioned ports for capabilities such as storage, routing, and delivery as they move into the same lifecycle.
+The composition model follows the [development goal](development-goal.md). `@hyperbot/runtime` is the base composition package. Feature plugins live in independently buildable `@hyperbot/*` workspace packages. Applications choose providers through profiles and start the selected transport. The SQLite and HTTP packages still group several state and route capabilities together.
 
 ```mermaid
 flowchart TB
@@ -24,8 +24,15 @@ flowchart TB
 
 | Location | Responsibility |
 | --- | --- |
-| [apps/server](../apps/server/src) | Authorization, API, scheduling, dispatch, recovery, tool execution, and desktop coordination |
-| [workers/agent](../workers/agent) | Agent Core, model requests, native interruptions, and runtime continuation |
+| [`@hyperbot/runtime`](../packages/runtime) | Plugin dependency resolution, activation, and lifecycle cleanup |
+| [`@hyperbot/agent-core`](../packages/agent-core) | Agent Core transport, model and context providers, execution protocol, and Python worker |
+| [`@hyperbot/automation`](../packages/automation) | Schedule polling and Webhook verification |
+| [`@hyperbot/computer`](../packages/computer) | Computer protocol, desktop host, and Docker and socket adapters |
+| [`@hyperbot/composio`](../packages/composio) | Composio account-bound transport and trigger adapter |
+| [`@hyperbot/persistence`](../packages/persistence) | SQLite provider, durable entities and run state, schema migrations, and backups |
+| [`@hyperbot/execution`](../packages/execution) | Queue, context preparation, tool registry, and execution-side coordination |
+| [`@hyperbot/http`](../packages/http) | HTTP and SSE transport, request authorization, and capability routes |
+| [apps/server](../apps/server/src) | Profile assembly and API, desktop, and maintenance launchers |
 | [packages/contracts](../packages/contracts/src) | Shared public types and the worker contract |
 | [packages/sdk](../packages/sdk/src) | HTTP and resumable event-stream client |
 | [packages/core](../packages/core/src) | Extension interfaces and default context policies |

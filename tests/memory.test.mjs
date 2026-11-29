@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { Store } from "../apps/server/dist/store.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
@@ -129,7 +129,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   t.after(() => new Promise((resolve) => model.close(resolve)));
   const key = "memory-test-owner-token-local";
   const workerToken = "memory-test-worker-token-local";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "memory-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
@@ -278,7 +278,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   t.after(() => new Promise((resolve) => model.close(resolve)));
   const key = "memory-resume-owner-token";
   const workerToken = "memory-resume-worker-token";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "memory-resume-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");

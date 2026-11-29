@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { lockFile } from "../apps/server/dist/data-directory.js";
+import { lockFile } from "../packages/persistence/dist/data-directory.js";
 import { openPersonalBot } from "./personal-profile.mjs";
 import { personalDirectory, personalSessionPath, publishPersonalSession } from "./personal-local.mjs";
 
@@ -74,7 +74,7 @@ async function serve() {
     const token = randomBytes(32).toString("hex");
     const workerToken = randomBytes(32).toString("hex");
     const python = process.env.HYPERBOT_PYTHON || (existsSync(".venv/bin/python") ? ".venv/bin/python" : "python3.12");
-    const startWorker = (port) => launch(python, "workers/agent/worker.py", {
+    const startWorker = (port) => launch(python, "packages/agent-core/worker/worker.py", {
       HYPERBOT_WORKER_PORT: port, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_API_TOKEN: "",
     });
     let recoveries = 0;

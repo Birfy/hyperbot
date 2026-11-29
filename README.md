@@ -21,7 +21,7 @@ You'll need Node.js 24, pnpm 11.25.0, Python 3.12, and an OpenAI-compatible mode
 pnpm install --frozen-lockfile
 pnpm build
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -r workers/agent/requirements.txt
+.venv/bin/python -m pip install -r packages/agent-core/worker/requirements.txt
 cp -n .env.example .env
 ```
 
@@ -62,7 +62,7 @@ The TypeScript server owns the public API, Bot and group membership, conversatio
 
 ## Plugins
 
-Hyperbot's architecture goal is **everything is a plugin**. The plugin host starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Agent services, Computer backends, and connector transports use that host. Choose `minimal`, `application`, or a local JSON profile with `HYPERBOT_PROFILE`. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
+Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Capability implementations belong in separately buildable `@hyperbot/*` packages. Choose `minimal`, `application`, or a local JSON profile with `HYPERBOT_PROFILE`. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
 
 | Capability | Built-in behavior and extension points |
 | --- | --- |

@@ -4,11 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createApi } from "../../apps/server/dist/api.js";
-import { ComposioProvider, readConnectorPolicy } from "../../apps/server/dist/composio.js";
-import { Sqlite } from "../../apps/server/dist/database.js";
-import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
-import { Store } from "../../apps/server/dist/store.js";
+import { createApi } from "../../packages/http/dist/api.js";
+import { ComposioProvider, readConnectorPolicy } from "../../packages/composio/dist/gateway.js";
+import { Sqlite } from "../../packages/persistence/dist/database.js";
+import { WorkerRuntime } from "../../packages/agent-core/dist/index.js";
+import { Store } from "../../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "./openai.mjs";
@@ -58,7 +58,7 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
     await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
 
     const workerToken = randomBytes(32).toString("hex");
-    worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
+    worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
       HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
       HYPERBOT_COMPOSIO_API_KEY: "",
       HYPERBOT_MODEL_KEY: "deterministic-local-model",

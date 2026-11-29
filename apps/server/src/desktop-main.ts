@@ -1,10 +1,11 @@
+import { activatePlugins } from "@hyperbot/runtime";
 import { lstat, mkdir, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { dirname } from "node:path";
-import { activatePlugins, platformServices } from "@hyperbot/core";
-import { createDesktopHost } from "./desktop-host.js";
-import { desktopSocketOwner, desktopSocketPath, desktopToken } from "./desktop-wire.js";
-import { lockFile } from "./data-directory.js";
+import { platformServices } from "@hyperbot/core";
+import { createDesktopHost } from "@hyperbot/computer/host";
+import { desktopSocketOwner, desktopSocketPath, desktopToken } from "@hyperbot/computer";
+import { lockFile } from "@hyperbot/persistence/data-directory";
 import { computerBackendPlugin } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
 import { desktopProviderRevision } from "./server-integrations.js";

@@ -1,0 +1,14 @@
+import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { Queue } from "./run-queue.js";
+
+export type QueueFactory = (...args: ConstructorParameters<typeof Queue>) => Pick<Queue, keyof Queue>;
+export const createQueue: QueueFactory = (...args) => new Queue(...args);
+
+export const executionServices = Object.freeze({ queue: pluginService<QueueFactory>("execution-queue") });
+
+export const executionPlugin: HyperbotPlugin = {
+  id: "execution-queue",
+  version: "1",
+  provides: [executionServices.queue],
+  activate(host) { host.provide(executionServices.queue, createQueue); },
+};

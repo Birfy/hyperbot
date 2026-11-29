@@ -1,0 +1,39 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../agent-core"
+    },
+    {
+      "path": "../automation"
+    },
+    {
+      "path": "../computer"
+    },
+    {
+      "path": "../composio"
+    },
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../execution"
+    },
+    {
+      "path": "../persistence"
+    },
+    {
+      "path": "../runtime"
+    }
+  ]
+}

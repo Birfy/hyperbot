@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { ComposioSdkTransport } from "../../apps/server/dist/composio.js";
+import { ComposioSdkTransport } from "../../packages/composio/dist/index.js";
 import { verifyComposioAgentRun } from "../support/composio-agent-run.mjs";
 import { composioSettings } from "../support/live-dependencies.mjs";
 

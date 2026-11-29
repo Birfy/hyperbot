@@ -10,14 +10,14 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import test from "node:test";
-import { Sqlite, migrateV1 } from "../apps/server/dist/database.js";
+import { Sqlite, migrateV1 } from "../packages/persistence/dist/database.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
 const exec = promisify(execFile);
 
-async function workerPid(supervisor, entry = "workers/agent/worker.py") {
+async function workerPid(supervisor, entry = "packages/agent-core/worker/worker.py") {
   const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,command="]);
   const worker = stdout.split("\n").map((line) => line.trim().split(/\s+/, 4))
     .find(([, parent, , file]) => Number(parent) === supervisor.pid && file === entry);

@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { localAdmin } from "../apps/server/dist/access.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { Store } from "../apps/server/dist/store.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { localAdmin } from "../packages/persistence/dist/access.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start } from "./support/process.mjs";
@@ -129,7 +129,7 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
     await new Promise((resolve) => model.close(resolve));
   });
   const workerToken = "concurrency-worker-token-ci";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "concurrent-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "local-fixture",
   }, "Hyperbot worker listening at ");

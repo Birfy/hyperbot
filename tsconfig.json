@@ -1,9 +1,41 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/contracts" },
-    { "path": "./packages/core" },
-    { "path": "./packages/sdk" },
-    { "path": "./apps/server" }
+    {
+      "path": "./packages/contracts"
+    },
+    {
+      "path": "./packages/core"
+    },
+    {
+      "path": "./packages/sdk"
+    },
+    {
+      "path": "./apps/server"
+    },
+    {
+      "path": "./packages/runtime"
+    },
+    {
+      "path": "./packages/automation"
+    },
+    {
+      "path": "./packages/agent-core"
+    },
+    {
+      "path": "./packages/computer"
+    },
+    {
+      "path": "./packages/composio"
+    },
+    {
+      "path": "./packages/persistence"
+    },
+    {
+      "path": "./packages/execution"
+    },
+    {
+      "path": "./packages/http"
+    }
   ]
 }

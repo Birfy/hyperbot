@@ -37,7 +37,7 @@ test("Agent Core previews arrive before the model finishes and replay from the S
 
   const workerToken = "stream-test-worker-token";
   const apiToken = "stream-test-owner-token-local";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: "stream-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");

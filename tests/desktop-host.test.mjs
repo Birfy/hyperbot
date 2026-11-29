@@ -5,8 +5,8 @@ import { request } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createDesktopHost } from "../apps/server/dist/desktop-host.js";
-import { RemoteComputerBackend } from "../apps/server/dist/remote-computer.js";
+import { createDesktopHost } from "../packages/computer/dist/desktop-host.js";
+import { RemoteComputerBackend } from "../packages/computer/dist/remote-computer.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
 

@@ -8,9 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { createApi } from "../apps/server/dist/api.js";
-import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../apps/server/dist/composio.js";
-import { Store } from "../apps/server/dist/store.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { ComposioProvider, readConnectorPolicy } from "../packages/composio/dist/gateway.js";
+import { ComposioSdkTransport } from "../packages/composio/dist/index.js";
+import { Store } from "../packages/persistence/dist/store.js";
 
 const read = "GITHUB_GET_A_REPOSITORY";
 const write = "GITHUB_CREATE_AN_ISSUE";

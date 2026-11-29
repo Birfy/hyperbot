@@ -1,5 +1,5 @@
-import { createBackup, restoreBackup, verifyBackup } from "./backup.js";
-import { DockerDesktopArchives } from "./desktop-archives.js";
+import { createBackup, restoreBackup, verifyBackup } from "@hyperbot/persistence/backup";
+import { DockerDesktopArchives } from "@hyperbot/computer/archives";
 import { loadServerExtensions } from "./server-extension.js";
 import { loadProfile } from "./profile.js";
 

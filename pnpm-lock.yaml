@@ -30,24 +30,36 @@ importers:
 
   apps/server:
     dependencies:
-      '@composio/core':
-        specifier: 0.32.0
-        version: 0.32.0(zod@4.6.7)
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
+      '@hyperbot/automation':
+        specifier: workspace:*
+        version: link:../../packages/automation
+      '@hyperbot/composio':
+        specifier: workspace:*
+        version: link:../../packages/composio
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../../packages/computer
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@js-temporal/polyfill':
-        specifier: 0.5.1
-        version: 0.5.1
-      ajv:
-        specifier: 8.20.0
-        version: 8.20.0
-      fastify:
-        specifier: ^5.6.2
-        version: 5.12.8
+      '@hyperbot/execution':
+        specifier: workspace:*
+        version: link:../../packages/execution
+      '@hyperbot/http':
+        specifier: workspace:*
+        version: link:../../packages/http
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../../packages/persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
 
   examples/task-app:
     dependencies:
@@ -62,6 +74,60 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
 
+  packages/agent-core:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+
+  packages/automation:
+    dependencies:
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/composio:
+    dependencies:
+      '@composio/core':
+        specifier: 0.32.0
+        version: 0.32.0(zod@4.6.7)
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+
+  packages/computer:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      fastify:
+        specifier: ^5.6.2
+        version: 5.12.8
+
   packages/contracts: {}
 
   packages/core:
@@ -69,6 +135,66 @@ importers:
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/execution:
+    dependencies:
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../computer
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+
+  packages/http:
+    dependencies:
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hyperbot/automation':
+        specifier: workspace:*
+        version: link:../automation
+      '@hyperbot/composio':
+        specifier: workspace:*
+        version: link:../composio
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../computer
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/execution':
+        specifier: workspace:*
+        version: link:../execution
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      fastify:
+        specifier: ^5.6.2
+        version: 5.12.8
 
   packages/local-app:
     dependencies:
@@ -81,6 +207,29 @@ importers:
       fastify:
         specifier: ^5.6.2
         version: 5.12.8
+
+  packages/persistence:
+    dependencies:
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../computer
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@js-temporal/polyfill':
+        specifier: 0.5.1
+        version: 0.5.1
+
+  packages/runtime: {}
 
   packages/sdk:
     dependencies:

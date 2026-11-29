@@ -24,9 +24,12 @@ test("previous and installed SDKs and independently built extensions work with t
   const serverFile = join(candidate, "server", "dist", "main.js");
   const workerFile = join(candidate, "worker", "worker.py");
   const require = createRequire(serverFile);
-  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "fastify"]) {
+  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "@hyperbot/runtime", "@hyperbot/agent-core", "@hyperbot/automation",
+    "@hyperbot/computer", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution", "@hyperbot/http"]) {
     assert((await realpath(require.resolve(name))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`), name);
   }
+  const requireHttp = createRequire(require.resolve("@hyperbot/http"));
+  assert((await realpath(requireHttp.resolve("fastify"))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`));
   for (const name of ["@hyperbot/chat", "@hyperbot/local-app", "@hyperbot/task-app", "playwright"]) {
     assert.throws(() => require.resolve(name), { code: "MODULE_NOT_FOUND" });
   }
@@ -42,7 +45,7 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core] = ["contracts", "sdk", "core"].map((name) => {
+  const [contracts, sdk, core, runtime, automation] = ["contracts", "sdk", "core", "runtime", "automation"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -85,22 +88,28 @@ test("previous and installed SDKs and independently built extensions work with t
   await mkdir(extensionDirectory);
   await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
   await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
-    `overrides:\n  "@hyperbot/core>@hyperbot/contracts": "file:./${contracts}"\n`);
-  await Promise.all([contracts, core].map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
-  await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", `./${contracts}`, `./${core}`], {
+    `overrides:\n  "@hyperbot/contracts": "file:./${contracts}"\n  "@hyperbot/runtime": "file:./${runtime}"\n  "@hyperbot/core": "file:./${core}"\n`);
+  const pluginPacks = [contracts, core, runtime, automation];
+  await Promise.all(pluginPacks.map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
+  await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", ...pluginPacks.map((file) => `./${file}`)], {
     cwd: extensionDirectory, timeout: 15_000,
   });
   const toolName = "read_release_status";
   const extensionReply = "The packaged extension is active.";
   await writeFile(join(extensionDirectory, "extension.mts"), `
-    import { agentServices, KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
+    import { agentServices, automationServices, KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
+    import { nativeWebhookIngress } from "@hyperbot/automation";
+    import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
     }
+    const plugins = [{ id: "bot-memory-recall", version: "2", provides: [agentServices.memoryRecall],
+      activate(host) { host.provide(agentServices.memoryRecall, new ReleaseMemories()); } }, {
+      id: "automation-webhook", version: "2", provides: [automationServices.webhookIngress],
+      activate(host) { host.provide(automationServices.webhookIngress, nativeWebhookIngress); },
+    }] satisfies HyperbotPlugin[];
     export default {
-      apiVersion: 1, id: "release-check", version: "1",
-      plugins: [{ id: "bot-memory-recall", version: "2", provides: [agentServices.memoryRecall],
-        activate(host) { host.provide(agentServices.memoryRecall, new ReleaseMemories()); } }],
+      apiVersion: 1, id: "release-check", version: "1", plugins,
       toolProviders: [{
         definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
           description: "Read the status of the installed candidate extension.",

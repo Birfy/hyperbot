@@ -1,6 +1,7 @@
-import { platformServices, type activatePlugins, type HyperbotPlugin } from "@hyperbot/core";
-import { ComputerManager } from "./computers.js";
-import type { Store } from "./store.js";
+import type { activatePlugins, HyperbotPlugin } from "@hyperbot/runtime";
+import { platformServices } from "@hyperbot/core";
+import { ComputerManager } from "@hyperbot/execution/computers";
+import type { Store } from "@hyperbot/persistence/store";
 
 export function desktopProviderRevision(host: Awaited<ReturnType<typeof activatePlugins>>,
                                         external: ReadonlyMap<string, HyperbotPlugin>): string | undefined {
@@ -29,7 +30,7 @@ export async function openIntegrations(store: Store, host: Awaited<ReturnType<ty
   if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password) {
     throw new Error("Hyperbot public URL for Composio must use HTTPS outside loopback");
   }
-  const { ComposioProvider, readConnectorPolicy } = await import("./composio.js");
+  const { ComposioProvider, readConnectorPolicy } = await import("@hyperbot/composio/gateway");
   const owner = host.provider(platformServices.connectorTransport);
   const revision = owner && external.has(owner.id) ? [owner.id, owner.version] : undefined;
   const connector = new ComposioProvider(store, transport, readConnectorPolicy(policy), url, env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, revision);

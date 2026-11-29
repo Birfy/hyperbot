@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import test from "node:test";
 import { promisify } from "node:util";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { agentHostReplySchemas, isWorkerMessage } from "../apps/server/dist/worker-protocol.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { agentHostReplySchemas, isWorkerMessage } from "../packages/agent-core/dist/index.js";
 
 const fixtures = JSON.parse(await readFile(new URL("./fixtures/worker-protocol-v1.json", import.meta.url), "utf8"));
 const sample = (name) => fixtures.find((entry) => entry.name === name).value;

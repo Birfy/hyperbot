@@ -1,4 +1,4 @@
-import { Sqlite, migrateV1 } from "../../apps/server/dist/database.js";
+import { Sqlite, migrateV1 } from "../../packages/persistence/dist/database.js";
 
 export function revertApplicationCredentials(db) {
   revertServicePrincipals(db);

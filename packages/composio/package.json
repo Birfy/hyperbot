@@ -1,0 +1,21 @@
+{
+  "name": "@hyperbot/composio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./gateway": "./dist/gateway.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@composio/core": "0.32.0",
+    "@hyperbot/core": "workspace:*",
+    "ajv": "8.20.0",
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/persistence": "workspace:*"
+  }
+}

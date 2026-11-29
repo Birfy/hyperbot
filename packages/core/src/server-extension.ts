@@ -1,6 +1,6 @@
 import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
-import type { HyperbotPlugin } from "./plugin-host.js";
+import type { HyperbotPlugin } from "@hyperbot/runtime";
 import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
 
 export interface ApplicationSubject { userId: string; appId: string | null }
@@ -79,6 +79,8 @@ export interface VerifiedTriggerEvent {
 }
 
 export interface ConnectorTransport {
+  /** Stable receipt binding when the provider can resume an uncertain trigger upsert. */
+  readonly triggerUpsertBinding?: string;
   link(userId: string, authConfigId: string, callbackUrl: string): Promise<{ remoteId: string; url: string }>;
   isActive(account: Pick<ConnectorAccount, "userId" | "toolkit" | "authConfigId" | "remoteId">): Promise<boolean>;
   disableAccount(remoteId: string): Promise<void>;
@@ -161,7 +163,5 @@ export interface ServerExtensionV1 {
   readonly toolProviders?: readonly ToolProvider[];
   readonly scopedToolProviders?: readonly ScopedToolProvider[];
   readonly connectorTransport?: VersionedConnectorTransport;
-  readonly scheduleSource?: (native: ScheduleSource) => ScheduleSource;
-  readonly webhookIngress?: WebhookIngress;
   readonly resultPublisher?: ResultPublisher;
 }

@@ -1,0 +1,22 @@
+{
+  "name": "@hyperbot/computer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./docker": "./dist/docker-computer.js",
+    "./remote": "./dist/remote-computer.js",
+    "./archives": "./dist/desktop-archives.js",
+    "./host": "./dist/desktop-host.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "fastify": "^5.6.2"
+  }
+}

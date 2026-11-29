@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { localOwnerId } from "../apps/server/dist/access.js";
-import { createApi } from "../apps/server/dist/api.js";
-import { ComputerManager } from "../apps/server/dist/computers.js";
-import { DesktopTransportUnavailable } from "../apps/server/dist/desktop-wire.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { Store } from "../apps/server/dist/store.js";
+import { localOwnerId } from "../packages/persistence/dist/access.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { ComputerManager } from "../packages/execution/dist/computers.js";
+import { DesktopTransportUnavailable } from "../packages/computer/dist/desktop-wire.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
@@ -201,7 +201,7 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
     await new Promise((resolve) => model.close(resolve));
     await rm(directory, { recursive: true, force: true });
   });
-  const newWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const newWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: modelName, HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
@@ -637,7 +637,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   }
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",

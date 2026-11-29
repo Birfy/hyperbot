@@ -1,7 +1,8 @@
+import type { HyperbotPlugin } from "@hyperbot/runtime";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { RollingSummary, type HyperbotPlugin, type ModelCatalog, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
-  type ToolProvider } from "@hyperbot/core";
+import type { ScopedToolProvider, ServerExtensionV1,
+  ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -20,13 +21,12 @@ const methods = {
   desktopArchives: ["captureIds", "capture", "checkRestore", "restore"],
   localTools: ["definitions", "execute"],
   connectorTransport: ["link", "isActive", "disableAccount", "loadTool", "execute", "createTrigger", "disableTrigger", "verifyEvent"],
-  webhookIngress: ["verify"],
   resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
 const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore",
   "attachmentTextReader", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
-const factories = ["scheduleSource", "modelCatalog"] as const;
+const factories = ["modelCatalog"] as const;
 const singleComponents = [...Object.keys(methods) as (keyof typeof methods)[], ...factories] as const;
 
 function hasMethods(value: unknown, required: readonly string[]): boolean {
@@ -99,33 +99,12 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   for (const name of factories) {
     if (loaded[name] !== undefined && typeof loaded[name] !== "function") throw new Error(`Invalid server extension component: ${name}`);
   }
-  if (loaded.webhookIngress?.verifyBearer !== undefined && typeof loaded.webhookIngress.verifyBearer !== "function") {
-    throw new Error("Invalid server extension component: webhookIngress");
-  }
   const retriever = loaded.memoryRetriever;
   if ((retriever?.retrieveIds !== undefined && typeof retriever.retrieveIds !== "function")
     || (retriever?.implementation !== undefined && !hasIdentity(retriever.implementation))) {
     throw new Error("Invalid server extension component: memoryRetriever");
   }
   return loaded;
-}
-
-export function configureModelCatalog(extension: Pick<ServerComponents, "modelCatalog">, native: ModelCatalog): ModelCatalog {
-  if (!extension.modelCatalog) return native;
-  const catalog = extension.modelCatalog(native);
-  if (!hasMethods(catalog, ["list"])) throw new Error("Server extension modelCatalog must return a model catalog");
-  return catalog;
-}
-
-export function configureContextCompressor(extension: Pick<ServerComponents, "contextCompressor">, summarize: SummarizeContext) {
-  const defaultCompressor = new RollingSummary(summarize, "agent-core-full-compact", "1");
-  const custom = extension.contextCompressor;
-  if (typeof custom !== "function") return custom ?? defaultCompressor;
-  const policy = custom({ defaultCompressor, summarize });
-  if (!hasMethods(policy, methods.contextCompressor) || !hasIdentity(policy)) {
-    throw new Error("Server extension contextCompressor must return a versioned context policy");
-  }
-  return policy;
 }
 
 export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env, profilePaths: readonly string[] = []) {
@@ -188,12 +167,4 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env,
   const backendOwner = owners.get("computerBackend");
   const computerBackendRevision = backendOwner ? `${backendOwner}@${modules.get(backendOwner)}` : undefined;
   return { components, modules, computerBackendRevision, toolProviderBindings, plugins };
-}
-
-export function configureScheduleSource(extension: Pick<ServerComponents, "scheduleSource"> | undefined,
-                                        native: ScheduleSource): ScheduleSource | undefined {
-  if (!extension?.scheduleSource) return undefined;
-  const source = extension.scheduleSource({ due: (now) => native.due(now).map(({ id }) => ({ id })) });
-  if (!hasMethods(source, ["due"])) throw new Error("Server extension scheduleSource must return a schedule source");
-  return source;
 }

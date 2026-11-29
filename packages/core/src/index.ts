@@ -3,10 +3,9 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { ConnectorTransport, ModelCatalog, SchedulePoller, ScheduleSource, WebhookIngress } from "./server-extension.js";
-import { pluginService } from "./plugin-host.js";
+import { pluginService } from "@hyperbot/runtime";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
-export { activatePlugins, pluginService, type HyperbotPlugin, type PluginContext, type PluginService } from "./plugin-host.js";
 export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, ContextCompressorFactory,
   DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter, ModelCatalog,
   PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,

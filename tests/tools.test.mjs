@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { createApi } from "../apps/server/dist/api.js";
-import { Store } from "../apps/server/dist/store.js";
-import { MemoryArtifactStore, ToolRegistry } from "../apps/server/dist/tools.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { Store } from "../packages/persistence/dist/store.js";
+import { ToolRegistry } from "../packages/execution/dist/tools.js";
+import { MemoryArtifactStore } from "../packages/persistence/dist/artifacts.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { start, stop } from "./support/process.mjs";
 
@@ -75,7 +76,7 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
 
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "hyperbot-fixture",

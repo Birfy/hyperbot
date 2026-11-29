@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { HyperbotClient, HyperbotHttpError } from "../packages/sdk/dist/index.js";
-import { Store } from "../apps/server/dist/store.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { start, stop } from "./support/process.mjs";
 
 const apiToken = "test-api-token-for-local-ci";
@@ -39,7 +39,7 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
 
-  const worker = await start(t, python, "workers/agent/worker.py", {
+  const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "hyperbot-fixture",

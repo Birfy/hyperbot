@@ -1,14 +1,10 @@
-import { dirname, join } from "node:path";
-import { activatePlugins, agentServices, automationServices, platformServices } from "@hyperbot/core";
-import { createApi } from "./api.js";
-import { WorkerRuntime } from "./runtime.js";
-import { Store } from "./store.js";
-import { FileArtifactStore, MemoryArtifactStore } from "./tools.js";
-import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
+import { persistenceServices, sqlitePlugin } from "@hyperbot/persistence";
+import { activatePlugins } from "@hyperbot/runtime";
+import { agentServices, automationServices, platformServices } from "@hyperbot/core";
+import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
+import { executionPlugin } from "@hyperbot/execution";
+import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
 import { loadServerExtensions } from "./server-extension.js";
-import { openServerStorage } from "./data-storage.js";
-import { agentPlugins } from "./agent-plugins.js";
-import { automationPlugins } from "./automation-plugins.js";
 import { platformPlugins } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
 import { openIntegrations } from "./server-integrations.js";
@@ -30,32 +26,28 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
   throw new Error("HYPERBOT_WORKER_URL must be a loopback HTTP URL without credentials");
 }
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
-const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const { features, extensions } = await loadProfile();
 const { components: extension, modules, computerBackendRevision, toolProviderBindings, plugins } =
   await loadServerExtensions(process.env, extensions);
-const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
-if (unlock) requireRestoredDirectory(dirname(path));
-const store = new Store(path, features, extension?.resultPublisher, extension);
-const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
-function closeStorage() {
-  try { storage.close(); } finally { unlock?.(); }
-}
-function closeUnstartedServer() {
-  try { store.close(); } finally { closeStorage(); }
-}
-if (process.argv.includes("--migrate-only")) {
-  closeUnstartedServer();
-  process.exit(0);
-}
-const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
+const migrateOnly = process.argv.includes("--migrate-only");
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
-const builtins = [
-  ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension,
-    !storage.memories || typeof storage.memories.captureMemories === "function"),
-  ...platformPlugins(process.env, features, extension, computerBackendRevision, [apiToken, workerToken]),
-  ...automationPlugins(store, extension),
-];
+const builtins = [sqlitePlugin(configuredPath, features, extension)];
+if (!migrateOnly) {
+  builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension, true),
+    ...platformPlugins(process.env, features, extension, computerBackendRevision, [apiToken, workerToken]));
+  const schedules = features.enabled("schedules");
+  const webhooks = features.enabled("webhooks");
+  if (schedules || webhooks) {
+    const { automationPlugins } = await import("@hyperbot/automation");
+    builtins.push(...automationPlugins({ schedules, webhooks }));
+  }
+  if (schedules) builtins.push({ id: "schedule-candidates", version: "1", provides: [automationServices.scheduleCandidates],
+    requires: [persistenceServices.store], activate(host) {
+      const state = host.require(persistenceServices.store);
+      host.provide(automationServices.scheduleCandidates, { due: (now) => state.schedules.due(now).map(({ id }) => ({ id })) });
+    },
+  });
+}
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
   ...(!features.enabled("desktop-cua") ? [platformServices.computerBackend.id] : []),
@@ -67,22 +59,28 @@ for (const plugin of plugins.values()) {
   if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
   composition.set(plugin.id, plugin);
 }
+const storage = Object.values(persistenceServices);
+if (migrateOnly) {
+  const maintenance = await activatePlugins([...composition.values()], storage, "required");
+  await maintenance.close();
+  process.exit(0);
+}
 const required = [
-  ...Object.values(agentServices),
+  ...storage, httpServices.api, ...Object.values(agentServices),
   ...(features.enabled("schedules") ? [automationServices.schedulePoller] : []),
   ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : []),
 ];
-const host = await activatePlugins([...composition.values()], required).catch((error: unknown) => {
-  closeUnstartedServer();
-  throw error;
-});
+const host = await activatePlugins([...composition.values()], required);
 let app: ReturnType<typeof createApi>;
 try {
+  const store = host.require(persistenceServices.store);
+  const memories = host.require(persistenceServices.memories);
+  const artifacts = host.require(persistenceServices.artifacts);
   const { computers, connector } = await openIntegrations(store, host, plugins, process.env);
-  app = createApi({
-    store, memories: storage.memories ?? store, token: apiToken, runtime: host.require(agentServices.runtime),
+  app = host.require(httpServices.api)({
+    store, closeStoreOnClose: false, memories, token: apiToken, runtime: host.require(agentServices.runtime),
     modelCatalog: host.require(agentServices.models),
-    memoryCapture: host.require(agentServices.memoryCapture) ?? undefined,
+    memoryCapture: memories.captureMemories ? host.require(agentServices.memoryCapture) ?? undefined : undefined,
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: extension?.identity, webhookIngress: host.get(automationServices.webhookIngress),
@@ -97,13 +95,10 @@ try {
     logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
   });
 } catch (error) {
-  try { await host.close(); } finally { closeUnstartedServer(); }
+  await host.close();
   throw error;
 }
-app.addHook("onClose", async () => {
-  try { await host.close(); }
-  finally { closeStorage(); }
-});
+app.addHook("onClose", () => host.close());
 
 let closing = false;
 const stop = () => {

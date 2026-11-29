@@ -5,11 +5,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { Sqlite } from "../apps/server/dist/database.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { localAdmin } from "../apps/server/dist/access.js";
-import { Store } from "../apps/server/dist/store.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { Sqlite } from "../packages/persistence/dist/database.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { localAdmin } from "../packages/persistence/dist/access.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
@@ -139,7 +139,7 @@ test("real Worker reports provider failure with the run ID and never writes prom
 
   const interpreter = process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python";
   const workerToken = "safe-worker-diagnostics-token";
-  const worker = await start(t, interpreter.includes("/") ? resolve(interpreter) : interpreter, resolve("workers/agent/worker.py"), {
+  const worker = await start(t, interpreter.includes("/") ? resolve(interpreter) : interpreter, resolve("packages/agent-core/worker/worker.py"), {
     HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL: "diagnostics-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
     HYPERBOT_MODEL_KEY: "worker-diagnostics-test-key",

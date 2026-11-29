@@ -15,7 +15,7 @@ test("profiles omit integrations from minimal startup and preserve Bot data when
   const hook = join(folder, "minimal.mjs");
   await writeFile(hook, `import { registerHooks } from "node:module";
 registerHooks({ resolve(url, context, next) {
-  if (/composio\\.js|docker-computer\\.js|remote-computer\\.js|schedule-api\\.js|webhook-api\\.js|@composio\\/core|@hyperbot\\/local-app/.test(url)) {
+  if (/composio\\.js|docker-computer\\.js|remote-computer\\.js|schedule-api\\.js|webhook-api\\.js|@composio\\/core|@hyperbot\\/(?:local-app|automation|composio|computer\\/(?:docker|remote|host))/.test(url)) {
     throw new Error(\"Minimal profile loaded an application adapter\");
   }
   return next(url, context);

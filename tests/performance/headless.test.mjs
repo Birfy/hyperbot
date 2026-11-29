@@ -163,7 +163,7 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
   const apiToken = "hyperbot-benchmark-api-token";
   const workerToken = "hyperbot-benchmark-worker-token";
   const startAll = performance.now();
-  const worker = await start(t, python, "workers/agent/worker.py", {
+  const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: modelName,
     HYPERBOT_MODEL_URL: provider.url, HYPERBOT_MODEL_KEY: "performance-fixture-key",
   }, "Hyperbot worker listening at ");

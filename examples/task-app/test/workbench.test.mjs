@@ -7,10 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createChatApp } from "../../../apps/chat/dist/server.js";
-import { createApi } from "../../../apps/server/dist/api.js";
-import { ComputerManager } from "../../../apps/server/dist/computers.js";
-import { Store } from "../../../apps/server/dist/store.js";
-import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
+import { createApi } from "../../../packages/http/dist/api.js";
+import { ComputerManager } from "../../../packages/execution/dist/computers.js";
+import { Store } from "../../../packages/persistence/dist/store.js";
+import { WorkerRuntime } from "../../../packages/agent-core/dist/index.js";
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { start } from "../../../tests/support/process.mjs";
@@ -155,7 +155,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
     async clearClipboard() {},
   };
   const model = await fixtureModel(t);
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerKey, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "workbench-model", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture", HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ");

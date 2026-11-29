@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: workers/agent/requirements.txt
+          cache-dependency-path: packages/agent-core/worker/requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: |
           printf 'HYPERBOT_HEADLESS_DIR=%s\nHYPERBOT_PREVIOUS_SDK=%s\nHYPERBOT_SDK_PACKS_DIR=%s\n' \
@@ -62,7 +62,7 @@ jobs:
           archive="$RUNNER_TEMP/hyperbot-headless-${GITHUB_SHA}.tar.gz"
           pnpm --filter @hyperbot/server --prod deploy --legacy "$staging/server"
           mkdir -p "$staging/worker" "$HYPERBOT_HEADLESS_DIR"
-          cp workers/agent/*.py workers/agent/requirements.txt "$staging/worker/"
+          cp packages/agent-core/worker/*.py packages/agent-core/worker/requirements.txt "$staging/worker/"
           tar -C "$staging" -czf "$archive" server worker
           rm -r "$staging"
           tar -C "$HYPERBOT_HEADLESS_DIR" -xzf "$archive"
@@ -73,6 +73,9 @@ jobs:
           pnpm --dir packages/contracts pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/sdk pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/core pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
+          for plugin in runtime agent-core automation computer composio persistence execution http; do
+            pnpm --dir "packages/$plugin" pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
+          done
       - name: Build the previous SDK from its original commit
         env:
           PREVIOUS_SDK_SHA: ${{ inputs.previous_sdk_sha }}
@@ -113,6 +116,14 @@ jobs:
           path: |
             ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-contracts-*.tgz
             ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-core-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-runtime-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-agent-core-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-automation-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-computer-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-composio-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-persistence-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-execution-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-http-*.tgz
           if-no-files-found: error
           retention-days: 7
 

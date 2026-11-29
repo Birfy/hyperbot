@@ -9,10 +9,10 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { WorkerRuntime } from "../apps/server/dist/runtime.js";
-import { Store } from "../apps/server/dist/store.js";
-import { ToolRegistry } from "../apps/server/dist/tools.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { Store } from "../packages/persistence/dist/store.js";
+import { ToolRegistry } from "../packages/execution/dist/tools.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start } from "./support/process.mjs";
@@ -62,7 +62,7 @@ async function fixtureModel(t, paused = [], approvals = [], reply = "Completed")
 }
 
 function startWorker(t, model, port = "0") {
-  return start(t, python, "workers/agent/worker.py", {
+  return start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: port,
     HYPERBOT_MODEL: "recovery-fixture", HYPERBOT_MODEL_URL: model.url, HYPERBOT_MODEL_KEY: "local-test-key",
   }, "Hyperbot worker listening at ");

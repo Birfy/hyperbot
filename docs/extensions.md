@@ -47,13 +47,13 @@ export default {
 } satisfies ServerExtensionV1;
 ```
 
-The existing port configuration below remains available. New services can be declared with `pluginService<T>(id)`. See [the development goal](development-goal.md) for the profile migration and verification requirements.
+Declare new services with `pluginService<T>(id)` from `@hyperbot/runtime`. Import capability helpers from the owning `@hyperbot/*` package. See [the development goal](development-goal.md) for the remaining migrations and verification requirements.
 
 ### Automation providers
 
 `automation-schedule` provides `automationServices.schedulePoller`. Its `due(now, signal)` method may query an application scheduler asynchronously and return Hyperbot schedule IDs. Use `automationServices.scheduleCandidates` to query the built-in due IDs. Polls are serialized. Each poll receives an abort signal with a five-second deadline and shutdown cancellation. The host considers at most 100 unique candidates from the first 1,000 entries and validates timing, rule state, ownership, destination, and idempotency when enqueueing.
 
-`automation-webhook` provides `automationServices.webhookIngress`. It can delegate to `automationServices.nativeWebhookIngress` for built-in HMAC and Bearer verification. The host enforces request liveness, current rule and credential checks, payload mapping, and event deduplication. The legacy `scheduleSource` and `webhookIngress` ports continue to supply the default providers.
+`automation-webhook` provides `automationServices.webhookIngress`. It can delegate to `automationServices.nativeWebhookIngress` for built-in HMAC and Bearer verification. The host enforces request liveness, current rule and credential checks, payload mapping, and event deduplication. Both providers ship in `@hyperbot/automation` and are replaced through the `plugins` array.
 
 ## Example tool
 
@@ -98,7 +98,6 @@ Enable the tool for a bot with `setBotTool(botId, "release_channel", true)`. Use
 | `scopedToolProviders` | Offer tools dynamically using the authorized run's `ToolScope`. Return only tools that run may use. The host validates their schemas and checks the module version and provider binding again before execution. The provider receives its original binding when the tool runs. |
 | `computerBackend`, `desktopArchives` | Supply desktop lifecycle, view and input, optional browser and file operations, and offline profile export or restore. The standalone host expects 1024 × 768 frames and file transfer. Record a checkpoint revision when backend compatibility depends on the implementation. |
 | `connectorTransport` | Replace provider account linking, schema loading, execution, and triggers. Keep the configured toolkit allowlist and account boundaries. Return the verified event creation time in `occurredAt` as Unix milliseconds for new deliveries after a provider trigger has been rebound. A changed transport version invalidates continuations tied to the previous implementation. |
-| `scheduleSource`, `webhookIngress` | Select candidate schedule IDs or authenticate raw webhook requests. The host retains final due-time, permission, deduplication, and destination checks. `verifyBearer` is optional for custom webhook ingress. |
 | `resultPublisher` | Publish via the transaction's group-write callback. Delivery receipts preserve the publisher version and support retry from saved output. |
 
 See [the extension contract](../packages/core/src/server-extension.ts), [tool interfaces](../packages/core/src/index.ts), and [context policy types](../packages/core/src/context.ts). Run the [headless release test](../tests/release/headless.test.mjs) for an example of a downstream TypeScript project that compiles and loads a separate tool and memory retriever.

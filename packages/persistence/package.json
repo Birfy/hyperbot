@@ -1,0 +1,22 @@
+{
+  "name": "@hyperbot/persistence",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./*": "./dist/*.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hyperbot/agent-core": "workspace:*",
+    "@hyperbot/computer": "workspace:*",
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/runtime": "workspace:*",
+    "@js-temporal/polyfill": "0.5.1"
+  }
+}

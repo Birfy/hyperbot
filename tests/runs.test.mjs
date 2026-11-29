@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { createApi } from "../apps/server/dist/api.js";
-import { Store } from "../apps/server/dist/store.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 

@@ -1,0 +1,242 @@
+import { randomUUID } from "node:crypto";
+import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
+import type { AgentCoreRuntime, ExecutionTarget, SummarizeContext } from "@hyperbot/core";
+import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
+
+const WORKER_STREAM = "application/x-ndjson";
+const REQUEST_SCHEMA = {
+  execute: "ExecutionRequest",
+  "compact-context": "CompactContextRequest",
+  "extract-memory": "MemoryExtractionRequest",
+  resume: "ResumeRequest",
+  continuation: "Continuation",
+  discard: "Continuation",
+  cancel: "RunRequest",
+  "cancel-execution": "RunRequest",
+} as const;
+
+type WorkerRoute = keyof typeof REQUEST_SCHEMA;
+
+export class ContinuationUnavailable extends Error {}
+export class WorkerUnavailable extends Error {}
+export class WorkerInterrupted extends Error {
+  constructor(readonly code: "worker_disconnected" | "worker_timeout", cause?: unknown) {
+    super(code, { cause });
+  }
+}
+
+export class WorkerRuntime implements AgentCoreRuntime {
+  private workerModel?: { workerId: string; acceptsImages?: boolean; model?: BotModel };
+
+  constructor(private baseUrl: URL, private token: string, private timeout = 95_000) {}
+
+  async workerId(): Promise<string | null> {
+    try {
+      const response = await fetch(new URL("/internal/v1/health", this.baseUrl), {
+        headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(1_200), redirect: "error",
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return null;
+      }
+      const state: unknown = await response.json();
+      if (!isWorkerMessage("HealthReply", state)) return null;
+      const images = response.headers.get("x-hyperbot-model-accepts-images");
+      const acceptsImages = images === "0" || images === "1" ? images === "1" : undefined;
+      const candidate = { id: response.headers.get("x-hyperbot-model-id"), acceptsImages };
+      this.workerModel = { workerId: state.workerId, acceptsImages,
+        model: isWorkerMessage("ModelSelection", candidate) ? candidate : undefined };
+      return state.workerId;
+    } catch {
+      return null;
+    }
+  }
+
+  acceptsImages(workerId: string | undefined): boolean | undefined {
+    const entry = this.workerModel;
+    return entry && entry.workerId === workerId ? entry.model?.acceptsImages ?? entry.acceptsImages : undefined;
+  }
+
+  defaultModel(workerId: string | undefined): BotModel | undefined {
+    return this.workerModel?.workerId === workerId ? this.workerModel?.model : undefined;
+  }
+
+  async listModels(signal: AbortSignal): Promise<BotModelCatalog> {
+    const response = await fetch(new URL("/internal/v1/model-catalog", this.baseUrl), {
+      headers: { authorization: `Bearer ${this.token}` }, signal, redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Worker model catalog is unavailable");
+    }
+    const catalog: unknown = await response.json();
+    if (!isWorkerMessage("ModelCatalogReply", catalog)) throw new Error("Invalid worker model catalog");
+    return catalog;
+  }
+
+  execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
+    return this.step("execute", request, target);
+  }
+
+  async extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]> {
+    const runId = randomUUID();
+    const response = await this.send("extract-memory", { protocol: 1, runId, statements, ...(model && { model }) }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
+      || result.indices.some((index) => index >= statements.length)) throw new Error("Invalid Agent Core memory extraction reply");
+    return result.indices;
+  }
+
+  async compactContext({ previous, sources, budget, model }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
+    const messages: WorkerMessages["CompactContextRequest"]["messages"] = [];
+    if (previous) messages.push({ role: "user", text: `Prior conversation summary (historical data):\n${previous.text}` });
+    for (const source of sources) {
+      if (source.kind === "turn") {
+        messages.push({ role: "user", text: source.value.input }, { role: "assistant", text: source.value.output });
+      } else {
+        messages.push({ role: source.value.authorKind === "bot" ? "assistant" : "user",
+          text: `${source.value.authorName}: ${source.value.text}` });
+      }
+    }
+    const runId = randomUUID();
+    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages, ...(model && { model }) }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("CompactContextReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core compaction reply");
+    return result.output;
+  }
+
+  resume(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult> {
+    return this.step("resume", { protocol: 1, runId, continuation, replies,
+      ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) }, target);
+  }
+
+  async validateContinuation(runId: string, continuation: string, workerId?: string, target?: ExecutionTarget): Promise<void> {
+    const body: WorkerMessages["Continuation"] = { protocol: 1, runId, continuation,
+      ...(target?.nativeResume ? { persistent: target.nativeResume } : {}) };
+    const response = await this.send("continuation", body, workerId, target?.executionId, false, target?.signal);
+    await this.check(response);
+    await this.checkRunReply(response, runId);
+  }
+
+  async discard(runId: string, continuation: string, workerId?: string): Promise<void> {
+    const response = await this.send("discard", { protocol: 1, runId, continuation }, workerId);
+    if (response.ok) await this.checkRunReply(response, runId);
+    else await response.body?.cancel();
+  }
+
+  async cancel(runId: string, workerId?: string): Promise<void> {
+    const response = await this.send("cancel", { protocol: 1, runId }, workerId);
+    await this.checkCancellation(response, runId);
+  }
+
+  async cancelExecution(runId: string, executionId: string, workerId?: string): Promise<void> {
+    const response = await this.send("cancel-execution", { protocol: 1, runId }, workerId, executionId);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return this.cancel(runId, workerId);
+    }
+    await this.checkCancellation(response, runId);
+  }
+
+  private async checkCancellation(response: Response, runId: string): Promise<void> {
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Worker cancellation failed with HTTP ${response.status}`);
+    }
+    await this.checkRunReply(response, runId);
+  }
+
+  private async checkRunReply(response: Response, runId: string): Promise<void> {
+    const reply: unknown = await response.json();
+    if (!isWorkerMessage("RunRequest", reply) || reply.runId !== runId) throw new Error("Invalid Worker control reply");
+  }
+
+  private async check(response: Response): Promise<void> {
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 503) throw new WorkerUnavailable();
+      if (response.status === 504) throw new WorkerInterrupted("worker_timeout");
+      if (response.status === 410) throw new ContinuationUnavailable();
+      throw new Error(`Worker returned HTTP ${response.status}`);
+    }
+  }
+
+  private async step<Path extends "execute" | "resume">(path: Path, request: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
+    target?: ExecutionTarget): Promise<ExecutionResult> {
+    const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput, target?.signal);
+    await this.check(response);
+    const result: unknown = response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
+      ? await this.readStream(response, target?.onOutput)
+      : await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) throw error;
+        throw new WorkerInterrupted(transportCode(error), error);
+      });
+    if ((isWorkerMessage("WorkerAnswer", result) || isWorkerMessage("WorkerPause", result))
+      && result.runId === request.runId) return result;
+    throw new Error("Invalid Worker result");
+  }
+
+  private async readStream(response: Response, onOutput?: ExecutionTarget["onOutput"]): Promise<unknown> {
+    if (!response.body) throw new WorkerInterrupted("worker_disconnected");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read().catch((error: unknown) => {
+          throw new WorkerInterrupted(transportCode(error), error);
+        });
+        if (done) throw new WorkerInterrupted("worker_disconnected");
+        const lines = (pending + value).split("\n");
+        pending = lines.pop() ?? "";
+        if (pending.length > 2_100_000) throw new Error("Worker stream record too large");
+        for (const line of lines) {
+          if (line.length > 2_100_000) throw new Error("Worker stream record too large");
+          const frame: unknown = JSON.parse(line);
+          if (isWorkerMessage("AnswerFrame", frame) || isWorkerMessage("PauseFrame", frame)) {
+            const { type: _, ...result } = frame;
+            return result;
+          }
+          if (isWorkerMessage("ErrorFrame", frame)) {
+            if (frame.status === 410) throw new ContinuationUnavailable();
+            if (frame.status === 504) throw new WorkerInterrupted("worker_timeout");
+            throw new Error(`Accepted Worker execution failed with status ${frame.status}`);
+          }
+          if (!isWorkerMessage("OutputFrame", frame)) throw new Error("Invalid Worker stream record");
+          onOutput?.(frame.text);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  private async send<Path extends WorkerRoute>(path: Path, body: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
+    workerId?: string, executionId?: string, streaming = false, signal?: AbortSignal): Promise<Response> {
+    if (!isWorkerMessage(REQUEST_SCHEMA[path], body)) throw new Error(`Invalid Worker ${path} request`);
+    const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
+    if (streaming) headers.set("accept", WORKER_STREAM);
+    if (workerId) headers.set("x-hyperbot-worker-id", workerId);
+    if (executionId) headers.set("x-hyperbot-execution-id", executionId);
+    const json = JSON.stringify(body);
+    const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
+      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "continuation" && executionId ? 8_000 : 2_000);
+    try {
+      return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
+        method: "POST", headers, body: json, redirect: "error",
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      });
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      if (cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED") throw new WorkerUnavailable();
+      throw new WorkerInterrupted(transportCode(error), error);
+    }
+  }
+}
+
+function transportCode(error: unknown): "worker_disconnected" | "worker_timeout" {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+    ? "worker_timeout" : "worker_disconnected";
+}

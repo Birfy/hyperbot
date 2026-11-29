@@ -5,7 +5,7 @@ import sys
 from pydantic import ValidationError
 
 root = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(root / "workers" / "agent"))
+sys.path.insert(0, str(root / "packages" / "agent-core" / "worker"))
 
 from worker_protocol import HOST_REPLIES, WIRE_MODELS, json_schema
 

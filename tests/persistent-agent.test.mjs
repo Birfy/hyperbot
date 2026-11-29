@@ -65,7 +65,7 @@ test("native PersistentAgent commits its window and output before the Worker res
   }), () => { release.resolve(); releaseCancelledModel.resolve(); });
   const nodeToken = "persistent-base-token-local";
   const workerToken = "persistent-worker-token-local";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: modelName,
     HYPERBOT_MODEL_URL: `${model}${modelPath}`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
@@ -340,7 +340,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   }));
   const apiToken = "native-group-host-token-local";
   const workerToken = "native-group-worker-token-local";
-  const openWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const openWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: fixture,
     HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
@@ -534,7 +534,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   }));
   const apiToken = "native-tools-base-key-local";
   const workerToken = "native-tools-worker-key-local";
-  const startWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const startWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "persistent-tools-fixture",
     HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");

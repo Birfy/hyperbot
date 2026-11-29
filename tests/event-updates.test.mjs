@@ -5,10 +5,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { localAdmin } from "../apps/server/dist/access.js";
-import { createApi } from "../apps/server/dist/api.js";
-import { Sqlite } from "../apps/server/dist/database.js";
-import { Store } from "../apps/server/dist/store.js";
+import { localAdmin } from "../packages/persistence/dist/access.js";
+import { createApi } from "../packages/http/dist/api.js";
+import { Sqlite } from "../packages/persistence/dist/database.js";
+import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 

@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createApi } from "../../../apps/server/dist/api.js";
-import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../../apps/server/dist/composio.js";
-import { ComputerManager } from "../../../apps/server/dist/computers.js";
-import { WorkerRuntime } from "../../../apps/server/dist/runtime.js";
-import { Store } from "../../../apps/server/dist/store.js";
-import { FeatureSwitches } from "../../../apps/server/dist/features.js";
+import { createApi } from "../../../packages/http/dist/api.js";
+import { ComposioProvider, readConnectorPolicy } from "../../../packages/composio/dist/gateway.js";
+import { ComposioSdkTransport } from "../../../packages/composio/dist/index.js";
+import { ComputerManager } from "../../../packages/execution/dist/computers.js";
+import { WorkerRuntime } from "../../../packages/agent-core/dist/index.js";
+import { Store } from "../../../packages/persistence/dist/store.js";
+import { FeatureSwitches } from "../../../packages/persistence/dist/features.js";
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { start } from "../../../tests/support/process.mjs";
@@ -144,7 +145,7 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     finish.resolve();
     await new Promise((resolve) => model.close(resolve));
   });
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1",
     HYPERBOT_MODEL: "preview-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
     HYPERBOT_MODEL_KEY: "local-fixture",
@@ -673,7 +674,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     input: async (id, event) => { inputs.push({ id, event }); }, clearClipboard: async () => {},
   };
   const model = await fixtureModel(t);
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "chat-fixture", HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",

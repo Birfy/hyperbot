@@ -24,7 +24,7 @@ Export the configuration in each terminal. The standalone API, worker, and refer
 set -a
 . ./.env
 set +a
-.venv/bin/python workers/agent/worker.py
+.venv/bin/python packages/agent-core/worker/worker.py
 ```
 
 Start the API in a second terminal.

@@ -28,10 +28,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: workers/agent/requirements.txt
+          cache-dependency-path: packages/agent-core/worker/requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
-      - run: python -m pip install -r workers/agent/requirements.txt
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm build
       - run: pnpm test:composio
         env:

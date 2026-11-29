@@ -1,0 +1,25 @@
+{
+  "name": "@hyperbot/http",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hyperbot/agent-core": "workspace:*",
+    "@hyperbot/automation": "workspace:*",
+    "@hyperbot/computer": "workspace:*",
+    "@hyperbot/composio": "workspace:*",
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/execution": "workspace:*",
+    "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/runtime": "workspace:*",
+    "fastify": "^5.6.2"
+  }
+}

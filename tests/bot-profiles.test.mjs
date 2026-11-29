@@ -42,7 +42,7 @@ test("Bot profile edits keep the computer and freeze instructions and models for
   t.after(() => new Promise((resolve) => model.close(resolve)));
   const token = "profile-api-test-token-local";
   const workerToken = "profile-worker-test-token-local";
-  const openWorker = (defaultModel = "profile-fixture") => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const openWorker = (defaultModel = "profile-fixture") => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: defaultModel,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");

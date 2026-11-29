@@ -10,17 +10,18 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createApi } from "../../apps/server/dist/api.js";
-import { localAdmin } from "../../apps/server/dist/access.js";
-import { createBackup, restoreBackup } from "../../apps/server/dist/backup.js";
-import { ComputerManager } from "../../apps/server/dist/computers.js";
-import { Sqlite } from "../../apps/server/dist/database.js";
-import { DockerDesktopArchives } from "../../apps/server/dist/desktop-archives.js";
-import { RemoteComputerBackend } from "../../apps/server/dist/remote-computer.js";
-import { ComposioProvider, ComposioSdkTransport, readConnectorPolicy } from "../../apps/server/dist/composio.js";
-import { WorkerRuntime } from "../../apps/server/dist/runtime.js";
-import { Store } from "../../apps/server/dist/store.js";
-import { FileArtifactStore } from "../../apps/server/dist/tools.js";
+import { createApi } from "../../packages/http/dist/api.js";
+import { localAdmin } from "../../packages/persistence/dist/access.js";
+import { createBackup, restoreBackup } from "../../packages/persistence/dist/backup.js";
+import { ComputerManager } from "../../packages/execution/dist/computers.js";
+import { Sqlite } from "../../packages/persistence/dist/database.js";
+import { DockerDesktopArchives } from "../../packages/computer/dist/desktop-archives.js";
+import { RemoteComputerBackend } from "../../packages/computer/dist/remote-computer.js";
+import { ComposioProvider, readConnectorPolicy } from "../../packages/composio/dist/gateway.js";
+import { ComposioSdkTransport } from "../../packages/composio/dist/index.js";
+import { WorkerRuntime } from "../../packages/agent-core/dist/index.js";
+import { Store } from "../../packages/persistence/dist/store.js";
+import { FileArtifactStore } from "../../packages/persistence/dist/artifacts.js";
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
@@ -578,7 +579,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
   const workerToken = "desktop-file-worker-test-token";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "workers/agent/worker.py", {
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: cloud?.model ?? "desktop-file-fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture-key",

@@ -8,11 +8,11 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { localAdmin } from "../apps/server/dist/access.js";
-import { restoreMarkerName } from "../apps/server/dist/data-directory.js";
-import { Store } from "../apps/server/dist/store.js";
-import { FileArtifactStore } from "../apps/server/dist/tools.js";
-import { payloadDigest } from "../apps/server/dist/webhooks.js";
+import { localAdmin } from "../packages/persistence/dist/access.js";
+import { restoreMarkerName } from "../packages/persistence/dist/data-directory.js";
+import { Store } from "../packages/persistence/dist/store.js";
+import { FileArtifactStore } from "../packages/persistence/dist/artifacts.js";
+import { payloadDigest } from "../packages/persistence/dist/webhooks.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
 

@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { FeatureSwitches, type OptionalFeature } from "./features.js";
-import { isObject } from "./http.js";
+import { FeatureSwitches, type OptionalFeature } from "@hyperbot/persistence/features";
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 const presets = {
   application: [],
