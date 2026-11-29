@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpEndpoint, McpCatalogTool, McpCallReply, SummarizeContext } from "@hyperbot/core";
+import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpEndpoint, McpCatalogTool, McpCallReply, SkillResource, SummarizeContext } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -92,13 +92,13 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return result.indices;
   }
 
-  async loadSkill(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }> {
+  async loadSkill(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]) {
     const runId = randomUUID();
-    const response = await this.send("load-skill", { protocol: 1, runId, name, markdown }, undefined, undefined, false, signal);
+    const response = await this.send("load-skill", { protocol: 1, runId, name, markdown, ...(resources?.length && { resources }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("SkillLoadReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core Skill reply");
-    return { description: result.description, content: result.content };
+    return { description: result.description, content: result.content, ...(result.resources && { resources: result.resources }) };
   }
 
   async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal) {
@@ -260,7 +260,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
     const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
-      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-attachment" ? 21_000
+      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
         : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {

@@ -30,6 +30,11 @@ test("native Skills reach authorized PersistentAgent runs and stay outside other
       message = { role: "assistant", content: null, tool_calls: [{
         id: "read-report-skill", type: "function", function: { name: "read_skill", arguments: '{"name":"status-report"}' },
       }] };
+    } else if (skill && reply?.content.includes("references/format.txt")) {
+      message = { role: "assistant", content: null, tool_calls: [{
+        id: "read-report-format", type: "function", function: { name: "read_skill",
+          arguments: '{"name":"status-report","path":"references/format.txt"}' },
+      }] };
     }
     modelReply(response, body, message, { id: randomUUID(), model: "test-skills" });
   });
@@ -48,6 +53,10 @@ test("native Skills reach authorized PersistentAgent runs and stay outside other
   }, "Hyperbot worker listening at ");
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
   await assert.rejects(runtime.loadSkill("not-status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000)));
+  await assert.rejects(runtime.loadSkill("status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000),
+    [{ path: "references/../outside", content: "Out of scope" }]));
+  await assert.rejects(runtime.loadSkill("status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000),
+    [{ path: "references/Guide.txt", content: "First" }, { path: "references/guide.txt", content: "Second" }]));
   const launch = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_DB: database, HYPERBOT_PROFILE: profile, HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token,
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
@@ -62,6 +71,10 @@ test("native Skills reach authorized PersistentAgent runs and stay outside other
   assert.equal(granted.output?.trim(), marker);
   assert(!JSON.stringify(seen[before].body).includes(marker), "skill content stays out of the initial model request");
   assert.deepEqual(seen[before].skill.function.parameters.properties.name.enum, ["status-report"]);
+  assert(seen[before].skill.function.parameters.properties.path);
+  const root = seen.slice(before).find(({ reply }) => reply?.content.includes("Read an attached Skill resource"));
+  assert(root?.reply.content.includes("references/format.txt"));
+  assert(!root.reply.content.includes(marker));
   assert(seen.slice(before).some(({ reply }) => reply?.content.includes(marker)));
 
   const accessCheck = seen.length;

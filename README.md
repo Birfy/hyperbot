@@ -99,7 +99,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Model usage and caps | Native Agent Core calls have scoped usage reports. Add `modelCapsPlugin` from `@hyperbot/usage` to enforce server or Bot limits through the profile. |
 | In-flight instructions | Add `nativeSteeringPlugin` from `@hyperbot/steering` for selected Bot and operator scopes. Apps use `steerRun` and `runSteering` to send updates and check receipts. |
 | Runtime hooks | Add `nativeRunHooksPlugin` to provide bounded model guidance and deny selected tools through native Agent Core rails. |
-| Skills | Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile to grant operator-reviewed `SKILL.md` instructions to individual Bots. Agent Core loads the document and the Bot retrieves it on demand. |
+| Skills | Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile to grant operator-reviewed `SKILL.md` instructions and text resources to individual Bots. Agent Core loads the files and the Bot reads them on demand. |
 | Tools | `toolServices.local` replaces the bundled set. Contribute to `toolServices.registered` for per-Bot tools or `toolServices.scoped` for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
 | Files and images | Attach text and images through the SDK or Chat. Add `nativeAttachmentReaderPlugin` from `@hyperbot/agent-core` for PDF, DOCX, and XLSX text extraction through `read_artifact`. The byte store and reader are replaceable. |
 | Bot computers | `platformServices.computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `platformServices.desktopArchives` handles offline profiles. The bundled backend uses Docker. |

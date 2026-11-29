@@ -119,14 +119,21 @@ class MemoryExtractionReply(RunRequest):
     indices: list[Annotated[int, Field(ge=0, le=4)]] = Field(max_length=5)
 
 
+class SkillResource(ProtocolModel):
+    path: str = Field(max_length=88, pattern=r"^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    content: str = Field(min_length=1, max_length=4096)
+
+
 class SkillLoadRequest(RunRequest):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     markdown: str = Field(min_length=1, max_length=7168)
+    resources: list[SkillResource] = Field(default_factory=list, max_length=8)
 
 
 class SkillLoadReply(RunRequest):
     description: str = Field(min_length=1, max_length=180)
     content: str = Field(min_length=1, max_length=8192)
+    resources: list[SkillResource] = Field(default_factory=list, max_length=8)
 
 
 class AttachmentReadRequest(RunRequest):

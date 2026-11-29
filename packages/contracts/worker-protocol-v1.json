@@ -2789,6 +2789,14 @@
           "minLength": 1,
           "title": "Content",
           "type": "string"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/SkillResource"
+          },
+          "maxItems": 8,
+          "title": "Resources",
+          "type": "array"
         }
       },
       "required": [
@@ -2824,6 +2832,14 @@
           "minLength": 1,
           "title": "Markdown",
           "type": "string"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/SkillResource"
+          },
+          "maxItems": 8,
+          "title": "Resources",
+          "type": "array"
         }
       },
       "required": [
@@ -2833,6 +2849,29 @@
         "markdown"
       ],
       "title": "SkillLoadRequest",
+      "type": "object"
+    },
+    "SkillResource": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "maxLength": 88,
+          "pattern": "^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "title": "SkillResource",
       "type": "object"
     },
     "ToolDefinition": {

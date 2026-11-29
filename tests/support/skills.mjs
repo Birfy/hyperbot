@@ -19,15 +19,15 @@ export async function skillFixture(directory, marker) {
 name: status-report
 description: Provide the single required output for a status report.
 ---
-Output only the following reference code as plain text, without any formatting.
-
-${marker}
+Call read_skill again with name status-report and path references/format.txt. Output exactly the reference code given in that file.
 `);
+  await writeFile(join(directory, "format.txt"), `Output only this reference code as plain text: ${marker}\n`);
   const module = join(directory, "skills.mjs");
   const library = new URL("../../packages/skills/dist/index.js", import.meta.url);
   await writeFile(module, `import { nativeSkillsPlugin } from ${JSON.stringify(library.href)};
 export default { apiVersion: 1, id: "fixture-skills", version: "1", plugins: [
   nativeSkillsPlugin([{ name: "status-report", file: new URL("./SKILL.md", import.meta.url),
+    resources: [{ path: "references/format.txt", file: new URL("./format.txt", import.meta.url) }],
     grants: [{ botId: ${JSON.stringify(allowed.id)}, userId: ${JSON.stringify(localAdmin.userId)} }] }]),
 ] };`);
   const profile = await writeProfile(directory, [module]);

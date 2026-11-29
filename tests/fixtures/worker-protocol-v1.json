@@ -1,4 +1,6 @@
 [
+  {"name": "native Skill accepts a scoped resource", "schema": "SkillLoadRequest", "value": {"protocol": 1, "runId": "skill-2", "name": "reports", "markdown": "Skill", "resources": [{"path": "references/guide.md", "content": "Guide"}]}, "valid": true},
+  {"name": "native Skill rejects parent traversal", "schema": "SkillLoadRequest", "value": {"protocol": 1, "runId": "skill-2", "name": "reports", "markdown": "Skill", "resources": [{"path": "references/../private.md", "content": "Outside"}]}, "valid": false},
   {"name": "native attachment request", "schema": "AttachmentReadRequest", "value": {"protocol": 1, "runId": "read-1", "format": "pdf", "data": "JVBERg==", "offset": 0}, "valid": true},
   {"name": "native attachment request rejects paths", "schema": "AttachmentReadRequest", "value": {"protocol": 1, "runId": "read-1", "format": "pdf", "data": "JVBERg==", "offset": 0, "path": "/tmp/doc.pdf"}, "valid": false},
   {"name": "native attachment response ends pagination", "schema": "AttachmentReadReply", "value": {"protocol": 1, "runId": "read-1", "text": "Example", "nextOffset": null}, "valid": true},

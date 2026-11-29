@@ -93,7 +93,15 @@ description: Organize a status report for the operator.
 Start with the current status. Then list blockers and the next action.
 ```
 
-The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent exposes the tool within the Bot’s permission scope. The plugin stages up to 16 standalone UTF-8 documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
+The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent exposes the tool within the Bot’s permission scope. The plugin stages up to 16 UTF-8 Skill documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
+
+Add optional `resources` to a Skill entry in the profile. Each entry maps a path inside the Skill to an explicit local file.
+
+```js
+resources: [{ path: "references/template.md", file: new URL("./template.md", import.meta.url) }],
+```
+
+The main Skill response lists its attached paths. The Bot can call `read_skill` again with the same `name` and one of those `path` values to retrieve the selected text. Each Skill can have up to eight UTF-8 resources of 4,096 bytes each under `references/`, `assets/`, or `scripts/`. Resources have the same grants as their Skill. Changes to resource content update the tool's durable binding for new runs.
 
 A grant matches its Bot and user exactly. Omitted `applicationId`, `groupId`, and `automationSource` restrict the grant to direct, operator-initiated runs. Supply those fields explicitly to grant access to a shared context. This provider exposes the staged Markdown and uses the existing run tool approval flow for any separate action.
 

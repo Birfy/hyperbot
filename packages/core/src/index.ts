@@ -52,11 +52,14 @@ export interface McpCallReply {
   content: string;
 }
 
+export type SkillResource = { path: string; content: string };
+
 export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]>;
   listModels: ModelCatalog["list"];
-  loadSkill?(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }>;
+  loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
+    Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx", bytes: Uint8Array, offset: number, signal: AbortSignal):
     Promise<{ text: string; nextOffset: number | null }>;
   discoverMcp?(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;

@@ -408,11 +408,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
             elif isinstance(request, SkillLoadRequest):
                 from skills import load_skill
                 try:
-                    description, content = self.await_worker(load_skill(request.name, request.markdown), 5)
+                    result = self.await_worker(load_skill(request.name, request.markdown, request.resources), 6)
                 except ValueError:
                     self.send_error_reply(400, "invalid_skill")
                     return
-                response = SkillLoadReply(protocol=1, runId=request.runId, description=description, content=content)
+                response = SkillLoadReply(protocol=1, runId=request.runId, **result)
             elif isinstance(request, AttachmentReadRequest):
                 from attachment_parser import read_attachment
                 page = self.await_worker(asyncio.wait_for(read_attachment(request), timeout=18), 19)
@@ -442,7 +442,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             status, code = self.execution_error(error, request.runId, execution_id)
             self.send_error_reply(status, code)
             return
-        self.send_json(200, response.model_dump())
+        self.send_json(200, response.model_dump(exclude_unset=isinstance(response, SkillLoadReply)))
 
     def await_worker(self, operation, timeout):
         pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
