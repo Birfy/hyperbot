@@ -123,6 +123,28 @@ Agent Core applies guidance in `before_model_call` and rejects matching calls in
 
 A downstream plugin can contribute a synchronous selector to `runHookServices.policies`. It receives only the run scope and should return the same declarative guidance or tool names for the same scope until the policy changes. The Worker receives data over its private protocol. Policy rules grant no tool access and approvals still follow the host flow.
 
+## Model usage and caps
+
+Agent Core records a receipt for each admitted model call and reports tokens when the provider supplies them. Receipts include Agent execution, native context compaction and Bot memory extraction. Receipts store model and call metadata along with token counts. Chat shows current-month usage. Apps use `usage({ from, to, botId, groupBy })` for the submitting user and application scope and `runUsage(runId, attempt)` for a task in that scope. Dates are inclusive UTC days based on model-call admission. Groups include `bot`, `model`, `purpose` and `day`. Older runs retain existing token data in their run reports. Date-range totals use calls with a timestamp, which are recorded after the migration.
+
+Add `modelCapsPlugin` in a profile extension to set server and Bot limits. Custom plugins provide `usageServices.policy` and select limits from the authorized model call scope.
+
+```ts
+import { modelCapsPlugin } from "@hyperbot/usage";
+
+export default {
+  apiVersion: 1, id: "my-caps", version: "1",
+  plugins: [modelCapsPlugin({
+    server: [{ period: "month", tokens: 1_000_000 }],
+    bots: { "your-bot-id": [{ period: "attempt", calls: 8 }, { period: "day", calls: 100, automatedOnly: true }] },
+  })],
+};
+```
+
+Call caps reserve a slot before dispatch, including parallel requests and calls whose usage is unknown. Token caps stop subsequent admissions once reported totals reach the cap. Requests already admitted may finish and report more tokens. The policy can target automation and background memory extraction with `automatedOnly`. The built-in safety cap still applies to each native execution. Profiles can apply different caps to server and Bot scopes, inspired by OpenMausBot's usage controls. [OpenMausBot usage documentation](https://github.com/milind-soni/OpenMausBot/blob/main/docs/self-hosting.md#usage-and-costs)
+
+An extension wrapping the default context compressor or memory extractor should forward the optional model budget grant to the installed Agent Core provider. This keeps helper calls inside the same admission and reporting boundary.
+
 ## In-flight instructions
 
 Add a trusted extension that imports `nativeSteeringPlugin` from `@hyperbot/steering` and includes it in the profile's plugins. Each grant identifies a Bot and human task owner. Set `applicationId`, `groupId` or `automationSource` to grant the corresponding scope. Omitted values select the local application, a private run and a chat or direct task. A custom plugin can provide `steeringServices.policy` with an ID, version and a `permits(scope)` function. Use a new version when changing a policy's behavior.

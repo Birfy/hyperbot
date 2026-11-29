@@ -20,12 +20,10 @@ function encoded(input: unknown, maximum: number): string {
 export class AgentState {
   constructor(private db: Sqlite) {}
 
-  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" | "pause" | "toolImage" | "steeringPull" | "steeringOffer" | "steeringAck" }>): unknown {
+  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" | "pause" | "toolImage" | "steeringPull" | "steeringOffer" | "steeringAck" | "admit" | "report" }>): unknown {
     switch (request.operation) {
       case "record": return this.record(run, request.event);
       case "read": return this.events(run.id, request.executionId);
-      case "admit": return this.admit(run, request.modelCallId);
-      case "report": return this.report(run, request.modelCallId, request.usage);
       default: return this.window(run, request);
     }
   }
@@ -103,29 +101,6 @@ export class AgentState {
       }
     }
     this.db.prepare("INSERT INTO agent_events VALUES (?, ?, ?, ?, ?, ?)").run(id, run.id, run.leaseId, local_seq, event_type, json);
-    return null;
-  }
-
-  private admit(run: ClaimedRun, callId: string): boolean {
-    if (this.db.get("SELECT 1 FROM agent_model_calls WHERE run_id = ? AND execution_id = ? AND call_id = ?", run.id, run.leaseId, callId)) return true;
-    const count = this.db.get<{ count: number }>("SELECT count(*) AS count FROM agent_model_calls WHERE run_id = ? AND execution_id = ?",
-      run.id, run.leaseId)?.count ?? 0;
-    if (count >= 12) return false;
-    this.db.prepare("INSERT INTO agent_model_calls VALUES (?, ?, ?, NULL)").run(run.id, run.leaseId, callId);
-    return true;
-  }
-
-  private report(run: ClaimedRun, callId: string, usage: Record<string, unknown>): null {
-    const json = encoded(usage, 4_096);
-    const existing = this.db.get<{ usage: string | null }>("SELECT usage FROM agent_model_calls WHERE run_id = ? AND execution_id = ? AND call_id = ?",
-      run.id, run.leaseId, callId);
-    if (!existing) throw new AgentStateConflict();
-    if (existing.usage !== null) {
-      if (!isDeepStrictEqual(JSON.parse(existing.usage), usage)) throw new AgentStateConflict();
-      return null;
-    }
-    this.db.prepare("UPDATE agent_model_calls SET usage = ? WHERE run_id = ? AND execution_id = ? AND call_id = ?")
-      .run(json, run.id, run.leaseId, callId);
     return null;
   }
 

@@ -92,8 +92,14 @@ class CompactContextMessage(ProtocolModel):
     text: str = Field(max_length=65_536)
 
 
+class ModelBudgetGrant(ProtocolModel):
+    url: str = Field(min_length=1, max_length=256)
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class CompactContextRequest(RunRequest):
     model: ModelSelection | None = None
+    usageHost: ModelBudgetGrant | None = None
     budget: int = Field(ge=80, le=4_000)
     messages: list[CompactContextMessage] = Field(min_length=1, max_length=65)
 
@@ -105,6 +111,7 @@ class CompactContextReply(RunRequest):
 
 class MemoryExtractionRequest(RunRequest):
     model: ModelSelection | None = None
+    usageHost: ModelBudgetGrant | None = None
     statements: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(min_length=1, max_length=5)
 
 

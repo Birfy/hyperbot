@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import type { SteeringPolicy, ToolScope } from "@hyperbot/core";
+import type { ModelBudgetGrant, SteeringPolicy, ToolScope } from "@hyperbot/core";
 import type { AgentHostGrant, WorkerToolCall } from "@hyperbot/contracts";
 import type { PreparedCall } from "@hyperbot/persistence/tool-store";
-import type { ClaimedRun, Store } from "@hyperbot/persistence/store";
+import type { ClaimedRun, MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
 
 export const agentStateEndpoint = "/internal/v1/agent-state";
 
@@ -20,9 +20,20 @@ export function steeringRevision(policy: SteeringPolicy | undefined, scope: Tool
 export class AgentStateBridge {
   private readonly grants = new Map<string, { run: ClaimedRun; prepare: (tools: WorkerToolCall[]) => PreparedCall[]; steering?: string }>();
 
+  private readonly budgets = new Map<string, { claim: ClaimedRun } | { job: MemoryCaptureJob }>();
+
   constructor(private store: Store, private address: () => AddressInfo | string | null, private steeringPolicy?: SteeringPolicy) {}
 
   ready(): boolean { return this.address() !== null; }
+
+  openBudget(target: { claim: ClaimedRun } | { job: MemoryCaptureJob }): { grant: ModelBudgetGrant; close(): void } {
+    const address = this.address();
+    if (!address || typeof address === "string") throw new Error("Model budget requires a loopback listener");
+    const token = randomBytes(32).toString("hex");
+    this.budgets.set(token, target);
+    return { grant: { url: `http://127.0.0.1:${address.port}${agentStateEndpoint}`, token },
+      close: () => { this.budgets.delete(token); } };
+  }
 
   open(run: ClaimedRun, principalId: string, prepare: (tools: WorkerToolCall[]) => PreparedCall[],
        steering?: string): { grant: AgentHostGrant; close(): void } {
@@ -41,7 +52,11 @@ export class AgentStateBridge {
   }
 
   apply(authorization: string | undefined, body: unknown): unknown {
-    const grant = authorization?.startsWith("Bearer ") && this.grants.get(authorization.slice(7));
+    if (!authorization?.startsWith("Bearer ")) return;
+    const token = authorization.slice(7);
+    const budget = this.budgets.get(token);
+    if (budget) return this.store.helperBudgetOperation(budget, body);
+    const grant = this.grants.get(token);
     if (!grant) return;
     const operation: unknown = body && typeof body === "object" ? Reflect.get(body, "operation") : undefined;
     if (operation === "steeringPull" || operation === "steeringOffer" || operation === "steeringAck") {

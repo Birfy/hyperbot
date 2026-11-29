@@ -47,7 +47,7 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core, runtime, automation, skills, hooks, mcp, steering] = ["contracts", "sdk", "core", "runtime", "automation", "skills", "hooks", "mcp", "steering"].map((name) => {
+  const [contracts, sdk, core, runtime, automation, skills, hooks, mcp, steering, usage] = ["contracts", "sdk", "core", "runtime", "automation", "skills", "hooks", "mcp", "steering", "usage"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -91,7 +91,7 @@ test("previous and installed SDKs and independently built extensions work with t
   await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
   await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
     `overrides:\n  "@hyperbot/contracts": "file:./${contracts}"\n  "@hyperbot/runtime": "file:./${runtime}"\n  "@hyperbot/core": "file:./${core}"\n`);
-  const pluginPacks = [contracts, core, runtime, automation, skills, hooks, mcp, steering];
+  const pluginPacks = [contracts, core, runtime, automation, skills, hooks, mcp, steering, usage];
   await Promise.all(pluginPacks.map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
   await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", ...pluginPacks.map((file) => `./${file}`)], {
     cwd: extensionDirectory, timeout: 15_000,
@@ -112,6 +112,7 @@ test("previous and installed SDKs and independently built extensions work with t
     import { nativeRunHooksPlugin } from "@hyperbot/hooks";
     import { mcpPlugin } from "@hyperbot/mcp";
     import { nativeSteeringPlugin } from "@hyperbot/steering";
+    import { modelCapsPlugin } from "@hyperbot/usage";
     import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
@@ -135,7 +136,7 @@ test("previous and installed SDKs and independently built extensions work with t
       botId: "legacy-bot", userId: "local-owner", guidance: ["Packaged release hook is active."],
     }]), mcpPlugin([{ name: "release", url: ${JSON.stringify(mcpUrl)}, authorization: "Bearer fixture-mcp", tools: [
       { name: "read", effect: "read", grants: [{ botId: "legacy-bot", userId: "local-owner" }] },
-    ] }]), nativeSteeringPlugin([{ botId: "legacy-bot", userId: "local-owner" }])] satisfies HyperbotPlugin[];
+    ] }]), nativeSteeringPlugin([{ botId: "legacy-bot", userId: "local-owner" }]), modelCapsPlugin({ server: [{ period: "month", calls: 500 }] })] satisfies HyperbotPlugin[];
     export default { apiVersion: 1, id: "release-check", version: "1", plugins } satisfies ServerExtensionV1;
   `);
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {

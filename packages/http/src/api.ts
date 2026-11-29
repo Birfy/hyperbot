@@ -6,6 +6,7 @@ import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { attachmentMessageInput, isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
+import { registerUsageApi } from "./usage-api.js";
 import { registerSteeringApi } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "@hyperbot/execution/task-materials";
@@ -94,10 +95,11 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     ...(features.enabled("local-tools") ? scopedToolProviders : [])], toolProviderBindings);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
+  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address(), steeringPolicy) : undefined;
   const captureQueue = memoryEnabled && memoryCapture
     ? new MemoryCaptureQueue(store, memories, memoryCapture, (runId) => {
       app.log.warn({ event: "memory.capture_failed", runId }, "Background Bot memory capture failed");
-    }) : undefined;
+    }, agentState) : undefined;
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
@@ -116,7 +118,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       app.log.warn(diagnostic, "Run state or delivery requires attention");
     } else app.log.info(diagnostic, "Run activity");
   });
-  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address(), steeringPolicy) : undefined;
   const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
@@ -209,6 +210,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
+  if (agentState) registerUsageApi(app, store);
   if (steeringPolicy && agentState) registerSteeringApi(app, store, (run) => queue.canSteer(run));
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories, !!captureQueue);
@@ -287,6 +289,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(agentState && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? ["model-usage"] : []),
       ...(agentState && steeringPolicy && store.access.isHuman(principal.userId)
         && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))) ? ["run-steering"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")) ? ["run-event-feed"] : []),

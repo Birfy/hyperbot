@@ -73,6 +73,7 @@ const errors: Record<string, string> = {
   run_not_found: "This account cannot access the task.",
   run_attempt_changed: "This task has a new execution attempt. Check its current status and try again.",
   idempotency_conflict: "This request was already submitted. Refresh to see the result.",
+  model_budget_exceeded: "This task reached a model usage limit.",
   steering_unavailable: "This task no longer accepts additional instructions.",
   steering_limit: "This task has reached its limit of eight additional instructions.",
   action_unavailable: "This request expired.",

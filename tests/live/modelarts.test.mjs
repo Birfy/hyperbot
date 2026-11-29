@@ -13,6 +13,7 @@ import { mcpFixture } from "../support/mcp.mjs";
 import { rgbPng } from "../support/png.mjs";
 import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
+import { usageProfile } from "../support/usage.mjs";
 import { steeringFixture } from "../support/steering.mjs";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
@@ -177,6 +178,10 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   assert(context.modelHistory.historySummaries[0].includes(answer));
   assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));
   assert.equal(result.output?.trim(), answer);
+  const usage = await client.runUsage(run.id, 0);
+  assert(usage.buckets.find(({ key }) => key === "context_compaction")?.measuredCalls > 0);
+  assert(usage.buckets.find(({ key }) => key === "agent")?.measuredCalls > 0);
+
 });
 
 test("Huawei Cloud captures a grounded Bot preference and recalls it in a new conversation", { timeout: 145_000 }, async (t) => {
@@ -215,16 +220,61 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   let captured;
   while (!captured) {
     captured = (await client.listMemories(bot.id)).find(({ text }) => text === preference);
-    if (!captured) await sleep(250, undefined, { signal });
+    if (!captured) {
+      try { await sleep(250, undefined, { signal }); }
+      catch { assert.fail(`Bot preference was not saved. Model usage: ${JSON.stringify(await client.runUsage(source.id))}`); }
+    }
   }
   assert.equal(captured.createdFrom.runId, source.id);
   assert.equal(captured.visibility, "private");
+  const usage = await client.runUsage(source.id);
+  assert(usage.buckets.find(({ key }) => key === "memory_capture")?.measuredCalls > 0);
   const next = await client.createConversation(bot.id);
   const query = await client.sendMessage(next.id, "What title do I prefer for my setup instructions? Return only the title.", randomUUID());
   const result = await client.waitForRun(query.id, undefined, AbortSignal.timeout(45_000));
   assert.equal(result.state, "succeeded", result.error);
   assert.equal((await client.runContext(query.id)).model.id, model);
   assert.equal(result.output?.trim(), uniqueLabel);
+});
+
+test("Huawei Cloud usage reaches a configured token cap before the next provider call", { timeout: 70_000 }, async (t) => {
+  const cloud = modelArtsSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-caps-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const profile = await usageProfile(folder, { server: [{ period: "month", tokens: 1 }] });
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  let providerRequests = 0;
+  const relay = createServer(async (request, response) => {
+    const raw = Buffer.concat(await Array.fromAsync(request));
+    providerRequests++;
+    await forwardModelArts(cloud, request, response, raw, JSON.parse(raw));
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => relay.close(resolve)));
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: cloud.model, HYPERBOT_MODEL_KEY: cloud.key, HYPERBOT_MODEL_URL: `http://127.0.0.1:${relay.address().port}/v1`,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "state.sqlite"), HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const bot = await client.createBot("Usage fixture", "Reply with the requested text only.");
+  const submit = async (input) => client.waitForRun((await client.createRun(bot.id, input, randomUUID())).id,
+    undefined, AbortSignal.timeout(45_000));
+  const answer = await submit("Reply with only the word Ready.");
+  assert.equal(answer.state, "succeeded", answer.error);
+  const usage = await client.runUsage(answer.id);
+  assert.equal(usage.totals.measuredCalls, 1);
+  assert(usage.totals.inputTokens > 0);
+  const denied = await submit("Send another reply.");
+  assert.equal(denied.error, "model_budget_exceeded");
+  assert.equal(providerRequests, 1);
+  const monthly = await client.usage({ botId: bot.id, groupBy: "model" });
+  assert.equal(monthly.buckets[0].key, cloud.model);
+  assert.deepEqual([monthly.totals.calls, monthly.totals.deniedCalls], [1, 1]);
 });
 
 test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {

@@ -3,6 +3,7 @@ import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy } from "./context.js";
 import type { MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
 
+import type { AgentStateBridge } from "./agent-state.js";
 import { eligibleStatements } from "@hyperbot/persistence/memory-eligibility";
 
 export class MemoryCaptureQueue {
@@ -10,7 +11,7 @@ export class MemoryCaptureQueue {
   private readonly shutdown = new AbortController();
 
   constructor(private store: Store, private memories: MemoryStore, private capture: MemoryCapture,
-              private report: (runId?: string) => void) {
+              private report: (runId?: string) => void, private agentState?: AgentStateBridge) {
     if (!isContextStrategy(capture) || typeof capture.extract !== "function" || !memories.captureMemories) {
       throw new Error("Memory capture requires a versioned extractor and an idempotent memory adapter");
     }
@@ -41,8 +42,9 @@ export class MemoryCaptureQueue {
       const eligible = source ? eligibleStatements(source.message) : [];
       if (source && eligible.length) {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)]);
-        const extracted = await withDeadline(Promise.resolve(this.capture.extract(eligible.join("\n"), signal,
-          this.store.runModel(job.runId))), signal);
+        const budget = this.agentState?.openBudget({ job });
+        const extracted = await withDeadline(Promise.resolve().then(() => this.capture.extract(eligible.join("\n"), signal,
+          this.store.runModel(job.runId), budget?.grant)), signal).finally(() => budget?.close());
         signal.throwIfAborted();
         if (!Array.isArray(extracted)) throw new Error("Invalid memory capture result");
         const exact = eligible.filter((text) => extracted.includes(text)).slice(0, 3);

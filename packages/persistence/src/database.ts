@@ -1032,3 +1032,22 @@ export function migrateRunSteering(db: Sqlite): void {
     PRAGMA user_version = 58;
   `));
 }
+
+export function migrateModelUsage(db: Sqlite): void {
+  db.transaction(() => {
+    for (const [column, declaration] of [
+      ["attempt", "INTEGER"],
+      ["purpose", "TEXT NOT NULL DEFAULT 'agent'"],
+      ["model_id", "TEXT"],
+      ["started_at", "INTEGER"],
+      ["denied", "INTEGER NOT NULL DEFAULT 0"],
+    ]) {
+      if (!db.get("SELECT 1 FROM pragma_table_info('agent_model_calls') WHERE name = ?", column)) {
+        db.exec(`ALTER TABLE agent_model_calls ADD COLUMN ${column} ${declaration}`);
+      }
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS agent_model_calls_started_at ON agent_model_calls(started_at);
+      CREATE INDEX IF NOT EXISTS agent_model_calls_attempt ON agent_model_calls(run_id, attempt);
+      PRAGMA user_version = 59;`);
+  });
+}

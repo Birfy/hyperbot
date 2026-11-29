@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentCoreRuntime, ExecutionTarget, McpEndpoint, McpCatalogTool, McpCallReply, SummarizeContext } from "@hyperbot/core";
+import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpEndpoint, McpCatalogTool, McpCallReply, SummarizeContext } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -81,9 +81,9 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return this.step("execute", request, target);
   }
 
-  async extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]> {
+  async extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]> {
     const runId = randomUUID();
-    const response = await this.send("extract-memory", { protocol: 1, runId, statements, ...(model && { model }) }, undefined, undefined, false, signal);
+    const response = await this.send("extract-memory", { protocol: 1, runId, statements, ...(model && { model }), ...(usageHost && { usageHost }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
@@ -120,7 +120,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return { status: result.status, content: result.content };
   }
 
-  async compactContext({ previous, sources, budget, model }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
+  async compactContext({ previous, sources, budget, model, usageHost }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
     const messages: WorkerMessages["CompactContextRequest"]["messages"] = [];
     if (previous) messages.push({ role: "user", text: `Prior conversation summary (historical data):\n${previous.text}` });
     for (const source of sources) {
@@ -132,7 +132,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
       }
     }
     const runId = randomUUID();
-    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages, ...(model && { model }) }, undefined, undefined, false, signal);
+    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages, ...(model && { model }), ...(usageHost && { usageHost }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("CompactContextReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core compaction reply");

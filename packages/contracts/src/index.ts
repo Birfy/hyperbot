@@ -546,3 +546,27 @@ export type ExecutionResult = {
 
 export const isTerminal = (state: RunState): boolean =>
   state === "succeeded" || state === "failed" || state === "interrupted" || state === "cancelled";
+
+export type ModelCallPurpose = "agent" | "context_compaction" | "memory_capture";
+export type UsageDimension = "bot" | "model" | "purpose" | "day";
+export interface UsageCounts {
+  calls: number;
+  measuredCalls: number;
+  unknownCalls: number;
+  unreportedCalls: number;
+  deniedCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface UsageReport {
+  totals: UsageCounts;
+  buckets: (UsageCounts & { key: string | null })[];
+}
+
+export interface UsageQuery {
+  from?: string;
+  to?: string;
+  botId?: string;
+  groupBy?: UsageDimension;
+}

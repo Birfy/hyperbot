@@ -1,3 +1,4 @@
+import type { ModelBudgetGrant } from "./usage.js";
 import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, RunHooks, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
@@ -53,7 +54,7 @@ export interface McpCallReply {
 
 export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
-  extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel): Promise<number[]>;
+  extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]>;
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }>;
   discoverMcp?(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
@@ -229,7 +230,7 @@ export interface MemoryStore {
 
 export interface MemoryCapture extends ContextStrategy {
   /** Return verbatim statements from the owner's message. The host validates the evidence before saving it. */
-  extract(message: string, signal?: AbortSignal, model?: BotModel): readonly string[] | Promise<readonly string[]>;
+  extract(message: string, signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): readonly string[] | Promise<readonly string[]>;
 }
 
 export interface MemoryRetriever {
@@ -273,3 +274,4 @@ export class KeywordMemories implements MemoryRetriever {
     return [...pinned, ...relevant];
   }
 }
+export { usageServices, type ModelBudgetGrant, type ModelUsageLimit, type ModelUsagePolicy, type ModelUsageScope } from "./usage.js";

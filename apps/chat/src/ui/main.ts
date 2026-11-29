@@ -1,6 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, ConversationRunSnapshot, Group, GroupChatPage, GroupDispatch,
   GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
-  RunSummary, ScheduleOccurrence, WebhookCreation } from "@hyperbot/contracts";
+  RunSummary, ScheduleOccurrence, UsageReport, WebhookCreation } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, artifactThumbnail, failure, failureStageName, openArtifactPreview,
   uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -136,6 +136,7 @@ function drawNav() {
       <button class="icon-button" type="button" data-cmd="new-group" aria-label="New group">+</button></div>${collection(overview.groups, "group")}</section>` : ""}
     <div class="nav-utilities">
       ${has("schedules") || has("webhooks") || has("connector-triggers") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>Automations</button>` : ""}
+      ${has("model-usage") ? '<button class="nav-item utility" data-cmd="usage" type="button"><span aria-hidden="true">∑</span>Model usage</button>' : ""}
       ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>Connected apps</button>` : ""}
     </div>`;
 }
@@ -1094,6 +1095,29 @@ async function resolveAction(id: string, decision: string, text?: string) {
   if (thread?.kind === "bot") await refreshPrivate(thread);
 }
 
+async function showModelUsage() {
+  const { totals, buckets } = await api<UsageReport>("/api/usage?groupBy=bot");
+  const format = new Intl.NumberFormat();
+  const number = (value: number) => h(format.format(value));
+  controls("Model usage", `<div class="sheet-body">
+    <p class="muted">This month (UTC)</p>
+    <dl class="usage-totals">
+      <div><dt>Model calls</dt><dd>${number(totals.calls)}</dd></div>
+      <div><dt>Reported tokens</dt><dd>${number(totals.inputTokens + totals.outputTokens)}</dd></div>
+      <div><dt>Denied calls</dt><dd>${number(totals.deniedCalls)}</dd></div>
+    </dl>
+    ${totals.unknownCalls + totals.unreportedCalls
+      ? `<p class="muted">Token counts are unavailable for ${number(totals.unknownCalls + totals.unreportedCalls)} calls.</p>` : ""}
+    ${buckets.length ? `<table class="usage-table">
+      <thead><tr><th scope="col">Bot</th><th scope="col">Calls</th><th scope="col">Reported tokens</th><th scope="col">Denied</th></tr></thead>
+      <tbody>${buckets.map(({ key, calls, inputTokens, outputTokens, deniedCalls }) => `<tr>
+        <th scope="row">${h(overview.bots.find(({ id }) => id === key)?.name ?? key ?? "Bot")}</th>
+        <td>${number(calls)}</td><td>${number(inputTokens + outputTokens)}</td><td>${number(deniedCalls)}</td>
+      </tr>`).join("")}</tbody>
+    </table>` : ""}
+  </div>`);
+}
+
 async function perform(button: HTMLButtonElement) {
   const { cmd, id = "" } = button.dataset;
   const current = thread;
@@ -1174,6 +1198,7 @@ async function perform(button: HTMLButtonElement) {
         $("#message-text").focus();
       }
       break;
+    case "usage": return showModelUsage();
     case "automations": return automations(ownedBots(), overview.groups, overview.features, {
       async createConnectorTrigger(spec, reload) {
         const pending = has("connector-trigger-creation-idempotency")

@@ -141,7 +141,7 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     stream.write({ content: ", offline content" });
     await finish.promise;
     stream.write({ content: ", done." });
-    stream.finish();
+    stream.finish("stop", { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
@@ -247,6 +247,11 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
         assert.equal(await reply.count(), 1);
         await tab.locator("[data-stream-output]").waitFor({ state: "hidden" });
       }
+      await page.getByRole("button", { name: "Model usage", exact: true }).click();
+      const usage = page.getByRole("dialog", { name: "Model usage" });
+      await usage.getByText("This month (UTC)", { exact: true }).waitFor();
+      const row = usage.getByRole("row", { name: "Atlas 1 10 0" });
+      await row.waitFor();
     } finally {
       connect.resolve();
       await returnedPage.close();

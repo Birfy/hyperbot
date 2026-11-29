@@ -306,9 +306,10 @@ export class Queue {
         this.store.finish(run.id, "succeeded", durableOutput, null);
         return;
       }
+      const budgetDenied = this.store.modelBudgetDenied(run);
       if (contextUnavailable) stage = "context";
       if (error instanceof SteeringUnavailable) stage = "configuration";
-      const code = error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
+      const code = budgetDenied ? "model_budget_exceeded" : error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
         : error instanceof InputArtifactContextUnavailable ? "input_artifact_context_unavailable"
         : error instanceof RunHooksChanged ? "run_hooks_changed"
         : error instanceof SteeringUnavailable ? "steering_unavailable"
@@ -356,8 +357,10 @@ export class Queue {
     const { history, previous } = this.store.features.enabled("context-history")
       ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
       : { history: [] };
+    const budget = this.agentState?.openBudget({ claim: run });
     const { modelHistory, snapshot } = await this.contexts.build(history, signal,
-      (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model);
+      (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
+      .finally(() => budget?.close());
     if (model) snapshot.model = model;
     signal.throwIfAborted();
     const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);

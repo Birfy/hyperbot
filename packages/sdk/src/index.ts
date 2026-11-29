@@ -1,6 +1,6 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
-  type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary } from "@hyperbot/contracts";
+  type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary, type UsageQuery, type UsageReport } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotModelCatalog, BotShare, BotTool,
   ComputerInput, ComputerLease, ComputerTakeoverTarget, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
@@ -535,6 +535,20 @@ export class HyperbotClient {
   runContext(id: string, attempt?: number): Promise<RunContext> {
     const suffix = attempt === undefined ? "" : `?attempt=${encodeURIComponent(String(attempt))}`;
     return this.request(`/v1/runs/${encodeURIComponent(id)}/context${suffix}`);
+  }
+
+  usage({ from, to, botId, groupBy }: UsageQuery = {}): Promise<UsageReport> {
+    const query = new URLSearchParams();
+    if (from !== undefined) query.set("from", from);
+    if (to !== undefined) query.set("to", to);
+    if (botId !== undefined) query.set("botId", botId);
+    if (groupBy !== undefined) query.set("groupBy", groupBy);
+    return this.request(`/v1/usage${query.size ? `?${query}` : ""}`);
+  }
+
+  runUsage(id: string, attempt?: number): Promise<UsageReport> {
+    const query = attempt === undefined ? "" : `?attempt=${encodeURIComponent(String(attempt))}`;
+    return this.request(`/v1/runs/${encodeURIComponent(id)}/usage${query}`);
   }
 
   steerRun(runId: string, text: string, key: string, expectedAttempt?: number): Promise<RunSteeringReceipt> {

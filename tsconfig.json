@@ -48,6 +48,9 @@
     },
     {
       "path": "./packages/steering"
+    },
+    {
+      "path": "./packages/usage"
     }
   ]
 }

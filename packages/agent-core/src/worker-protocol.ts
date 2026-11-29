@@ -1,4 +1,4 @@
-import type { McpEndpoint, McpCatalogTool, McpCallReply } from "@hyperbot/core";
+import type { ModelBudgetGrant, McpEndpoint, McpCatalogTool, McpCallReply } from "@hyperbot/core";
 import type { BotModel, BotModelCatalog, ExecutionRequest, GroupMessage, NativeToolResume, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import schema from "@hyperbot/contracts/worker-protocol-v1.json" with { type: "json" };
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -74,8 +74,8 @@ export interface WorkerMessages {
   HealthReply: { protocol: 1; workerId: string };
   ModelSelection: BotModel;
   ModelCatalogReply: BotModelCatalog;
-  CompactContextRequest: RunEnvelope & { model?: BotModel; budget: number; messages: { role: "user" | "assistant"; text: string }[] };
-  MemoryExtractionRequest: RunEnvelope & { model?: BotModel; statements: string[] };
+  CompactContextRequest: RunEnvelope & { model?: BotModel; usageHost?: ModelBudgetGrant; budget: number; messages: { role: "user" | "assistant"; text: string }[] };
+  MemoryExtractionRequest: RunEnvelope & { model?: BotModel; usageHost?: ModelBudgetGrant; statements: string[] };
   MemoryExtractionReply: RunEnvelope & { indices: number[] };
   McpDiscoverRequest: RunEnvelope & { server: McpEndpoint; names: readonly string[] };
   McpDiscoverReply: RunEnvelope & { tools: McpCatalogTool[] };

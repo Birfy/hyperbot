@@ -1,3 +1,4 @@
+import type { ModelBudgetGrant } from "./usage.js";
 import type { BotModel, ContextFragment, ContextModelInput, ContextSource, ContextStrategy, GroupHistoryMessage, Turn } from "@hyperbot/contracts";
 
 const maximumFragments = 8;
@@ -10,12 +11,13 @@ export type SummarizeContext = (input: Readonly<{
   sources: readonly ContextSource[];
   budget: number;
   model?: BotModel;
+  usageHost?: ModelBudgetGrant;
 }>, signal?: AbortSignal) => string | Promise<string>;
 
 export interface ContextCompressor extends ContextStrategy {
   readonly reuseSummary?: true;
   compact(history: readonly ContextSource[], tokenBudget: number, signal?: AbortSignal,
-          previous?: ContextSummary, model?: BotModel): readonly ContextFragment[] | Promise<readonly ContextFragment[]>;
+          previous?: ContextSummary, model?: BotModel, usageHost?: ModelBudgetGrant): readonly ContextFragment[] | Promise<readonly ContextFragment[]>;
 }
 
 export function materializeContext(sources: readonly ContextSource[], fragments: readonly ContextFragment[]): ContextModelInput {
@@ -78,7 +80,7 @@ export class RollingSummary implements ContextCompressor {
   constructor(private summarize: SummarizeContext, readonly id = "rolling-summary", readonly version = "1") {}
 
   async compact(history: readonly ContextSource[], budget: number, signal?: AbortSignal,
-                previous?: ContextSummary, model?: BotModel): Promise<ContextFragment[]> {
+                previous?: ContextSummary, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<ContextFragment[]> {
     signal?.throwIfAborted();
     const exact = this.recent.compact(history, budget);
     if (exact.length === history.length) return exact;
@@ -100,7 +102,7 @@ export class RollingSummary implements ContextCompressor {
       older = older.slice(-32);
     }
     const sources = older.slice(previous?.sourceIds.length ?? 0);
-    const input = { previous, sources, budget: summaryBudget, ...(model && { model }) };
+    const input = { previous, sources, budget: summaryBudget, ...(model && { model }), ...(usageHost && { usageHost }) };
     const text = (!sources.length && previous ? previous.text : await this.summarize(input, signal)).trim();
     signal?.throwIfAborted();
     if (!text) throw new Error("Context summarizer returned an empty result");

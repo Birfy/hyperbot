@@ -12,9 +12,9 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
-import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
+import { maxRollingSummarySources, type ArtifactStore, type ContextSummary, type ModelUsagePolicy } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
 import { AgentStateConflict, InvalidAgentState } from "./agent-state.js";
@@ -30,13 +30,14 @@ import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { openForSteering, RunSteeringStore } from "./run-steering.js";
+import { ModelUsageStore } from "./model-usage.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type ContextStrategy, type Conversation, type ConversationPage, type ConversationRunSnapshot,
   type BotModel, type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
-  type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
+  type ModelCallPurpose, type RunFailureStage, type RunOutputChange, type UsageDimension, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
 import { materializeContext, type ApplicationSubject, type AuthorizationPolicy, type HandoffPolicy, type MemoryStore, type MessageRouter, type ResultPublisher,
   type ToolContext, type ToolScope } from "@hyperbot/core";
@@ -148,6 +149,7 @@ type StorePolicies = {
   authorization?: AuthorizationPolicy;
   messageRouter?: MessageRouter;
   handoffPolicy?: HandoffPolicy;
+  usagePolicy?: ModelUsagePolicy;
 };
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
@@ -170,6 +172,7 @@ export class Store implements MemoryStore {
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
   private readonly steering: RunSteeringStore;
+  private readonly modelUsage: ModelUsageStore;
   private readonly agentState: ReturnType<StateFactories["agentSession"]>;
   private readonly deliveries: ResultDeliveries;
   readonly access: AccessStore;
@@ -201,12 +204,13 @@ export class Store implements MemoryStore {
         migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering];
+        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
       this.agentState = factories.agentSession(this.db);
       this.steering = new RunSteeringStore(this.db);
+      this.modelUsage = new ModelUsageStore(this.db, policies.usagePolicy);
       this.access = new AccessStore(this.db, policies.authorization);
       this.workspaces = new WorkspaceStore(this.db, this.access);
       this.conversations = factories.conversation(this.db);
@@ -1713,6 +1717,47 @@ export class Store implements MemoryStore {
     return run && this.steering.list(run, attempt ?? run.attempt ?? 0);
   }
 
+  usageForRun(id: string, principal: Principal, attempt?: number) {
+    const run = this.runRecord(id);
+    if (!run || (run.groupId && !this.features.enabled("group-chat"))
+      || run.ownerId !== principal.userId || run.appId !== principal.appId || !this.visibleRun(id, principal)) return;
+    return this.modelUsage.forRun(id, attempt);
+  }
+
+  usageForOwner(principal: Principal, from: number, to: number, botId?: string, groupBy?: UsageDimension) {
+    return this.modelUsage.forOwner(principal.userId, principal.appId, from, to, botId, groupBy, {
+      where: `${visibleRunFilter} AND (? OR runs.group_id IS NULL)`,
+      bindings: [...visibility(principal), Number(this.features.enabled("group-chat"))],
+    });
+  }
+
+  modelBudgetDenied(claim: ClaimedRun): boolean {
+    return this.modelUsage.denied(claim.id, claim.leaseId);
+  }
+
+  helperBudgetOperation(target: { claim: ClaimedRun } | { job: MemoryCaptureJob }, body: unknown): unknown {
+    return this.db.transaction(() => {
+      const run = this.runRecord("claim" in target ? target.claim.id : target.job.runId);
+      if (!run || !isWorkerMessage("HostRequest", body) || (body.operation !== "admit" && body.operation !== "report")) return undefined;
+      if ("claim" in target) {
+        if (run.state !== "running" || !this.authorized(run)
+          || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", run.id, target.claim.leaseId)) return undefined;
+        return this.applyModelBudget(run, target.claim.leaseId, "context_compaction", body);
+      }
+      if (!this.ownsMemoryCapture(target.job) || !this.memoryCaptureSource(run.id)) return undefined;
+      return this.applyModelBudget(run, target.job.lease, "memory_capture", body);
+    });
+  }
+
+  private applyModelBudget(run: RunRecord, executionId: string, purpose: ModelCallPurpose,
+                           body: Extract<AgentHostRequest, { operation: "admit" | "report" }>): boolean | null {
+    if (body.operation === "report") return this.modelUsage.report(run.id, executionId, body.modelCallId, body.usage);
+    return this.modelUsage.admit({ runId: run.id, attempt: run.attempt ?? 0, botId: run.botId,
+      userId: run.ownerId, appId: run.appId, modelId: this.runModel(run.id)?.id ?? null, purpose,
+      automated: !!run.triggerSource || !!run.parentRunId || purpose === "memory_capture",
+    }, executionId, body.modelCallId);
+  }
+
   agentStateOperation(claim: ClaimedRun, body: unknown, preparePause: (tools: WorkerToolCall[]) => PreparedCall[],
                       steering = false): unknown {
     return this.db.transaction(() => {
@@ -1726,7 +1771,8 @@ export class Store implements MemoryStore {
       if (run.state === "waiting_user" && body.operation !== "pause") return undefined;
       const isSteering = body.operation === "steeringPull" || body.operation === "steeringOffer" || body.operation === "steeringAck";
       if (isSteering && !steering) return undefined;
-      const result = body.operation === "steeringPull" ? this.steering.instructions(run)
+      const result = body.operation === "admit" || body.operation === "report" ? this.applyModelBudget(run, claim.leaseId, "agent", body)
+        : body.operation === "steeringPull" ? this.steering.instructions(run)
         : body.operation === "steeringOffer" ? this.steering.offer(run, body.ids)
         : body.operation === "steeringAck" ? this.steering.acknowledge(run, body.ids)
         : body.operation === "toolImage" ? this.tools.image(run.id, run.attempt ?? 0, body.digest)

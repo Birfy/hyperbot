@@ -8,8 +8,9 @@ export function startModelStream(response, { id, model }) {
   write({ role: "assistant" });
   return {
     write,
-    finish(reason = "stop") {
+    finish(reason = "stop", usage) {
       write({}, reason);
+      if (usage) response.write(`data: ${JSON.stringify({ id, model, created: 1, object: "chat.completion.chunk", choices: [], usage })}\n\n`);
       response.end("data: [DONE]\n\n");
     },
   };

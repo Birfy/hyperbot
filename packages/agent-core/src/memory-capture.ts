@@ -1,5 +1,5 @@
 import type { BotModel } from "@hyperbot/contracts";
-import type { AgentCoreRuntime, MemoryCapture } from "@hyperbot/core";
+import type { AgentCoreRuntime, MemoryCapture, ModelBudgetGrant } from "@hyperbot/core";
 
 /** Uses an isolated, tool-free Agent Core invocation for classification. */
 export class AgentCoreMemoryCapture implements MemoryCapture {
@@ -8,8 +8,8 @@ export class AgentCoreMemoryCapture implements MemoryCapture {
 
   constructor(private runtime: Pick<AgentCoreRuntime, "extractMemory">) {}
 
-  async extract(message: string, signal?: AbortSignal, model?: BotModel): Promise<string[]> {
+  async extract(message: string, signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<string[]> {
     const statements = message.split("\n");
-    return (await this.runtime.extractMemory(statements, signal, model)).map((index) => statements[index]);
+    return (await this.runtime.extractMemory(statements, signal, model, usageHost)).map((index) => statements[index]);
   }
 }

@@ -70,6 +70,7 @@ flowchart LR
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
 | `@hyperbot/mcp` | Optional Agent Core MCP tools with explicit grants and write approvals. |
+| `@hyperbot/usage` | Optional caps on model calls and reported tokens across Bots and execution attempts. |
 | `@hyperbot/steering` | Optional instruction delivery into an active run through the native Agent Core queue. |
 | `@hyperbot/hooks` | Optional, declarative Agent Core runtime hooks scoped to a Bot and operator. |
 | `@hyperbot/skills` | Optional, grant-scoped Skills loaded by the Agent Core worker. |
@@ -95,6 +96,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
 | Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
 | Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
+| Model usage and caps | Native Agent Core calls have scoped usage reports. Add `modelCapsPlugin` from `@hyperbot/usage` to enforce server or Bot limits through the profile. |
 | In-flight instructions | Add `nativeSteeringPlugin` from `@hyperbot/steering` for selected Bot and operator scopes. Apps use `steerRun` and `runSteering` to send updates and check receipts. |
 | Runtime hooks | Add `nativeRunHooksPlugin` to provide bounded model guidance and deny selected tools through native Agent Core rails. |
 | Skills | Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile to grant operator-reviewed `SKILL.md` instructions to individual Bots. Agent Core loads the document and the Bot retrieves it on demand. |

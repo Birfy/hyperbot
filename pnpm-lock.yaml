@@ -285,6 +285,18 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/usage:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
 packages:
 
   '@cfworker/json-schema@4.1.6':
