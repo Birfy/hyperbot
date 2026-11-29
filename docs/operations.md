@@ -33,6 +33,8 @@ Start with `GET /v1/health` and `GET /v1/capabilities`. Check worker readiness a
 
 For a paused or interrupted task, verify that the worker, backend version, required memory and attachments, and operator credentials still match. If an external result is unknown, inspect it before starting new work. If only delivery failed, retry that delivery from the saved result.
 
+When access is revoked, the API stops the affected execution or discards its paused continuation. If access is restored and the run summary offers a retry, the new attempt uses the same run ID and receives its own execution ID and approval requests.
+
 ## Backup, restore, and migrations
 
 Stop the API and desktop service before offline backup. The portable backup includes SQLite, artifact bytes, optional memory adapter state, and supported desktop profiles. It can be verified before restoration. To include Docker profiles, pass the desktop image to both backup and restore.

@@ -387,6 +387,66 @@ test("caller timeout stops one execution and lets automation retry on the same W
   }
 });
 
+test("revoking an approval or a running automation lets it retry on the same Worker after reauthorization", { timeout: 35_000 }, async (t) => {
+  const instruction = "Run the tool after authorization is restored";
+  const activeInput = "Finish after group access is restored";
+  const paused = [activeInput];
+  const model = await fixtureModel(t, paused, [instruction]);
+  const worker = await startWorker(t, model);
+  const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
+  const blanketCancellation = t.mock.method(runtime, "cancel");
+  let writes = 0;
+  const tools = new ToolRegistry([{
+    definitions: () => [{ name: "record_approved_write", version: "1", description: "Record one approved write.",
+      effect: "write", parameters: { type: "object", additionalProperties: false } }],
+    async execute() { writes++; return { content: "Write recorded." }; },
+  }]);
+  const client = await workbench(t, runtime, { tools });
+  const bot = await client.createBot("Reporter", "Follow the task.");
+  const tool = "record_approved_write";
+  await client.setBotTool(bot.id, tool, true);
+  const schedule = await client.createSchedule({ botId: bot.id, name: "Retry after reauthorization", instruction,
+    cadence: "once", timeZone: "UTC", startAtLocal: "2099-01-01T00:00" });
+  const { runId } = await client.runScheduleNow(schedule.id, randomUUID());
+  const original = await waitUntil(async () => (await client.listActions(runId))[0], "first approval");
+  await client.setBotTool(bot.id, tool, false);
+  const stopped = await done(client, runId);
+  assert.deepEqual([stopped.state, stopped.error], ["failed", "execution_authorization_revoked"]);
+  // If the host sent a run-wide cancellation, let the Worker receive it before retrying.
+  await Promise.all(blanketCancellation.mock.calls.map(({ result }) => result));
+  await client.setBotTool(bot.id, tool, true);
+  await waitUntil(async () => (await client.runSummary(runId)).canRetryAutomation, "automation retry to become available");
+  assert.equal((await client.retryAutomation(runId, randomUUID(), 0)).attempt, 1);
+  const second = await waitUntil(async () => {
+    const run = await client.getRun(runId);
+    assert.notEqual(run.state, "failed", "A revoked attempt must not cancel the retry");
+    return (await client.listActions(runId))[0];
+  }, "approval for the new attempt");
+  assert.notEqual(second.id, original.id);
+  await assert.rejects(client.resolveAction(original.id, { decision: "approve" }), { status: 409 });
+  await client.resolveAction(second.id, { decision: "approve" });
+  const finished = await done(client, runId);
+  assert.deepEqual([finished.state, finished.output, writes], ["succeeded", "Completed", 1]);
+
+  const group = await client.createGroup("Reports");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  const activeSchedule = await client.createSchedule({ botId: bot.id, groupId: group.id, name: "Retry after group access returns",
+    instruction: activeInput, cadence: "once", timeZone: "UTC", startAtLocal: "2099-01-01T00:00" });
+  const { runId: groupRun } = await client.runScheduleNow(activeSchedule.id, randomUUID());
+  const upstream = await model.waitFor(activeInput);
+  await client.removeGroupMember(group.id, "bot", bot.id);
+  await waitUntil(() => upstream.state === "disconnected", "the revoked Worker execution to stop");
+  assert.equal((await done(client, groupRun)).error, "execution_authorization_revoked");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  await waitUntil(async () => (await client.runSummary(groupRun)).canRetryAutomation, "group retry to become available");
+  paused.length = 0;
+  assert.equal((await client.retryAutomation(groupRun, randomUUID(), 0)).attempt, 1);
+  assert.equal((await done(client, groupRun)).output, "Completed");
+  assert.deepEqual((await client.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
+    .map(({ runId: id, text }) => [id, text]), [[groupRun, "Completed"]]);
+  assert.equal(blanketCancellation.mock.callCount(), 0);
+});
+
 test("queued work resumes after Worker readiness returns without another submission", { timeout: 12_000 }, async (t) => {
   const probedUnavailable = Promise.withResolvers();
   const executions = [];

@@ -325,9 +325,19 @@ export class Queue {
     const active = this.active.get(runId);
     active?.control.abort();
     this.offered.delete(runId);
-    if (this.runtime.cancel && (active || pause)) {
-      this.trackControl(runId, this.runtime.cancel(runId, active?.run.workerId ?? pause?.workerId ?? undefined));
-    } else if (pause) this.trackControl(runId, this.discard(runId, pause.continuation, pause.workerId ?? undefined));
+    const workerId = active?.run.workerId ?? pause?.workerId ?? undefined;
+    const executionId = active?.run.leaseId ?? pause?.nativeExecutionId;
+    // Revoked work may be retried with the same run ID after authorization is restored.
+    if (executionId && this.runtime.cancelExecution) {
+      this.trackControl(runId, this.runtime.cancelExecution(runId, executionId, workerId));
+      if (pause && !pause.nativeExecutionId) {
+        this.trackControl(runId, this.discard(runId, pause.continuation, pause.workerId ?? undefined));
+      }
+    } else if (this.runtime.cancel && (active || (pause && !this.runtime.discard))) {
+      this.trackControl(runId, this.runtime.cancel(runId, workerId));
+    } else if (pause) {
+      this.trackControl(runId, this.discard(runId, pause.continuation, workerId));
+    }
     this.wake();
   }
 
