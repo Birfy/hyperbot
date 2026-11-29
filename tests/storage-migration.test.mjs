@@ -115,6 +115,9 @@ test("move a live data set from native storage to extensions and restore it back
     assert(requests[0].includes(edited.text));
     await stop(host.child);
     await stop(worker.child);
+    const legacy = new DatabaseSync(source);
+    try { legacy.exec("DROP TABLE artifact_digests; PRAGMA user_version = 43"); }
+    finally { legacy.close(); }
     await cli(source, "create", first);
     await assert.rejects(cli(target, "restore", first, extension, { HYPERBOT_TEST_STOP_IMPORT: "1" }),
       { stderr: /Injected failure after artifact import/ });
@@ -148,6 +151,8 @@ test("move a live data set from native storage to extensions and restore it back
     try {
       assert.equal(db.prepare("SELECT count(*) AS total FROM memories").get().total, 0);
       assert.equal(db.prepare("SELECT count(*) AS total FROM storage_bindings").get().total, 2);
+      assert.equal(db.prepare("SELECT sha256 FROM artifact_digests WHERE artifact_id = ?").get(fileId).sha256,
+        createHash("sha256").update(oldBytes).digest("hex"));
     } finally { db.close(); }
     assert.deepEqual(Buffer.from(await readFile(join(dirname(target), "encoded-files", `${fileId}.b64`), "utf8"), "base64"), oldBytes);
 
@@ -167,6 +172,12 @@ test("move a live data set from native storage to extensions and restore it back
     assert.equal(replay.runs[0].id, previousRun.id);
     assert.equal((await switched.listGroupArtifacts(group.id))[0].id, fileId);
     assert.deepEqual(Buffer.from(await (await switched.downloadArtifact(fileId)).arrayBuffer()), oldBytes);
+    await writeFile(storedContent, Buffer.alloc(oldBytes.length).toString("base64"));
+    try {
+      await assert.rejects(switched.downloadArtifact(fileId), { status: 404, code: "artifact_content_unavailable" });
+    } finally {
+      await writeFile(storedContent, storedBytes);
+    }
 
     assert.deepEqual(await switched.listActions(run.id), [action]);
     await switched.resolveAction(action.id, { decision: "approve" });

@@ -247,8 +247,8 @@ function verifyStoredArtifact(storage: ArtifactStore, { id, sha256 }: Entry): vo
   }
 }
 
-async function restoreStorage(input: string, pendingDatabase: string, directory: string, manifest: Manifest,
-                              selection?: StorageSelection): Promise<void> {
+async function prepareRestoredDatabase(input: string, pendingDatabase: string, directory: string, manifest: Manifest,
+                                       selection?: StorageSelection): Promise<void> {
   // Upgrade the staging copy before giving records to a plug-in, including older backup formats.
   new Store(pendingDatabase).close();
   const db = new Sqlite(pendingDatabase, { enableForeignKeyConstraints: true });
@@ -277,6 +277,10 @@ async function restoreStorage(input: string, pendingDatabase: string, directory:
       }
     }
     bindStorage(db, configuredStorage(selection), !!storage.memories);
+    db.transaction(() => {
+      const saveDigest = db.prepare("INSERT INTO artifact_digests (artifact_id, sha256) VALUES (?, ?) ON CONFLICT (artifact_id) DO NOTHING");
+      for (const { id, sha256 } of manifest.artifacts) saveDigest.run(id, sha256);
+    });
     db.exec("PRAGMA journal_mode = DELETE");
   } finally {
     try { storage?.close(); } finally { db.close(); }
@@ -349,8 +353,8 @@ export async function restoreBackup(source: string, database: string, desktops?:
       const pendingDatabase = join(stage, databaseName);
       await copyFile(join(input, databaseName), pendingDatabase, constants.COPYFILE_EXCL);
       if (await fileDigest(pendingDatabase) !== manifest.databaseSha256) throw new Error("Backup checksum mismatch: database");
-      if (storage) {
-        await restoreStorage(input, pendingDatabase, directory, manifest, selection);
+      if (storage || manifest.artifacts.length) {
+        await prepareRestoredDatabase(input, pendingDatabase, directory, manifest, selection);
         attempt.databaseSha256 = await fileDigest(pendingDatabase);
         await writeRestore(marker, attempt, false);
       }

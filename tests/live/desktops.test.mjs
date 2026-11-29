@@ -334,11 +334,21 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await Promise.all([alpha, beta].map(({ id }) => client.sleepComputer(id)));
   await app.close();
   app = undefined;
-  assert.deepEqual(await createBackup(database, bundle, archives), { artifacts: 0, desktopProfiles: 2 });
+  const legacyArtifactId = randomUUID();
+  const legacyBytes = Buffer.from([0, 14, 128, 255]);
+  const source = new Store(database);
+  try {
+    new FileArtifactStore(join(directory, "artifacts")).put(legacyArtifactId, legacyBytes);
+    source.tools.registerArtifact({ id: legacyArtifactId, runId: runB.id, name: "legacy.bin", mediaType: "application/octet-stream",
+      size: legacyBytes.length, createdAt: new Date().toISOString(), published: false });
+  } finally { source.close(); }
+  assert.deepEqual(await createBackup(database, bundle, archives), { artifacts: 1, desktopProfiles: 2 });
   const legacyBundle = join(directory, "legacy-bundle");
   const { databaseSha256, artifacts, desktops } = JSON.parse(await readFile(join(bundle, "manifest.json"), "utf8"));
   await mkdir(join(legacyBundle, "desktops"), { recursive: true });
   await link(join(bundle, "hyperbot.sqlite"), join(legacyBundle, "hyperbot.sqlite"));
+  await mkdir(join(legacyBundle, "artifacts"));
+  await link(join(bundle, "artifacts", legacyArtifactId), join(legacyBundle, "artifacts", legacyArtifactId));
   for (const { id } of desktops) await link(join(bundle, "desktops", `${id}.archive`), join(legacyBundle, "desktops", `${id}.tar`));
   await writeFile(join(legacyBundle, "manifest.json"), JSON.stringify({ version: 1, databaseSha256, artifacts, desktops }));
   await assert.rejects(restoreBackup(legacyBundle, restoredDatabase, archives), /already exists/);
@@ -360,13 +370,20 @@ test("two real Linux desktops isolate files and login through host restart, slee
     env: { ...process.env, HYPERBOT_DB: restoredDatabase, HYPERBOT_API_TOKEN: accessToken,
       HYPERBOT_WORKER_TOKEN: "backup-desktop-test-worker-token", HYPERBOT_PORT: "0" }, timeout: 5_000,
   }), { stderr: /restore is unfinished/ });
-  assert.deepEqual(await restoreBackup(bundle, restoredDatabase, archives), { artifacts: 0, desktopProfiles: 2 });
+  assert.deepEqual(await restoreBackup(bundle, restoredDatabase, archives), { artifacts: 1, desktopProfiles: 2 });
   const recovered = new Store(restoredDatabase);
   app = createApi({
     store: recovered, token: accessToken, computers: new ComputerManager(recovered, backend), memories: recovered,
+    artifacts: new FileArtifactStore(join(directory, "restored", "artifacts")),
     runtime, compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
   const restored = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), accessToken);
+  const restoredArtifact = join(directory, "restored", "artifacts", legacyArtifactId);
+  assert.deepEqual(Buffer.from(await (await restored.downloadArtifact(legacyArtifactId)).arrayBuffer()), legacyBytes);
+  await writeFile(restoredArtifact, Buffer.alloc(legacyBytes.length));
+  try {
+    await assert.rejects(restored.downloadArtifact(legacyArtifactId), { status: 404, code: "artifact_content_unavailable" });
+  } finally { await writeFile(restoredArtifact, legacyBytes); }
   assert.deepEqual(await Promise.all([alpha, beta].map(async ({ id }) => (await restored.botComputer(id)).id)),
     identities.map(({ id }) => id));
   await Promise.all([alpha, beta].map(({ id }) => restored.wakeComputer(id)));

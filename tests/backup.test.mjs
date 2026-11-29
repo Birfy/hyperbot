@@ -37,6 +37,7 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   source.addMemory(bot.id, "Preserve the format.");
   const webhook = source.webhooks.create({ name: "Test delivery", botId: bot.id, instruction: "Record the event" }, localAdmin);
   const artifactId = randomUUID();
+  const legacyId = randomUUID();
   const bytes = Buffer.from([0, 32, 128, 255, 10]);
   const artifacts = new FileArtifactStore(join(dirname(original), "artifacts"));
   const body = "{}";
@@ -50,6 +51,9 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   source.tools.registerArtifact({ id: artifactId, runId: run.id, name: "binary.dat", size: bytes.byteLength,
     mediaType: "application/octet-stream", createdAt: new Date().toISOString(), published: false },
   createHash("sha256").update(bytes).digest("hex"));
+  artifacts.put(legacyId, bytes);
+  source.tools.registerArtifact({ id: legacyId, runId: run.id, name: "legacy.dat", size: bytes.byteLength,
+    mediaType: "application/octet-stream", createdAt: new Date().toISOString(), published: false });
   source.close();
 
   const main = (database) => start(t, process.execPath, "apps/server/dist/main.js", {
@@ -74,9 +78,9 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   await assert.rejects(cli(original, "create"), { stderr: /checksum differs from the saved version/ });
   await assert.rejects(readFile(join(bundle, "manifest.json")), { code: "ENOENT" });
   artifacts.put(artifactId, bytes);
-  assert.deepEqual(JSON.parse((await cli(original, "create")).stdout), { command: "create", artifacts: 1, desktopProfiles: null });
+  assert.deepEqual(JSON.parse((await cli(original, "create")).stdout), { command: "create", artifacts: 2, desktopProfiles: null });
   assert.deepEqual((await readdir(bundle)).sort(), ["artifacts", "hyperbot.sqlite", "manifest.json"]);
-  assert.deepEqual(JSON.parse((await cli(original, "verify")).stdout), { command: "verify", artifacts: 1, desktopProfiles: null });
+  assert.deepEqual(JSON.parse((await cli(original, "verify")).stdout), { command: "verify", artifacts: 2, desktopProfiles: null });
   const extraJournal = join(bundle, "hyperbot.sqlite-wal");
   await writeFile(extraJournal, "");
   await assert.rejects(cli(original, "verify"), { stderr: /self-contained/ });
@@ -87,19 +91,20 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   const manifestPath = join(bundle, "manifest.json");
   const previousManifest = await readFile(manifestPath, "utf8");
   const mismatchedManifest = JSON.parse(previousManifest);
-  mismatchedManifest.artifacts[0].sha256 = createHash("sha256").update(await readFile(data)).digest("hex");
+  mismatchedManifest.artifacts.find(({ id }) => id === artifactId).sha256 = createHash("sha256").update(await readFile(data)).digest("hex");
   await writeFile(manifestPath, JSON.stringify(mismatchedManifest));
   await assert.rejects(cli(target, "restore"), { stderr: /checksum differs from the saved version/ });
   await writeFile(manifestPath, previousManifest);
   await writeFile(data, bytes);
   await assert.rejects(readFile(target), { code: "ENOENT" });
 
-  assert.deepEqual(JSON.parse((await cli(target, "restore")).stdout), { command: "restore", artifacts: 1, desktopProfiles: null });
+  assert.deepEqual(JSON.parse((await cli(target, "restore")).stdout), { command: "restore", artifacts: 2, desktopProfiles: null });
   await assert.rejects(cli(target, "restore"), { stderr: /new database path/ });
   const marker = join(dirname(target), restoreMarkerName);
   const restoredContent = join(dirname(target), "artifacts", artifactId);
   const backup = createHash("sha256").update(await readFile(join(bundle, "manifest.json"))).digest("hex");
-  const interruptedRestore = JSON.stringify({ operation: randomUUID(), backup, databasePath: target });
+  const databaseSha256 = createHash("sha256").update(await readFile(target)).digest("hex");
+  const interruptedRestore = JSON.stringify({ operation: randomUUID(), backup, databasePath: target, databaseSha256 });
   await writeFile(marker, interruptedRestore, { flag: "wx" });
   const corruptContent = Buffer.alloc(bytes.length);
   await writeFile(restoredContent, corruptContent);
@@ -108,7 +113,7 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   assert.deepEqual(await readFile(restoredContent), corruptContent);
   await assert.rejects(main(target), /restore is unfinished/);
   await writeFile(restoredContent, bytes);
-  assert.equal(JSON.parse((await cli(target, "restore")).stdout).artifacts, 1);
+  assert.equal(JSON.parse((await cli(target, "restore")).stdout).artifacts, 2);
   await assert.rejects(readFile(marker), { code: "ENOENT" });
   host = await main(target);
   const restored = new HyperbotClient(host.address, ownerKey);
@@ -117,6 +122,12 @@ test("offline backup and restore preserve run, memory, artifact bytes and accept
   assert.deepEqual((await restored.listMemories(bot.id)).map(({ text }) => text), ["Preserve the format."]);
   assert.equal((await restored.getRun(run.id)).output, "Previous result");
   assert.deepEqual(Buffer.from(await (await restored.downloadArtifact(artifactId)).arrayBuffer()), bytes);
+  assert.deepEqual(Buffer.from(await (await restored.downloadArtifact(legacyId)).arrayBuffer()), bytes);
+  const restoredLegacy = join(dirname(target), "artifacts", legacyId);
+  await writeFile(restoredLegacy, replacement);
+  await assert.rejects(restored.downloadArtifact(legacyId), { status: 404, code: "artifact_content_unavailable" });
+  await writeFile(restoredLegacy, bytes);
+  assert.deepEqual(Buffer.from(await (await restored.downloadArtifact(legacyId)).arrayBuffer()), bytes);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", webhook.secret).update(`${timestamp}\n${eventId}\n${body}`).digest("hex");
   const receipt = await fetch(new URL(`/v1/hooks/${webhook.rule.id}`, host.address), {
