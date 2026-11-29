@@ -4,17 +4,9 @@ on:
   schedule:
     - cron: '25 18 * * *'
   workflow_dispatch:
-    inputs:
-      run_live_group:
-        description: Write a commit to the dedicated test repository for the real group acceptance
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       desktop_already_verified:
-        type: boolean
-        default: false
-      run_live_group:
         type: boolean
         default: false
     secrets:
@@ -44,7 +36,7 @@ jobs:
     uses: ./.github/workflows/desktops.yml
 
   live-group:
-    if: github.ref == 'refs/heads/main' && inputs.run_live_group
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/live-group.yml
     secrets:
       HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
@@ -61,24 +53,15 @@ jobs:
           CONNECTOR: ${{ needs.connector.result }}
           DESKTOPS: ${{ needs.desktops.result }}
           LIVE_GROUP: ${{ needs.live-group.result }}
-          LIVE_GROUP_REQUESTED: ${{ inputs.run_live_group }}
           EARLIER_DESKTOP_TEST: ${{ inputs.desktop_already_verified }}
         run: |
           desktop_status="$DESKTOPS"
           if [ "$EARLIER_DESKTOP_TEST" = true ] && [ "$DESKTOPS" = skipped ]; then
             desktop_status="covered by candidate CI"
           fi
-          group_status="$LIVE_GROUP"
-          if [ "$LIVE_GROUP_REQUESTED" != true ] && [ "$LIVE_GROUP" = skipped ]; then
-            group_status="deferred (manual opt-in)"
-          fi
           printf '| Check | Result |\n| --- | --- |\n| Huawei ModelArts | %s |\n| Composio | %s |\n| Linux desktops | %s |\n| Live group briefing | %s |\n' \
-            "$MODEL" "$CONNECTOR" "$desktop_status" "$group_status" >> "$GITHUB_STEP_SUMMARY"
+            "$MODEL" "$CONNECTOR" "$desktop_status" "$LIVE_GROUP" >> "$GITHUB_STEP_SUMMARY"
           test "$MODEL" = success
           test "$CONNECTOR" = success
           test "$DESKTOPS" = success || test "$desktop_status" = "covered by candidate CI"
-          if [ "$LIVE_GROUP_REQUESTED" = true ]; then
-            test "$LIVE_GROUP" = success
-          else
-            test "$LIVE_GROUP" = skipped
-          fi
+          test "$LIVE_GROUP" = success

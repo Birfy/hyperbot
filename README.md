@@ -562,7 +562,7 @@ pnpm test:modelarts
 
 ### 真实依赖的群聊发布验收
 
-手动运行可信集成或候选发布时，勾选 `run_live_group` 才会执行 `live-group.yml` 并向测试仓库写入提交。在 GitHub Actions 的 `live-acceptance` 环境配置 `HYPERBOT_MODEL_KEY`、`HYPERBOT_COMPOSIO_API_KEY` 和 `HYPERBOT_GITHUB_ACCEPTANCE_TOKEN` 三个 secret，以及下列变量。GitHub 凭据仅需专用测试仓库的 `Contents: write` 权限。
+可信集成与发布门禁会执行 `live-group.yml`。在 GitHub Actions 的 `live-acceptance` 环境配置 `HYPERBOT_MODEL_KEY`、`HYPERBOT_COMPOSIO_API_KEY` 和 `HYPERBOT_GITHUB_ACCEPTANCE_TOKEN` 三个 secret，以及下列变量。GitHub 凭据仅需专用测试仓库的 `Contents: write` 权限。
 
 | 变量 | 值 |
 | --- | --- |
@@ -600,5 +600,5 @@ pnpm test:performance
 ### CI 和候选发布验证
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
-- `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。定时集成在汇总中标明真实提交验收暂缓。手动启用该验收后，缺少凭据或检查失败都会让集成门禁失败。
-- `release.yml` 在 `main` 上以同一个提交运行 CI、真实集成和候选打包。打包将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。打包还会在独立项目中离线安装当前 SDK 和契约。打包通过后上传 `headless-candidate` 和 `typescript-sdk` 制品供验收。完整发布门禁仍要求启用并通过真实提交验收。
+- `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
+- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。门禁还会在独立项目中离线安装当前 SDK 和契约，验证安装后的客户端可以访问同一个基座。通过后上传 `headless-candidate` 和 `typescript-sdk` 制品。

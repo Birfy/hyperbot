@@ -8,10 +8,6 @@ on:
         type: string
         required: true
         default: cce08a8ec3512b94ec9fb5e9183492f4bf78d840
-      run_live_group:
-        description: Write a commit to the dedicated test repository for the real group acceptance
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -27,7 +23,6 @@ jobs:
     uses: ./.github/workflows/integration.yml
     with:
       desktop_already_verified: true
-      run_live_group: ${{ inputs.run_live_group }}
     secrets:
       HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
@@ -35,7 +30,7 @@ jobs:
   headless:
     name: Headless distribution and previous SDK
     if: github.ref == 'refs/heads/main'
-    needs: ci
+    needs: [ci, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -120,12 +115,7 @@ jobs:
           CI_RESULT: ${{ needs.ci.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           HEADLESS_RESULT: ${{ needs.headless.result }}
-          LIVE_GROUP_REQUESTED: ${{ inputs.run_live_group }}
         run: |
           printf 'Candidate `%s`\n\n| Check | Result |\n| --- | --- |\n| CI | %s |\n| Trusted integration | %s |\n| Headless and previous SDK | %s |\n' \
             "$GITHUB_SHA" "$CI_RESULT" "$INTEGRATION_RESULT" "$HEADLESS_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$LIVE_GROUP_REQUESTED" != true ]; then
-            printf '\nReal GitHub commit acceptance was deferred. The release gate remains incomplete.\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          test "$CI_RESULT" = success && test "$INTEGRATION_RESULT" = success \
-            && test "$HEADLESS_RESULT" = success && test "$LIVE_GROUP_REQUESTED" = true
+          test "$CI_RESULT" = success && test "$INTEGRATION_RESULT" = success && test "$HEADLESS_RESULT" = success
