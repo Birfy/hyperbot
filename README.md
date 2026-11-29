@@ -154,6 +154,19 @@ HYPERBOT_DB=/srv/hyperbot/target/state.sqlite HYPERBOT_SERVER_EXTENSION=/srv/hyp
 
 ## 选择部署能力
 
+服务端扩展可以在仓库外开发。从与基座同一提交的 `typescript-server-extensions` 制品取得 `@hyperbot/core` 和 `@hyperbot/contracts`。把两个包放在扩展项目中，在 `pnpm-workspace.yaml` 指定本地契约包，再执行离线安装。
+
+```yaml
+overrides:
+  "@hyperbot/core>@hyperbot/contracts": "file:./hyperbot-contracts-0.1.0.tgz"
+```
+
+```sh
+pnpm add --offline ./hyperbot-contracts-0.1.0.tgz ./hyperbot-core-0.1.0.tgz
+```
+
+从 `@hyperbot/core` 导入 `ServerExtensionV1`，把扩展编译为 ESM。部署时保留扩展自己的依赖目录，并用扩展配置指向编译后的入口文件。
+
 `HYPERBOT_DISABLED_FEATURES` 接受逗号分隔的能力 ID，启动时校验。空值沿用默认装配，例如设置 `HYPERBOT_DISABLED_FEATURES=webhooks,bot-memory` 可保留私聊、群聊和定时任务，同时关闭 Webhook 与 Bot 记忆。
 
 ### 服务端扩展
@@ -639,4 +652,4 @@ pnpm test:performance
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
 - `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
-- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。门禁还会在独立项目中离线安装当前 SDK 和契约，验证安装后的客户端可以访问同一个基座。通过后上传 `headless-candidate` 和 `typescript-sdk` 制品。
+- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。门禁还会在独立项目中离线安装当前 SDK 和契约，验证安装后的客户端可以访问同一个基座。另一个独立项目使用 `@hyperbot/core` 编译工具和记忆检索扩展，装入解包后的基座并执行一次任务。通过后上传 `headless-candidate`、`typescript-sdk` 和 `typescript-server-extensions` 制品。

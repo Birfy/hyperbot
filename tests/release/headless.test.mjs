@@ -17,9 +17,9 @@ import { start, stop } from "../support/process.mjs";
 
 const runCommand = promisify(execFile);
 
-test("the previous SDK and the installed public SDK can use a packaged headless server", { timeout: 80_000 }, async (t) => {
+test("previous and installed SDKs and independently built extensions work with the packaged headless server", { timeout: 80_000 }, async (t) => {
   assert(process.env.HYPERBOT_HEADLESS_DIR && process.env.HYPERBOT_PREVIOUS_SDK && process.env.HYPERBOT_SDK_PACKS_DIR,
-    "Provide the headless distribution, previous SDK entrypoint and current SDK tarballs");
+    "Provide the headless distribution, previous SDK entrypoint and current SDK and core tarballs");
   const candidate = await realpath(process.env.HYPERBOT_HEADLESS_DIR);
   const serverFile = join(candidate, "server", "dist", "main.js");
   const workerFile = join(candidate, "worker", "worker.py");
@@ -42,7 +42,7 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk] = ["contracts", "sdk"].map((name) => {
+  const [contracts, sdk, core] = ["contracts", "sdk", "core"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -76,13 +76,55 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
     cwd: consumer, timeout: 10_000,
   });
   const { HyperbotClient: InstalledClient } = await import(pathToFileURL(sdkFile).href);
+
+  const extensionDirectory = join(directory, "extension");
+  await mkdir(extensionDirectory);
+  await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
+  await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
+    `overrides:\n  "@hyperbot/core>@hyperbot/contracts": "file:./${contracts}"\n`);
+  await Promise.all([contracts, core].map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
+  await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", `./${contracts}`, `./${core}`], {
+    cwd: extensionDirectory, timeout: 15_000,
+  });
+  const toolName = "read_release_status";
+  const extensionReply = "The packaged extension is active.";
+  await writeFile(join(extensionDirectory, "extension.mts"), `
+    import { KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
+    class ReleaseMemories extends KeywordMemories {
+      override readonly implementation = { id: "release-keyword", version: "2" };
+    }
+    export default {
+      apiVersion: 1, id: "release-check", version: "1", memoryRetriever: new ReleaseMemories(),
+      toolProviders: [{
+        definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
+          description: "Read the status of the installed candidate extension.",
+          parameters: { type: "object", properties: {}, additionalProperties: false } }],
+        async execute() { return { content: ${JSON.stringify(extensionReply)} }; },
+      }],
+    } satisfies ServerExtensionV1;
+  `);
+  await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
+    cwd: extensionDirectory, timeout: 10_000,
+  });
+  const extensionPath = join(extensionDirectory, "extension.mjs");
   seedLegacyDatabase(db);
 
   let modelCalls = 0;
+  let extensionNotes;
   const server = createServer(async (request, response) => {
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
+    if (body.tools?.some(({ function: definition }) => definition.name === toolName)) {
+      const result = body.messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "release-status");
+      if (!result) extensionNotes = JSON.parse(body.messages.findLast(({ role }) => role === "user").content).bot_notes;
+      const message = result ? { role: "assistant", content: result.content }
+        : { role: "assistant", content: null, tool_calls: [{ id: "release-status", type: "function", function: {
+          name: toolName, arguments: "{}",
+        } }] };
+      modelReply(response, body, message, { id: `release-${++modelCalls}`, model: "headless-fixture" });
+      return;
+    }
     const hasFile = body.messages.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "release-file");
     const message = hasFile ? { role: "assistant", content: "Headless result delivered." }
       : { role: "assistant", content: null, tool_calls: [{ id: "release-file", type: "function", function: {
@@ -99,6 +141,7 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
     HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
     HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
+    HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "",
   };
   await runCommand(process.execPath, [serverFile, "--migrate-only"], {
     ...options, env: { ...process.env, ...hostEnv, HYPERBOT_DB: db, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" },
@@ -114,8 +157,8 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
-  const startHost = (database = db) => start(t, process.execPath, serverFile, {
-    ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address,
+  const startHost = (database = db, extension = "") => start(t, process.execPath, serverFile, {
+    ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_SERVER_EXTENSION: extension,
   }, "Hyperbot API listening at ", options);
   host = await startHost();
   let client = new HyperbotClient(host.address, token);
@@ -174,7 +217,7 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
     });
     assert.deepEqual(JSON.parse(stdout), { command, artifacts: 1, desktopProfiles: null });
   }
-  host = await startHost(restoredDb);
+  host = await startHost(restoredDb, extensionPath);
   client = new HyperbotClient(host.address, token);
   assert.deepEqual(await client.botComputer("legacy-bot"), computer);
   assert.equal((await client.getRun(final.id)).output, final.output);
@@ -194,4 +237,14 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert.deepEqual(await installed.createConversation("legacy-bot", creationKey), created);
   assert.equal((await installed.listConversations("legacy-bot")).length, 4);
   assert.equal(modelCalls, 2);
+  assert((await installed.capabilities()).botTools.includes(toolName));
+  await installed.setBotTool("legacy-bot", toolName, true);
+  const extensionRun = await installed.sendMessage("legacy-private", "Read the extension status using the old note", randomUUID());
+  const extensionResult = await installed.waitForRun(extensionRun.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(extensionResult.state, "succeeded");
+  assert.equal(extensionResult.output, extensionReply);
+  assert.deepEqual((await installed.runContext(extensionRun.id)).memoryRecall,
+    { strategy: { id: "release-keyword", version: "2" }, selectedCount: 1 });
+  assert.deepEqual(extensionNotes, ["old note"]);
+  assert.equal(modelCalls, 4);
 });

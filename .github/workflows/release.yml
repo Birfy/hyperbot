@@ -67,11 +67,12 @@ jobs:
           rm -r "$staging"
           tar -C "$HYPERBOT_HEADLESS_DIR" -xzf "$archive"
           python -m pip install -r "$HYPERBOT_HEADLESS_DIR/worker/requirements.txt"
-      - name: Package the public SDK and contracts
+      - name: Package the public SDK, contracts and server extension ports
         run: |
           mkdir -p "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/contracts pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/sdk pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
+          pnpm --dir packages/core pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
       - name: Build the previous SDK from its original commit
         env:
           PREVIOUS_SDK_SHA: ${{ inputs.previous_sdk_sha }}
@@ -101,7 +102,17 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: typescript-sdk-${{ github.sha }}
-          path: ${{ env.HYPERBOT_SDK_PACKS_DIR }}/*.tgz
+          path: |
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-contracts-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-sdk-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: typescript-server-extensions-${{ github.sha }}
+          path: |
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-contracts-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-core-*.tgz
           if-no-files-found: error
           retention-days: 7
 
