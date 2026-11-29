@@ -11,7 +11,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
-  migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts } from "./database.js";
+  migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -187,7 +187,7 @@ export class Store implements MemoryStore {
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
       migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
-      migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts];
+      migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);

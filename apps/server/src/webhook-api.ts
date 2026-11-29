@@ -67,10 +67,19 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     return reply.code(204).send();
   });
 
-  app.post<{ Params: { id: string } }>("/v1/webhooks/:id/rotate-secret", async ({ params, principal }, reply) => {
+  app.post<{ Params: { id: string } }>("/v1/webhooks/:id/rotate-secret", async ({ params, principal, headers, body }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    const secret = webhooks.rotateSecret(params.id, principal.userId, principal.scopes.includes("groups"));
-    return secret ? { secret } : issue(reply, 404, "webhook_not_found");
+    const key = headers["idempotency-key"];
+    const replacement = value(body, "replacement");
+    if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
+    if ((key !== undefined || replacement !== undefined)
+      && (key === undefined || typeof replacement !== "string" || !/^[a-f0-9]{64}$/.test(replacement))) {
+      return issue(reply, 400, "invalid_webhook_rotation");
+    }
+    const result = webhooks.rotateSecret(params.id, principal,
+      key !== undefined && typeof replacement === "string" ? { key, replacement } : undefined);
+    if (!result) return issue(reply, 404, "webhook_not_found");
+    return typeof result === "string" ? issue(reply, 409, result) : result;
   });
 
   app.register(async (ingress) => {

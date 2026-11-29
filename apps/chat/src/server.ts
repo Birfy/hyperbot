@@ -106,7 +106,13 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     return client.createWebhook(spec, key);
   });
   app.get<Id>("/api/webhooks/:id/history", ({ params, localClient: client }) => client.webhookHistory(params.id));
-  app.post<Id>("/api/webhooks/:id/rotate-secret", async ({ params, localClient: client }) => ({ secret: await client.rotateWebhookSecret(params.id) }));
+  app.post<WithBody<Key & { replacement: string }>>("/api/webhooks/:id/rotate-secret",
+    async ({ params, body, localClient: client }, reply) => {
+      if (body !== undefined && (!validKey(body?.key) || typeof body.replacement !== "string")) {
+        return reply.code(400).send({ error: "invalid_webhook_rotation" });
+      }
+      return { secret: await client.rotateWebhookSecret(params.id, body && { idempotencyKey: body.key, replacement: body.replacement }) };
+    });
   app.delete<Id>("/api/webhooks/:id", async ({ params, localClient: client }, reply) => {
     await client.disableWebhook(params.id);
     return reply.code(204).send();

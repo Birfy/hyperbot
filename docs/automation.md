@@ -46,6 +46,8 @@ Deliver an `application/json` body to `POST /v1/hooks/:id` with `X-Hyperbot-Even
 
 A new event returns `202` and a run ID. An authenticated replay of the same event ID and bytes returns `200` with that run. Different bytes under the same event ID return `409`. Use `webhookHistory` to inspect accepted events. Rotate the secret with `rotateWebhookSecret` or stop ingress with `disableWebhook`. The secret is issued only on creation or rotation. If a creation receipt is lost, replay the original creation key to recover the rule, then rotate its secret.
 
+Use `rotateWebhookSecret(id, { idempotencyKey, replacement })` for retryable rotation when capabilities include `webhook-rotation-idempotency`. Generate 32 random bytes and encode them as 64 lowercase hex characters. Reuse the key and replacement until the rotation is confirmed. For HTTP, send the key in `Idempotency-Key` and the replacement in the JSON body. A later rotation supersedes an earlier receipt and returns `409` if it is replayed. Rotation receipts and bearer credentials are stored as digests.
+
 ## Composio
 
 Set `HYPERBOT_COMPOSIO_API_KEY`, `HYPERBOT_PUBLIC_URL`, and the toolkit policy on the API process. Expose `/v1/connections/callback` for account linking. To receive events, register `/v1/hooks/composio` in Composio and set `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`. Use the authorization config ID from your Composio project.

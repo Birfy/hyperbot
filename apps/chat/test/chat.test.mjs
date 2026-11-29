@@ -385,11 +385,25 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByRole("button", { name: "Run history", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
   await automations.getByText("Rotate access token", { exact: true }).click();
+  let firstRotation;
+  await page.route(`**/api/webhooks/${rule.id}/rotate-secret`, async (route) => {
+    firstRotation = route.request().postDataJSON();
+    assert.match(firstRotation.replacement, /^[a-f0-9]{64}$/);
+    assert.equal((await route.fetch()).status(), 200);
+    await route.abort();
+  }, { times: 1 });
+  await automations.getByRole("button", { name: "Rotate and revoke old secret" }).click();
+  await automations.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
+  await page.route(`**/api/webhooks/${rule.id}/rotate-secret`, async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), firstRotation);
+    await route.continue();
+  }, { times: 1 });
   failNextWebhookList = true;
   await automations.getByRole("button", { name: "Rotate and revoke old secret" }).click();
   await automations.getByRole("heading", { name: "Webhook secret rotated" }).waitFor();
   const rotated = await automations.getByLabel("Access token (shown once)").inputValue();
   assert.notEqual(rotated, secret);
+  assert.equal(rotated, firstRotation.replacement);
   await automations.getByText("Credentials issued. The rules list is temporarily unavailable.", { exact: true }).waitFor();
   await automations.getByRole("button", { name: "Refresh automations", exact: true }).click();
   await automations.getByText("Credentials issued. The rules list is temporarily unavailable.", { exact: true }).waitFor({ state: "hidden" });

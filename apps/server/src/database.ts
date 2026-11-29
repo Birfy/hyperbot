@@ -915,3 +915,15 @@ export function migrateComputerHandbackReceipts(db: Sqlite): void {
     PRAGMA user_version = 51;
   `));
 }
+
+export function migrateWebhookRotationRequests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS webhook_rotation_requests (
+      webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+      application_scope TEXT NOT NULL, request_key TEXT NOT NULL, replacement_hash TEXT NOT NULL,
+      PRIMARY KEY (webhook_id, application_scope, request_key),
+      UNIQUE (webhook_id, replacement_hash)
+    ) STRICT;
+    PRAGMA user_version = 52;
+  `));
+}

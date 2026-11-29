@@ -7,7 +7,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
-import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookCreation, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookCreation, WebhookRegistration, WebhookRotation, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
   Workspace, WorkspaceInvitation, WorkspaceMember, WorkspaceProfile, WorkspaceRole } from "@hyperbot/contracts";
 
@@ -222,8 +222,13 @@ export class HyperbotClient {
     await this.fetch(`/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
-  async rotateWebhookSecret(id: string): Promise<string> {
-    const response = await this.fetch(`/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`, { method: "POST" });
+  async rotateWebhookSecret(id: string, rotation?: WebhookRotation): Promise<string> {
+    const path = `/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`;
+    if (rotation) {
+      const result = await this.request<{ secret: string }>(path, { replacement: rotation.replacement }, rotation.idempotencyKey);
+      return result.secret;
+    }
+    const response = await this.fetch(path, { method: "POST" });
     const result = await response.json() as { secret: string };
     return result.secret;
   }
