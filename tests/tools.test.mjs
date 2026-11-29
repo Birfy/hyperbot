@@ -32,7 +32,7 @@ async function pending(client, runId, kind) {
   }
 }
 
-test("ReAct pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
+test("PersistentAgent pauses, resumes addressed tools, and delivers an approved artifact", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-tools-"));
   const upstream = [];
   const slowStarted = Promise.withResolvers();
@@ -60,7 +60,8 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
       }] };
     }
     if (last.role === "user" && last.content === "Prepare a file") {
-      assert.deepEqual(new Set(body.tools.map(({ function: tool }) => tool.name)), new Set(["ask_user", "save_text_artifact"]));
+      assert(body.tools.some(({ function: tool }) => tool.name === "ask_user"));
+      assert(body.tools.some(({ function: tool }) => tool.name === "save_text_artifact"));
       message = call("choice_1", "ask_user", { question: "Which format?", options: ["Text", "Markdown"] });
     } else if (last.tool_call_id === "choice_1") {
       assert.match(last.content, /Markdown/);
@@ -86,7 +87,6 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
   const serverEnv = {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_MAX_ACTIVE_RUNS: "1",
-    HYPERBOT_PERSISTENT_AGENT: "0",
   };
   const launch = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
   const server = await launch();

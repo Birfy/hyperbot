@@ -79,9 +79,9 @@ async function waitUntil(check, description, milliseconds = 8_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-async function workbench(t, runtime, { tools, logger, persistentAgent = false, store = new Store(":memory:") } = {}) {
+async function workbench(t, runtime, { tools, logger, store = new Store(":memory:") } = {}) {
   const app = createApi({ store, runtime, token: ownerToken, logger, memories: store, compressor: new RecentTurns(),
-    retriever: new KeywordMemories(), maxActiveRuns: 1, persistentAgent, ...(tools ? { tools } : {}) });
+    retriever: new KeywordMemories(), maxActiveRuns: 1, ...(tools ? { tools } : {}) });
   t.after(() => app.close());
   const origin = await app.listen({ host: "127.0.0.1", port: 0 });
   return new HyperbotClient(origin, ownerToken);
@@ -117,7 +117,7 @@ async function verifyUndispatchedRecovery(t, stopSignal) {
     HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
     HYPERBOT_PROFILE: await writeProfile(folder, [extensionPath].filter(Boolean)), HYPERBOT_COMPOSIO_API_KEY: "",
-    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_COMPOSIO_TOOLKITS: "",
   }, "Hyperbot API listening at ");
   const initial = await launch(extension);
   const before = new HyperbotClient(initial.address, ownerToken);
@@ -162,7 +162,7 @@ test("graceful host shutdown stops the current Worker execution and retains queu
     HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
     HYPERBOT_COMPOSIO_API_KEY: "",
-    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_COMPOSIO_TOOLKITS: "",
   }, "Hyperbot API listening at ");
   const initial = await launch();
   const before = new HyperbotClient(initial.address, ownerToken);
@@ -185,7 +185,7 @@ test("graceful host shutdown stops the current Worker execution and retains queu
   assert.equal(model.requests.filter(({ input }) => input === queued.input).length, 1);
 });
 
-test("Worker crash retains unstarted work and invalidates previous approvals before tools can execute", { timeout: 55_000 }, async (t) => {
+test("a Worker crash preserves durable approvals and a missing checkpoint blocks side effects", { timeout: 55_000 }, async (t) => {
   const model = await fixtureModel(t, ["In-flight run"], ["Old approval", "Unanswered", "Missing continuation", "Fresh approval"]);
   const worker = await startWorker(t, model);
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
@@ -240,17 +240,16 @@ test("Worker crash retains unstarted work and invalidates previous approvals bef
   });
   assert.equal(stale.status, 503);
   assert.deepEqual(await stale.json(), { error: "worker_instance_changed" });
-  for (const run of [old, unanswered]) {
-    const result = await done(client, run.id);
-    assert.equal(result.state, "interrupted");
-    assert.equal(result.error, "continuation_unavailable");
-    assert.deepEqual(await client.listActions(run.id), []);
-  }
-  await assert.rejects(client.resolveAction(unansweredAction.id, { decision: "approve" }), { status: 409 });
+  assert.equal((await done(client, old.id)).state, "succeeded");
+  assert.deepEqual(await client.listActions(old.id), []);
+  assert.equal((await client.getRun(unanswered.id)).state, "waiting_user");
+  assert.equal((await client.listActions(unanswered.id))[0].id, unansweredAction.id);
+  await client.resolveAction(unansweredAction.id, { decision: "approve" });
+  assert.equal((await done(client, unanswered.id)).state, "succeeded");
   const completed = await done(client, queued.id);
   assert.equal(completed.state, "succeeded");
   assert.equal(completed.output, "Completed");
-  assert.equal(writes, 0);
+  assert.equal(writes, 2);
   assert.equal(model.requests.filter(({ input }) => input === "In-flight run").length, 1);
   assert.equal(model.requests.filter(({ input }) => input === "Pending start").length, 1);
   assert.deepEqual((await Array.fromAsync(client.events(queued.id)))
@@ -258,22 +257,15 @@ test("Worker crash retains unstarted work and invalidates previous approvals bef
 
   const abandoned = await submit("Missing continuation");
   const abandonedAction = await action(abandoned.id);
-  const pause = store.tools.pause(abandoned.id);
-  const discard = await fetch(new URL("/internal/v1/discard", restarted.address), {
-    method: "POST",
-    headers: { authorization: `Bearer ${workerToken}`, "x-hyperbot-worker-id": pause.workerId },
-    body: JSON.stringify({ protocol: 1, runId: abandoned.id, continuation: pause.continuation }),
-  });
-  assert.equal(discard.status, 200);
-  await discard.body.cancel();
+  store.db.prepare("DELETE FROM agent_windows WHERE run_id = ?").run(abandoned.id);
   await client.resolveAction(abandonedAction.id, { decision: "approve" });
   assert.equal((await done(client, abandoned.id)).error, "continuation_unavailable");
-  assert.equal(writes, 0);
+  assert.equal(writes, 2);
 
   const fresh = await submit("Fresh approval");
   await client.resolveAction((await action(fresh.id)).id, { decision: "approve" });
   assert.equal((await done(client, fresh.id)).state, "succeeded");
-  assert.equal(writes, 1);
+  assert.equal(writes, 3);
 });
 
 test("Worker deduplicates execution IDs and keeps scoped cancellation separate from a newer attempt", { timeout: 35_000 }, async (t) => {
@@ -291,7 +283,28 @@ test("Worker deduplicates execution IDs and keeps scoped cancellation separate f
     method: "POST", headers: { authorization: `Bearer ${workerToken}`, "x-hyperbot-worker-id": instance,
       ...(id ? { "x-hyperbot-execution-id": id } : {}), "content-type": "application/json" }, body: JSON.stringify(body),
   });
-  const invoke = (input, id = executionId) => post("execute", { ...base, input }, id);
+  const windows = new Map();
+  const host = createServer(async (request, response) => {
+    assert.equal(request.url, "/internal/v1/agent-state");
+    const { operation, key, data } = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    let value = null;
+    if (operation === "put") { windows.set(key, data); value = true; }
+    if (operation === "get") value = windows.get(key) ?? null;
+    if (operation === "admit") value = true;
+    if (operation === "read") value = [];
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ value }));
+  });
+  await new Promise((resolve) => host.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => host.close(resolve)));
+  const grant = (id, sessionId = id) => ({
+    url: `http://127.0.0.1:${host.address().port}/internal/v1/agent-state`, token: "a".repeat(64),
+    executionId: id, sessionId, principalId: "test-owner", principalName: "Test owner", receivedAt: "2027-01-01T00:00:00Z",
+  });
+  const invoke = (input, id = executionId) => post("execute", { ...base, input, agentHost: grant(id) }, id);
+  const withoutGrant = await post("execute", { ...base, input: "Invalid standalone execution" }, executionId);
+  assert.equal(withoutGrant.status, 400);
+  await withoutGrant.body.cancel();
   const replies = await Promise.all([invoke("Execute once"), invoke("Execute once")]);
   for (const response of replies) {
     assert.equal(response.status, 200);
@@ -318,10 +331,15 @@ test("Worker deduplicates execution IDs and keeps scoped cancellation separate f
   assert.equal(parked.status, 200);
   const { continuation } = await parked.json();
   assert.match(continuation, /^[a-f0-9]{32}$/);
-  await runtime.validateContinuation(runId, continuation, instance);
+  const resumeExecution = randomUUID();
+  const persistent = { previousExecutionId: parkedId, request: { ...base, input: "Park before cancellation" },
+    agentHost: grant(resumeExecution, parkedId) };
+  await runtime.validateContinuation(runId, continuation, instance, { executionId: resumeExecution, nativeResume: persistent });
   await assert.rejects(runtime.cancelExecution(randomUUID(), parkedId, instance), /HTTP 409/);
   await runtime.cancelExecution(runId, parkedId, instance);
-  const expiredPause = await post("continuation", { protocol: 1, runId, continuation });
+  // The host owns checkpoints and revokes them independently of the Worker receipt.
+  windows.delete(`pa:bot:${parkedId}:state`);
+  const expiredPause = await post("continuation", { protocol: 1, runId, continuation, persistent }, resumeExecution);
   assert.equal(expiredPause.status, 410);
   assert.deepEqual(await expiredPause.json(), { error: "continuation_unavailable" });
   const parkedReplay = await invoke("Park before cancellation", parkedId);
@@ -350,44 +368,40 @@ test("caller timeout stops one execution and lets automation retry on the same W
   const paused = [];
   const model = await fixtureModel(t, paused);
   const worker = await startWorker(t, model);
-  for (const persistentAgent of [false, true]) {
-    const mode = persistentAgent ? "PersistentAgent" : "ReAct";
-    await t.test(mode, async (caseContext) => {
-      const diagnostics = [];
-      const logger = { level: "info", stream: { write(line) { diagnostics.push(JSON.parse(line)); } } };
-      const client = await workbench(caseContext, new WorkerRuntime(new URL(worker.address), workerToken, 2_000), { persistentAgent, logger });
-      const bot = await client.createBot("Timeout fixture", "Answer accurately.");
-      const warmup = await client.createRun(bot.id, `Ready for ${mode}`, randomUUID());
-      assert.equal((await done(client, warmup.id)).state, "succeeded");
-      const instruction = `Slow ${mode} execution`;
-      paused.push(instruction);
-      const schedule = await client.createSchedule({ botId: bot.id, name: "Timeout retry", instruction, timeZone: "UTC",
-        cadence: "once", startAtLocal: "2099-01-01T00:00" });
-      const { runId } = await client.runScheduleNow(schedule.id, "first-run");
-      const upstream = await model.waitFor(instruction);
-      const queued = await client.createRun(bot.id, `After ${mode} timeout`, randomUUID());
-      const stopped = await done(client, runId);
-      assert.equal(stopped.state, "interrupted");
-      assert.equal(stopped.error, "worker_timeout");
-      await waitUntil(() => upstream.state === "disconnected", "the model request to be cancelled");
-      assert.equal((await client.runSummary(runId)).canRetryAutomation, true);
-      paused.length = 0;
-      const retries = await Promise.all([client.retryAutomation(runId, "retry"), client.retryAutomation(runId, "retry")]);
-      assert.deepEqual(retries.map(({ id, attempt }) => [id, attempt]), [[runId, 1], [runId, 1]]);
-      assert.equal((await done(client, queued.id)).state, "succeeded");
-      const retried = await done(client, runId);
-      assert.deepEqual([retried.id, retried.attempt, retried.state, retried.output], [runId, 1, "succeeded", "Completed"]);
-      assert.deepEqual(model.requests.filter(({ input }) => input === instruction).map(({ state }) => state), ["disconnected", "replied"]);
-      const states = diagnostics.filter((entry) => entry.event === "run.state_changed" && entry.runId === runId);
-      const first = states.find(({ attempt, state }) => attempt === 0 && state === "running");
-      const interrupted = states.find(({ state }) => state === "interrupted");
-      const success = states.find(({ state }) => state === "succeeded");
-      assert.match(first.executionId, /^[0-9a-f-]{36}$/);
-      assert.deepEqual([interrupted.executionId, interrupted.workerId], [first.executionId, first.workerId]);
-      assert.equal(success.workerId, first.workerId);
-      assert.notEqual(success.executionId, first.executionId);
-    });
-  }
+  const mode = "PersistentAgent";
+  const diagnostics = [];
+  const logger = { level: "info", stream: { write(line) { diagnostics.push(JSON.parse(line)); } } };
+  const client = await workbench(t, new WorkerRuntime(new URL(worker.address), workerToken, 2_000), { logger });
+  const bot = await client.createBot("Timeout fixture", "Answer accurately.");
+  const warmup = await client.createRun(bot.id, `Ready for ${mode}`, randomUUID());
+  assert.equal((await done(client, warmup.id)).state, "succeeded");
+  const instruction = `Slow ${mode} execution`;
+  paused.push(instruction);
+  const schedule = await client.createSchedule({ botId: bot.id, name: "Timeout retry", instruction, timeZone: "UTC",
+    cadence: "once", startAtLocal: "2099-01-01T00:00" });
+  const { runId } = await client.runScheduleNow(schedule.id, "first-run");
+  const upstream = await model.waitFor(instruction);
+  const queued = await client.createRun(bot.id, `After ${mode} timeout`, randomUUID());
+  const stopped = await done(client, runId);
+  assert.equal(stopped.state, "interrupted");
+  assert.equal(stopped.error, "worker_timeout");
+  await waitUntil(() => upstream.state === "disconnected", "the model request to be cancelled");
+  assert.equal((await client.runSummary(runId)).canRetryAutomation, true);
+  paused.length = 0;
+  const retries = await Promise.all([client.retryAutomation(runId, "retry"), client.retryAutomation(runId, "retry")]);
+  assert.deepEqual(retries.map(({ id, attempt }) => [id, attempt]), [[runId, 1], [runId, 1]]);
+  assert.equal((await done(client, queued.id)).state, "succeeded");
+  const retried = await done(client, runId);
+  assert.deepEqual([retried.id, retried.attempt, retried.state, retried.output], [runId, 1, "succeeded", "Completed"]);
+  assert.deepEqual(model.requests.filter(({ input }) => input === instruction).map(({ state }) => state), ["disconnected", "replied"]);
+  const states = diagnostics.filter((entry) => entry.event === "run.state_changed" && entry.runId === runId);
+  const first = states.find(({ attempt, state }) => attempt === 0 && state === "running");
+  const interrupted = states.find(({ state }) => state === "interrupted");
+  const success = states.find(({ state }) => state === "succeeded");
+  assert.match(first.executionId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual([interrupted.executionId, interrupted.workerId], [first.executionId, first.workerId]);
+  assert.equal(success.workerId, first.workerId);
+  assert.notEqual(success.executionId, first.executionId);
 });
 
 test("revoking an approval or a running automation lets it retry on the same Worker after reauthorization", { timeout: 35_000 }, async (t) => {
@@ -499,7 +513,11 @@ test("a Worker replacement between readiness and acceptance releases the lease a
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const client = await workbench(t, new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), workerToken));
+  const transport = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), workerToken);
+  const client = await workbench(t, {
+    workerId: transport.workerId.bind(transport),
+    execute: transport.execute.bind(transport),
+  });
   const bot = await client.createBot("Bot", "Answer.");
   const job = await client.createRun(bot.id, "Retry before acceptance", randomUUID());
   assert.equal((await done(client, job.id)).output, "Accepted once");

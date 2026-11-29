@@ -90,7 +90,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   }, "Hyperbot worker listening at ");
   const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: undefined,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"),
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let owner = new HyperbotClient(host.address, apiToken);

@@ -147,7 +147,7 @@ test("real Worker reports provider failure with the run ID and never writes prom
   const token = "safe-api-diagnostics-token";
   const store = new Store(":memory:");
   const records = [];
-  const api = createApi({ store, token, persistentAgent: true, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+  const api = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     logger: { level: "info", stream: { write(line) { records.push(JSON.parse(line)); } } },
   });

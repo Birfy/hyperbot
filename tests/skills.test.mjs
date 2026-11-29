@@ -11,7 +11,7 @@ import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 import { skillFixture } from "./support/skills.mjs";
 
-test("native Skills reach authorized PersistentAgent and ReAct runs and stay outside other Bot or group contexts", { timeout: 45_000 }, async (t) => {
+test("native Skills reach authorized PersistentAgent runs and stay outside other Bot or group contexts", { timeout: 45_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-skills-"));
   const marker = `FORMAT-${randomBytes(6).toString("hex")}`;
   const { allowed, other, database, profile } = await skillFixture(directory, marker);
@@ -48,32 +48,30 @@ test("native Skills reach authorized PersistentAgent and ReAct runs and stay out
   }, "Hyperbot worker listening at ");
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
   await assert.rejects(runtime.loadSkill("not-status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000)));
-  const launch = (persistent) => start(t, process.execPath, "apps/server/dist/main.js", {
+  const launch = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_DB: database, HYPERBOT_PROFILE: profile, HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token,
-    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PERSISTENT_AGENT: persistent,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
   }, "Hyperbot API listening at ");
-  for (const engine of ["1", "0"]) {
-    server = await launch(engine);
-    const client = new HyperbotClient(server.address, token);
-    const wait = (id) => client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
-    const conversation = await client.createConversation(allowed.id);
-    const before = seen.length;
-    const granted = await wait((await client.sendMessage(conversation.id, "Give me a status report.", randomUUID())).id);
-    assert.equal(granted.state, "succeeded", granted.error);
-    assert.equal(granted.output?.trim(), marker);
-    assert(!JSON.stringify(seen[before].body).includes(marker), "skill content stays out of the initial model request");
-    assert.deepEqual(seen[before].skill.function.parameters.properties.name.enum, ["status-report"]);
-    assert(seen.slice(before).some(({ reply }) => reply?.content.includes(marker)));
+  server = await launch();
+  const client = new HyperbotClient(server.address, token);
+  const wait = (id) => client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
+  const conversation = await client.createConversation(allowed.id);
+  const before = seen.length;
+  const granted = await wait((await client.sendMessage(conversation.id, "Give me a status report.", randomUUID())).id);
+  assert.equal(granted.state, "succeeded", granted.error);
+  assert.equal(granted.output?.trim(), marker);
+  assert(!JSON.stringify(seen[before].body).includes(marker), "skill content stays out of the initial model request");
+  assert.deepEqual(seen[before].skill.function.parameters.properties.name.enum, ["status-report"]);
+  assert(seen.slice(before).some(({ reply }) => reply?.content.includes(marker)));
 
-    const accessCheck = seen.length;
-    const ungranted = await wait((await client.createRun(other.id, "Give me a status report.", randomUUID())).id);
-    assert.equal(ungranted.output?.trim(), "Unavailable.");
-    const group = await client.createGroup("Reports room");
-    await client.addGroupMember(group.id, "bot", allowed.id);
-    const dispatched = await client.postGroupMessage(group.id, { input: "Give me a status report.", mentionedBotIds: [allowed.id] }, randomUUID());
-    assert.equal(dispatched.runs.length, 1);
-    assert.equal((await wait(dispatched.runs[0].id)).output?.trim(), "Unavailable.");
-    assert(seen.slice(accessCheck).every(({ skill, body }) => !skill && !JSON.stringify(body).includes(marker)));
-    await stop(server.child);
-  }
+  const accessCheck = seen.length;
+  const ungranted = await wait((await client.createRun(other.id, "Give me a status report.", randomUUID())).id);
+  assert.equal(ungranted.output?.trim(), "Unavailable.");
+  const group = await client.createGroup("Reports room");
+  await client.addGroupMember(group.id, "bot", allowed.id);
+  const dispatched = await client.postGroupMessage(group.id, { input: "Give me a status report.", mentionedBotIds: [allowed.id] }, randomUUID());
+  assert.equal(dispatched.runs.length, 1);
+  assert.equal((await wait(dispatched.runs[0].id)).output?.trim(), "Unavailable.");
+  assert(seen.slice(accessCheck).every(({ skill, body }) => !skill && !JSON.stringify(body).includes(marker)));
+  await stop(server.child);
 });

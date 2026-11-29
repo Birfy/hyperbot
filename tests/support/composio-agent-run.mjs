@@ -81,7 +81,7 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
     app = createApi({ store, token: apiToken, memories: store,
       compressor: new RecentTurns(), retriever: new KeywordMemories(),
       connector: new ComposioProvider(store, transport, policy, new URL("http://127.0.0.1")),
-      runtime: new WorkerRuntime(new URL(worker.address), workerToken), persistentAgent: true,
+      runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
     const admin = new HyperbotClient(base, apiToken);

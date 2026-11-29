@@ -56,38 +56,36 @@ test("native run Hooks supply scoped guidance, deny tools and invalidate a pause
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
   }, "Hyperbot worker listening at ");
   worker = await startWorker();
-  const launch = (persistent, configuredProfile = profile) => start(t, process.execPath, "apps/server/dist/main.js", {
+  const launch = (configuredProfile = profile) => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_DB: database, HYPERBOT_PROFILE: configuredProfile, HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token,
-    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PERSISTENT_AGENT: persistent,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
   }, "Hyperbot API listening at ");
   const wait = (client, id) => client.waitForRun(id, undefined, AbortSignal.timeout(10_000));
-  for (const engine of ["1", "0"]) {
-    server = await launch(engine);
-    const client = new HyperbotClient(server.address, token);
-    for (const bot of [scoped, other]) {
-      await client.setBotTool(bot.id, "save_text_artifact", true);
-      await client.setBotTool(bot.id, "ask_user", true);
-    }
-    const before = seen.length;
-    const matched = await wait(client, (await client.createRun(scoped.id, "Deployment label", randomUUID())).id);
-    assert.equal(matched.output?.trim(), marker, matched.error ?? worker.diagnostics());
-    assert(seen[before].guidance);
-    assert(!seen[before].names.includes("save_text_artifact"));
-    assert(seen[before].names.includes("ask_user"));
-
-    const excluded = await wait(client, (await client.createRun(other.id, "Deployment label", randomUUID())).id);
-    assert.equal(excluded.output?.trim(), "Unavailable.");
-    assert(!seen.at(-1).guidance);
-    assert(seen.at(-1).names.includes("save_text_artifact"));
-
-    const blocked = await wait(client, (await client.createRun(scoped.id, "Try a blocked write", randomUUID())).id);
-    assert.equal(blocked.output?.trim(), "Blocked.", blocked.error ?? JSON.stringify(seen.at(-1)));
-    assert.deepEqual(await client.listActions(blocked.id), []);
-    assert.deepEqual(await client.listArtifacts(blocked.id), []);
-    await stop(server.child);
+  server = await launch();
+  const initialClient = new HyperbotClient(server.address, token);
+  for (const bot of [scoped, other]) {
+    await initialClient.setBotTool(bot.id, "save_text_artifact", true);
+    await initialClient.setBotTool(bot.id, "ask_user", true);
   }
+  const before = seen.length;
+  const matched = await wait(initialClient, (await initialClient.createRun(scoped.id, "Deployment label", randomUUID())).id);
+  assert.equal(matched.output?.trim(), marker, matched.error ?? worker.diagnostics());
+  assert(seen[before].guidance);
+  assert(!seen[before].names.includes("save_text_artifact"));
+  assert(seen[before].names.includes("ask_user"));
 
-  server = await launch("1");
+  const excluded = await wait(initialClient, (await initialClient.createRun(other.id, "Deployment label", randomUUID())).id);
+  assert.equal(excluded.output?.trim(), "Unavailable.");
+  assert(!seen.at(-1).guidance);
+  assert(seen.at(-1).names.includes("save_text_artifact"));
+
+  const blocked = await wait(initialClient, (await initialClient.createRun(scoped.id, "Try a blocked write", randomUUID())).id);
+  assert.equal(blocked.output?.trim(), "Blocked.", blocked.error ?? JSON.stringify(seen.at(-1)));
+  assert.deepEqual(await initialClient.listActions(blocked.id), []);
+  assert.deepEqual(await initialClient.listArtifacts(blocked.id), []);
+  await stop(server.child);
+
+  server = await launch();
   let client = new HyperbotClient(server.address, token);
   async function pause() {
     const run = await client.createRun(scoped.id, "Pause for clarification", randomUUID());
@@ -101,7 +99,7 @@ test("native run Hooks supply scoped guidance, deny tools and invalidate a pause
   await stop(server.child);
   await stop(worker.child);
   worker = await startWorker();
-  server = await launch("1");
+  server = await launch();
   client = new HyperbotClient(server.address, token);
   await client.resolveAction(unchanged.action.id, { decision: "answer", text: "Continue" });
   const continued = await wait(client, unchanged.run.id);
@@ -113,7 +111,7 @@ test("native run Hooks supply scoped guidance, deny tools and invalidate a pause
   await stop(server.child);
   await stop(worker.child);
   worker = await startWorker();
-  server = await launch("1", changedProfile);
+  server = await launch(changedProfile);
   client = new HyperbotClient(server.address, token);
   const interrupted = await wait(client, paused.id);
   assert.equal(interrupted.state, "interrupted");

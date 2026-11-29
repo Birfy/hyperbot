@@ -646,7 +646,6 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     store, token: accessToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken, cloud ? 175_000 : undefined),
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
-    persistentAgent: true,
   });
   diagnostics.observe(store);
   const names = [];

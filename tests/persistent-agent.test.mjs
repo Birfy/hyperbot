@@ -119,7 +119,7 @@ test("native PersistentAgent commits its window and output before the Worker res
   }), () => { releaseLostReply.resolve(); releasePausedReply.resolve(); });
   const startHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: nodeToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: path, HYPERBOT_PERSISTENT_AGENT: undefined,
+    HYPERBOT_DB: path,
   }, "Hyperbot API listening at ");
   let host = await startHost();
   let client = new HyperbotClient(host.address, nodeToken);
@@ -375,7 +375,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   }), releaseFinal.resolve);
   const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_DB: dbPath,
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let client = new HyperbotClient(host.address, apiToken);
@@ -567,7 +567,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   }), releaseResume.resolve);
   const startHost = async (disabled = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(dirname(dbPath), [], disabled ? disabled.split(",") : []),
+    HYPERBOT_DB: dbPath, HYPERBOT_PROFILE: await writeProfile(dirname(dbPath), [], disabled ? disabled.split(",") : []),
   }, "Hyperbot API listening at ");
 
   let host = await startHost();

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
 test("profiles omit integrations from minimal startup and preserve Bot data when an application provider is installed", async (t) => {
@@ -33,19 +34,21 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
     } });
   },
 }] };`);
-  const worker = createServer(async (request, response) => {
-    const message = request.method === "GET" ? { protocol: 1, workerId: "a".repeat(32) }
-      : { protocol: 1, runId: JSON.parse(Buffer.concat(await Array.fromAsync(request))).runId, output: "Profile ready." };
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(message));
+  const model = createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    modelReply(response, body, { role: "assistant", content: "Profile ready." }, { id: randomUUID(), model: "profile-fixture" });
   });
-  await new Promise((resolve) => worker.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => worker.close(resolve)));
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const workerToken = "profile-fixture-worker-credential";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: "profile-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+  }, "Hyperbot worker listening at ");
   const token = "profile-fixture-api-credential";
   const boot = (options) => start(t, process.execPath, "apps/server/dist/main.js", {
-    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: "profile-fixture-worker-credential",
-    HYPERBOT_WORKER_URL: `http://127.0.0.1:${worker.address().port}`, HYPERBOT_DB: join(folder, "state.db"),
-    HYPERBOT_PERSISTENT_AGENT: "0",
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "state.db"),
     HYPERBOT_DESKTOP_SOCKET: "", HYPERBOT_COMPOSIO_API_KEY: "",
     HYPERBOT_COMPOSIO_TOOLKITS: "", ...options,
   }, "Hyperbot API listening at ");

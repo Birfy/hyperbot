@@ -93,7 +93,7 @@ description: Organize a status report for the operator.
 Start with the current status. Then list blockers and the next action.
 ```
 
-The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent and ReAct use the same permission-scoped tool. The plugin stages up to 16 standalone UTF-8 documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
+The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent exposes the tool within the Bot’s permission scope. The plugin stages up to 16 standalone UTF-8 documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
 
 A grant matches its Bot and user exactly. Omitted `applicationId`, `groupId`, and `automationSource` restrict the grant to direct, operator-initiated runs. Supply those fields explicitly to grant access to a shared context. This provider exposes the staged Markdown and uses the existing run tool approval flow for any separate action.
 
@@ -119,7 +119,7 @@ export default {
 
 A rule matches the Bot, user, application, group, and automation source. Omitted `applicationId`, `groupId`, and `automationSource` match direct, operator-initiated runs. Matching rules can contribute up to eight guidance strings of 600 characters each and up to 32 denied tool names per run.
 
-Agent Core applies guidance in `before_model_call` and rejects matching calls in `before_tool_call`. The same rail runs in PersistentAgent and ReAct. Hyperbot also checks the restrictions before host-side tool dispatch. Persistent runs bind the active hook revision to their checkpoint. Startup interrupts a paused run with `run_hooks_changed` if its selected policy has changed.
+Agent Core applies guidance in `before_model_call` and rejects matching calls in `before_tool_call`. Hyperbot also checks the restrictions before host-side tool dispatch. Persistent runs bind the active hook revision to their checkpoint. Startup interrupts a paused run with `run_hooks_changed` if its selected policy has changed.
 
 A downstream plugin can contribute a synchronous selector to `runHookServices.policies`. It receives only the run scope and should return the same declarative guidance or tool names for the same scope until the policy changes. The Worker receives data over its private protocol. Policy rules grant no tool access and approvals still follow the host flow.
 

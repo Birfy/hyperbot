@@ -40,6 +40,7 @@ export type AgentHostRequest =
   | { operation: "admit"; modelCallId: string }
   | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
   | { operation: "group" }
+  | { operation: "toolImage"; digest: string }
   | AgentHostWindowRequest;
 
 export const agentHostReplySchemas = {
@@ -49,6 +50,7 @@ export const agentHostReplySchemas = {
   admit: "HostBooleanReply",
   report: "HostCommitReply",
   group: "HostGroupReply",
+  toolImage: "HostToolImageReply",
   get: "HostWindowReply",
   scan: "HostScanReply",
   delete: "HostDeleteReply",
@@ -84,6 +86,7 @@ export interface WorkerMessages {
   OutputFrame: { type: "output"; text: string };
   ErrorFrame: WorkerError & { type: "error"; status: 409 | 410 | 502 | 503 | 504 };
   HostRequest: AgentHostRequest;
+  HostToolImageReply: { value: string | null };
   HostCommitReply: { value: null };
   HostBooleanReply: { value: boolean };
   HostDeleteReply: { value: number };

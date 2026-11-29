@@ -229,8 +229,9 @@ export class ComputerManager {
         && this.store.hasComputerHandback(desktop.id, digest, holder, this.clock())) return false;
       const { actionId, runId } = this.requireLease(desktop, principal, token);
       await this.clearHumanClipboard(desktop);
-      const durable = runId && this.store.tools.pause(runId)?.nativeExecutionId;
-      const frame = actionId && !durable ? await this.readFrame(desktop).catch((error: unknown) => {
+      const run = runId ? this.store.getRun(runId) : undefined;
+      const model = run && (this.store.runModel(run.id) ?? this.store.nativeAgentSnapshot(run)?.request.model);
+      const frame = actionId && model?.acceptsImages !== false ? await this.readFrame(desktop).catch((error: unknown) => {
         if (!(error instanceof ComputerError) || error.code !== "computer_frame_unavailable") throw error;
         return undefined;
       }) : undefined;

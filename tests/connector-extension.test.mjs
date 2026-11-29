@@ -53,7 +53,7 @@ test("durable connector work keeps its original transport and authorization bind
     await writeFile(profile, JSON.stringify({ base: "application", extensions: paths }));
     return start(t, process.execPath, "apps/server/dist/main.js", {
       HYPERBOT_DB: database, HYPERBOT_PORT: "0", HYPERBOT_WORKER_URL: worker.address,
-      HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PERSISTENT_AGENT: "1",
+      HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
       HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_PUBLIC_URL: "https://hyperbot.example",
       HYPERBOT_COMPOSIO_TOOLKITS: JSON.stringify({ github: { authConfigId: "ac_fixture", tools: { [tool]: "write" } } }),
       HYPERBOT_TEST_CONNECTOR_VERSION: version, HYPERBOT_TEST_CONNECTOR_CALLS: calls,

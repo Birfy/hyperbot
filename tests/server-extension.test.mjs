@@ -295,7 +295,7 @@ test("switching components preserves grants and idempotency and binds approvals 
   }, "Hyperbot worker listening at ");
   const launch = (options = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "0",
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: dbPath,
     HYPERBOT_PROFILE: "application", ...options,
   }, "Hyperbot API listening at ");
   const finish = (client, runId) => client.waitForRun(runId, undefined, AbortSignal.timeout(8_000));
@@ -453,7 +453,7 @@ test("switching components preserves grants and idempotency and binds approvals 
         },
       }] };
     `);
-    return { HYPERBOT_PROFILE: await writeProfile(directory, [extension]), HYPERBOT_PERSISTENT_AGENT: "1", extension };
+    return { HYPERBOT_PROFILE: await writeProfile(directory, [extension]), extension };
   }
 
   await stop(host.child);
@@ -543,7 +543,7 @@ test("switching components preserves grants and idempotency and binds approvals 
     legacyState.prepare("UPDATE agent_requests SET tool_bindings = '{}' WHERE run_id = ?").run(unidentified.run.id);
     legacyState.prepare("UPDATE tool_calls SET binding = NULL WHERE id = ?").run(unidentified.action.id);
   } finally { legacyState.close(); }
-  host = await launch({ HYPERBOT_PERSISTENT_AGENT: "1" });
+  host = await launch();
   admin = new HyperbotClient(host.address, apiToken);
   const unbound = await admin.getRun(unidentified.run.id);
   assert.deepEqual([unbound.state, unbound.error], ["interrupted", "continuation_unavailable"]);

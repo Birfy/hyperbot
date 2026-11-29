@@ -23,7 +23,7 @@ test("context strategies enforce the history budget, persist provenance, and pro
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
-    const raw = body.messages.find(({ role }) => role === "user")?.content;
+    const raw = body.messages.findLast(({ role }) => role === "user")?.content;
     const context = raw.startsWith("{") ? JSON.parse(raw) : { current_request: raw };
     calls.push({ body, context });
     const answer = { role: "assistant", content: "Received." };
@@ -133,7 +133,10 @@ test("context strategies enforce the history budget, persist provenance, and pro
   } finally { groupGate.resolve(); }
   await finish(meeting.id);
   assert.deepEqual((await client.runContext(meeting.id)).fragments, [{ kind: "source", sourceId: before.message.id }]);
-  assert.deepEqual(calls.at(-1).context.group_history.map(({ text }) => text), [before.message.text]);
+  const meetingMessages = calls.at(-1).body.messages.map(({ content }) => content).join("\n");
+  assert(meetingMessages.includes(before.message.text));
+  assert(!meetingMessages.includes("Message from another group"));
+  assert(!meetingMessages.includes("Message after the task"));
   await assert.rejects(peer.runContext(meeting.id), { status: 404 });
 
   groupMode = "reject";

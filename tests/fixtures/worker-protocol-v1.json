@@ -372,7 +372,7 @@
           "interruptId": "event-1",
           "ok": true,
           "content": "Selected item",
-          "image": "iVBORw0KGgoAAA="
+          "imageRef": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         }
       ]
     },
@@ -390,7 +390,7 @@
           "interruptId": "event-1",
           "ok": true,
           "content": "Selected item",
-          "image": "iVBORw0KGgoAAA="
+          "imageRef": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         }
       ],
       "persistent": {
@@ -443,14 +443,14 @@
           "interruptId": "event-1",
           "ok": 1,
           "content": "Selected item",
-          "image": "iVBORw0KGgoAAA="
+          "imageRef": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         }
       ]
     },
     "valid": false
   },
   {
-    "name": "resume requires PNG prefix",
+    "name": "resume rejects a raw image instead of its digest",
     "schema": "ResumeRequest",
     "value": {
       "protocol": 1,
@@ -1574,6 +1574,48 @@
       "runId": "mcp-fixture",
       "status": "retry",
       "content": ""
+    },
+    "valid": false
+  },
+  {
+    "name": "load a run-scoped tool image",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "toolImage",
+      "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "valid": true
+  },
+  {
+    "name": "a tool image reference contains only a digest",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "toolImage",
+      "digest": "../photo"
+    },
+    "valid": false
+  },
+  {
+    "name": "tool image pixels",
+    "schema": "HostToolImageReply",
+    "value": {
+      "value": "iVBORw0KGgoAAA="
+    },
+    "valid": true
+  },
+  {
+    "name": "tool image unavailable to this run",
+    "schema": "HostToolImageReply",
+    "value": {
+      "value": null
+    },
+    "valid": true
+  },
+  {
+    "name": "tool image rejects unsupported data",
+    "schema": "HostToolImageReply",
+    "value": {
+      "value": "aGVsbG8="
     },
     "valid": false
   }

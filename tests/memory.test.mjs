@@ -48,7 +48,7 @@ test("opt-in memory capture survives restart and only saves grounded private Bot
     });
     client = new HyperbotClient(await app.listen({ port: 0, host: "127.0.0.1" }), token);
   }
-  await open(false);
+  await open();
   const bot = await client.createBot("Notes", "Help with setup.");
   const other = await client.createBot("Other", "Separate notes.");
   const conversation = await client.createConversation(bot.id);
@@ -114,7 +114,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
     const parts = [];
     for await (const part of request) parts.push(part);
     const body = JSON.parse(Buffer.concat(parts));
-    const user = body.messages.find(({ role }) => role === "user")?.content;
+    const user = body.messages.findLast(({ role }) => role === "user")?.content;
     const context = user.startsWith("{") ? JSON.parse(user) : { current_request: user, bot_notes: [] };
     const tools = (body.tools ?? []).map(({ function: fn }) => fn.name);
     const hasResult = body.messages.some(({ role }) => role === "tool");
@@ -284,11 +284,11 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   }, "Hyperbot worker listening at ");
   let app;
   t.after(async () => { await app?.close(); await rm(folder, { recursive: true, force: true }); });
-  async function open(persistentAgent, retriever = new KeywordMemories(), memoryLookupUnavailable = false) {
+  async function open(retriever = new KeywordMemories(), memoryLookupUnavailable = false) {
     const store = new Store(database);
     if (memoryLookupUnavailable) store.findMemories = () => { throw new Error("Fixture memory lookup is unavailable"); };
     app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
-      compressor: new RecentTurns(), memories: store, retriever, persistentAgent });
+      compressor: new RecentTurns(), memories: store, retriever });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
     return { base, admin: new HyperbotClient(base, key) };
   }
@@ -301,7 +301,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
       await sleep(30, undefined, { signal });
     }
   }
-  let { base, admin } = await open(true);
+  let { base, admin } = await open();
   const bot = await admin.createBot("Memory worker", "Follow the requested task.", { enabledTools: ["ask_user"] });
   const room = await admin.createGroup("Memory review");
   const participant = await admin.createUser("Reader");
@@ -324,7 +324,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   await admin.updateMemory(bot.id, shared.id, { visibility: "private" });
   const beforeRestart = requests.length;
   await app.close();
-  ({ base, admin } = await open(true));
+  ({ base, admin } = await open());
   reader = new HyperbotClient(base, credential);
   const interrupted = await reader.getRun(groupRun.id);
   assert.deepEqual([interrupted.state, interrupted.error], ["interrupted", "memory_context_unavailable"]);
@@ -339,7 +339,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   await admin.deleteMemory(bot.id, sharedCopy.id);
 
   await app.close();
-  ({ admin } = await open(false));
+  ({ admin } = await open());
   const privateNote = await admin.addMemory(bot.id, "Delete before resuming", { pinned: true });
   const privateCopy = await admin.addMemory(bot.id, privateNote.text);
   const chat = await admin.createConversation(bot.id);
@@ -378,7 +378,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   const unrelatedBot = await admin.createBot("Other personal Bot", "Keep your own notes.");
   const unrelated = await admin.addMemory(unrelatedBot.id, "This note belongs to another Bot.", { pinned: true });
   await app.close();
-  ({ admin } = await open(true, {
+  ({ admin } = await open({
     implementation: { id: "review-ranking", version: "1" },
     retrieve() { assert.fail("Use the exact ID selector"); },
     async retrieveIds(_input, _candidates, signal) {
@@ -393,7 +393,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   assert.deepEqual(originalRecall, { strategy: { id: "review-ranking", version: "1" }, selectedCount: 1 });
   await admin.deleteMemory(bot.id, otherCopy.id);
   await app.close();
-  ({ admin } = await open(true, {
+  ({ admin } = await open({
     implementation: { id: "review-ranking", version: "2" },
     retrieve() { return []; },
     async retrieveIds() { return [shared.id]; },
@@ -411,7 +411,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
 
   await app.close();
   const pendingSearches = new Map();
-  ({ admin } = await open(false, {
+  ({ admin } = await open({
     retrieve() { return []; },
     async retrieveIds(input, _candidates, signal) {
       const pending = pendingSearches.get(input);
@@ -457,7 +457,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
       throw new Error("Fixture ranking is unavailable");
     },
   };
-  ({ base, admin } = await open(true, brokenRetriever));
+  ({ base, admin } = await open(brokenRetriever));
   reader = new HyperbotClient(base, credential);
   const permitted = await admin.addMemory(bot.id, "Approved public wording", { visibility: "shared", pinned: true });
   const { runs: [fallback] } = await reader.postGroupMessage(room.id, {
@@ -473,7 +473,7 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   assert.deepEqual((await reader.runContext(fallback.id)).memoryRecall, fallbackRecall);
   const beforeLookupFailure = requests.length;
   await app.close();
-  ({ base, admin } = await open(true, brokenRetriever, true));
+  ({ base, admin } = await open(brokenRetriever, true));
   reader = new HyperbotClient(base, credential);
   const unavailable = await reader.getRun(fallback.id);
   assert.deepEqual([unavailable.state, unavailable.error], ["interrupted", "memory_context_unavailable"]);

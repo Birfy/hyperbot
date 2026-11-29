@@ -2,13 +2,15 @@
 
 from base64 import b64decode, b64encode
 from datetime import datetime
+from hashlib import sha256
 import json
+import re
 from urllib.parse import urlparse
 
 import httpx
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig, ToolMessage
 from openjiuwen.core.foundation.store.base_kv_store import BaseKVStore, BasedKVStorePipeline
-from openjiuwen.core.foundation.tool import ToolCard
+from openjiuwen.core.foundation.tool import ToolCard, ToolOutput
 from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.checkpointer import NoopCheckpointer
 from openjiuwen.core.single_agent import AgentCard
@@ -28,6 +30,7 @@ from worker_protocol import HOST_REPLIES, HostRequest
 
 
 HOST_GATE = "hyperbot_host_tools"
+IMAGE_REFERENCE = re.compile(r"hyperbot-tool-image:([a-zA-Z0-9_-]+):([0-9a-f]{64})")
 
 
 class CheckpointUnavailable(Exception):
@@ -37,10 +40,12 @@ class CheckpointUnavailable(Exception):
 class HostToolGate(BaseInterruptRail):
     interrupt_kind = InterruptKind.CONFIRM
 
-    def __init__(self, names, results):
+    def __init__(self, names, results, window, accepts_images):
         super().__init__(tool_names=names)
         self.interrupt_owner = HOST_GATE
         self.results = results
+        self.window = window
+        self.accepts_images = accepts_images
 
     async def before_tool_call(self, ctx):
         if not ctx.extra.get("_skip_tool"):
@@ -53,13 +58,24 @@ class HostToolGate(BaseInterruptRail):
         result = self.results.get(tool_call.id)
         if not isinstance(user_input, ConfirmPayload) or result is None or result.ok != user_input.approved:
             raise CheckpointUnavailable()
-        # Supply the host-owned tool result without invoking the registered client placeholder.
-        return RejectResult(tool_result=result.content, tool_message=ToolMessage(
-            content=result.content, tool_call_id=tool_call.id))
+        # The Agent Core loop adds multimodal ToolOutput items as a user message after tool results.
+        content = result.content
+        output = content
+        if result.ok and result.imageRef:
+            if self.accepts_images:
+                output = ToolOutput(success=True, data={"content": content, "multimodal": [{
+                    "type": "image", "data_url": await self.window.image_url(result.imageRef),
+                    "source": "Hyperbot", "source_path": tool_call.name, "keep_in_context": False,
+                }]})
+            else:
+                content += " The selected model cannot view images."
+                output = content
+        return RejectResult(tool_result=output, tool_message=ToolMessage(
+            content=content, tool_call_id=tool_call.id))
 
 
 def build_host_gate(params, context):
-    return HostToolGate(params["names"], context.extras[HOST_GATE])
+    return HostToolGate(params["names"], *context.extras[HOST_GATE])
 
 
 register_rail_provider(HOST_GATE, build_host_gate)
@@ -72,15 +88,12 @@ class HostPorts:
         self.url = url
         self.spec = spec
         self.pause_calls = None
-        self.commit_pauses = False
 
     async def call(self, operation: str, **body):
         request = {"operation": operation, **body}
         HostRequest.model_validate(request)
         response = await self.http.post(self.url, json=request)
         response.raise_for_status()
-        if response.headers.get("x-hyperbot-agent-pause") == "1":
-            self.commit_pauses = True
         reply = response.json()
         HOST_REPLIES[operation].model_validate(reply)
         return reply["value"]
@@ -90,10 +103,7 @@ class HostPorts:
         if event.event_type == "execution.paused" and event.payload.reason == "awaiting_confirmation":
             calls = await paused_tools(HostWindowStore(self), execution.session_id, execution.request_id,
                                        self.spec, execution.execution_id)
-            if self.commit_pauses:
-                await self.call("pause", event=event.model_dump(mode="json"), tools=calls)
-            else:
-                await self.call("record", event=event.model_dump(mode="json"))
+            await self.call("pause", event=event.model_dump(mode="json"), tools=calls)
             self.pause_calls = calls
         elif event.event_type != "reply.delta":
             await self.call("record", event=event.model_dump(mode="json"))
@@ -115,20 +125,71 @@ class HostPorts:
 
 
 class HostWindowStore(BaseKVStore):
-    def __init__(self, host: HostPorts):
+    def __init__(self, host: HostPorts, run_id: str | None = None):
         self.host = host
+        self.run_id = run_id
+        self.images = {}
+        self.references = {}
+
+    async def image_url(self, digest):
+        if digest not in self.images:
+            data = await self.host.call("toolImage", digest=digest)
+            if data is None or sha256(data.encode("ascii")).hexdigest() != digest:
+                raise CheckpointUnavailable()
+            mime = "jpeg" if data.startswith("/9j/") else "webp" if data.startswith("UklGR") else "png"
+            url = f"data:image/{mime};base64,{data}"
+            self.images[digest] = url
+            self.references[url] = f"hyperbot-tool-image:{self.run_id}:{digest}"
+        return self.images[digest]
 
     @staticmethod
-    def pack(value):
+    def image_parts(record):
+        for message in record.get("messages", ()):
+            content = message.get("content")
+            if message.get("role") == "user" and isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        yield part
+
+    @staticmethod
+    def expire_image(part):
+        part.clear()
+        part.update(type="text", text="[Image from an earlier execution]")
+
+    def pack(self, value):
+        # Keep pixel data outside the checkpoint while preserving native message metadata.
         if isinstance(value, bytes):
             return {"encoding": "base64", "data": b64encode(value).decode("ascii")}
+        if self.references and "data:image/" in value:
+            record = json.loads(value)
+            ending = record.get("ending") or {}
+            for part in self.image_parts(record):
+                image = part["image_url"]
+                reference = self.references.get(image["url"])
+                if reference and ending and ending.get("outcome") != "awaiting_confirmation":
+                    self.expire_image(part)
+                elif reference:
+                    image["url"] = reference
+            value = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         return {"encoding": "text", "data": value}
 
-    @staticmethod
-    def unpack(value):
+    async def unpack(self, value, *, restore_images=True):
         if value is None:
             return None
-        return b64decode(value["data"], validate=True) if value["encoding"] == "base64" else value["data"]
+        if value["encoding"] == "base64":
+            return b64decode(value["data"], validate=True)
+        data = value["data"]
+        if not restore_images or self.run_id is None or "hyperbot-tool-image:" not in data:
+            return data
+        record = json.loads(data)
+        for part in self.image_parts(record):
+            image = part["image_url"]
+            match = IMAGE_REFERENCE.fullmatch(image["url"])
+            if match and match[1] == self.run_id:
+                image["url"] = await self.image_url(match[2])
+            elif match:
+                self.expire_image(part)
+        return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
 
     async def set(self, key, value):
         await self.host.call("put", key=key, data=self.pack(value))
@@ -136,8 +197,8 @@ class HostWindowStore(BaseKVStore):
     async def exclusive_set(self, key, value, expiry=None):
         return await self.host.call("reserve", key=key, data=self.pack(value), expiresIn=expiry)
 
-    async def get(self, key):
-        return self.unpack(await self.host.call("get", key=key))
+    async def get(self, key, *, restore_images=True):
+        return await self.unpack(await self.host.call("get", key=key), restore_images=restore_images)
 
     async def exists(self, key):
         return await self.get(key) is not None
@@ -147,7 +208,7 @@ class HostWindowStore(BaseKVStore):
 
     async def get_by_prefix(self, prefix):
         entries = await self.host.call("scan", key=prefix)
-        return {key: self.unpack(value) for key, value in entries.items()}
+        return {key: await self.unpack(value) for key, value in entries.items()}
 
     async def delete_by_prefix(self, prefix, batch_size=None):
         await self.host.call("deletePrefix", key=prefix)
@@ -192,7 +253,7 @@ def host_client(grant):
 
 
 async def paused_tools(window, session_id, run_id, spec, previous_execution_id):
-    raw = await window.get(f"pa:{spec.card.id}:{session_id}:state")
+    raw = await window.get(f"pa:{spec.card.id}:{session_id}:state", restore_images=False)
     if raw is None:
         raise CheckpointUnavailable()
     record = SessionStateRecord.model_validate_json(raw)
@@ -228,7 +289,7 @@ async def validate_persistent(request, spec, grant, previous_execution_id):
                            request.runId, spec, previous_execution_id)
 
 
-async def run_persistent(request, spec, query, grant, progress, previous_execution_id=None, replies=None):
+async def run_persistent(request, spec, query, grant, progress, accepts_images, previous_execution_id=None, replies=None):
     execution = ExecutionContext(
         namespace_id="hyperbot", agent_id=request.bot.id, session_id=grant.sessionId or request.runId, request_id=request.runId,
         execution_id=grant.executionId, source_ref=request.runId, principal_ref=grant.principalId,
@@ -238,15 +299,14 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
     )
     async with host_client(grant) as http:
         host = HostPorts(http, grant.url, spec)
-        window = HostWindowStore(host)
+        window = HostWindowStore(host, request.runId)
         group = HostGroupChat(host, grant.groupId) if grant.groupId else None
         results = {}
         confirmation = None
         if previous_execution_id is not None:
             calls = await paused_tools(window, execution.session_id, request.runId, spec, previous_execution_id)
             by_interrupt = {reply.interruptId: reply for reply in replies}
-            if (len(by_interrupt) != len(replies) or set(by_interrupt) != {call["interruptId"] for call in calls}
-                    or any(reply.image is not None for reply in replies)):
+            if len(by_interrupt) != len(replies) or set(by_interrupt) != {call["interruptId"] for call in calls}:
                 raise CheckpointUnavailable()
             results = {call["callId"]: by_interrupt[call["interruptId"]] for call in calls}
             confirmation = ConfirmReply(responses=tuple(
@@ -254,7 +314,7 @@ async def run_persistent(request, spec, query, grant, progress, previous_executi
                 for call_id, result in results.items()))
         context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
                                          card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: results})
+                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: (results, window, accepts_images)})
         if confirmation is None:
             if group is not None:
                 source = native_message((await group.snapshot())["source"])

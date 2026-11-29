@@ -13,7 +13,6 @@ const REQUEST_SCHEMA = {
   "mcp-call": "McpCallRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
-  discard: "Continuation",
   cancel: "RunRequest",
   "cancel-execution": "RunRequest",
 } as const;
@@ -29,6 +28,7 @@ export class WorkerInterrupted extends Error {
 }
 
 export class WorkerRuntime implements AgentCoreRuntime {
+  readonly usesPersistentAgent = true;
   private workerModel?: { workerId: string; acceptsImages?: boolean; model?: BotModel };
 
   constructor(private baseUrl: URL, private token: string, private timeout = 95_000) {}
@@ -150,12 +150,6 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const response = await this.send("continuation", body, workerId, target?.executionId, false, target?.signal);
     await this.check(response);
     await this.checkRunReply(response, runId);
-  }
-
-  async discard(runId: string, continuation: string, workerId?: string): Promise<void> {
-    const response = await this.send("discard", { protocol: 1, runId, continuation }, workerId);
-    if (response.ok) await this.checkRunReply(response, runId);
-    else await response.body?.cancel();
   }
 
   async cancel(runId: string, workerId?: string): Promise<void> {

@@ -21,6 +21,7 @@ export interface ExecutionTarget {
 }
 
 export interface AgentRuntime {
+  readonly usesPersistentAgent?: boolean;
   workerId?(): Promise<string | null>;
   acceptsImages?(workerId: string | undefined): boolean | undefined;
   defaultModel?(workerId: string | undefined): BotModel | undefined;

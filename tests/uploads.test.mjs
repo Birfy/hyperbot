@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "./support/profiles.mjs";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
-import { start } from "./support/process.mjs";
+import { rgbPng } from "./support/png.mjs";
+import { start, stop } from "./support/process.mjs";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKz0AAAAASUVORK5CYII=";
 
@@ -59,7 +62,7 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
   const token = "hyperbot-upload-owner-fixture";
   const { address: base } = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
-    HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
+    HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0", HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
   }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(base, token);
   const bot = await admin.createBot("Reader", "Read attachments.");
@@ -90,7 +93,9 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
   assert.deepEqual(new Set(message.artifacts.map(({ id }) => id)), new Set([image.id, note.id, file.id]));
   const result = await admin.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
   assert.equal(result.output, "Read authorized files.", worker.diagnostics());
-  assert(JSON.stringify(requests.at(-1).messages).includes(`data:image/png;base64,${png}`));
+  assert(requests.some(({ messages }) => messages.some(({ role, content }) => role === "user" && Array.isArray(content)
+    && content.some((part) => part.image_url?.url === `data:image/png;base64,${png}`))));
+  assert(!JSON.stringify(requests.at(-1).messages).includes(`data:image/png;base64,${png}`));
   assert(JSON.stringify(requests.at(-1).messages).includes("Attachment contents for the model."));
   assert(JSON.stringify(requests.at(-1).messages).includes("Second page"));
   assert(!JSON.stringify(requests.at(-1).messages).includes("Unattached secret"));
@@ -108,4 +113,74 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
   assert((await guest.listGroupArtifacts(group.id)).some(({ id }) => id === upload.id));
   await admin.removeGroupMember(group.id, "user", guestUser.id);
   await assert.rejects(guest.artifactImage(upload.id), { status: 404 });
+});
+
+
+test("a large image tool result survives a cold PersistentAgent restart", { timeout: 40_000 }, async (t) => {
+  const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
+  const image = rgbPng(640, 640, randomBytes(640 * 640 * 3));
+  const dataUrl = `data:image/png;base64,${image.toString("base64")}`;
+  assert(dataUrl.length > 1_500_000 && dataUrl.length < 2_000_000);
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-image-restart-"));
+  const database = join(folder, "state.sqlite");
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const requests = [];
+  let upload;
+  const model = createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    requests.push(body.messages);
+    const observed = (id) => body.messages.some((message) => message.role === "tool" && message.tool_call_id === id);
+    const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [
+      { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+    ] });
+    const message = !observed("open-photo") ? call("open-photo", "read_artifact", { artifact_id: upload.id })
+      : !observed("ask-display") ? call("ask-display", "ask_user", { question: "Continue?", options: ["Yes", "No"] })
+      : { role: "assistant", content: "Image reviewed." };
+    modelReply(response, body, message, { id: randomUUID(), model: "restart-fixture" });
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const workerToken = "image-restart-worker-fixture";
+  const token = "image-restart-owner-fixture";
+  async function launch() {
+    const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
+      HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
+      HYPERBOT_MODEL: "restart-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+    }, "Hyperbot worker listening at ");
+    const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+      HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+      HYPERBOT_DB: database, HYPERBOT_PORT: "0",
+    }, "Hyperbot API listening at ");
+    return { worker, server, client: new HyperbotClient(server.address, token) };
+  }
+  let { worker, server, client } = await launch();
+  const bot = await client.createBot("Reader", "Read attachments.", { enabledTools: ["ask_user"] });
+  const chat = await client.createConversation(bot.id);
+  upload = await client.uploadArtifact("sample.png", new Blob([image]), "photo");
+  const { runs: [run] } = await client.postMessage(chat.id, { input: "Read the image and ask whether to continue.", artifactIds: [upload.id] }, "image-review");
+  let action;
+  const deadline = AbortSignal.timeout(10_000);
+  while (!(action = (await client.listActions(run.id))[0])) {
+    const { state, error } = await client.getRun(run.id);
+    assert(["running", "queued", "waiting_user"].includes(state), `${state}: ${error}; ${worker.diagnostics()}`);
+    await sleep(40, undefined, { signal: deadline });
+  }
+  assert(requests[1].some(({ content }) => Array.isArray(content)
+    && content.some((part) => part.image_url?.url === dataUrl)));
+  const db = new DatabaseSync(database, { readOnly: true });
+  t.after(() => db.close());
+  const checkpoint = db.prepare("SELECT value FROM agent_windows WHERE run_id = ? AND key LIKE '%:state'").get(run.id).value;
+  assert(checkpoint.includes("hyperbot-tool-image:"));
+  assert(checkpoint.length < 100_000);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM tool_result_images").get().total, 1);
+  await stop(server.child);
+  await stop(worker.child);
+  ({ worker, server, client } = await launch());
+  await client.resolveAction(action.id, { decision: "answer", text: "Yes" });
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(result.output, "Image reviewed.", worker.diagnostics());
+  assert.equal(requests.length, 3);
+  assert(!JSON.stringify(requests.at(-1)).includes("data:image/"), "the model already saw those pixels before the pause");
+  assert.equal(db.prepare("SELECT count(*) AS total FROM tool_result_images").get().total, 0);
 });

@@ -95,7 +95,7 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
     HYPERBOT_TEST_WORKER_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
     HYPERBOT_MODEL: "personal-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
     HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_API_URL: "", HYPERBOT_API_TOKEN: "", HYPERBOT_CHAT_CREDENTIAL: "",
-    HYPERBOT_BOT_ID: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_BOT_ID: "",
     HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_COMPOSIO_API_KEY: "",
   };
   const startPersonal = () => start(t, process.execPath, "examples/personal-server.mjs", env, "Hyperbot personal Bot ready at ");

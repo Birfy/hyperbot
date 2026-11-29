@@ -210,7 +210,7 @@ class ToolReply(ProtocolModel):
     interruptId: str = Field(min_length=1, max_length=128)
     ok: bool
     content: str = Field(max_length=8192)
-    image: str | None = Field(default=None, max_length=2_000_000, pattern=r"^(iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")
+    imageRef: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class ResumeRequest(Continuation):
@@ -389,6 +389,15 @@ class HostGroup(ProtocolModel):
     operation: Literal["group"]
 
 
+class HostToolImage(ProtocolModel):
+    operation: Literal["toolImage"]
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class HostToolImageReply(ProtocolModel):
+    value: Annotated[str, Field(max_length=2_000_000, pattern=r"^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")] | None
+
+
 class HostTextWindow(ProtocolModel):
     encoding: Literal["text"]
     data: str = Field(max_length=1_500_000)
@@ -414,7 +423,7 @@ class HostWindowWrite(ProtocolModel):
     expiresIn: HostExpirySeconds | None = None
 
 
-class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostWindowLookup | HostWindowWrite]):
+class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostToolImage | HostWindowLookup | HostWindowWrite]):
     pass
 
 
@@ -473,7 +482,7 @@ class HostError(ProtocolModel):
 
 HOST_REPLIES = {
     "record": HostCommitReply, "pause": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
-    "group": HostGroupReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
+    "group": HostGroupReply, "toolImage": HostToolImageReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
     "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply,
 }
 

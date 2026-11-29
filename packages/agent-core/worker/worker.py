@@ -25,14 +25,7 @@ from openjiuwen.core.common.logging.log_config import configure_log_config
 # Configure this before importing Agent Core modules that initialize their loggers.
 configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_output": [], "performance_output": []})
 
-from openjiuwen.core.common.constants.constant import INTERACTION
-from openjiuwen.core.foundation.tool import ToolCard
-from openjiuwen.core.session import InteractiveInput
-from openjiuwen.core.session.agent import Session, create_agent_session
-from openjiuwen.core.session.checkpointer import NoopCheckpointer
-from openjiuwen.core.session.stream.emitter import StreamEmitter
-from openjiuwen.core.session.stream.manager import StreamWriterManager
-from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
+from persistent import CheckpointUnavailable, persistent_spec, run_persistent, validate_persistent
 from worker_protocol import (
     AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     MemoryExtractionReply, MemoryExtractionRequest, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
@@ -45,16 +38,6 @@ EXECUTION_REPLAY_SECONDS = 180
 STEP_STREAM = "application/x-ndjson"
 
 
-@dataclass
-class PendingRun:
-    agent: ReActAgent
-    session: Session
-    interrupts: set[str]
-    expires_at: float
-    emitter: TurnEmitter
-    accepts_images: bool
-
-
 class ContinuationUnavailable(Exception):
     pass
 
@@ -65,29 +48,6 @@ class ExecutionConflict(Exception):
 
 class WorkerBusy(Exception):
     pass
-
-
-class TurnEmitter(StreamEmitter):
-    """Give each Agent Core stream invocation its own channel within the same session."""
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.channel = StreamEmitter()
-
-    @property
-    def stream_queue(self):
-        return self.channel.stream_queue
-
-    async def emit(self, data):
-        await self.channel.emit(data)
-
-    async def close(self):
-        await self.channel.close()
-
-    def is_closed(self):
-        return self.channel.is_closed()
 
 
 class StepOutput:
@@ -138,7 +98,6 @@ class JiuwenRuntime:
         self.model_catalog_lock = asyncio.Lock()
         self.model_catalog_cache: tuple[float, ModelCatalogReply] | None = None
         self.worker_id = uuid4().hex
-        self.pending: dict[tuple[str, str], PendingRun] = {}
         self.active: dict[str, asyncio.Task] = {}
         self.cancelled: dict[str, float] = {}
         self.cancelled_executions: dict[str, tuple[str, float]] = {}
@@ -271,93 +230,41 @@ class JiuwenRuntime:
         return system, query
 
     def native_spec(self, request: ExecutionRequest, system: str):
-        from persistent import persistent_spec
         return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key)
 
     def selected_name(self, model: ModelSelection | None) -> str:
         return model.id if model else self.model_name
 
-    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
-        system, query = self.agent_inputs(request, bool(request.agentHost and request.agentHost.groupId))
-        if request.agentHost is not None:
-            from persistent import run_persistent
-            return await run_persistent(request, self.native_spec(request, system), query, request.agentHost, progress)
+    def supports_images(self, request: ExecutionRequest) -> bool:
+        return request.model.acceptsImages if request.model else self.accepts_images
 
-        accepts_images = request.model.acceptsImages if request.model else self.accepts_images
-        tools = [tool for tool in request.tools if accepts_images or tool.name != "computer_view"]
-        config = ReActAgentConfig(max_iterations=12 if tools else 1, parallel_tool_calls=False)
-        config.configure_model_client("OpenAI", self.api_key, self.api_base, self.selected_name(request.model), verify_ssl=True)
-        config.configure_prompt_template([{"role": "system", "content": system}])
-        agent = ReActAgent(AgentCard(id=request.runId, name=request.bot.name, description="Hyperbot task"))
-        agent.configure(config)
-        if request.runHooks:
-            from run_hooks import RunHooksRail
-            await agent.register_rail(RunHooksRail(request.runHooks))
-        for tool in tools:
-            agent.ability_manager.add(ToolCard(
-                id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
-                input_params=tool.parameters, execution="client", parallel_safe=False,
-            ))
-        inputs = {"query": query, "conversation_id": request.runId}
-        emitter = TurnEmitter()
-        session = create_agent_session(session_id=request.runId, card=agent.card, checkpointer=NoopCheckpointer(),
-                                       stream_writer_manager=StreamWriterManager(emitter), close_stream_on_post_run=False)
-        await session.pre_run(inputs=inputs)
-        return await self.step(request.runId, agent, session, emitter, inputs, progress, accepts_images)
+    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
+        grant = request.agentHost
+        system, query = self.agent_inputs(request, bool(grant.groupId))
+        return await run_persistent(request, self.native_spec(request, system), query, grant, progress,
+                                    self.supports_images(request))
 
     async def resume(self, request: ResumeRequest, progress: StepOutput | None = None) -> dict:
-        if request.persistent is not None:
-            from persistent import CheckpointUnavailable, run_persistent
-            native = request.persistent
-            system, query = self.agent_inputs(native.request, bool(native.agentHost.groupId))
-            try:
-                return await run_persistent(native.request, self.native_spec(native.request, system), query,
-                                            native.agentHost, progress, native.previousExecutionId, request.replies)
-            except (CheckpointUnavailable, ValueError) as error:
-                raise ContinuationUnavailable() from error
-        key = (request.runId, request.continuation)
-        pending = self.pending.get(key)
-        supplied = {reply.interruptId for reply in request.replies}
-        if not pending or supplied != pending.interrupts or len(supplied) != len(request.replies):
-            raise ContinuationUnavailable()
-        del self.pending[key]
-        answer = InteractiveInput()
-        for reply in request.replies:
-            content = reply.content
-            if reply.image and reply.ok:
-                if pending.accepts_images:
-                    mime = "image/jpeg" if reply.image.startswith("/9j/") else (
-                        "image/webp" if reply.image.startswith("UklGR") else "image/png")
-                    content = [{"type": "text", "text": content},
-                               {"type": "image", "data_url": f"data:{mime};base64,{reply.image}"}]
-                else:
-                    content += " Read the current window with computer_read_window if it is available."
-            answer.answer(reply.interruptId, {"status": "completed" if reply.ok else "error", "content": content})
-        return await self.step(request.runId, pending.agent, pending.session, pending.emitter,
-                               {"query": answer, "conversation_id": request.runId}, progress, pending.accepts_images)
-
-    async def discard(self, request: Continuation) -> dict:
-        pending = self.pending.pop((request.runId, request.continuation), None)
-        if pending:
-            await pending.session.post_run()
-        return {}
+        native = request.persistent
+        system, query = self.agent_inputs(native.request, bool(native.agentHost.groupId))
+        try:
+            return await run_persistent(native.request, self.native_spec(native.request, system), query,
+                                        native.agentHost, progress, self.supports_images(native.request),
+                                        native.previousExecutionId, request.replies)
+        except (CheckpointUnavailable, ValueError) as error:
+            raise ContinuationUnavailable() from error
 
     async def validate_continuation(self, request: Continuation) -> dict:
         await self.prune()
         if request.runId in self.cancelled:
             raise ContinuationUnavailable()
-        if request.persistent is not None:
-            from persistent import CheckpointUnavailable, validate_persistent
-            native = request.persistent
-            system, _ = self.agent_inputs(native.request, bool(native.agentHost.groupId))
-            try:
-                await validate_persistent(native.request, self.native_spec(native.request, system),
-                                          native.agentHost, native.previousExecutionId)
-            except (CheckpointUnavailable, ValueError) as error:
-                raise ContinuationUnavailable() from error
-            return {}
-        if (request.runId, request.continuation) not in self.pending:
-            raise ContinuationUnavailable()
+        native = request.persistent
+        system, _ = self.agent_inputs(native.request, bool(native.agentHost.groupId))
+        try:
+            await validate_persistent(native.request, self.native_spec(native.request, system),
+                                      native.agentHost, native.previousExecutionId)
+        except (CheckpointUnavailable, ValueError) as error:
+            raise ContinuationUnavailable() from error
         return {}
 
     async def cancel(self, request: RunRequest) -> dict:
@@ -368,11 +275,6 @@ class JiuwenRuntime:
         current = self.active.get(run_id)
         if current:
             current.cancel()
-        for key in list(self.pending):
-            if key[0] == run_id:
-                pending = self.pending.pop(key, None)
-                if pending:
-                    await pending.session.post_run()
         if current:
             await asyncio.gather(current, return_exceptions=True)
         return {}
@@ -389,9 +291,7 @@ class JiuwenRuntime:
         self.cancelled_executions[execution_id] = (run_id, monotonic() + EXECUTION_REPLAY_SECONDS)
         if receipt:
             receipt.task.cancel()
-            result, = await asyncio.gather(receipt.task, return_exceptions=True)
-            if isinstance(result, dict) and (continuation := result.get("continuation")):
-                await self.discard(Continuation(protocol=1, runId=run_id, continuation=continuation))
+            await asyncio.gather(receipt.task, return_exceptions=True)
         return {}
 
     async def prune(self):
@@ -399,58 +299,6 @@ class JiuwenRuntime:
         self.cancelled = {key: expiry for key, expiry in self.cancelled.items() if expiry > now}
         self.cancelled_executions = {key: entry for key, entry in self.cancelled_executions.items() if entry[1] > now}
         self.receipts = {key: receipt for key, receipt in self.receipts.items() if receipt.expires_at > now}
-        for key, entry in list(self.pending.items()):
-            if entry.expires_at <= now:
-                pending = self.pending.pop(key, None)
-                if pending:
-                    await pending.session.post_run()
-
-    async def step(self, run_id: str, agent: ReActAgent, session: Session, emitter: TurnEmitter,
-                   inputs: dict, progress: StepOutput | None, accepts_images: bool) -> dict:
-        parked = False
-        try:
-            emitter.reset()
-            if progress is None:
-                result = await agent.invoke(inputs, session=session)
-            else:
-                result = await self.stream_answer(agent, session, inputs, progress)
-            if result.get("result_type") == "interrupt":
-                calls = []
-                for entry in result["state"]:
-                    request = entry.payload.value
-                    if request.interrupt_kind != "client_tool":
-                        raise RuntimeError("Unexpected Agent Core interrupt kind")
-                    calls.append({"interruptId": request.interrupt_id, "callId": request.tool_call_id,
-                                  "name": request.tool_name, "parameters": request.arguments})
-                interrupt_ids = {call["interruptId"] for call in calls}
-                if not 0 < len(calls) <= 16 or len(interrupt_ids) != len(calls) or "" in interrupt_ids or len(self.pending) >= 64:
-                    raise RuntimeError("Invalid Agent Core interruption or capacity exhausted")
-                continuation = uuid4().hex
-                self.pending[(run_id, continuation)] = PendingRun(agent, session, interrupt_ids, monotonic() + 1800, emitter, accepts_images)
-                parked = True
-                return {"continuation": continuation, "tools": calls}
-            output = result.get("output")
-            if result.get("result_type") != "answer" or not isinstance(output, str) or not output.strip():
-                raise RuntimeError("Agent Core did not return an answer")
-            return {"output": output}
-        finally:
-            if not parked:
-                await session.post_run()
-
-    @staticmethod
-    async def stream_answer(agent: ReActAgent, session: Session, inputs: dict, progress: StepOutput) -> dict:
-        interruptions = []
-        result = {}
-        async for event in agent.stream(inputs, session=session):
-            if event.type == INTERACTION:
-                interruptions.append(event)
-            elif event.type == "llm_output" and isinstance(event.payload, dict):
-                text = event.payload.get("content")
-                if isinstance(text, str):
-                    progress.append(text)
-            elif event.type == "answer" and isinstance(event.payload, dict):
-                result = event.payload
-        return {"result_type": "interrupt", "state": interruptions} if interruptions else result
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
@@ -518,7 +366,6 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
-            "/internal/v1/discard": (Continuation, self.runtime.discard),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
             "/internal/v1/cancel-execution": (RunRequest, lambda request: self.runtime.cancel_execution(request, execution_id)),
         }
@@ -535,11 +382,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
             schema, handler = routes[self.path]
             raw = self.rfile.read(size)
             request = schema.model_validate_json(raw)
-            if isinstance(request, ExecutionRequest) and request.agentHost is not None and request.agentHost.executionId != execution_id:
+            if isinstance(request, ExecutionRequest) and (request.agentHost is None or request.agentHost.executionId != execution_id):
                 raise ValueError("Agent host grant does not match execution")
-            if isinstance(request, Continuation) and request.persistent is not None:
+            if isinstance(request, Continuation):
                 native = request.persistent
-                if (native.agentHost.executionId != execution_id or native.request.runId != request.runId
+                if (native is None or native.agentHost.executionId != execution_id or native.request.runId != request.runId
                         or native.request.agentHost is not None or native.previousExecutionId.replace("-", "") != request.continuation):
                     raise ValueError("Invalid persistent continuation binding")
         except (ValueError, TimeoutError):
@@ -685,10 +532,6 @@ def main():
     accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "0" if model_name == "deepseek-v4-flash" else "1")
     if accepts_images not in {"0", "1"}:
         raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
-    if os.environ.get("HYPERBOT_PERSISTENT_AGENT", "1") == "1":
-        # Load the harness before accepting requests so a cold import cannot delay execution receipts.
-        import persistent
-
     runtime = JiuwenRuntime(model_name, api_base, api_key, accepts_images=accepts_images == "1")
     # Agent Core can reuse model clients. Keep their event loop alive across requests.
     with asyncio.Runner() as runner, ThreadingHTTPServer(

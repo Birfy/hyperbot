@@ -43,7 +43,7 @@ test("Agent Core previews arrive before the model finishes and replay from the S
   }, "Hyperbot worker listening at ");
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PERSISTENT_AGENT: undefined,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
   }, "Hyperbot API listening at ");
   const client = new HyperbotClient(server.address, apiToken);
   const bot = await client.createBot("Bot", "Follow the prompt.");

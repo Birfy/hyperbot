@@ -1720,6 +1720,9 @@
           "$ref": "#/$defs/HostGroup"
         },
         {
+          "$ref": "#/$defs/HostToolImage"
+        },
+        {
           "$ref": "#/$defs/HostWindowLookup"
         },
         {
@@ -1771,6 +1774,50 @@
         "data"
       ],
       "title": "HostTextWindow",
+      "type": "object"
+    },
+    "HostToolImage": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "toolImage",
+          "title": "Operation",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "digest"
+      ],
+      "title": "HostToolImage",
+      "type": "object"
+    },
+    "HostToolImageReply": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 2000000,
+              "pattern": "^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "HostToolImageReply",
       "type": "object"
     },
     "HostUnmeasuredUsage": {
@@ -2612,11 +2659,10 @@
           "title": "Content",
           "type": "string"
         },
-        "image": {
+        "imageRef": {
           "anyOf": [
             {
-              "maxLength": 2000000,
-              "pattern": "^(iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$",
+              "pattern": "^[0-9a-f]{64}$",
               "type": "string"
             },
             {
@@ -2624,7 +2670,7 @@
             }
           ],
           "default": null,
-          "title": "Image"
+          "title": "Imageref"
         }
       },
       "required": [

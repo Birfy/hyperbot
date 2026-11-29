@@ -12,7 +12,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
@@ -199,7 +199,7 @@ export class Store implements MemoryStore {
         migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels];
+        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -955,10 +955,12 @@ export class Store implements MemoryStore {
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, actor?: { id: string; image?: string }): ActionRequest {
-    const changed = this.db.transaction(() => this.writeActionResolution(action, resolution, actor?.id));
-    const resolved = this.actions.get(action.id)!;
-    if (changed && actor?.image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, actor.image);
-    return resolved;
+    return this.db.transaction(() => {
+      const changed = this.writeActionResolution(action, resolution, actor?.id);
+      const resolved = this.actions.get(action.id)!;
+      if (changed && actor?.image && resolved.status === "answered") this.tools.rememberImage(action.id, actor.image);
+      return resolved;
+    });
   }
 
   private writeActionResolution(action: ActionRequest, resolution: ActionResolution, actorId?: string): boolean {
@@ -979,12 +981,12 @@ export class Store implements MemoryStore {
     const changed = this.db.transaction(() => {
       const answered = !!handback && this.writeActionResolution(handback.action,
         { decision: "answer", text: handback.text }, handback.userId);
+      if (answered && handback?.image) this.tools.rememberImage(handback.action.id, handback.image);
       this.db.prepare("DELETE FROM computer_handback_receipts WHERE expires_at <= ?").run(now);
       this.db.prepare(`INSERT INTO computer_handback_receipts (computer_id, lease_digest, holder, expires_at)
         VALUES (?, ?, ?, ?)`).run(computerId, digest, holder, now + computerHandbackReceiptMs);
       return answered;
     });
-    if (changed && handback?.image) this.tools.rememberImage(handback.action.runId, handback.action.id, handback.image);
     return changed;
   }
 
@@ -1011,13 +1013,12 @@ export class Store implements MemoryStore {
   }
 
   finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: SavedArtifact,
-             image?: { runId: string; data: string }): void {
-    const changed = this.db.transaction(() => {
+             image?: string): void {
+    this.db.transaction(() => {
       const finished = this.tools.finishCall(id, status, content);
       if (finished && artifact) this.tools.registerArtifact(artifact, artifact.sha256);
-      return finished;
+      if (finished && image) this.tools.rememberImage(id, image);
     });
-    if (changed && image) this.tools.rememberImage(image.runId, id, image.data);
   }
 
   publishArtifact(id: string, principal: Principal): Artifact | "pending" | undefined {
@@ -1695,7 +1696,8 @@ export class Store implements MemoryStore {
       // The previous checkpoint can only be read before a queued desktop tool starts.
       if (run.state === "waiting_computer" && body.operation !== "get") return undefined;
       if (run.state === "waiting_user" && body.operation !== "pause") return undefined;
-      const result = body.operation === "group" ? this.agentGroupContext(run)
+      const result = body.operation === "toolImage" ? this.tools.image(run.id, run.attempt ?? 0, body.digest)
+        : body.operation === "group" ? this.agentGroupContext(run)
         : body.operation === "pause" ? this.recordAgentPause(claim, body, preparePause) : this.agentState.apply(claim, body);
       if (result !== undefined && !isWorkerMessage(agentHostReplySchemas[body.operation], { value: result })) {
         throw new Error("Invalid Agent host callback reply");

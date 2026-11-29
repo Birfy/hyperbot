@@ -30,9 +30,6 @@ function deliver(origin, { rule, secret }, eventId, payload) {
 test("scheduled and signed events return to the selected private conversation through Agent Core", { timeout: 35_000 }, async (t) => {
   const requests = [];
   let restoreReadWorkflow = false;
-  let holdDiscard = false;
-  const discarding = Promise.withResolvers();
-  const releaseDiscard = Promise.withResolvers();
   const beforeRevocation = Promise.withResolvers();
   const release = Promise.withResolvers();
   const model = createServer(async (request, response) => {
@@ -66,7 +63,6 @@ test("scheduled and signed events return to the selected private conversation th
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => {
     release.resolve();
-    releaseDiscard.resolve();
     return new Promise((resolve) => model.close(resolve));
   });
   const workerToken = "automation-private-worker-token";
@@ -78,14 +74,6 @@ test("scheduled and signed events return to the selected private conversation th
   const store = new Store(":memory:");
   let now = Date.parse("2027-03-05T00:00:00Z");
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
-  const discard = runtime.discard.bind(runtime);
-  runtime.discard = async (...args) => {
-    if (holdDiscard) {
-      discarding.resolve();
-      await releaseDiscard.promise;
-    }
-    return discard(...args);
-  };
   const server = createApi({
     store, token, clock: () => now, schedulePollMs: 20, runtime,
     memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
@@ -212,11 +200,9 @@ test("scheduled and signed events return to the selected private conversation th
   const retrySchedule = await owner.createSchedule({
     ...scheduleSpec, name: "Recoverable schedule", instruction: "Retry after reading", startAtLocal: "2027-03-06T00:10",
   });
-  holdDiscard = true;
   const retryOccurrence = await owner.runScheduleNow(retrySchedule.id, "retry-schedule-occurrence");
   const failed = await ended(owner, retryOccurrence.runId);
   assert.equal(failed.state, "failed", worker.diagnostics());
-  await discarding.promise;
   assert.equal((await owner.runSummary(failed.id)).canRetryAutomation, true);
   assert.equal((await owner.scheduleHistory(retrySchedule.id))[0].canRetry, true);
   assert.equal((await owner.scheduleHistory(retrySchedule.id))[0].runAttempt, 0);
@@ -229,10 +215,6 @@ test("scheduled and signed events return to the selected private conversation th
     owner.retryAutomation(failed.id, "saved-retry", 0),
     sameUser.retryAutomation(failed.id, "second-tab-retry", 0),
   ]).then((result) => assert.deepEqual(result.map(({ id, attempt }) => [id, attempt]), [[failed.id, 1], [failed.id, 1]]));
-  assert.equal((await owner.getRun(failed.id)).state, "queued");
-  assert.equal(store.claim(), undefined, "Cleanup still holds the old execution lease");
-  holdDiscard = false;
-  releaseDiscard.resolve();
   assert.equal((await ended(owner, failed.id)).output, "The conversation task is complete.", worker.diagnostics());
   assert.deepEqual(await owner.runScheduleNow(retrySchedule.id, "retry-schedule-occurrence"), retryOccurrence);
   const retryHistory = await owner.scheduleHistory(retrySchedule.id);

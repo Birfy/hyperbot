@@ -179,7 +179,7 @@ test("previous and installed SDKs and independently built extensions work with t
   const hostEnv = {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
     HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
-    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
+    HYPERBOT_DESKTOP_IMAGE: "",
     HYPERBOT_PROFILE: "application",
   };
   await runCommand(process.execPath, [serverFile, "--migrate-only"], {

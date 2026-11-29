@@ -1002,3 +1002,15 @@ export function migrateBotModels(db: Sqlite): void {
     db.exec("PRAGMA user_version = 56");
   });
 }
+
+export function migrateToolResultImages(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS tool_result_images (
+      call_id TEXT PRIMARY KEY NOT NULL REFERENCES tool_calls(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL,
+      data TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS tool_result_images_digest ON tool_result_images(digest);
+    PRAGMA user_version = 57;
+  `));
+}

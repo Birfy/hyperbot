@@ -74,7 +74,7 @@ test("move a live data set from native storage to extensions and restore it back
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
       HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "",
       HYPERBOT_PROFILE: await writeProfile(root, [adapter].filter(Boolean)),
-      HYPERBOT_PERSISTENT_AGENT: "1", ...workerEnv, ...extra,
+      ...workerEnv, ...extra,
     }, "Hyperbot API listening at ");
 
     const requests = [];

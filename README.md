@@ -65,7 +65,7 @@ flowchart LR
 
 | Package | Responsibility |
 | --- | --- |
-| `@hyperbot/agent-core` | Python Agent Core worker and its TypeScript bridge. Agent Core executes runs and handles interruptions, continuations, native history compaction, and Bot preference extraction. |
+| `@hyperbot/agent-core` | Python Agent Core worker and its TypeScript bridge. Jiuwen PersistentAgent executes text, file and desktop tasks with durable tool continuations. Agent Core also provides history compaction and Bot preference extraction. |
 | `@hyperbot/execution` | Run queue, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |

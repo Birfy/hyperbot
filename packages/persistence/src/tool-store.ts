@@ -18,7 +18,7 @@ export interface ToolCallRecord {
   parameters: Record<string, unknown>;
   status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
   content: string | null;
-  image: string | null;
+  imageRef: string | null;
 }
 
 export interface PreparedCall extends WorkerToolCall {
@@ -34,8 +34,6 @@ const pauseSelect = `SELECT run_id AS runId, continuation, expires_at AS expires
 const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = tool_pauses.run_id)";
 
 export class ToolStore {
-  private images = new Map<string, { id: string; data: string }>();
-
   constructor(private db: Sqlite) {}
 
   enabled(botId: string): Set<string> {
@@ -88,23 +86,31 @@ export class ToolStore {
   }
 
   calls(pause: ToolPause): ToolCallRecord[] {
-    const image = this.images.get(pause.runId);
-    return this.db.all<Omit<ToolCallRecord, "parameters" | "image"> & { parameters: string }>(`
-      SELECT id, run_id AS runId, interrupt_id AS interruptId, name, version, effect, parameters, status, content, binding
-      FROM tool_calls WHERE run_id = ? AND continuation = ?
-      AND attempt = (SELECT execution_attempt FROM runs WHERE id = tool_calls.run_id) ORDER BY rowid
+    return this.db.all<Omit<ToolCallRecord, "parameters"> & { parameters: string }>(`
+      SELECT c.id, c.run_id AS runId, c.interrupt_id AS interruptId, c.name, c.version, c.effect,
+        c.parameters, c.status, c.content, c.binding, image.digest AS imageRef
+      FROM tool_calls c LEFT JOIN tool_result_images image ON image.call_id = c.id
+      WHERE c.run_id = ? AND c.continuation = ?
+      AND c.attempt = (SELECT execution_attempt FROM runs WHERE id = c.run_id) ORDER BY c.rowid
     `, pause.runId, pause.continuation).map((row) => ({
-      ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>, image: image?.id === row.id ? image.data : null,
+      ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>,
     }));
   }
 
-  rememberImage(runId: string, id: string, data: string): void {
-    this.images.set(runId, { id, data });
+  rememberImage(id: string, data: string): void {
+    const digest = createHash("sha256").update(data).digest("hex");
+    this.db.prepare("INSERT INTO tool_result_images VALUES (?, ?, ?)").run(id, digest, data);
+  }
+
+  image(runId: string, attempt: number, digest: string): string | null {
+    return this.db.get<{ data: string }>(`SELECT image.data FROM tool_result_images image
+      JOIN tool_calls call ON call.id = image.call_id
+      WHERE image.digest = ? AND call.run_id = ? AND call.attempt = ? AND call.status = 'complete' LIMIT 1`,
+      digest, runId, attempt)?.data ?? null;
   }
 
   clearPause(runId: string): void {
     this.db.prepare("DELETE FROM tool_pauses WHERE run_id = ?").run(runId);
-    this.images.delete(runId);
   }
 
   interrupt(runId: string): void {
@@ -113,6 +119,7 @@ export class ToolStore {
       WHERE run_id = ? AND status IN ('pending', 'ready', 'executing')
     `).run(runId);
     this.clearPause(runId);
+    this.db.prepare("DELETE FROM tool_result_images WHERE call_id IN (SELECT id FROM tool_calls WHERE run_id = ?)").run(runId);
   }
 
   answerCall(id: string, resolution: ActionResolution): boolean {

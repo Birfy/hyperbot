@@ -48,7 +48,7 @@ async function host(t, runtime, options) {
   const backend = new FixtureDesktop();
   const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
   const app = createApi({ store, computers, runtime, token: ownerToken, memories: store,
-    compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: options?.persistentAgent,
+    compressor: new RecentTurns(), retriever: new KeywordMemories(),
     maxActiveRuns: options?.maxActiveRuns });
   t.after(() => app.close());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -211,7 +211,7 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
     const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
     app = createApi({ store, computers: new ComputerManager(store, computerBackend, 2, 600_000, Date.now, revision),
       runtime, token: ownerToken, memories: store,
-      compressor: new RecentTurns(), retriever: new KeywordMemories(), persistentAgent: true });
+      compressor: new RecentTurns(), retriever: new KeywordMemories() });
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
     return { store, client: new HyperbotClient(address, ownerToken) };
   }
@@ -610,7 +610,7 @@ test("revoking a takeover credential, disconnecting or stopping the host cancels
   assert.deepEqual(backend.inputByDesktop.get(computerId), [move]);
 });
 
-test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive human takeover", { timeout: 40_000 }, async (t) => {
+test("PersistentAgent delivers screenshots and supports exclusive human takeover", { timeout: 40_000 }, async (t) => {
   const messages = [];
   const model = createServer(async (request, response) => {
     const parts = [];
@@ -619,7 +619,8 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
     const { messages: history } = body;
     messages.push(history);
     const called = history.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id);
-    const askScreen = ["Inspect desktop", "Cancel while parked"].includes(history.find(({ role }) => role === "user")?.content);
+    const askScreen = history.some(({ role, content }) => role === "user" && typeof content === "string"
+      && ["Inspect desktop", "Cancel while parked"].some((task) => content.includes(task)));
     let message = { role: "assistant", content: "Completed." };
     if (askScreen && !called.includes("first_view")) {
       message = call("first_view", "computer_view", {});
@@ -642,7 +643,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
     HYPERBOT_MODEL: "computer-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ");
-  const { backend, client, address } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken), { persistentAgent: true });
+  const { backend, client, address } = await host(t, new WorkerRuntime(new URL(worker.address), workerToken));
   assert((await client.capabilities()).features.includes("persistent-agent"));
   const bot = await client.createBot("Atlas", "Use the desktop");
   const other = await client.createBot("Scout", "Work independently");

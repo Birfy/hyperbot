@@ -62,7 +62,7 @@ test("Bot profile edits keep the computer and freeze instructions and models for
   };`);
   const openHost = async () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
-    HYPERBOT_DB: database, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
+    HYPERBOT_DB: database, HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let client = new HyperbotClient(host.address, token);

@@ -61,7 +61,7 @@ Each bot has a separate memory store. Private memories apply to the owner's priv
 
 ## Execution and recovery
 
-PersistentAgent is the default. It keeps a stable Agent Core session for each conversation and bot while maintaining checkpoints per execution. It supports text-based desktop reads through window accessibility and browser structure. Screenshot-based execution uses ReAct. Set `HYPERBOT_PERSISTENT_AGENT=0` to select ReAct for all work.
+Jiuwen Agent Core PersistentAgent runs every Bot task. It keeps a stable session for each conversation and Bot, with a checkpoint per execution. Desktop tools return accessibility text, browser structure and screenshots. Image-capable models see tool images in their next model call. The host stores image data for the duration of the run so a paused task can resume after a restart.
 
 The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentAgent APIs for execution and permission resumption. [JiuwenSwarm execution driver](https://github.com/openJiuwen-ai/jiuwenswarm/blob/4680e5914c5ecef743a13202af57d5985f9e2a26/jiuwenswarm/server/jiuwenmate/execution_driver.py#L89)
 

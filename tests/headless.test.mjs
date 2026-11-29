@@ -27,6 +27,11 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body.messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
+      modelReply(response, body, { role: "assistant", content: JSON.stringify({ decision: "respond", effort: "quick", reason: "fixture" }) },
+        { id: "group-participation", model: "hyperbot-fixture" });
+      return;
+    }
     upstreamRequests.push(body);
     if (body.messages.at(-1).content === "make upstream fail") {
       response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "fixture error" } }));
@@ -53,14 +58,13 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
     HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: db,
-    HYPERBOT_PERSISTENT_AGENT: "0",
   };
   const startServer = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
   const server = await startServer();
   const client = new HyperbotClient(server.address, apiToken);
   const capabilities = await client.capabilities();
   assert.equal(capabilities.execution, "openjiuwen");
-  assert(!capabilities.features.includes("persistent-agent"));
+  assert(capabilities.features.includes("persistent-agent"));
   await assert.rejects(new HyperbotClient(server.address, "wrong").listBots(), (error) =>
     error instanceof HyperbotHttpError && error.status === 401);
   const badWorkerRequest = await fetch(new URL("/internal/v1/execute", worker.address), {
@@ -182,12 +186,10 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.equal(child.parentRunId, root.id);
   assert.equal(child.botId, editor.id);
   assert.equal(upstreamRequests.length, beforeHandoff + 2);
-  const researchContext = JSON.parse(upstreamRequests[beforeHandoff].messages.at(-1).content);
+  const researchMessages = upstreamRequests[beforeHandoff].messages;
   const editorContext = JSON.parse(upstreamRequests[beforeHandoff + 1].messages.at(-1).content);
-  assert.deepEqual(researchContext.group_history, [
-    { authorKind: "user", authorName: "Bob", text: "Start with today's public numbers" },
-  ]);
-  assert.deepEqual(researchContext.bot_notes, []);
+  assert(researchMessages.some(({ role, content }) => role === "user" && content.includes("Bob") && content.includes("Start with today's public numbers")));
+  assert(!JSON.stringify(researchMessages).includes("apples private note"));
   assert.deepEqual(editorContext.bot_notes, []);
   assert.deepEqual(editorContext.handoff, { fromBotId: researcher.id, output: `reply-${beforeHandoff + 1}` });
   assert.equal(editorContext.group_history, undefined);

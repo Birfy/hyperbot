@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "../support/profiles.mjs";
 import { mcpFixture } from "../support/mcp.mjs";
+import { rgbPng } from "../support/png.mjs";
 import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
 import { promisify } from "node:util";
@@ -223,6 +224,37 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   assert.equal(result.state, "succeeded", result.error);
   assert.equal((await client.runContext(query.id)).model.id, model);
   assert.equal(result.output?.trim(), uniqueLabel);
+});
+
+test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const [color, rgb] = [["red", [255, 0, 0]], ["green", [0, 255, 0]], ["blue", [0, 0, 255]]][randomInt(3)];
+  const python = process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python";
+  const image = rgbPng(192, 192, Buffer.alloc(192 * 192 * 3, Buffer.from(rgb)));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-image-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "state.sqlite"),
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  assert((await client.capabilities()).features.includes("persistent-agent"));
+  const bot = await client.createBot("Image reader", "Inspect the uploaded image using the provided tool.");
+  const conversation = await client.createConversation(bot.id);
+  const upload = await client.uploadArtifact("sample.png", new Blob([image]), randomUUID());
+  const { runs: [run] } = await client.postMessage(conversation.id, {
+    input: "Call read_artifact to open the attached image. Which of red, green, or blue fills the image? Reply with that color in one word.",
+    artifactIds: [upload.id],
+  }, randomUUID());
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(60_000));
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output?.trim().toLowerCase().replace(/\.$/, ""), color);
 });
 
 test("Huawei Cloud follows a native Agent Core Skill granted to one Bot", { timeout: 120_000 }, async (t) => {

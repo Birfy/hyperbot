@@ -401,10 +401,7 @@ export class Queue {
                         signal: AbortSignal): Promise<ExecutionResult> {
     signal.throwIfAborted();
     this.requirePreparedContext(run);
-    const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
-    const hasImage = request.inputArtifacts?.some(({ mediaType }) => isArtifactImage(mediaType));
-    const acceptsImages = request.model?.acceptsImages ?? this.runtime.acceptsImages?.(target.workerId);
-    if (!this.agentState || ((desktopTools || hasImage) && acceptsImages !== false)) {
+    if (!this.agentState) {
       this.store.beginRunDispatch(run);
       return withDeadline(this.runtime.execute(request, target), signal);
     }
@@ -526,9 +523,9 @@ export class Queue {
         }
       }
     }
-    const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, image }) => ({
+    const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, imageRef }) => ({
       interruptId, ok: status === "complete", content: content ?? "The tool did not complete.",
-      ...(image ? { image } : {}),
+      ...(imageRef ? { imageRef } : {}),
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
@@ -587,8 +584,8 @@ export class Queue {
       if (attachmentImage && textOnly) content = "This model cannot read image pixels. Use computer_stage_artifact if available or ask for a text description.";
       const image = result.image && (attachmentImage
         ? !textOnly && result.image.byteLength <= maxComputerFrameBytes && imageMediaType(result.image)
-        : validComputerFrame(result.image))
-        ? { runId: run.id, data: Buffer.from(result.image).toString("base64") } : undefined;
+        : !textOnly && validComputerFrame(result.image))
+        ? Buffer.from(result.image).toString("base64") : undefined;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
     } catch (error) {
       // Startup recovery classifies an executing tool as an unknown outcome.

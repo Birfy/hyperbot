@@ -102,11 +102,16 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
     for await (const part of request) chunks.push(part);
     const body = JSON.parse(Buffer.concat(chunks));
     const { messages } = body;
+    if (messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
+      modelReply(response, body, { role: "assistant", content: JSON.stringify({ decision: "respond", effort: "quick", reason: "fixture" }) },
+        { id: "group-participation", model: "concurrent-fixture" });
+      return;
+    }
     const raw = messages.at(-1).content;
     const context = raw.startsWith("{") ? JSON.parse(raw) : { current_request: raw };
-    const bot = messages[0].content.split(" ")[1].trim();
+    const bot = messages.find(({ role }) => role === "system").content.match(/Agent (Alpha|Beta|Gamma) handles this input/)?.[1];
     const key = `${context.current_request}:${bot}`;
-    const handle = { context, closed: false, completed: false };
+    const handle = { context, messages, closed: false, completed: false };
     const count = requests.get(key) ?? [];
     requests.set(key, [...count, handle]);
     inFlight++;
@@ -152,8 +157,9 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
   const seenA = await waitFor(() => requests.get("parallel:Alpha")?.[0], "the first Alpha model call");
   const seenB = await waitFor(() => requests.get("parallel:Beta")?.[0], "Beta to reach the model before Alpha returns");
   assert.equal(peak, 2);
-  assert.deepEqual(seenA.context.group_history, [{ authorKind: "user", authorName: "Local owner", text: "Public context" }]);
-  assert.deepEqual(seenA.context.group_history, seenB.context.group_history);
+  for (const { messages } of [seenA, seenB]) {
+    assert(messages.some(({ role, content }) => role === "user" && content.includes("Public context")));
+  }
   assert.equal((await client.getRun(alphaRun.id)).state, "running");
   assert.equal((await client.getRun(betaRun.id)).state, "running");
 
@@ -169,7 +175,7 @@ test("Agent Core models overlap across Bots at the configured limit and preserve
   assert.equal(seenA.completed, false);
   assert.equal((await client.getRun(third.id)).state, "running");
   const followCall = await waitFor(() => requests.get("follow Alpha:Alpha")?.[0], "Alpha's next group message to acquire its lane");
-  assert.deepEqual(followCall.context.group_history.map(({ text }) => text), ["Public context", "parallel"]);
+  assert(followCall.messages.some(({ role, content }) => role === "user" && content.includes("Public context") && content.includes("：parallel")));
   gates.get("third:Gamma").resolve();
   const done = (id) => client.waitForRun(id, undefined, AbortSignal.timeout(8_000));
   assert.equal((await done(follower.id)).state, "succeeded");

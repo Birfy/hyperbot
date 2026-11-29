@@ -146,13 +146,13 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     await new Promise((resolve) => model.close(resolve));
   });
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
-    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
     HYPERBOT_MODEL: "preview-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
     HYPERBOT_MODEL_KEY: "local-fixture",
   }, "Hyperbot worker listening at ");
   const store = new Store(":memory:");
   const base = createApi({
-    store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken), persistentAgent: true,
+    store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(),
   });
   t.after(() => base.close());

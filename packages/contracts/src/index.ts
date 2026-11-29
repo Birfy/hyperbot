@@ -518,7 +518,7 @@ export interface WorkerToolReply {
   interruptId: string;
   ok: boolean;
   content: string;
-  image?: string;
+  imageRef?: string;
 }
 
 export interface NativeToolResume {

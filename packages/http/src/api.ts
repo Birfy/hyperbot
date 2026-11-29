@@ -60,7 +60,6 @@ interface Options {
   webhookIngress?: WebhookIngress;
   maxActiveRuns?: number;
   contextTokenBudget?: number;
-  persistentAgent?: boolean;
   tools?: ToolRegistry;
   localTools?: ToolProvider;
   toolProviders?: readonly ToolProvider[];
@@ -76,7 +75,7 @@ interface Options {
 
 export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, resolveRunHooks, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
-  maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
+  maxActiveRuns, contextTokenBudget = 12_000, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), attachmentTextReader, modelCatalog, tools: installedTools, identity = nativeIdentity, webhookIngress,
   localTools = new LocalTextTools(), toolProviders = [], scopedToolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
   const features = store.features;
@@ -115,7 +114,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       app.log.warn(diagnostic, "Run state or delivery requires attention");
     } else app.log.info(diagnostic, "Run activity");
   });
-  const agentState = persistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
+  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
   const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
@@ -166,7 +165,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   });
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
-    store.interruptStaleRuns(persistentAgent, (run, pause, { request: specification, memoryIds }) => {
+    store.interruptStaleRuns(!!agentState, (run, pause, { request: specification, memoryIds }) => {
       if (!queue.runHooksAvailable(run, specification.runHooks)) return "run_hooks_changed";
       if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
       if (!store.inputArtifactContextAvailable(run.id, specification.inputArtifacts?.map(({ id }) => id) ?? [])) {
@@ -215,7 +214,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     try {
       const result = agentState.apply(request.headers.authorization, request.body);
       if (result === undefined) return issue(reply, 401, "invalid_execution_grant");
-      reply.header("x-hyperbot-agent-pause", "1");
       return { value: result };
     } catch (error) {
       if (error instanceof InvalidAgentState) return issue(reply, 400, "invalid_agent_state");
