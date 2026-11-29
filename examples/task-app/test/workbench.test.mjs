@@ -254,29 +254,35 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("region", { name: "请求确认" }).and(page.locator(":focus")).waitFor();
   await page.setViewportSize({ width: 1310, height: 900 });
   await page.getByLabel("任务状态").selectOption("");
-  await page.route("**/api/runs?*", (route) =>
-    route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } }), { times: 1 });
+  const listPath = "**/api/runs?*";
+  const unavailableList = (route) => route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } });
+  await page.route(listPath, unavailableList);
   await page.reload();
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
   await page.getByText("暂时无法读取任务。", { exact: true }).waitFor();
+  await page.unroute(listPath, unavailableList);
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await page.locator("#task-list").getByRole("button", { name: /生成交接清单/ }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
 
   const snapshotPath = `**/api/runs/${attached.id}/summary`;
-  await page.route(snapshotPath, (route) =>
-    route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } }), { times: 1 });
+  const unavailableDetail = (route) => route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } });
+  await page.route(snapshotPath, unavailableDetail);
   await page.reload();
   await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  await page.unroute(snapshotPath, unavailableDetail);
   const navigationLength = await page.evaluate(() => history.length);
   await page.getByRole("button", { name: "重试任务详情", exact: true }).click();
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
   assert.equal(await page.evaluate(() => history.length), navigationLength);
   assert.equal(await page.locator("#detail-heading").evaluate((heading) => document.activeElement === heading), true);
-  await page.route(snapshotPath, (route) => route.abort(), { times: 1 });
+  // A refresh from the outgoing document can also request the selected task during navigation.
+  const disconnectDetail = (route) => route.abort();
+  await page.route(snapshotPath, disconnectDetail);
   await page.reload();
   await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  await page.unroute(snapshotPath, disconnectDetail);
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
