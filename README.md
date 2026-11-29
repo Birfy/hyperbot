@@ -62,6 +62,8 @@ The TypeScript server owns the public API, Bot and group membership, conversatio
 
 ## Plugins
 
+Hyperbot's architecture goal is **everything is a plugin**. The plugin host starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Agent execution, model catalog, context policy, and Bot memory policies now use that host. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
+
 | Capability | Built-in behavior and extension points |
 | --- | --- |
 | Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. |

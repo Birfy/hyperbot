@@ -93,12 +93,14 @@ test("previous and installed SDKs and independently built extensions work with t
   const toolName = "read_release_status";
   const extensionReply = "The packaged extension is active.";
   await writeFile(join(extensionDirectory, "extension.mts"), `
-    import { KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
+    import { agentServices, KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
     }
     export default {
-      apiVersion: 1, id: "release-check", version: "1", memoryRetriever: new ReleaseMemories(),
+      apiVersion: 1, id: "release-check", version: "1",
+      plugins: [{ id: "bot-memory-recall", version: "2", provides: [agentServices.memoryRecall],
+        activate(host) { host.provide(agentServices.memoryRecall, new ReleaseMemories()); } }],
       toolProviders: [{
         definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
           description: "Read the status of the installed candidate extension.",

@@ -24,11 +24,15 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));
   const database = join(folder, "history.sqlite");
   const extension = join(folder, "context.mjs");
-  await writeFile(extension, `export default { apiVersion: 1, id: "live-context-policy", version: "1",
-    contextCompressor({ defaultCompressor }) {
-      return { id: "custom-agent-core-context", version: "1", reuseSummary: true,
-        compact: defaultCompressor.compact.bind(defaultCompressor) };
-    } };`);
+  const core = new URL("../../packages/core/dist/index.js", import.meta.url);
+  await writeFile(extension, `import { agentServices, RollingSummary } from ${JSON.stringify(core.href)};
+    export default { apiVersion: 1, id: "live-context-policy", version: "1", plugins: [{
+      id: "agent-context", version: "1", requires: [agentServices.runtime], provides: [agentServices.context],
+      activate(host) {
+        const worker = host.require(agentServices.runtime);
+        host.provide(agentServices.context, new RollingSummary(worker.compactContext.bind(worker), "custom-agent-core-context", "1"));
+      },
+    }] };`);
   const answer = `BOX-${randomInt(100000, 999999)}`;
   const compactionCalls = [];
   const relay = createServer(async (request, response) => {

@@ -4,6 +4,7 @@
 | --- | --- |
 | Run a personal bot, Chat, or the Workbench | [Getting started](getting-started.md) |
 | Understand API, worker, and storage responsibilities | [Architecture](architecture.md) |
+| Follow the plugin architecture migration | [Development goal](development-goal.md) |
 | Integrate an application or use the TypeScript SDK | [API and SDK](api.md) |
 | Set up triggers, deliveries, or connected apps | [Automation and integrations](automation.md) |
 | Give bots persistent browsers or Linux desktops | [Bot computers](computers.md) |

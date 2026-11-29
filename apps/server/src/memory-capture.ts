@@ -1,8 +1,7 @@
 import type { BotModel } from "@hyperbot/contracts";
-import type { MemoryCapture, MemoryStore } from "@hyperbot/core";
+import type { AgentCoreRuntime, MemoryCapture, MemoryStore } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import { isContextStrategy } from "./context.js";
-import type { WorkerRuntime } from "./runtime.js";
 import type { MemoryCaptureJob, Store } from "./store.js";
 
 const durable = /^(?:I (?:always |generally |usually )?(?:prefer|like|avoid|use)\b|my (?:default|usual|preferred)\b|我(?:平时|通常|一直|一般|默认|向来|一贯)?(?:偏好|更喜欢|喜欢|习惯|优先用|默认用))/iu;
@@ -19,7 +18,7 @@ export class AgentCoreMemoryCapture implements MemoryCapture {
   readonly id = "agent-core-memory-capture";
   readonly version = "1";
 
-  constructor(private runtime: Pick<WorkerRuntime, "extractMemory">) {}
+  constructor(private runtime: Pick<AgentCoreRuntime, "extractMemory">) {}
 
   async extract(message: string, signal?: AbortSignal, model?: BotModel): Promise<string[]> {
     const statements = message.split("\n");

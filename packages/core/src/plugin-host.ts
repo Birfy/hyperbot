@@ -1,0 +1,114 @@
+declare const serviceType: unique symbol;
+
+export interface PluginService<T> {
+  readonly id: string;
+  readonly [serviceType]?: T;
+}
+
+export function pluginService<T>(id: string): PluginService<T> {
+  return Object.freeze({ id });
+}
+
+type Dispose = () => void | Promise<void>;
+
+export interface PluginContext {
+  require<T>(service: PluginService<T>): T;
+  provide<T>(service: PluginService<T>, value: NoInfer<T>): void;
+  onDispose(dispose: Dispose): void;
+}
+
+export interface HyperbotPlugin {
+  readonly id: string;
+  readonly version: string;
+  readonly provides?: readonly PluginService<unknown>[];
+  readonly requires?: readonly PluginService<unknown>[];
+  activate(context: PluginContext): void | Promise<void>;
+}
+
+const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export async function activatePlugins(plugins: readonly HyperbotPlugin[], required: readonly PluginService<unknown>[] = []) {
+  const byId = new Map<string, HyperbotPlugin>();
+  const owners = new Map<string, HyperbotPlugin>();
+  for (const plugin of plugins) {
+    if (!identifier.test(plugin.id) || !identifier.test(plugin.version) || byId.has(plugin.id)) {
+      throw new Error(`Invalid or duplicate plugin: ${plugin.id}`);
+    }
+    byId.set(plugin.id, plugin);
+    for (const service of plugin.provides ?? []) {
+      if (!identifier.test(service.id) || owners.has(service.id)) throw new Error(`Invalid or duplicate service: ${service.id}`);
+      owners.set(service.id, plugin);
+    }
+  }
+  for (const service of required) {
+    if (!owners.has(service.id)) throw new Error(`Profile requires missing service ${service.id}`);
+  }
+
+  const visiting = new Set<HyperbotPlugin>();
+  const ordered = new Set<HyperbotPlugin>();
+  function visit(plugin: HyperbotPlugin): void {
+    if (ordered.has(plugin)) return;
+    if (visiting.has(plugin)) throw new Error(`Plugin dependency cycle at ${plugin.id}`);
+    visiting.add(plugin);
+    for (const service of plugin.requires ?? []) {
+      const owner = owners.get(service.id);
+      if (!owner) throw new Error(`Plugin ${plugin.id} requires missing service ${service.id}`);
+      visit(owner);
+    }
+    visiting.delete(plugin);
+    ordered.add(plugin);
+  }
+  for (const plugin of byId.values()) visit(plugin);
+
+  const services = new Map<string, unknown>();
+  const cleanup: Dispose[] = [];
+  let closing: Promise<void> | undefined;
+  function require<T>(service: PluginService<T>): T {
+    if (!services.has(service.id)) throw new Error(`Inactive service: ${service.id}`);
+    return services.get(service.id) as T;
+  }
+  function close(): Promise<void> {
+    return closing ??= Promise.resolve().then(async () => {
+      const errors: unknown[] = [];
+      for (const dispose of cleanup.reverse()) {
+        try { await dispose(); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Plugin shutdown failed");
+    });
+  }
+
+  try {
+    for (const plugin of ordered) {
+      const imports = new Set(plugin.requires?.map(({ id }) => id));
+      const exports = new Set(plugin.provides?.map(({ id }) => id));
+      let activating = true;
+      cleanup.push(() => { for (const id of exports) services.delete(id); });
+      try {
+        await plugin.activate({
+          require(service) {
+            if (!imports.has(service.id)) throw new Error(`Plugin ${plugin.id} did not declare ${service.id} as a dependency`);
+            return require(service);
+          },
+          provide(service, value) {
+            if (!activating || !exports.has(service.id) || services.has(service.id) || value === undefined) {
+              throw new Error(`Plugin ${plugin.id} cannot provide ${service.id}`);
+            }
+            services.set(service.id, value);
+          },
+          onDispose(dispose) {
+            if (!activating) throw new Error(`Plugin ${plugin.id} has finished activation`);
+            cleanup.push(dispose);
+          },
+        });
+        for (const id of exports) {
+          if (!services.has(id)) throw new Error(`Plugin ${plugin.id} did not provide ${id}`);
+        }
+      } finally { activating = false; }
+    }
+  } catch (error) {
+    try { await close(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "Plugin activation and rollback failed"); }
+    throw error;
+  }
+  return { require, close };
+}

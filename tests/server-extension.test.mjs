@@ -11,7 +11,7 @@ import test from "node:test";
 import { configureContextCompressor, loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
 import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
-import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { activatePlugins, KeywordMemories, pluginService, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
@@ -24,6 +24,32 @@ async function until(check) {
     await sleep(30, undefined, { signal });
   }
 }
+
+test("plugin services honor dependencies, roll back failed startup, and dispose in reverse order", async () => {
+  const source = pluginService("source");
+  const view = pluginService("view");
+  const events = [];
+  const provider = { id: "source", version: "1", provides: [source], activate(host) {
+    host.provide(source, "built-in");
+    host.onDispose(() => events.push("source closed"));
+  } };
+  const consumer = { id: "view", version: "1", provides: [view], requires: [source], activate(host) {
+    host.provide(view, `value: ${host.require(source)}`);
+    host.onDispose(() => events.push(`view closed with ${host.require(source)}`));
+  } };
+  const host = await activatePlugins([consumer, provider], [view]);
+  assert.equal(host.require(view), "value: built-in");
+  await Promise.all([host.close(), host.close()]);
+  assert.throws(() => host.require(view), /Inactive service/);
+  assert.deepEqual(events, ["view closed with built-in", "source closed"]);
+  await assert.rejects(activatePlugins([consumer]), /missing service source/);
+  await assert.rejects(activatePlugins([consumer, { ...provider, requires: [view] }]), /dependency cycle/);
+  await assert.rejects(activatePlugins([consumer, provider, { id: "failure", version: "1", requires: [view], activate(context) {
+    context.onDispose(() => events.push("partial activation closed"));
+    throw new Error("activation failed");
+  } }]), /activation failed/);
+  assert.deepEqual(events.slice(2), ["partial activation closed", "view closed with built-in", "source closed"]);
+});
 
 test("a context policy can compose the installed Agent Core summarizer", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-context-factory-"));

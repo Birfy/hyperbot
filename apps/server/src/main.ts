@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { KeywordMemories, type ComputerBackend } from "@hyperbot/core";
+import { agentServices, type ComputerBackend } from "@hyperbot/core";
 import { createApi } from "./api.js";
 import { WorkerRuntime } from "./runtime.js";
 import { Store } from "./store.js";
@@ -9,11 +9,11 @@ import { ComputerManager } from "./computers.js";
 import { DockerComputerBackend } from "./docker-computer.js";
 import { FeatureSwitches } from "./features.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
-import { configureContextCompressor, configureModelCatalog, configureScheduleSource, loadServerExtensions } from "./server-extension.js";
+import { configureScheduleSource, loadServerExtensions } from "./server-extension.js";
 import { openServerStorage } from "./data-storage.js";
 import { RemoteComputerBackend } from "./remote-computer.js";
 import { desktopToken } from "./desktop-wire.js";
-import { AgentCoreMemoryCapture } from "./memory-capture.js";
+import { activateAgentPlugins } from "./agent-plugins.js";
 
 process.umask(0o077);
 
@@ -34,16 +34,19 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-const { components: extension, modules, computerBackendRevision, toolProviderBindings } = await loadServerExtensions();
+const { components: extension, modules, computerBackendRevision, toolProviderBindings, plugins } = await loadServerExtensions();
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
 const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
+function closeStorage() {
+  try { storage.close(); } finally { unlock?.(); }
+}
+function closeUnstartedServer() {
+  try { store.close(); } finally { closeStorage(); }
+}
 if (process.argv.includes("--migrate-only")) {
-  try { storage.close(); }
-  finally {
-    try { store.close(); } finally { unlock?.(); }
-  }
+  closeUnstartedServer();
   process.exit(0);
 }
 const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
@@ -82,26 +85,37 @@ if (features.enabled("app-connections") && (composioKey || policy || extension.c
     process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET);
 }
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
-const runtime = new WorkerRuntime(workerUrl, workerToken);
-const app = createApi({
-  store, memories: storage.memories ?? store, token: apiToken, runtime,
-  modelCatalog: configureModelCatalog(extension, { list: runtime.listModels.bind(runtime) }),
-  memoryCapture: extension?.memoryCapture ?? (!storage.memories || storage.memories.captureMemories ? new AgentCoreMemoryCapture(runtime) : undefined),
-  compressor: configureContextCompressor(extension, runtime.compactContext.bind(runtime)),
-  retriever: extension?.memoryRetriever ?? new KeywordMemories(),
-  artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
-  attachmentTextReader: extension.attachmentTextReader,
-  localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
-  toolProviderBindings,
-  scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
-  maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
-  shutdownDrainMs: watchParent ? 25_000 : undefined,
-  contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
-  persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
-  logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
+const agentPlugins = await activateAgentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension, plugins,
+  !storage.memories || typeof storage.memories.captureMemories === "function").catch((error: unknown) => {
+  closeUnstartedServer();
+  throw error;
 });
+let app: ReturnType<typeof createApi>;
+try {
+  app = createApi({
+    store, memories: storage.memories ?? store, token: apiToken, runtime: agentPlugins.require(agentServices.runtime),
+    modelCatalog: agentPlugins.require(agentServices.models),
+    memoryCapture: agentPlugins.require(agentServices.memoryCapture) ?? undefined,
+    compressor: agentPlugins.require(agentServices.context),
+    retriever: agentPlugins.require(agentServices.memoryRecall),
+    artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
+    attachmentTextReader: extension.attachmentTextReader,
+    localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
+    toolProviderBindings,
+    scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
+    maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
+    shutdownDrainMs: watchParent ? 25_000 : undefined,
+    contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
+    persistentAgent: (process.env.HYPERBOT_PERSISTENT_AGENT ?? "1") === "1",
+    logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
+  });
+} catch (error) {
+  try { await agentPlugins.close(); } finally { closeUnstartedServer(); }
+  throw error;
+}
 app.addHook("onClose", async () => {
-  try { storage.close(); } finally { unlock?.(); }
+  try { await agentPlugins.close(); }
+  finally { closeStorage(); }
 });
 
 let closing = false;

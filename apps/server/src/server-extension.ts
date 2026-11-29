@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { RollingSummary, type ModelCatalog, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
+import { RollingSummary, type HyperbotPlugin, type ModelCatalog, type ScheduleSource, type ScopedToolProvider, type ServerExtensionV1, type SummarizeContext,
   type ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -52,9 +52,13 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     throw new Error("Server extension requires apiVersion 1, an ID and a version");
   }
   for (const key of Object.keys(loaded)) {
-    if (![...singleComponents, "apiVersion", "id", "version", "toolProviders", "scopedToolProviders"].includes(key)) {
+    if (![...singleComponents, "apiVersion", "id", "version", "toolProviders", "scopedToolProviders", "plugins"].includes(key)) {
       throw new Error(`Unknown server extension component: ${key}`);
     }
+  }
+  if (loaded.plugins !== undefined && (!Array.isArray(loaded.plugins)
+    || loaded.plugins.some((plugin) => !hasIdentity(plugin) || !hasMethods(plugin, ["activate"])))) {
+    throw new Error("Invalid server extension component: plugins");
   }
   for (const [key, required] of Object.entries(methods)) {
     const component: unknown = Reflect.get(loaded, key);
@@ -142,10 +146,15 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
   const toolProviders = [];
   const scopedToolProviders = [];
   const toolProviderBindings = new Map<ToolProvider | ScopedToolProvider, string>();
+  const plugins = new Map<string, HyperbotPlugin>();
   for (const path of paths) {
     const extension = (await loadServerExtension(path))!;
     if (modules.has(extension.id)) throw new Error(`Duplicate server extension ID: ${extension.id}`);
     modules.set(extension.id, extension.version);
+    for (const plugin of extension.plugins ?? []) {
+      if (plugins.has(plugin.id)) throw new Error(`Duplicate plugin ID across server extensions: ${plugin.id}`);
+      plugins.set(plugin.id, plugin);
+    }
     for (const slot of singleComponents) {
       const component = extension[slot];
       if (component === undefined) continue;
@@ -178,7 +187,7 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
   }
   const backendOwner = owners.get("computerBackend");
   const computerBackendRevision = backendOwner ? `${backendOwner}@${modules.get(backendOwner)}` : undefined;
-  return { components, modules, computerBackendRevision, toolProviderBindings };
+  return { components, modules, computerBackendRevision, toolProviderBindings, plugins };
 }
 
 export function configureScheduleSource(extension: Pick<ServerComponents, "scheduleSource"> | undefined,

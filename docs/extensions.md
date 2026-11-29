@@ -9,6 +9,32 @@ pnpm start
 
 Load only modules supplied by the deployment operator. They execute inside the server process. Each singleton port has one owner. Multiple custom tool providers can coexist when their tool names are distinct.
 
+## Replace a plugin
+
+The current agent profile loads `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers.
+
+```ts
+import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";
+
+export default {
+  apiVersion: 1,
+  id: "app-agent-profile",
+  version: "1",
+  plugins: [{
+    id: "agent-context",
+    version: "1",
+    requires: [agentServices.runtime],
+    provides: [agentServices.context],
+    activate(host) {
+      const runtime = host.require(agentServices.runtime);
+      host.provide(agentServices.context, new RollingSummary(runtime.compactContext.bind(runtime), "app-history", "1"));
+    },
+  }],
+} satisfies ServerExtensionV1;
+```
+
+The existing port configuration below remains available. New services can be declared with `pluginService<T>(id)`. See [the development goal](development-goal.md) for the profile migration and verification requirements.
+
 ## Example tool
 
 ```js
