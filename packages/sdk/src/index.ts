@@ -5,7 +5,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
-  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
+  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
@@ -525,8 +525,12 @@ export class HyperbotClient {
     return this.stream(`/v1/runs/${encodeURIComponent(runId)}/events`, cursor, signal);
   }
 
-  groupEvents(groupId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<GroupEvent> {
-    return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events`, cursor, signal);
+  groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;
+  groupEvents(groupId: string, cursor: number, signal: AbortSignal | undefined, includeMembers: true):
+    AsyncGenerator<GroupEvent | GroupMembershipEvent>;
+  groupEvents(groupId: string, cursor = 0, signal?: AbortSignal, includeMembers = false):
+    AsyncGenerator<GroupEvent | GroupMembershipEvent> {
+    return this.stream(`/v1/groups/${encodeURIComponent(groupId)}/events${includeMembers ? "?include=members" : ""}`, cursor, signal);
   }
 
   conversationEvents(conversationId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {

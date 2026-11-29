@@ -36,6 +36,13 @@ test("group chat snapshots retain source runs, page stable history and resume at
   assert.equal(older.before, null);
   store.postGroup(group.id, "After snapshot", [], null, "after", localAdmin);
   assert.deepEqual(store.groups.eventsAfter(group.id, latest.eventCursor).map(({ message }) => message.text), ["After snapshot"]);
+  store.removeGroupMember(group.id, "bot", bot.id);
+  store.groups.addMember(group.id, "bot", bot.id);
+  store.groups.addMember(group.id, "bot", bot.id);
+  assert.deepEqual(store.groups.eventsAfter(group.id, latest.eventCursor, true).map(({ type }) => type),
+    ["group.message.created", "group.members.changed", "group.run.state_changed", "group.members.changed"]);
+  assert.deepEqual(store.groups.eventsAfter(group.id, latest.eventCursor).map(({ type }) => type),
+    ["group.message.created", "group.run.state_changed"]);
 });
 
 test("schema v1 upgrades in place and migrated private submissions stay idempotent", async (t) => {
@@ -355,7 +362,8 @@ test("removing a group member ends affected executions and handoffs even if they
   await owner.addGroupMember(other.id, "bot", source.id);
   const member = await owner.createUser("Member");
   const memberApp = await owner.createApplication("Group chat", ["groups"]);
-  const peer = new HyperbotClient(base, await owner.issueAppCredential(memberApp.id, member.id));
+  const peerKey = await owner.issueAppCredential(memberApp.id, member.id);
+  const peer = new HyperbotClient(base, peerKey);
   await owner.addGroupMember(group.id, "user", member.id);
 
   async function send(client, room, bot, input, key, handoffBotId) {
@@ -396,7 +404,16 @@ test("removing a group member ends affected executions and handoffs even if they
   const peerRun = await send(peer, group, target, "Wait for member", "peer");
   await waitForState(peerRun.id, "waiting_user");
   const [memberAction] = await peer.listActions(peerRun.id);
+  const { eventCursor } = await peer.groupChat(group.id);
+  const openFeed = await fetch(`${base}/v1/groups/${group.id}/events?include=members`, {
+    headers: { authorization: `Bearer ${peerKey}`, "last-event-id": String(eventCursor) },
+    signal: AbortSignal.timeout(5_000),
+  });
+  const reader = openFeed.body.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), ": connected\n\n");
   await owner.removeGroupMember(group.id, "user", member.id);
+  assert.equal((await reader.read()).done, true);
+  await assert.rejects(peer.listGroupMessages(group.id), { status: 404 });
   await owner.addGroupMember(group.id, "user", member.id);
   assert.equal((await finish(peerRun.id)).error, "execution_authorization_revoked");
   assert(cancelled.includes(peerRun.id));

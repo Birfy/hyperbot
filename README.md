@@ -341,6 +341,8 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 群主可加入其他本地用户、服务主体和自己拥有的 Bot。`listGroupMessages` 用消息 ID 翻页至当前群尾，`groupEvents` 用事件 ID 恢复订阅。群运行使用本群可见消息。私聊历史和 Bot 私有记忆只用于相应的私有执行。
 
+需要实时刷新成员列表的客户端可以调用 `groupEvents(groupId, cursor, signal, true)`，或在群事件接口加 `?include=members`。收到 `group.members.changed` 后重新请求成员列表。聊天插件会同步更新点名选项并移除失效选择。
+
 移除群成员时，基座会终止该用户在本群发起的未完成任务，或终止使用该 Bot 的本群任务及接力。重新加入时，原任务不会自动续跑，已交付记录仍保留。
 
 配置接手 Bot 后，父阶段可以通过 `delegate` 提交接手指令、摘要和选中的文件 ID。接手任务使用自己的 Bot 配置，通过 `read_artifact` 读取获准文件。纯文本接力转发阶段摘要。接手失败后，原发起人可用 `retryHandoff` 以相同的接手任务 ID 重新执行已保存的交付输入。重试请求支持幂等键。

@@ -1,5 +1,5 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
-  GroupEvent, GroupMember, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
+  GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
@@ -175,12 +175,14 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       if (thread === current) subscribe(current, `/api/conversations/${segment(conversation.id)}/events`);
     } else {
       const path = `/api/groups/${segment(current.id)}`;
-      const [page, members] = await Promise.all([api<GroupChatPage>(`${path}/chat`), api<GroupMember[]>(`${path}/members`)]);
+      const page = await api<GroupChatPage>(`${path}/chat`);
+      const members = await api<GroupMember[]>(`${path}/members`);
       if (epoch !== generation) return;
       current.members = members;
       loadPage(current, page);
       applyHistory(current, history);
       $<HTMLTextAreaElement>("#message-text").value = draftText(current);
+      pruneMentions(current);
       drawHeader(current);
       drawMentions(current);
       drawLog(current);
@@ -399,7 +401,25 @@ async function refreshPrivate(current: Thread) {
   void refreshArtifacts(current, runs.filter(({ state }) => isDone(state) || state === "waiting_user").slice(-8).map(({ id }) => id));
 }
 
+function pruneMentions(current: Thread) {
+  const bots = new Set(current.members.filter(({ kind }) => kind === "bot").map(({ id }) => id));
+  for (const id of current.mentions) if (!bots.has(id)) current.mentions.delete(id);
+  if (current.mentions.size !== 1 || !bots.has(current.handoff)) current.handoff = "";
+}
+
 function subscribe(current: Thread, path: string, cursor = 0) {
+  let memberRefresh = 0;
+  async function refreshMembers() {
+    const request = ++memberRefresh;
+    try {
+      const members = await api<GroupMember[]>(`/api/groups/${segment(current.id)}/members`);
+      if (thread !== current || request !== memberRefresh) return;
+      current.members = members;
+      pruneMentions(current);
+      drawHeader(current);
+      drawMentions(current);
+    } catch { /* Reconnection or reopening the group can refresh the roster. */ }
+  }
   function reload() {
     if (current.reload) return;
     current.reload = setTimeout(() => {
@@ -412,8 +432,12 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       if (!inboxFeed) void refreshInbox();
     }, 55);
   }
-  current.events = observeEvents<GroupEvent | RunEvent>(path, cursor, (event) => {
+  current.events = observeEvents<GroupEvent | GroupMembershipEvent | RunEvent>(path, cursor, (event) => {
     if (thread !== current) return;
+    if (event.type === "group.members.changed") {
+      void refreshMembers();
+      return;
+    }
     if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {
       const run = current.runs.get(event.runId);
       const next = run && applyOutputChange(run, event.change);
@@ -439,6 +463,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       if (current.kind === "group") {
         const recent = [...current.runs.keys()].slice(-8);
         void refreshArtifacts(current, recent);
+        void refreshMembers();
       }
     }
   });
@@ -757,6 +782,7 @@ function showMembers(current: Thread) {
   async function updated() {
     current.members = await api(path);
     if (thread === current && dialog.open) {
+      pruneMentions(current);
       drawHeader(current);
       drawMentions(current);
       showMembers(current);
@@ -895,7 +921,7 @@ async function perform(button: HTMLButtonElement) {
     case "members":
       if (current) {
         current.members = await api(`/api/groups/${segment(current.id)}/members`);
-        if (thread === current) { drawHeader(current); drawMentions(current); showMembers(current); }
+        if (thread === current) { pruneMentions(current); drawHeader(current); drawMentions(current); showMembers(current); }
       }
       break;
     case "bot-settings": if (current?.kind === "bot") return botSettings(current.id, has("bot-memory"), profileChanged); break;

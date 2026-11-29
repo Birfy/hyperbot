@@ -96,13 +96,13 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (before !== undefined && !isConversationResourceId(before)) return issue(reply, 400, "invalid_message_cursor");
     return store.groupChatPage(id, before) ?? issue(reply, 400, "invalid_message_cursor");
   });
-  app.get<{ Params: { id: string } }>("/v1/groups/:id/events", async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { include?: string } }>("/v1/groups/:id/events", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `group:${id}` }, () => {
       const principal = authorize(request);
       return !!principal?.scopes.includes("groups") && groups.hasMember(id, "user", principal.userId);
-    }, (cursor) => ({ events: groups.eventsAfter(id, cursor) }));
+    }, (cursor) => ({ events: groups.eventsAfter(id, cursor, request.query.include === "members") }));
   });
   app.post<{ Params: { id: string } }>("/v1/groups/:id/messages", async (request, reply) => {
     const { id } = request.params;

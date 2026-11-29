@@ -513,6 +513,18 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     assert.equal(sent.authorId, other.id);
     assert(!String(await peerPage.content()).includes(peerCredential));
 
+    const quill = (await userClient.listBots()).find(({ name }) => name === "Quill");
+    await peerPage.getByRole("textbox", { name: "消息" }).press("@");
+    const quillMention = peerPage.getByRole("checkbox", { name: "Quill", exact: true });
+    await quillMention.check();
+    await userClient.removeGroupMember(serviceGroup.id, "bot", quill.id);
+    await quillMention.waitFor({ state: "detached" });
+    assert.equal(await peerPage.locator("#composer").getByText("@Quill", { exact: true }).count(), 0);
+    await userClient.addGroupMember(serviceGroup.id, "bot", quill.id);
+    await quillMention.waitFor();
+    assert.equal(await quillMention.isChecked(), false);
+    await peerPage.getByRole("button", { name: "完成", exact: true }).click();
+
     const [cookie] = (await peerBrowser.cookies(website)).filter(({ name }) => name === "hyperbot_chat_session");
     assert(cookie.httpOnly);
     const headers = { cookie: `${cookie.name}=${cookie.value}` };

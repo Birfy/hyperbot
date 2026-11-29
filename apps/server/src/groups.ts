@@ -1,11 +1,12 @@
-import type { ArtifactReference, Group, GroupEvent, GroupMember, GroupMessage, MemberKind, Message } from "@hyperbot/contracts";
+import type { ArtifactReference, Group, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, MemberKind, Message } from "@hyperbot/contracts";
 import type { ConversationStore } from "./conversations.js";
 import type { Sqlite } from "./database.js";
 
 type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
   | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">
   | Pick<Extract<GroupEvent, { type: "group.run.output_changed" }>, "type" | "runId" | "change">
-  | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">;
+  | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">
+  | Pick<GroupMembershipEvent, "type">;
 
 function groupMessage({ conversationId, ...message }: Message): GroupMessage {
   return { ...message, groupId: conversationId };
@@ -32,11 +33,19 @@ export class GroupStore {
   }
 
   addMember(groupId: string, kind: MemberKind, id: string): void {
-    this.conversations.addMember(groupId, kind, id);
+    this.db.transaction(() => {
+      if (this.conversations.addMember(groupId, kind, id)) this.membersChanged(groupId);
+    });
   }
 
   removeMember(groupId: string, kind: MemberKind, id: string): boolean {
-    return this.conversations.removeMember(groupId, kind, id);
+    if (!this.conversations.removeMember(groupId, kind, id)) return false;
+    this.membersChanged(groupId);
+    return true;
+  }
+
+  private membersChanged(groupId: string): void {
+    this.addEvent(groupId, { type: "group.members.changed" }, new Date().toISOString());
   }
 
   hasMember(groupId: string, kind: MemberKind, id: string): boolean {
@@ -92,9 +101,11 @@ export class GroupStore {
     this.db.eventChanged(`group:${groupId}`);
   }
 
-  eventsAfter(groupId: string, cursor: number): GroupEvent[] {
+  eventsAfter(groupId: string, cursor: number, includeMembers = false): (GroupEvent | GroupMembershipEvent)[] {
     return this.db.all<{ id: number; at: string; data: string }>(
-      "SELECT id, at, data FROM group_events WHERE group_id = ? AND id > ? ORDER BY id LIMIT 100", groupId, cursor,
+      `SELECT id, at, data FROM group_events WHERE group_id = ? AND id > ?
+       AND (? OR json_extract(data, '$.type') <> 'group.members.changed') ORDER BY id LIMIT 100`,
+      groupId, cursor, Number(includeMembers),
     ).map(({ id, at, data }) => ({ id, at, groupId, ...JSON.parse(data) as EventContent }));
   }
 }

@@ -77,11 +77,11 @@ export class ConversationStore {
       WHERE c.kind = 'group' AND m.kind = 'user' AND m.member_id = ? AND m.left_at IS NULL ORDER BY c.rowid`, userId);
   }
 
-  addMember(conversationId: string, kind: MemberKind, id: string, role: ConversationMember["role"] = "member"): void {
-    this.db.prepare(`INSERT INTO conversation_members (conversation_id, kind, member_id, role, joined_at)
+  addMember(conversationId: string, kind: MemberKind, id: string, role: ConversationMember["role"] = "member"): boolean {
+    return this.db.prepare(`INSERT INTO conversation_members (conversation_id, kind, member_id, role, joined_at)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT (conversation_id, kind, member_id) DO UPDATE SET
       joined_at = excluded.joined_at, left_at = NULL WHERE conversation_members.left_at IS NOT NULL`)
-      .run(conversationId, kind, id, role, new Date().toISOString());
+      .run(conversationId, kind, id, role, new Date().toISOString()).changes === 1;
   }
 
   removeMember(conversationId: string, kind: MemberKind, id: string): boolean {
