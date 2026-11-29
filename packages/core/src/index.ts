@@ -38,12 +38,30 @@ export interface McpEndpoint {
   name: string;
   url: string;
   authorization?: string;
+  transport?: "streamable-http" | "sse";
 }
+
+export interface McpStdioEndpoint {
+  name: string;
+  transport: "stdio";
+  command: string;
+  args?: readonly string[];
+  cwd?: string;
+  env?: Readonly<Record<string, string>>;
+}
+
+export type McpConnection = McpEndpoint | McpStdioEndpoint;
 
 export interface McpCatalogTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  revision: string;
+}
+
+export interface McpCatalogResource {
+  uri: string;
+  description: string;
   revision: string;
 }
 
@@ -62,9 +80,11 @@ export interface AgentCoreRuntime extends AgentRuntime {
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx", bytes: Uint8Array, offset: number, signal: AbortSignal):
     Promise<{ text: string; nextOffset: number | null }>;
-  discoverMcp?(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
-  invokeMcp?(server: McpEndpoint, tool: Pick<McpCatalogTool, "name" | "revision">,
+  discoverMcp?(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
+  invokeMcp?(server: McpConnection, tool: Pick<McpCatalogTool, "name" | "revision">,
              parameters: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply>;
+  discoverMcpResources?(server: McpConnection, uris: readonly string[], signal: AbortSignal): Promise<McpCatalogResource[]>;
+  readMcpResource?(server: McpConnection, resource: Pick<McpCatalogResource, "uri" | "revision">, signal: AbortSignal): Promise<McpCallReply>;
 }
 
 export const agentServices = Object.freeze({

@@ -2215,7 +2215,15 @@
           "type": "string"
         },
         "server": {
-          "$ref": "#/$defs/McpEndpoint"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpEndpoint"
+            },
+            {
+              "$ref": "#/$defs/McpStdioEndpoint"
+            }
+          ],
+          "title": "Server"
         },
         "name": {
           "pattern": "^[A-Za-z0-9_.-]{1,128}$",
@@ -2242,6 +2250,35 @@
         "arguments"
       ],
       "title": "McpCallRequest",
+      "type": "object"
+    },
+    "McpCatalogResource": {
+      "additionalProperties": false,
+      "properties": {
+        "uri": {
+          "maxLength": 2048,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\x00-\\x20\\x7f]+$",
+          "title": "Uri",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 3000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri",
+        "description",
+        "revision"
+      ],
+      "title": "McpCatalogResource",
       "type": "object"
     },
     "McpCatalogTool": {
@@ -2324,7 +2361,15 @@
           "type": "string"
         },
         "server": {
-          "$ref": "#/$defs/McpEndpoint"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpEndpoint"
+            },
+            {
+              "$ref": "#/$defs/McpStdioEndpoint"
+            }
+          ],
+          "title": "Server"
         },
         "names": {
           "items": {
@@ -2373,6 +2418,15 @@
           ],
           "default": null,
           "title": "Authorization"
+        },
+        "transport": {
+          "default": "streamable-http",
+          "enum": [
+            "streamable-http",
+            "sse"
+          ],
+          "title": "Transport",
+          "type": "string"
         }
       },
       "required": [
@@ -2380,6 +2434,196 @@
         "url"
       ],
       "title": "McpEndpoint",
+      "type": "object"
+    },
+    "McpResourceDiscoverReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/McpCatalogResource"
+          },
+          "maxItems": 32,
+          "title": "Resources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "resources"
+      ],
+      "title": "McpResourceDiscoverReply",
+      "type": "object"
+    },
+    "McpResourceDiscoverRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpEndpoint"
+            },
+            {
+              "$ref": "#/$defs/McpStdioEndpoint"
+            }
+          ],
+          "title": "Server"
+        },
+        "uris": {
+          "items": {
+            "maxLength": 2048,
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\x00-\\x20\\x7f]+$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Uris",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "server",
+        "uris"
+      ],
+      "title": "McpResourceDiscoverRequest",
+      "type": "object"
+    },
+    "McpResourceReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpEndpoint"
+            },
+            {
+              "$ref": "#/$defs/McpStdioEndpoint"
+            }
+          ],
+          "title": "Server"
+        },
+        "uri": {
+          "maxLength": 2048,
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\x00-\\x20\\x7f]+$",
+          "title": "Uri",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "server",
+        "uri",
+        "revision"
+      ],
+      "title": "McpResourceReadRequest",
+      "type": "object"
+    },
+    "McpStdioEndpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9-]{0,39}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "transport": {
+          "const": "stdio",
+          "title": "Transport",
+          "type": "string"
+        },
+        "command": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "pattern": "^[^\\x00]+$",
+          "title": "Command",
+          "type": "string"
+        },
+        "args": {
+          "items": {
+            "maxLength": 4096,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Args",
+          "type": "array"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "minLength": 1,
+              "pattern": "^[^\\x00]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "env": {
+          "maxProperties": 24,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "maxLength": 4096,
+              "pattern": "^[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "title": "Env",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "command"
+      ],
+      "title": "McpStdioEndpoint",
       "type": "object"
     },
     "MemoryExtractionReply": {

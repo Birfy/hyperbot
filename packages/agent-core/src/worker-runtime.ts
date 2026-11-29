@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpEndpoint, McpCatalogTool, McpCallReply, SkillResource, SummarizeContext } from "@hyperbot/core";
+import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpConnection, McpCatalogTool, McpCatalogResource, McpCallReply, SkillResource, SummarizeContext } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -12,6 +12,8 @@ const REQUEST_SCHEMA = {
   "read-attachment": "AttachmentReadRequest",
   "mcp-discover": "McpDiscoverRequest",
   "mcp-call": "McpCallRequest",
+  "mcp-discover-resources": "McpResourceDiscoverRequest",
+  "mcp-read-resource": "McpResourceReadRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
   cancel: "RunRequest",
@@ -112,7 +114,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return { text: result.text, nextOffset: result.nextOffset };
   }
 
-  async discoverMcp(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]> {
+  async discoverMcp(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]> {
     const runId = randomUUID();
     const response = await this.send("mcp-discover", { protocol: 1, runId, server, names }, undefined, undefined, false, signal);
     await this.check(response);
@@ -121,7 +123,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return result.tools;
   }
 
-  async invokeMcp(server: McpEndpoint, { name, revision }: Pick<McpCatalogTool, "name" | "revision">,
+  async invokeMcp(server: McpConnection, { name, revision }: Pick<McpCatalogTool, "name" | "revision">,
                   input: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply> {
     const runId = randomUUID();
     const response = await this.send("mcp-call", { protocol: 1, runId, server, name, revision, arguments: input },
@@ -129,6 +131,25 @@ export class WorkerRuntime implements AgentCoreRuntime {
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("McpCallReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP response");
+    return { status: result.status, content: result.content };
+  }
+
+  async discoverMcpResources(server: McpConnection, uris: readonly string[], signal: AbortSignal): Promise<McpCatalogResource[]> {
+    const runId = randomUUID();
+    const response = await this.send("mcp-discover-resources", { protocol: 1, runId, server, uris }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("McpResourceDiscoverReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP resource catalog");
+    return result.resources;
+  }
+
+  async readMcpResource(server: McpConnection, { uri, revision }: Pick<McpCatalogResource, "uri" | "revision">,
+                        signal: AbortSignal): Promise<McpCallReply> {
+    const runId = randomUUID();
+    const response = await this.send("mcp-read-resource", { protocol: 1, runId, server, uri, revision }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("McpCallReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP resource response");
     return { status: result.status, content: result.content };
   }
 
@@ -261,6 +282,8 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const json = JSON.stringify(body);
     const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
       : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
+        : path === "mcp-call" || path === "mcp-read-resource" ? 23_000
+        : path === "mcp-discover" || path === "mcp-discover-resources" ? 13_000
         : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {

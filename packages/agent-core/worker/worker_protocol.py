@@ -155,10 +155,29 @@ class McpEndpoint(ProtocolModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     url: str = Field(min_length=1, max_length=2048)
     authorization: str | None = Field(default=None, max_length=4096, pattern=r"^[ -~]+$")
+    transport: Literal["streamable-http", "sse"] = "streamable-http"
+
+
+McpProcessPath = Annotated[str, Field(min_length=1, max_length=2048, pattern=r"^[^\x00]+$")]
+McpEnvironmentKey = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
+McpProcessArgument = Annotated[str, Field(max_length=4096, pattern=r"^[^\x00]*$")]
+McpResourceUri = Annotated[str, Field(max_length=2048, pattern=r"^[A-Za-z][A-Za-z0-9+.-]*:[^\x00-\x20\x7f]+$")]
+
+
+class McpStdioEndpoint(ProtocolModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    transport: Literal["stdio"]
+    command: McpProcessPath
+    args: list[McpProcessArgument] = Field(default_factory=list, max_length=32)
+    cwd: McpProcessPath | None = None
+    env: dict[McpEnvironmentKey, McpProcessArgument] = Field(default_factory=dict, max_length=24)
+
+
+McpConnection = McpEndpoint | McpStdioEndpoint
 
 
 class McpDiscoverRequest(RunRequest):
-    server: McpEndpoint
+    server: McpConnection
     names: list[McpName] = Field(min_length=1, max_length=32)
 
 
@@ -174,7 +193,7 @@ class McpDiscoverReply(RunRequest):
 
 
 class McpCallRequest(RunRequest):
-    server: McpEndpoint
+    server: McpConnection
     name: McpName
     revision: McpRevision
     arguments: dict
@@ -183,6 +202,27 @@ class McpCallRequest(RunRequest):
 class McpCallReply(RunRequest):
     status: Literal["completed", "changed", "unavailable"]
     content: str = Field(max_length=4096)
+
+
+class McpResourceDiscoverRequest(RunRequest):
+    server: McpConnection
+    uris: list[McpResourceUri] = Field(min_length=1, max_length=32)
+
+
+class McpCatalogResource(ProtocolModel):
+    uri: McpResourceUri
+    description: str = Field(min_length=1, max_length=3000)
+    revision: McpRevision
+
+
+class McpResourceDiscoverReply(RunRequest):
+    resources: list[McpCatalogResource] = Field(max_length=32)
+
+
+class McpResourceReadRequest(RunRequest):
+    server: McpConnection
+    uri: McpResourceUri
+    revision: McpRevision
 
 
 class AgentHostGrant(ProtocolModel):
@@ -535,7 +575,8 @@ HOST_REPLIES = {
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
     MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
-    McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, WorkerAnswer,
+    McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,
+    McpResourceDiscoverReply, McpResourceReadRequest, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

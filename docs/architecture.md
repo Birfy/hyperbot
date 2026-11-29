@@ -26,7 +26,7 @@ flowchart TB
 | --- | --- |
 | [`@hyperbot/runtime`](../packages/runtime) | Plugin dependency resolution, activation, and lifecycle cleanup |
 | [`@hyperbot/agent-core`](../packages/agent-core) | Agent Core transport, model and context providers, execution protocol, and Python worker |
-| [`@hyperbot/mcp`](../packages/mcp) | Streamable HTTP MCP tool discovery and dispatch through Agent Core, with host grants and approvals |
+| [`@hyperbot/mcp`](../packages/mcp) | MCP tools and text resources over Streamable HTTP, SSE, and local stdio, with host grants and approvals |
 | [`@hyperbot/hooks`](../packages/hooks) | Scoped, declarative Agent Core run hooks and tool restrictions |
 | [`@hyperbot/usage`](../packages/usage) | Optional model-call and reported-token policies for the Agent Core budget port |
 | [`@hyperbot/steering`](../packages/steering) | Scoped in-flight instruction policy and Agent Core queue delivery |

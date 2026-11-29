@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "../support/profiles.mjs";
-import { mcpFixture } from "../support/mcp.mjs";
+import { bulletinUri, mcpFixture, resourceToolName } from "../support/mcp.mjs";
 import { rgbPng } from "../support/png.mjs";
 import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
@@ -530,6 +530,40 @@ test("Huawei Cloud reads a granted tool through Agent Core native MCP", { timeou
   assert.match(unmatched.output?.trim() ?? "", /^Unavailable\.?$/);
   assert.equal(fixture.state.reads, 1);
   assert.deepEqual(fixture.state.writes, []);
+});
+
+test("Huawei Cloud reads an explicitly granted MCP resource over SSE", { timeout: 95_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-mcp-resource-"));
+  const marker = `MCP-NOTES-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const fixture = await mcpFixture(directory, { output: marker, transport: "sse", withResource: true, resourceOnly: true });
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  let worker, server;
+  t.after(async () => {
+    if (server) await stop(server.child);
+    if (worker) await stop(worker.child);
+    await new Promise((resolve) => fixture.server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: fixture.database, HYPERBOT_PROFILE: fixture.profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const prompt = `Read the team bulletin with the ${resourceToolName} tool. Return exactly the text it reads, or Unavailable if the tool is absent.`;
+  const run = await client.createRun(fixture.allowed.id, prompt, randomUUID());
+  const granted = await client.waitForRun(run.id, undefined, AbortSignal.timeout(35_000));
+  assert.equal(granted.state, "succeeded", granted.error);
+  assert.equal(granted.output?.trim(), marker);
+  const ungranted = await client.createRun(fixture.other.id, prompt, randomUUID());
+  const denied = await client.waitForRun(ungranted.id, undefined, AbortSignal.timeout(35_000));
+  assert.match(denied.output?.trim() ?? "", /^Unavailable\.?$/);
+  assert.deepEqual(fixture.state.resourceReads, [bulletinUri]);
 });
 
 async function requestClarification(client, conversationId, states) {

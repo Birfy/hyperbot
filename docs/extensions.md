@@ -170,9 +170,9 @@ Chat shows **Add instruction** on active tasks when the profile advertises `run-
 
 The host stores accepted instructions in order and Agent Core reads them at model boundaries. An instruction queued while a task waits for an answer or approval is delivered when that task resumes. The existing question or approval keeps its own answer and permission controls. An update can supersede a newly proposed tool call before dispatch. Instructions apply to their original attempt through restarts and are visible through receipts to the submitting scope. Receipts distinguish queued, confirmed, undelivered and unconfirmed delivery. An unconfirmed receipt means the instruction reached model-call preparation and the host has no confirmation. Retry the original submission with its original key to check its status. The capability and delivery outcomes follow the pattern described by OpenMausBot. [OpenMausBot steering contract](https://github.com/milind-soni/OpenMausBot/blob/main/server/contracts.ts)
 
-## MCP tools
+## MCP tools and resources
 
-Add `mcpPlugin` from `@hyperbot/mcp` to the profile. Each entry describes a Streamable HTTP MCP server, its allowed tool names, and the Bot and operator grants for each tool.
+Add `mcpPlugin` from `@hyperbot/mcp` to the profile. Each entry describes an MCP server, its allowed tools and resources, and the Bot and operator grants for each capability.
 
 ```js
 import { mcpPlugin } from "@hyperbot/mcp";
@@ -190,15 +190,20 @@ export default {
       { name: "read", effect: "read", grants: grant },
       { name: "append", grants: grant },
     ],
+    resources: [{ name: "today", uri: "memo://bulletin/today", grants: grant }],
   }])],
 };
 ```
 
 Tools appear as `mcp_bulletin_read` and `mcp_bulletin_append`. Set an explicit `exposedName` beginning with `mcp_` if generated names collide. Omitted `applicationId`, `groupId`, and `automationSource` match direct, operator-initiated runs. Assign `effect: "read"` only for tools the operator has verified as read-only. Write approval is the default, independent of MCP server annotations. [MCP tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/)
 
-Use HTTPS or literal loopback HTTP. An optional `authorization` value supplies the fixed credential for that server. Resolve the value privately in deployment configuration. The Agent Core Worker connects directly to the configured origin, discovers only explicitly named tools from the server catalog, and uses its MCP client lifecycle for each call. The catalog must be reachable when the profile activates. Hyperbot rechecks the selected schema and scope before dispatch. Changing the endpoint, credential, or tool definition invalidates old approvals. A write with an unknown outcome is recorded for verification, with one outbound submission.
+Streamable HTTP is the default transport. For a legacy SSE server set `transport: "sse"` and supply its SSE URL. Use HTTPS or literal loopback HTTP. `authorization` supplies the fixed credential for the remote server. The Worker uses a direct connection and restricts SSE message delivery to the configured origin. [MCP transport reference](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
-This plugin exposes MCP tools and their text or structured results. Additional transports, OAuth flows, MCP resources, and server prompts remain separate capabilities.
+For a local process set `transport: "stdio"`, provide an absolute `command`, and optionally set `args`, an absolute `cwd`, and `env`. The executable runs on the Worker host with its process permissions. The transport passes the SDK's standard process environment and any variables named explicitly in the profile. Configure executables you trust.
+
+The configured resource appears as `mcp_bulletin_resource_today`, a read-only tool bound to that exact catalog URI. A profile can grant just resources, just tools, or both. Hyperbot checks the resource descriptor on every read and delivers up to 4,096 characters of text. Resource identifiers travel in MCP messages to the configured server.
+
+The catalog must be reachable when the profile activates. Hyperbot rechecks the selected schema or resource descriptor and scope before dispatch. Changing connection settings or a tool definition invalidates old approvals. A write with an unknown outcome is recorded for verification, with one outbound submission.
 
 ## Example tool
 

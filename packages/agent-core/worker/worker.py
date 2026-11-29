@@ -29,6 +29,7 @@ from persistent import CheckpointUnavailable, persistent_spec, run_persistent, v
 from worker_protocol import (
     AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     MemoryExtractionReply, MemoryExtractionRequest, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
+    McpResourceDiscoverRequest, McpResourceDiscoverReply, McpResourceReadRequest,
     WorkerAnswer, WorkerError, WorkerPause,
 )
 
@@ -365,6 +366,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/read-attachment": (AttachmentReadRequest, None),
             "/internal/v1/mcp-discover": (McpDiscoverRequest, None),
             "/internal/v1/mcp-call": (McpCallRequest, None),
+            "/internal/v1/mcp-discover-resources": (McpResourceDiscoverRequest, None),
+            "/internal/v1/mcp-read-resource": (McpResourceReadRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
@@ -424,6 +427,14 @@ class WorkerHandler(BaseHTTPRequestHandler):
             elif isinstance(request, McpCallRequest):
                 from native_mcp import call
                 status, content = self.await_worker(call(request), 22)
+                response = McpCallReply(protocol=1, runId=request.runId, status=status, content=content)
+            elif isinstance(request, McpResourceDiscoverRequest):
+                from native_mcp import discover_resources
+                resources = self.await_worker(discover_resources(request), 12)
+                response = McpResourceDiscoverReply(protocol=1, runId=request.runId, resources=resources)
+            elif isinstance(request, McpResourceReadRequest):
+                from native_mcp import read_resource
+                status, content = self.await_worker(read_resource(request), 22)
                 response = McpCallReply(protocol=1, runId=request.runId, status=status, content=content)
             elif is_step:
                 streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))

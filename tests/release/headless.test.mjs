@@ -13,7 +13,7 @@ import test from "node:test";
 import { writeProfile } from "../support/profiles.mjs";
 import { promisify } from "node:util";
 import { seedLegacyDatabase } from "../support/legacy-db.mjs";
-import { mcpFixture } from "../support/mcp.mjs";
+import { bulletinUri, mcpFixture } from "../support/mcp.mjs";
 import { pdfWithText } from "../support/attachment-reader.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
@@ -103,9 +103,9 @@ test("previous and installed SDKs and independently built extensions work with t
     "---\nname: release-status\ndescription: Format a release status.\n---\nUse the configured release channel.");
   const mcpDirectory = join(directory, "mcp-fixture");
   await mkdir(mcpDirectory);
-  const mcpPeer = await mcpFixture(mcpDirectory);
+  const mcpPeer = await mcpFixture(mcpDirectory, { transport: "sse", withResource: true });
   t.after(() => new Promise((resolve) => mcpPeer.server.close(resolve)));
-  const mcpUrl = `http://127.0.0.1:${mcpPeer.server.address().port}/mcp`;
+  const mcpUrl = `http://127.0.0.1:${mcpPeer.server.address().port}/sse`;
   await writeFile(join(extensionDirectory, "extension.mts"), `
     import { agentServices, automationServices, KeywordMemories, toolServices, type ServerExtensionV1 } from "@hyperbot/core";
     import { nativeWebhookIngress } from "@hyperbot/automation";
@@ -135,9 +135,10 @@ test("previous and installed SDKs and independently built extensions work with t
       grants: [{ botId: "legacy-bot", userId: "local-owner" }],
     }]), nativeRunHooksPlugin([{
       botId: "legacy-bot", userId: "local-owner", guidance: ["Packaged release hook is active."],
-    }]), mcpPlugin([{ name: "release", url: ${JSON.stringify(mcpUrl)}, authorization: "Bearer fixture-mcp", tools: [
+    }]), mcpPlugin([{ name: "release", transport: "sse", url: ${JSON.stringify(mcpUrl)}, authorization: "Bearer fixture-mcp", tools: [
       { name: "read", effect: "read", grants: [{ botId: "legacy-bot", userId: "local-owner" }] },
-    ] }]), nativeSteeringPlugin([{ botId: "legacy-bot", userId: "local-owner" }]), modelCapsPlugin({ server: [{ period: "month", calls: 500 }] })] satisfies HyperbotPlugin[];
+    ], resources: [{ name: "notes", uri: ${JSON.stringify(bulletinUri)}, grants: [{ botId: "legacy-bot", userId: "local-owner" }] }] }]),
+      nativeSteeringPlugin([{ botId: "legacy-bot", userId: "local-owner" }]), modelCapsPlugin({ server: [{ period: "month", calls: 500 }] })] satisfies HyperbotPlugin[];
     export default { apiVersion: 1, id: "release-check", version: "1", plugins } satisfies ServerExtensionV1;
   `);
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
@@ -157,7 +158,8 @@ test("previous and installed SDKs and independently built extensions work with t
       if (!result) {
         extensionNotes = JSON.parse(body.messages.findLast(({ role }) => role === "user").content).bot_notes;
         sawRunHook = body.messages.some(({ role, content }) => role === "system" && content.includes("Packaged release hook is active."));
-        sawMcp = body.tools.some(({ function: definition }) => definition.name === "mcp_release_read");
+        const exposed = new Set(body.tools.map(({ function: definition }) => definition.name));
+        sawMcp = exposed.has("mcp_release_read") && exposed.has("mcp_release_resource_notes");
         installedSkills = body.tools.find(({ function: definition }) => definition.name === "read_skill")?.function.parameters.properties.name.enum;
       }
       const message = result ? { role: "assistant", content: result.content }

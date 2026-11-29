@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,13 +8,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { mcpFixture } from "./support/mcp.mjs";
+import { bulletinUri, mcpFixture, resourceToolName } from "./support/mcp.mjs";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
 test("native MCP tools enforce grants, approvals, server schema and single write submission", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-mcp-test-"));
-  const fixture = await mcpFixture(directory);
+  const fixture = await mcpFixture(directory, { withResource: true });
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   let worker, server;
@@ -22,7 +22,7 @@ test("native MCP tools enforce grants, approvals, server schema and single write
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
     const reply = body.messages.findLast(({ role }) => role === "tool");
     const input = body.messages.findLast(({ role }) => role === "user").content;
-    const tool = input.includes("Append") ? "mcp_bulletin_append" : "mcp_bulletin_read";
+    const tool = input.includes("Append") ? "mcp_bulletin_append" : input.includes("Read notes") ? resourceToolName : "mcp_bulletin_read";
     const offered = body.tools?.some(({ function: entry }) => entry.name === tool);
     const message = offered && !reply ? {
       role: "assistant", content: null, tool_calls: [{
@@ -70,6 +70,11 @@ test("native MCP tools enforce grants, approvals, server schema and single write
   const denied = await wait((await create("Read the bulletin.", fixture.other)).id);
   assert.equal(denied.output, "Unavailable.");
   assert.equal(fixture.state.reads, 1);
+  assert.equal((await wait((await create("Read notes.")).id)).output, "Notes from MCP.");
+  assert.equal((await wait((await create("Read notes.", fixture.other)).id)).output, "Unavailable.");
+  fixture.state.resourceChanged = true;
+  assert.match((await wait((await create("Read notes.")).id)).output, /tool definition changed/i);
+  assert.deepEqual(fixture.state.resourceReads, [bulletinUri]);
 
   const pending = await pendingWrite();
   assert.equal(fixture.state.writes.length, 0);
@@ -96,4 +101,60 @@ test("native MCP tools enforce grants, approvals, server schema and single write
   assert.equal(fixture.state.writes.length, 2, "The ambiguous MCP write must have only one submission");
   assert.equal(fixture.state.deniedRequests, 0);
   assert(fixture.state.pages >= 8, "Agent Core should follow MCP pagination when validating tool schemas");
+});
+
+test("Agent Core MCP supports SSE and local stdio while restricting resource URIs and transport credentials", { timeout: 45_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-mcp-transports-"));
+  const fixture = await mcpFixture(directory, { transport: "sse", withResource: true });
+  const credential = "Bearer fixture-mcp";
+  let foreignRequests = 0;
+  const foreign = createServer((_req, res) => { foreignRequests++; res.writeHead(202).end(); });
+  await new Promise((resolve) => foreign.listen(0, "127.0.0.1", resolve));
+  fixture.state.otherOrigin = `http://127.0.0.1:${foreign.address().port}/wrong`;
+  t.after(async () => {
+    await Promise.all([foreign, fixture.server].map((server) => new Promise((resolve) => server.close(resolve))));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const workerToken = randomBytes(32).toString("hex");
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: "fixture-mcp", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_MODEL_URL: "http://127.0.0.1:1/v1",
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ");
+  const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
+  const signal = () => AbortSignal.timeout(13_000);
+  const url = `http://127.0.0.1:${fixture.server.address().port}`;
+  const sse = { name: "sse-notes", transport: "sse", url: `${url}/sse`, authorization: credential };
+  const [tool] = await runtime.discoverMcp(sse, ["read"], signal());
+  assert.equal((await runtime.invokeMcp(sse, tool, {}, signal())).content, "Notes from MCP.");
+  const [resource] = await runtime.discoverMcpResources(sse, [bulletinUri], signal());
+  assert.equal((await runtime.readMcpResource(sse, resource, signal())).content, "Notes from MCP.");
+  fixture.state.wrongResource = true;
+  assert.deepEqual(await runtime.readMcpResource(sse, resource, signal()), { status: "unavailable", content: "" });
+  assert.equal(fixture.state.deniedRequests, 0);
+  await assert.rejects(runtime.discoverMcp({ ...sse, url: `${url}/cross-origin` }, ["read"], signal()));
+  assert.equal(foreignRequests, 0);
+
+  const script = join(directory, "local.mjs");
+  await writeFile(script, `import { createInterface } from "node:readline";
+const uri = ${JSON.stringify(bulletinUri)};
+for await (const line of createInterface({ input: process.stdin })) {
+  const req = JSON.parse(line);
+  if (req.id === undefined) continue;
+  const result = {
+    initialize: { protocolVersion: req.params?.protocolVersion, serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {}, resources: {} } },
+    "tools/list": { tools: [{ name: "status", inputSchema: { type: "object" } }] },
+    "tools/call": { content: [{ type: "text", text: [process.argv[2], process.env.MCP_FIXTURE_CODE, Object.hasOwn(process.env, "HYPERBOT_MODEL_KEY")].join("|") }] },
+    "resources/list": { resources: [{ name: "notes", uri }] },
+    "resources/read": { contents: [{ uri, text: "Read from a local process." }] },
+  }[req.method];
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");
+}
+`);
+  const stdio = { name: "local", transport: "stdio", command: process.execPath, args: [script, "one argument"],
+    cwd: directory, env: { MCP_FIXTURE_CODE: "explicit" } };
+  const [localTool] = await runtime.discoverMcp(stdio, ["status"], signal());
+  assert.equal((await runtime.invokeMcp(stdio, localTool, {}, signal())).content, "one argument|explicit|false");
+  const [localResource] = await runtime.discoverMcpResources(stdio, [bulletinUri], signal());
+  assert.equal((await runtime.readMcpResource(stdio, localResource, signal())).content, "Read from a local process.");
+  await assert.rejects(runtime.discoverMcp({ ...stdio, command: "node" }, ["status"], signal()));
 });
