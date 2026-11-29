@@ -204,6 +204,8 @@ export default {
 
 聊天插件是可单独启动的本地应用。基座启动后，用管理者 SDK 为用户签发一个包含 `bots`、`groups` 和 `computers` 范围的应用凭据。需要在聊天界面授权 Composio 时，一并添加 `connections`。将范围受限的凭据放入忽略提交的 `.env`，变量名为 `HYPERBOT_CHAT_CREDENTIAL`。再用 `openssl rand -hex 32` 生成独立的 `HYPERBOT_CHAT_ACCESS_KEY`。登录页用访问密钥开启浏览器会话，基座凭据留在插件服务端。
 
+发送回执丢失时，在同一标签页刷新后重试相同消息、点名和附件，会继续使用原幂等键。标签页只保留请求指纹和幂等键，收到回执后清除该记录。
+
 ```sh
 pnpm build:chat
 pnpm chat

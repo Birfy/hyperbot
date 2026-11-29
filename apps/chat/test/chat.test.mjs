@@ -213,8 +213,28 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   assert.equal((await deliver(secret)).status, 401);
   assert.deepEqual(await (await deliver(rotated)).json(), { runId: receipt.runId, duplicate: true });
   await automations.getByRole("button", { name: "关闭" }).click();
+  const dispatchPath = `**/api/conversations/${conversation.id}/dispatch`;
+  await page.route(dispatchPath, async (route) => {
+    const accepted = await route.fetch();
+    assert.equal(accepted.ok(), true);
+    await route.abort();
+  }, { times: 1 });
   await message(page, "继续私聊");
+  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  const originalTurn = (await sdk.listRuns(conversation.id)).find(({ input }) => input === "继续私聊");
+  assert(originalTurn);
+  await page.reload();
+  await page.getByText("继续私聊", { exact: true }).waitFor();
+  const replayed = page.waitForResponse((response) => response.url().endsWith(`/conversations/${conversation.id}/dispatch`));
+  await message(page, "继续私聊");
+  const { runs: replayedRuns } = await (await replayed).json();
+  assert.deepEqual(replayedRuns.map(({ id }) => id), [originalTurn.id]);
+  assert.equal((await sdk.conversationMessages(conversation.id)).filter(({ text }) => text === "继续私聊").length, 1);
   await page.getByText("会话仍可运行。", { exact: true }).nth(1).waitFor();
+  await page.waitForFunction(() => document.querySelector("#message-text")?.value === "");
+  const nextReceipt = page.waitForResponse((response) => response.url().endsWith(`/conversations/${conversation.id}/dispatch`));
+  await message(page, "继续私聊");
+  assert.notEqual((await (await nextReceipt).json()).runs[0].id, originalTurn.id);
   await page.getByRole("button", { name: "自动化" }).click();
   await automations.getByText("订阅应用事件", { exact: true }).click();
   const triggerForm = automations.locator("#new-trigger");

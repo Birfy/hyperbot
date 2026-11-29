@@ -10,6 +10,7 @@ import type { RunEvent } from "@hyperbot/contracts";
 
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
 type Selection = { kind: "bot" | "group"; id: string; conversationId?: string };
+type Draft = { input: string; mentions: string[]; handoff: string; references: ArtifactReference[]; quote?: MessageQuote };
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
@@ -28,7 +29,14 @@ let inboxFeed: EventFeed | undefined;
 let inboxRefresh: ReturnType<typeof setTimeout> | undefined;
 let inboxVersion = 0;
 let generation = 0;
-const drafts = new Map<string, { input: string; key: string }>();
+const drafts = new Map<string, Draft>();
+const pendingStorageKey = "hyperbot.pending-chat-dispatches";
+const pendingDispatches = new Map<string, string>();
+try {
+  for (const [fingerprint, key] of JSON.parse(sessionStorage.getItem(pendingStorageKey) ?? "[]") as [string, string][]) {
+    if (/^[a-f0-9]{64}$/.test(fingerprint) && /^[a-f0-9-]{36}$/.test(key)) pendingDispatches.set(fingerprint, key);
+  }
+} catch { /* The current tab can still retry using in-memory keys. */ }
 const has = (feature: string) => overview.features.includes(feature);
 const ownedBots = () => overview.bots.filter(({ shared }) => !shared);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
@@ -306,35 +314,45 @@ function drawReferences(current: Thread) {
 }
 
 function saveDraft(current: Thread, input: string) {
-  const id = draftId(current);
-  const existing = drafts.get(id);
-  const references = [...current.references.values()].sort((a, b) => a.id.localeCompare(b.id));
-  const signature = JSON.stringify([input, [...current.mentions].sort(), current.handoff, references, current.quote ?? null]);
-  if (existing?.input === signature) return existing.key;
-  const key = crypto.randomUUID();
-  drafts.set(id, { input: signature, key });
-  return key;
+  drafts.set(draftId(current), { input, mentions: [...current.mentions], handoff: current.handoff,
+    references: [...current.references.values()], quote: current.quote });
+}
+
+function persistPendingDispatches() {
+  try {
+    if (pendingDispatches.size) sessionStorage.setItem(pendingStorageKey, JSON.stringify([...pendingDispatches]));
+    else sessionStorage.removeItem(pendingStorageKey);
+  } catch { /* The current tab can still retry using in-memory keys. */ }
 }
 
 function draftText(current: Thread) {
   const draft = drafts.get(draftId(current));
   if (!draft) return "";
-  const [text, mentions, handoff, references, quote] = JSON.parse(draft.input) as
-    [string, string[], string, ArtifactReference[], MessageQuote | null];
+  const { input, mentions, handoff, references, quote } = draft;
   current.mentions = new Set(mentions);
   current.handoff = has("bot-handoff") ? handoff : "";
   current.references = new Map(references.map((file) => [file.id, file]));
-  current.quote = quote ?? undefined;
-  return text;
+  current.quote = quote;
+  return input;
 }
 
 async function send(current: Thread) {
   const field = $<HTMLTextAreaElement>("#message-text");
   const input = field.value.trim();
   if (!input || current !== thread) return;
-  const key = saveDraft(current, input);
+  saveDraft(current, input);
   const replyToMessageId = current.quote?.messageId;
   const artifactIds = [...current.references.keys()];
+  const mentionedBotIds = [...current.mentions];
+  const handoffBotId = current.handoff || undefined;
+  const signature = JSON.stringify([overview.user.id, draftId(current), input,
+    [...mentionedBotIds].sort(), handoffBotId, replyToMessageId, [...artifactIds].sort()]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature));
+  const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  if (current !== thread) return;
+  const key = pendingDispatches.get(fingerprint) ?? crypto.randomUUID();
+  pendingDispatches.set(fingerprint, key);
+  persistPendingDispatches();
   if (current.kind === "bot" && current.conversationId) {
     const path = `/api/conversations/${segment(current.conversationId)}`;
     if (has("message-quotes")) {
@@ -346,13 +364,15 @@ async function send(current: Thread) {
     }
   } else if (current.kind === "group") {
     const { message, runs } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
-      input, key, mentionedBotIds: [...current.mentions], handoffBotId: current.handoff || undefined,
+      input, key, mentionedBotIds, handoffBotId,
       artifactIds, replyToMessageId,
     });
     loadDispatch(current, message, runs);
     current.mentions.clear();
     current.handoff = "";
   }
+  pendingDispatches.delete(fingerprint);
+  persistPendingDispatches();
   for (const id of artifactIds) current.references.delete(id);
   if (current.quote?.messageId === replyToMessageId) current.quote = undefined;
   drafts.delete(draftId(current));
@@ -911,6 +931,8 @@ async function perform(button: HTMLButtonElement) {
       thread = undefined;
       inbox = [];
       drafts.clear();
+      pendingDispatches.clear();
+      persistPendingDispatches();
       return signIn();
     case "select": return select({ kind: button.dataset.kind === "group" ? "group" : "bot", id }, "push");
     case "refresh-thread": if (current) return select(current); break;
