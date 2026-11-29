@@ -60,7 +60,9 @@ Each bot has a separate memory store. Private memories apply to the owner's priv
 
 ## Execution and recovery
 
-PersistentAgent is the default. It keeps a stable Agent Core session for each conversation and bot while maintaining checkpoints per execution. It supports text-based desktop reads through window accessibility and browser structure. Screenshot-based execution uses ReAct. The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentAgent APIs for execution and permission resumption. [JiuwenSwarm execution driver](https://github.com/openJiuwen-ai/jiuwenswarm/blob/4680e5914c5ecef743a13202af57d5985f9e2a26/jiuwenswarm/server/jiuwenmate/execution_driver.py#L89) Set `HYPERBOT_PERSISTENT_AGENT=0` to select ReAct for all work.
+PersistentAgent is the default. It keeps a stable Agent Core session for each conversation and bot while maintaining checkpoints per execution. It supports text-based desktop reads through window accessibility and browser structure. Screenshot-based execution uses ReAct. Set `HYPERBOT_PERSISTENT_AGENT=0` to select ReAct for all work.
+
+The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentAgent APIs for execution and permission resumption. [JiuwenSwarm execution driver](https://github.com/openJiuwen-ai/jiuwenswarm/blob/4680e5914c5ecef743a13202af57d5985f9e2a26/jiuwenswarm/server/jiuwenmate/execution_driver.py#L89)
 
 Queued jobs keep their IDs after restart. The server resumes a dispatched attempt when it has a committed result or a compatible checkpoint. A process-local continuation becomes unavailable when its worker exits. A write or desktop operation with an unknown result is recorded for verification. Inspect the external result before taking another action.
 

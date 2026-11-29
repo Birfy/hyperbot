@@ -390,9 +390,9 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
     const toolAnswerToCompleteMs = Math.round(performance.now() - resumed);
     assert.equal((await terminal("--resume", toolRun.id)).stdout.trim(), code);
 
-    const defaultReference = `HB_MEM_${randomBytes(4).toString("hex")}`;
-    const override = `HB_NOW_${randomBytes(4).toString("hex")}`;
-    await client.addMemory(bot.id, `My default acknowledgment code is ${defaultReference}.`, { pinned: true });
+    const defaultReference = `Cedar Notes ${randomInt(100, 1_000)}`;
+    const override = `Maple Notes ${randomInt(100, 1_000)}`;
+    await client.addMemory(bot.id, `My default newsletter heading is ${defaultReference}.`, { pinned: true });
     const memoryChat = await client.createConversation(bot.id);
     async function reply(input) {
       const sent = await client.sendMessage(memoryChat.id, input, randomUUID());
@@ -400,8 +400,8 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
       assert.equal(outcome.state, "succeeded", outcome.error ?? outcome.state);
       return outcome.output?.trim();
     }
-    assert.equal(await reply("What is my default acknowledgment code? Reply only with the code."), defaultReference);
-    assert.equal((await terminal(`For this acknowledgment use ${override}. Reply only with this code.`)).stdout.trim(), override);
+    assert.equal(await reply("What is my default newsletter heading? Reply only with the heading."), defaultReference);
+    assert.equal((await terminal(`For this newsletter use the heading ${override}. Reply only with this heading.`)).stdout.trim(), override);
     assert.equal((await client.listBots()).length, 1);
     assert.equal((await client.listConversations(bot.id))[0].id, memoryChat.id);
 
@@ -442,7 +442,7 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
     const restartedClient = new HyperbotClient(server.address, apiToken);
     assert.deepEqual((await restartedClient.listBots()).map(({ id }) => id), [bot.id]);
     assert.equal((await restartedClient.listConversations(bot.id))[0].id, memoryChat.id);
-    assert.equal((await terminal("What is my standing default acknowledgment code? Reply only with the default code.")).stdout.trim(), defaultReference);
+    assert.equal((await terminal("What is my standing default newsletter heading? Reply only with the default heading.")).stdout.trim(), defaultReference);
 
     await writePerformanceReport("test-results/performance/modelarts.json", {
       model, regionEndpoint: url.hostname, endpointType,
