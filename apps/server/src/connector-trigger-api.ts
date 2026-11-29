@@ -4,7 +4,7 @@ import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { payloadDigest, webhookInput } from "./webhooks.js";
+import { payloadDigest } from "./webhooks.js";
 
 export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider, wake: () => void) {
   const secret = connector.webhookSecret;
@@ -108,11 +108,10 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       }
       const disabled = store.features.destination(rule.groupId, rule.handoffBotId);
       if (disabled) return featureUnavailable(reply, disabled);
-      const input = webhookInput(rule.instruction, rule.payloadFields, event.payload);
-      if (!input) return issue(reply, 422, "invalid_webhook_input");
-      const result = store.fireConnectorEvent(rule, event, eventId, payloadDigest(request.body), input);
+      const result = store.fireConnectorEvent(rule.id, event, eventId, payloadDigest(request.body));
       if (result === "unavailable") return reply.code(204).send();
       if (result === "conflict") return issue(reply, 409, "webhook_event_conflict");
+      if (result === "invalid_input") return issue(reply, 422, "invalid_webhook_input");
       wake();
       return reply.code(result.duplicate ? 200 : 202).send(result);
     });

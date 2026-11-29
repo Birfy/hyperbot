@@ -15,12 +15,12 @@ import { AgentState, InvalidAgentState } from "./agent-state.js";
 import type { ContextSnapshot } from "./context.js";
 import { ConnectionStore } from "./connections.js";
 import { SqliteMemories } from "./memory-store.js";
-import { ConnectorTriggerStore, type ConnectorTriggerRecord } from "./connector-triggers.js";
+import { ConnectorTriggerStore } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "./composio.js";
 import { GroupStore } from "./groups.js";
 import { ConversationStore } from "./conversations.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
-import { WebhookStore, type WebhookRecord } from "./webhooks.js";
+import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
@@ -542,11 +542,13 @@ export class Store implements MemoryStore {
     });
   }
 
-  fireConnectorEvent(rule: ConnectorTriggerRecord, event: VerifiedTriggerEvent, eventId: string, hash: string,
-                     input: string): WebhookReceipt | "conflict" | "unavailable" {
+  fireConnectorEvent(ruleId: string, event: VerifiedTriggerEvent, eventId: string, hash: string):
+  WebhookReceipt | "conflict" | "unavailable" | "invalid_input" {
     return this.db.transaction(() => {
+      const rule = this.connectorTriggers.get(ruleId);
+      if (!this.features.enabled("connector-triggers") || !rule?.enabled) return "unavailable";
       const account = this.connections.account(rule.connectionId);
-      if (!this.features.enabled("connector-triggers") || !this.connectorTriggers.get(rule.id)?.enabled || !account || account.status !== "active"
+      if (!account || account.status !== "active"
         || rule.remoteId !== event.triggerId || rule.trigger !== event.triggerSlug || account.remoteId !== event.accountId
         || account.userId !== rule.userId || account.userId !== event.userId || account.authConfigId !== event.authConfigId
         || !this.access.canUse(rule, "connections") || !this.canConfigureAutomation(rule, rule.botId, rule)) {
@@ -554,6 +556,8 @@ export class Store implements MemoryStore {
       }
       const prior = this.connectorTriggers.delivery(rule.id, eventId);
       if (prior) return prior.hash === hash ? { runId: prior.runId, duplicate: true } : "conflict";
+      const input = webhookInput(rule.instruction, rule.payloadFields, event.payload);
+      if (!input) return "invalid_input";
       const run = this.enqueueAutomation(rule, "composio", input, `composio:${rule.id}:${eventId}`, account.id);
       this.connectorTriggers.record(rule.id, eventId, hash, run.id);
       return { runId: run.id, duplicate: false };

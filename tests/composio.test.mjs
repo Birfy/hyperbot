@@ -216,15 +216,16 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const signedEvent = JSON.stringify({
     id: "msg_execution", type: "composio.trigger.message",
     metadata: { log_id: "log_test", trigger_slug: commit, trigger_id: "ti_repo", connected_account_id: links[0].remoteId,
-      auth_config_id: "ac_github", user_id: "local-owner" }, data: { message: "Ship", secret: "not sent" }, timestamp: "2026-11-28T00:00:00Z",
+      auth_config_id: "ac_github", user_id: "local-owner" },
+    data: { message: "Ship", secret: "not sent", detail: "x".repeat(13_000) }, timestamp: "2026-11-28T00:00:00Z",
   });
-  async function deliver() {
+  async function deliver(body = signedEvent) {
     const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = createHmac("sha256", secret).update(`msg_execution.${timestamp}.${signedEvent}`).digest("base64");
+    const signature = createHmac("sha256", secret).update(`msg_execution.${timestamp}.${body}`).digest("base64");
     return fetch(new URL("/v1/hooks/composio", base), { method: "POST", headers: {
       "content-type": "application/json", "webhook-id": "msg_execution", "webhook-timestamp": timestamp,
       "webhook-signature": `v1,${signature}`, "x-composio-webhook-version": "V3",
-    }, body: signedEvent });
+    }, body });
   }
   const accepted = await deliver();
   assert.equal(accepted.status, 202);
@@ -241,7 +242,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const conversation = await owner.createConversation(bot.id);
   const privateRule = await owner.createConnectorTrigger({
     connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Private commits", botId: bot.id,
-    conversationId: conversation.id, instruction: "Review the private event", payloadFields: ["message"],
+    conversationId: conversation.id, instruction: "Review the private event", payloadFields: ["message", "detail"],
   });
   assert.deepEqual([privateRule.id, privateRule.conversationId, privateRule.groupId], [rule.id, conversation.id, null]);
   const privateDelivery = await event("msg_private", {}, { message: "Private release", conversationId: group.id });
@@ -255,7 +256,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const privateReader = new HyperbotClient(base, await owner.issueAppCredential(privateApp.id, (await owner.currentUser()).id));
   assert.deepEqual((await privateReader.connectorTriggerHistory(rule.id)).map(({ runId }) => runId), [privateRun.id]);
   assert.equal((await owner.listGroupMessages(group.id)).filter(({ source }) => source === "composio").length, 1);
-  assert.equal((await deliver()).status, 200);
+  const acceptedReplay = await deliver();
+  assert.equal(acceptedReplay.status, 200);
+  assert.deepEqual(await acceptedReplay.json(), { runId: run.id, duplicate: true });
+  assert.equal((await deliver(signedEvent.replace('"Ship"', '"Changed"'))).status, 409);
+  assert.equal((await event("msg_oversized_mapping", {}, { message: "New event", detail: "y".repeat(13_000) })).status, 422);
   assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);
 
   const inFlight = await event("msg_in_flight", {}, { message: "Hold this accepted event" });
