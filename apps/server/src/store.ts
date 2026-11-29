@@ -828,7 +828,8 @@ export class Store implements MemoryStore {
     return this.deliveryOwner(runId, principal) ? this.deliveries.list(runId) : undefined;
   }
 
-  retryResultDelivery(runId: string, id: string, principal: Principal): ResultDelivery | "unavailable" | undefined {
+  retryResultDelivery(runId: string, id: string, principal: Principal, hasContent: (artifact: Artifact) => boolean):
+  ResultDelivery | "unavailable" | "artifact_content_unavailable" | undefined {
     return this.db.transaction(() => {
       if (!this.deliveryOwner(runId, principal)) return undefined;
       const run = this.runRecord(runId);
@@ -839,6 +840,7 @@ export class Store implements MemoryStore {
       if (delivery.artifactId) {
         const artifact = this.tools.artifact(delivery.artifactId);
         if (!artifact || artifact.groupId !== delivery.groupId || artifact.runId !== runId) return "unavailable";
+        if (!hasContent(artifact)) return "artifact_content_unavailable";
         return this.deliverArtifact(delivery, artifact, principal.userId);
       }
       if (run.state !== "succeeded" || !run.output || !this.authorized(run)) return "unavailable";

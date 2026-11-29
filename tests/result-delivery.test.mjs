@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -83,6 +83,15 @@ test("local publication rolls back partial effects and replays the saved result 
   assert.equal(final.state, "succeeded");
   assert.equal(final.output, output);
   const [artifact] = await owner.listArtifacts(run.id);
+  const contentPath = join(folder, "artifacts", artifact.id);
+  const unavailablePath = contentPath + ".unavailable";
+  await rename(contentPath, unavailablePath);
+  try {
+    await assert.rejects(owner.publishArtifact(artifact.id), { status: 503, code: "artifact_content_unavailable" });
+    assert.deepEqual((await owner.listResultDeliveries(run.id)).map(({ artifactId }) => artifactId), [null]);
+  } finally {
+    await rename(unavailablePath, contentPath);
+  }
   await assert.rejects(owner.publishArtifact(artifact.id), { status: 503, code: "result_delivery_pending" });
   const [reply, file] = await owner.listResultDeliveries(run.id);
   assert.deepEqual([reply.artifactId, file.artifactId], [null, artifact.id]);
@@ -116,6 +125,16 @@ test("local publication rolls back partial effects and replays the saved result 
   await assert.rejects(owner.retryResultDelivery(run.id, reply.id), { status: 409, code: "delivery_destination_unavailable" });
   assert.deepEqual(await owner.listResultDeliveries(run.id), [reply, file]);
   await owner.addGroupMember(group.id, "bot", bot.id);
+  await writeFile(contentPath, "#");
+  try {
+    await assert.rejects(owner.previewArtifact(artifact.id), { status: 404, code: "artifact_content_unavailable" });
+    await assert.rejects(owner.downloadArtifact(artifact.id), { status: 404, code: "artifact_content_unavailable" });
+    await assert.rejects(owner.retryResultDelivery(run.id, file.id), { status: 503, code: "artifact_content_unavailable" });
+    assert.deepEqual(await owner.listResultDeliveries(run.id), [reply, file]);
+    assert.deepEqual(await observer.listGroupArtifacts(group.id), []);
+  } finally {
+    await writeFile(contentPath, document);
+  }
   const repeats = await Promise.all([
     owner.retryResultDelivery(run.id, reply.id), owner.retryResultDelivery(run.id, reply.id),
     owner.retryResultDelivery(run.id, file.id),
