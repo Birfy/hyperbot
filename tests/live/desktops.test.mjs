@@ -88,8 +88,9 @@ class Fixture(BaseHTTPRequestHandler):
                     <form action="/review-sign-in"><label>Code <input name="code" autofocus></label><button>Sign in</button></form>""")
             return
         self.send_response(200)
-        if path == "/set":
-            self.send_header("Set-Cookie", "fixture=alpha; Max-Age=3600; Path=/; SameSite=Lax")
+        if path in ("/set", "/set-beta"):
+            identity = "alpha" if path == "/set" else "beta"
+            self.send_header("Set-Cookie", f"fixture={identity}; Max-Age=3600; Path=/; SameSite=Lax")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"""<!doctype html><title>Hyperbot desktop fixture</title>
@@ -153,12 +154,19 @@ test("two real Linux desktops isolate files and login through host restart, slee
   let host = await desktopHost(t, socket, desktopToken);
   const backend = new RemoteComputerBackend(socket, desktopToken);
   const names = [];
+  let secondMoveStarted = false;
+  const finishSecondMove = Promise.withResolvers();
   const runtime = {
     async execute({ runId, input }) {
+      const concurrentMove = input === "Move during the other Bot's cancellation";
+      if (concurrentMove) {
+        secondMoveStarted = true;
+        await finishSecondMove.promise;
+      }
       const command = input === "Wait for the owner"
         ? { name: "computer_request_takeover", parameters: { reason: "Sign in to the test site" } }
         : input === "List browser tabs" ? { name: "computer_browser_read", parameters: { operation: "tabs" } }
-        : { name: "computer_input", parameters: { type: "move", x: 151, y: 241 } };
+        : { name: "computer_input", parameters: concurrentMove ? { type: "move", x: 321, y: 123 } : { type: "move", x: 151, y: 241 } };
       return { protocol: 1, runId, continuation: "desktop-fixture", tools: [{
         interruptId: "desktop_tool", callId: "desktop_tool", ...command,
       }] };
@@ -171,6 +179,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
   t.after(async () => {
+    finishSecondMove.resolve();
     try { await app?.close(); }
     finally {
       await Promise.all([rm(directory, { recursive: true, force: true }), ...names.map(cleanDesktop)]);
@@ -210,7 +219,9 @@ test("two real Linux desktops isolate files and login through host restart, slee
     }
   }
   await docker("exec", first, "touch", "/home/desktop/alpha-only");
+  await docker("exec", second, "touch", "/home/desktop/beta-only");
   await assert.rejects(docker("exec", second, "test", "-e", "/home/desktop/alpha-only"));
+  await assert.rejects(docker("exec", first, "test", "-e", "/home/desktop/beta-only"));
   const netA = await docker("inspect", first, "--format", "{{.HostConfig.NetworkMode}}");
   const netB = await docker("inspect", second, "--format", "{{.HostConfig.NetworkMode}}");
   assert.notEqual(netA, netB);
@@ -235,6 +246,8 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await saw(first, `/typed?value=${encodeURIComponent(text)} fixture=alpha`);
   await bInput({ type: "open_url", url: `${fixtureUrl}/read` });
   await saw(second, "/read [empty]");
+  await bInput({ type: "open_url", url: `${fixtureUrl}/set-beta` });
+  await saw(second, "/set-beta [empty]");
   assert(!(await screenshot(await client.computerFrame(alpha.id))).equals(bothFrames[0]));
   await client.returnComputer(alpha.id, leaseA.token);
   await client.returnComputer(beta.id, leaseB.token);
@@ -283,8 +296,18 @@ test("two real Linux desktops isolate files and login through host restart, slee
   assert.equal((await client.waitForRun(runB.id, undefined, AbortSignal.timeout(10_000))).output, "Desktop input sent.");
   assert.match(await pointer(second), /^X=151\nY=241/m);
   assert.doesNotMatch(await pointer(first), /^X=151\nY=241/m);
-  assert.equal((await client.cancelRun(runA.id)).state, "cancelled");
-  await assert.rejects(client.sendComputerInput(alpha.id, activeLease.token, { type: "move", x: 160, y: 250 }), { status: 409 });
+  const concurrentB = await client.createRun(beta.id, "Move during the other Bot's cancellation", randomUUID());
+  try {
+    await eventually("The second Bot did not start its concurrent run", () => secondMoveStarted);
+    assert.equal((await client.cancelRun(runA.id)).state, "cancelled");
+    await assert.rejects(client.sendComputerInput(alpha.id, activeLease.token, { type: "move", x: 160, y: 250 }), { status: 409 });
+    assert.equal((await client.getRun(concurrentB.id)).state, "running");
+  } finally {
+    finishSecondMove.resolve();
+  }
+  assert.equal((await client.waitForRun(concurrentB.id, undefined, AbortSignal.timeout(10_000))).output, "Desktop input sent.");
+  assert.match(await pointer(second), /^X=321\nY=123/m);
+  assert.doesNotMatch(await pointer(first), /^X=321\nY=123/m);
   const released = await client.waitForRun(waiting.id, undefined, AbortSignal.timeout(10_000));
   const alphaTabs = JSON.parse(released.output);
   assert(alphaTabs.some(({ url }) => url === `${fixtureUrl}/host-restarted`));
@@ -348,9 +371,11 @@ test("two real Linux desktops isolate files and login through host restart, slee
     identities.map(({ id }) => id));
   await Promise.all([alpha, beta].map(({ id }) => restored.wakeComputer(id)));
   await docker("exec", first, "test", "-f", "/home/desktop/alpha-only");
+  await docker("exec", second, "test", "-f", "/home/desktop/beta-only");
   await assert.rejects(docker("exec", second, "test", "-e", "/home/desktop/alpha-only"));
+  await assert.rejects(docker("exec", first, "test", "-e", "/home/desktop/beta-only"));
   await Promise.all(names.map(startFixture));
-  for (const [bot, container, cookie] of [[alpha, first, "fixture=alpha"], [beta, second, "[empty]"]]) {
+  for (const [bot, container, cookie] of [[alpha, first, "fixture=alpha"], [beta, second, "fixture=beta"]]) {
     const lease = await restored.takeOverComputer(bot.id);
     await restored.sendComputerInput(bot.id, lease.token, { type: "open_url", url: `${fixtureUrl}/restored` });
     await saw(container, `/restored ${cookie}`);
