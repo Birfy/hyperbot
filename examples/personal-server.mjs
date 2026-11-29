@@ -77,6 +77,27 @@ async function serve() {
     const startWorker = (port) => launch(python, "workers/agent/worker.py", {
       HYPERBOT_WORKER_PORT: port, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_API_TOKEN: "",
     });
+    let recoveries = 0;
+    let workerReadyAt;
+    async function startReadyWorker(port, signal) {
+      for (;;) {
+        signal.throwIfAborted();
+        worker = startWorker(port);
+        try {
+          const address = await ready(worker, "Hyperbot worker", signal);
+          signal.throwIfAborted();
+          workerReadyAt = performance.now();
+          return address;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (recoveries >= 3) throw error;
+          recoveries += 1;
+          console.error(error instanceof Error ? error.message : error);
+          await stop(worker);
+          await sleep(250, undefined, { signal });
+        }
+      }
+    }
     const serverFile = "apps/server/dist/main.js";
     const serverEnv = {
       HYPERBOT_PORT: "0", HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
@@ -88,8 +109,7 @@ async function serve() {
     const migrationStatus = await Promise.race([migration.exited, stopped]);
     shutdown.signal.throwIfAborted();
     if (migrationStatus !== 0) throw new Error(`Hyperbot 数据库迁移失败（${migrationStatus}）。`);
-    worker = startWorker("0");
-    const workerUrl = await ready(worker, "Hyperbot worker", shutdown.signal);
+    const workerUrl = await startReadyWorker("0", shutdown.signal);
     server = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: workerUrl });
     const baseUrl = await ready(server, "Hyperbot API", shutdown.signal);
     const client = new HyperbotClient(baseUrl, token);
@@ -100,28 +120,22 @@ async function serve() {
     console.log(`Hyperbot personal Bot ready at ${baseUrl}`);
 
     const port = new URL(workerUrl).port;
-    const serverExited = server.exited.then((status) => ({ service: "server", status }));
-    let recoveries = 0;
-    let workerReadyAt = performance.now();
+    const baseExited = new AbortController();
+    const serverExited = server.exited.then((status) => {
+      const error = new Error(`Hyperbot 基座已退出（${status}）。`);
+      baseExited.abort(error);
+      return { service: "server", error };
+    });
+    const mayRecover = AbortSignal.any([shutdown.signal, baseExited.signal]);
     while (!shutdown.signal.aborted) {
       const event = await Promise.race([stopped, serverExited,
         worker.exited.then((status) => ({ service: "worker", status }))]);
       if (event.service === "shutdown" || shutdown.signal.aborted) break;
-      if (event.service === "server") throw new Error(`Hyperbot 基座已退出（${event.status}）。`);
-      if (workerReadyAt !== undefined && performance.now() - workerReadyAt >= 60_000) recoveries = 0;
+      if (event.service === "server") throw event.error;
+      if (performance.now() - workerReadyAt >= 60_000) recoveries = 0;
       if (recoveries >= 3) throw new Error(`Worker 多次退出（${event.status}）。`);
       recoveries += 1;
-      workerReadyAt = undefined;
-      worker = startWorker(port);
-      try { await ready(worker, "Hyperbot worker", shutdown.signal); }
-      catch (error) {
-        if (shutdown.signal.aborted) throw error;
-        console.error(error instanceof Error ? error.message : error);
-        await stop(worker);
-        await sleep(250, undefined, { signal: shutdown.signal });
-        continue;
-      }
-      workerReadyAt = performance.now();
+      await startReadyWorker(port, mayRecover);
       console.log("Hyperbot Worker 已恢复。");
     }
   } catch (error) {

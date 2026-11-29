@@ -17,10 +17,10 @@ import { start, stop } from "./support/process.mjs";
 
 const exec = promisify(execFile);
 
-async function workerPid(supervisor) {
+async function workerPid(supervisor, entry = "workers/agent/worker.py") {
   const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,command="]);
   const worker = stdout.split("\n").map((line) => line.trim().split(/\s+/, 4))
-    .find(([, parent, , file]) => Number(parent) === supervisor.pid && file === "workers/agent/worker.py");
+    .find(([, parent, , file]) => Number(parent) === supervisor.pid && file === entry);
   return worker && Number(worker[0]);
 }
 
@@ -60,7 +60,9 @@ test("the personal launcher recovers its Worker and drains accepted runs before 
     return new Promise((resolve) => model.close(resolve));
   });
   const pythonLauncher = join(directory, "python-launcher");
+  const failedColdStart = join(directory, "failed-cold-start");
   const failedWorkerStart = join(directory, "failed-worker-start");
+  const waitingWorkerStart = join(directory, "waiting-worker-start");
   const allowWorkerStart = join(directory, "allow-worker-start");
   await writeFile(pythonLauncher, `#!/bin/sh
 set -eu
@@ -74,11 +76,16 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("SELECT kind FROM conversations LIMIT 0")
     assert db.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("messages_manual_preview",)).fetchone()
 ' "$HYPERBOT_PERSONAL_DIR/hyperbot.sqlite"
+  if [ ! -e "$HYPERBOT_PERSONAL_DIR/failed-cold-start" ]; then
+    touch "$HYPERBOT_PERSONAL_DIR/failed-cold-start"
+    exit 1
+  fi
 else
   if [ ! -e "$HYPERBOT_PERSONAL_DIR/failed-worker-start" ]; then
     touch "$HYPERBOT_PERSONAL_DIR/failed-worker-start"
     exit 1
   fi
+  touch "$HYPERBOT_PERSONAL_DIR/waiting-worker-start"
   while [ ! -e "$HYPERBOT_PERSONAL_DIR/allow-worker-start" ]; do sleep 0.1; done
 fi
 exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
@@ -100,6 +107,7 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   const session = async () => JSON.parse(await readFile(sessionFile, "utf8"));
   const supervisor = await startPersonal();
   const first = await session();
+  assert(existsSync(failedColdStart));
   const workerAddress = supervisor.diagnostics().match(/^Hyperbot worker listening at (http:\/\/127\.0\.0\.1:\d+)$/m)?.[1];
   assert(workerAddress);
   assert.equal(first.baseUrl, supervisor.address);
@@ -201,4 +209,17 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   assert.deepEqual(replay.filter(({ type }) => type === "run.state_changed").map(({ state }) => state), ["succeeded"]);
   assert.equal((await admin.getRun(deferred.id)).state, "queued");
   await stop(standalone.child);
+
+  await Promise.all([rm(allowWorkerStart), rm(waitingWorkerStart)]);
+  const interrupted = await startPersonal();
+  const runningWorker = await workerPid(interrupted.child);
+  const runningServer = await workerPid(interrupted.child, "apps/server/dist/main.js");
+  assert(Number.isInteger(runningWorker) && Number.isInteger(runningServer));
+  process.kill(runningWorker, "SIGKILL");
+  await waitFor(() => existsSync(waitingWorkerStart));
+  process.kill(runningServer, "SIGKILL");
+  await waitFor(() => interrupted.child.exitCode !== null, 8_000);
+  assert.equal(interrupted.child.exitCode, 1);
+  assert.match(interrupted.diagnostics(), /Hyperbot 基座已退出/);
+  await assert.rejects(readFile(sessionFile), { code: "ENOENT" });
 });
