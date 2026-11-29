@@ -867,9 +867,21 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await scheduleForm.getByLabel("任务指令").fill("写一份晨报");
   await scheduleForm.getByLabel("开始时间").fill("2099-12-29T08:00");
   await scheduleForm.getByLabel("重复").selectOption("weekdays");
+  const lostSchedule = Promise.withResolvers();
+  await page.route("**/api/schedules", async (route) => {
+    const response = await route.fetch();
+    assert(response.ok());
+    const created = await response.json();
+    await route.abort();
+    lostSchedule.resolve(created);
+  }, { times: 1 });
+  await scheduleForm.getByRole("button", { name: "创建日程" }).click();
+  const committedSchedule = await lostSchedule.promise;
   await scheduleForm.getByRole("button", { name: "创建日程" }).click();
   await automations.getByText("工作日接力", { exact: true }).waitFor();
-  const [schedule] = await userClient.listSchedules();
+  const schedules = await userClient.listSchedules();
+  assert.deepEqual(schedules, [committedSchedule]);
+  const [schedule] = schedules;
   assert.equal(schedule.handoffBotId, (await userClient.listBots()).find(({ name }) => name === "Quill").id);
   await automations.getByRole("button", { name: "关闭" }).click();
   const field = page.getByRole("textbox", { name: "消息" });

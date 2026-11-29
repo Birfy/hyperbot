@@ -188,8 +188,10 @@ export class HyperbotClient {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/automation-destinations`);
   }
 
-  createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source]): Promise<AutomationRegistrations[Source]> {
-    return this.request("/v1/automations", { source, spec });
+  createAutomation(source: "schedule", spec: ScheduleSpec, key?: string): Promise<Schedule>;
+  createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source]): Promise<AutomationRegistrations[Source]>;
+  createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source], key?: string): Promise<AutomationRegistrations[Source]> {
+    return this.request("/v1/automations", { source, spec }, key);
   }
 
   createConnectorTrigger(spec: ConnectorTriggerSpec): Promise<ConnectorTrigger> {
@@ -222,8 +224,8 @@ export class HyperbotClient {
     return result.secret;
   }
 
-  createSchedule(spec: ScheduleSpec): Promise<Schedule> {
-    return this.request("/v1/schedules", spec);
+  createSchedule(spec: ScheduleSpec, key?: string): Promise<Schedule> {
+    return this.request("/v1/schedules", spec, key);
   }
 
   listSchedules(options?: { includeLatest?: boolean }): Promise<Schedule[]> {

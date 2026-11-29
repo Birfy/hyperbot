@@ -866,3 +866,14 @@ export function migrateBotCreationRequests(db: Sqlite): void {
     PRAGMA user_version = 47;
   `));
 }
+
+export function migrateScheduleCreationRequests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS schedule_creation_requests (
+      owner_id TEXT NOT NULL, application_scope TEXT NOT NULL, request_key TEXT NOT NULL,
+      request_hash TEXT NOT NULL, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+      PRIMARY KEY (owner_id, application_scope, request_key)
+    ) STRICT;
+    PRAGMA user_version = 48;
+  `));
+}

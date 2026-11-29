@@ -229,14 +229,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     webhook: { create: createWebhook, feature: "webhooks" },
     composio: { create: createConnectorTrigger, feature: "connector-triggers" },
   } as const;
-  app.post("/v1/automations", async ({ body, principal }, reply) => {
+  app.post("/v1/automations", async ({ body, principal, headers }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const source = value(body, "source");
     if (source !== "schedule" && source !== "webhook" && source !== "composio") {
       return issue(reply, 400, "invalid_automation_source");
     }
     const { create, feature } = automationCreators[source];
-    return create ? create({ body: value(body, "spec"), principal }, reply) : featureUnavailable(reply, feature);
+    return create ? create({ body: value(body, "spec"), principal, headers }, reply) : featureUnavailable(reply, feature);
   });
   app.get<{ Params: { id: string } }>("/v1/bots/:id/automation-destinations", async ({ params: { id }, principal }, reply) => {
     if (!principal.scopes.includes("bots") || !store.ownsBot(id, principal.userId)) return issue(reply, 404, "bot_not_found");
@@ -269,6 +269,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") ? ["direct-runs", "bot-creation-idempotency", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
+      ...(principal.scopes.includes("bots") && features.enabled("schedules") ? ["schedule-creation-idempotency"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
         || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-create", "automation-destination-options", "automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Temporal } from "@js-temporal/polyfill";
 import type { Schedule, ScheduleOccurrence, ScheduleSpec } from "@hyperbot/contracts";
 import type { ScheduleSource } from "@hyperbot/core";
@@ -95,6 +95,29 @@ export class ScheduleStore implements ScheduleSource {
     `).run(id, principal.userId, principal.appId, spec.name, spec.botId, spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null,
       spec.instruction, spec.startAtLocal, spec.timeZone, spec.cadence, nextDue);
     return this.view(this.get(id)!);
+  }
+
+  register(spec: ScheduleSpec, principal: Principal, now: number, key?: string) {
+    if (key === undefined) {
+      const next = nextScheduledAt(spec, now);
+      return next === null ? undefined : { schedule: this.create(spec, principal, next), created: true };
+    }
+    const scope = principal.appId ?? "";
+    const hash = createHash("sha256").update(JSON.stringify([spec.name, spec.botId, spec.instruction,
+      spec.conversationId, spec.groupId, spec.handoffBotId, spec.startAtLocal, spec.timeZone, spec.cadence])).digest("hex");
+    return this.db.transaction(() => {
+      const receipt = this.db.get<{ scheduleId: string; hash: string }>(`
+        SELECT schedule_id AS scheduleId, request_hash AS hash FROM schedule_creation_requests
+        WHERE owner_id = ? AND application_scope = ? AND request_key = ?
+      `, principal.userId, scope, key);
+      if (receipt) return receipt.hash === hash ? { schedule: this.view(this.get(receipt.scheduleId)!), created: false } : "conflict";
+      const next = nextScheduledAt(spec, now);
+      if (next === null) return undefined;
+      const schedule = this.create(spec, principal, next);
+      this.db.prepare(`INSERT INTO schedule_creation_requests (owner_id, application_scope, request_key, request_hash, schedule_id)
+        VALUES (?, ?, ?, ?, ?)`).run(principal.userId, scope, key, hash, schedule.id);
+      return { schedule, created: true };
+    });
   }
 
   list(userId: string, includeGroups: boolean): Schedule[] {

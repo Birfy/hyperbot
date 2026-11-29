@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
 import type { ScheduleSource } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
-import { nextScheduledAt, validWallClock } from "./schedules.js";
+import { validWallClock } from "./schedules.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
@@ -44,8 +44,10 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     const rules = schedules.list(principal.userId, principal.scopes.includes("groups"));
     return query.includeLatest === "1" ? store.withLatestAutomation("schedule", rules, principal) : rules;
   });
-  async function create({ body, principal }: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
+  async function create({ body, principal, headers }: Pick<FastifyRequest, "body" | "principal" | "headers">, reply: FastifyReply) {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const key = headers["idempotency-key"];
+    if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
     const name = field(body, "name", 100);
     const botId = field(body, "botId", 64);
     const instruction = field(body, "instruction", 8_000);
@@ -63,9 +65,10 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
       return issue(reply, 404, "automation_destination_unavailable");
     }
     const spec = { name, botId, instruction, startAtLocal, timeZone, cadence, ...target };
-    const next = nextScheduledAt(spec, clock());
-    if (next === null) return issue(reply, 400, "schedule_must_be_in_future");
-    return reply.code(201).send(schedules.create(spec, principal, next));
+    const accepted = schedules.register(spec, principal, clock(), key);
+    if (!accepted) return issue(reply, 400, "schedule_must_be_in_future");
+    if (accepted === "conflict") return issue(reply, 409, "idempotency_conflict");
+    return reply.code(accepted.created ? 201 : 200).send(accepted.schedule);
   }
   app.post("/v1/schedules", create);
   app.put<{ Params: { id: string } }>("/v1/schedules/:id/state", async (request, reply) => {

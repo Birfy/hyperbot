@@ -179,10 +179,12 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.notEqual(created.id, legacyCreated.id);
   assert((await installed.automationDestinations("legacy-bot")).conversations.some(({ id }) => id === created.id));
   const year = new Date().getUTCFullYear() + 1;
-  const schedule = await installed.createAutomation("schedule", {
+  const scheduleKey = randomUUID();
+  const scheduleSpec = {
     name: "Headless schedule", botId: "legacy-bot", conversationId: created.id, instruction: "Summarize the notes.",
     timeZone: "UTC", cadence: "once", startAtLocal: `${year}-01-15T09:00`,
-  });
+  };
+  const schedule = await installed.createAutomation("schedule", scheduleSpec, scheduleKey);
   assert.equal((await client.listSchedules()).find(({ id }) => id === schedule.id)?.conversationId, created.id);
   const computer = await client.botComputer("legacy-bot");
   await client.setBotTool("legacy-bot", "save_text_artifact", true);
@@ -231,6 +233,7 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.equal((await client.sendMessage("legacy-private", candidateTask, key)).id, final.id);
   installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
+  assert.deepEqual(await installed.createSchedule(scheduleSpec, scheduleKey), schedule);
   assert.deepEqual(await installed.createBot("Candidate Bot", "Stay available after restoration.", { idempotencyKey: botCreationKey }), createdBot);
   assert.deepEqual(await installed.botComputer(createdBot.id), createdComputer);
   assert.equal((await installed.getRun(final.id)).output, final.output);

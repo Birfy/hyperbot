@@ -442,6 +442,8 @@ SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/auto
 
 ## 创建定时任务
 
+支持 `schedule-creation-idempotency` 的基座可在 `createSchedule(spec, key)` 或 `createAutomation("schedule", spec, key)` 中接收同一个创建键。HTTP 客户端通过 `Idempotency-Key` 请求头传入。相同用户和应用重试同一配置会得到原日程和当前状态，包含已错过的一次性日程。同一键对应不同配置时返回 `409`。
+
 定时、Webhook 和 Composio 规则共享同一套投递选项。选择私聊时，规则所有者必须同时拥有执行 Bot 和该私聊。任务进入该会话的队列，复用获准的历史上下文，并通过会话 SSE 回传状态。聊天插件会标明触发来源和规则名称。应用可从 `/v1/capabilities` 查询 `automation-private-destination`。省略投递目标时，结果保存在任务详情中。
 
 应用用 `createSchedule` 传入 `startAtLocal`、`timeZone` 和 `cadence`。例如 `2026-11-30T09:00`、`Asia/Shanghai` 和 `weekdays` 表示从指定日期开始每个工作日九点运行。工作日指周一至周五。日程可选群及接手 Bot。`nextRunAt` 是 UTC 时间，便于应用按用户时区显示。

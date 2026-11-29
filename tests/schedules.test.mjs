@@ -248,6 +248,37 @@ test("automation retry enters behind existing turns and blocks completed or unce
   }
 });
 
+test("a schedule creation receipt survives a restart and its original one-time deadline", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-schedule-creation-"));
+  const path = join(directory, "base.sqlite");
+  const token = "schedule-creation-owner-token";
+  let now = ms("2026-11-28T12:00Z");
+  let app;
+  t.after(async () => { try { await app?.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
+  async function open() {
+    const store = new Store(path);
+    app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      clock: () => now, runtime: { execute: async () => assert.fail("No run is due") } });
+    return new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), token);
+  }
+  let client = await open();
+  const bot = await client.createBot("Reporter", "Write a report");
+  const spec = { name: "One report", botId: bot.id, instruction: "Generate summary",
+    startAtLocal: "2026-11-28T12:01", timeZone: "UTC", cadence: "once" };
+  const key = "initial-schedule";
+  const [rule, duplicate] = await Promise.all([client.createSchedule(spec, key), client.createAutomation("schedule", spec, key)]);
+  assert.deepEqual(duplicate, rule);
+  assert.deepEqual(await client.listSchedules(), [rule]);
+  await assert.rejects(client.createSchedule({ ...spec, name: "Another report" }, key), { status: 409, code: "idempotency_conflict" });
+  await app.close();
+  now = ms("2026-11-28T12:02Z");
+  client = await open();
+  assert.deepEqual(await client.createAutomation("schedule", spec, key), { ...rule, nextRunAt: null });
+  assert.equal((await client.listSchedules()).length, 1);
+  assert.deepEqual((await client.scheduleHistory(rule.id)).map(({ status }) => status), ["missed"]);
+  await assert.rejects(client.createSchedule(spec, "new-key"), { status: 400, code: "schedule_must_be_in_future" });
+});
+
 test("SDK schedules a group run, pauses and resumes, and makes run-now idempotent", async (t) => {
   let now = ms("2026-11-28T12:00Z");
   const running = Promise.withResolvers();

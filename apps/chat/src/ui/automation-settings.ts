@@ -1,10 +1,14 @@
 import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationDestinations, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
-  Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
+  Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, ScheduleSpec, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
 
 type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
+type AutomationActions = {
+  createSchedule(spec: ScheduleSpec, reload: () => Promise<void>): Promise<void>;
+  runSchedule(id: string): Promise<ScheduleOccurrence>;
+};
 
 function webhookReceipt(issued: IssuedWebhook) {
   return `<section class="action-card"><h3 tabindex="-1">${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
@@ -16,7 +20,7 @@ function webhookReceipt(issued: IssuedWebhook) {
 }
 
 export async function automations(bots: Bot[], groups: Group[], features: readonly string[],
-                                  runSchedule: (id: string) => Promise<ScheduleOccurrence>, issued?: IssuedWebhook,
+                                  actions: AutomationActions, issued?: IssuedWebhook,
                                   previousView?: HTMLElement): Promise<void> {
   const schedulesEnabled = features.includes("schedules");
   const webhooksEnabled = features.includes("webhooks");
@@ -106,7 +110,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const view = $("[data-automation-view]", dialog);
   const receipt = $("[data-webhook-receipt]", view);
   const active = () => dialog.open && view.isConnected;
-  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, runSchedule, webhook, view);
+  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, actions, webhook, view);
   dialog.onclose = () => {
     if (dialog.open) return;
     receipt.replaceChildren();
@@ -225,11 +229,10 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     event.preventDefault();
     void submitted(scheduleForm, async () => {
       const value = formValues(scheduleForm);
-      await api("/api/schedules", {
+      await actions.createSchedule({
         ...inputFields(value),
         startAtLocal: value("startAtLocal"), timeZone: value("timeZone"), cadence: value("cadence") as ScheduleCadence,
-      });
-      await reload();
+      }, reload);
     });
   };
   const hookForm = dialog.querySelector<HTMLFormElement>("#new-hook");
@@ -280,7 +283,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         await api(path, { enabled: button.dataset.enabled !== "true" }, "PUT");
         await reload();
       } else {
-        const receipt = button.dataset.mode === "run" ? await runSchedule(id) : undefined;
+        const receipt = button.dataset.mode === "run" ? await actions.runSchedule(id) : undefined;
         await showAutomationHistory(button, async () => {
           const history = await api<ScheduleOccurrence[]>(`${path}/history`).catch((error: unknown) => {
             if (!receipt) throw error;

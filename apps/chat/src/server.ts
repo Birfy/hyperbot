@@ -93,7 +93,10 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
 
   app.get<Id>("/api/bots/:id/automation-destinations", ({ params, localClient: client }) => client.automationDestinations(params.id));
   app.get("/api/schedules", ({ localClient: client }) => client.listSchedules({ includeLatest: true }));
-  app.post<{ Body: ScheduleSpec }>("/api/schedules", ({ body, localClient: client }) => client.createSchedule(body));
+  app.post<{ Body: ScheduleSpec & { key?: string } }>("/api/schedules", ({ body: { key, ...spec }, localClient: client }, reply) => {
+    if (key !== undefined && !validKey(key)) return reply.code(400).send({ error: "invalid_idempotency_key" });
+    return client.createSchedule(spec, key);
+  });
   app.get<Id>("/api/schedules/:id/history", ({ params, localClient: client }) => client.scheduleHistory(params.id));
   app.put<WithBody<{ enabled: boolean }>>("/api/schedules/:id", ({ params, body, localClient: client }) => client.setScheduleEnabled(params.id, body.enabled));
   app.post<WithBody<Key>>("/api/schedules/:id/run", ({ params, body, localClient: client }) => client.runScheduleNow(params.id, body.key));

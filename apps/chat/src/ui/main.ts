@@ -1097,11 +1097,20 @@ async function perform(button: HTMLButtonElement) {
         $("#message-text").focus();
       }
       break;
-    case "automations": return automations(ownedBots(), overview.groups, overview.features, async (scheduleId) => {
-      const pending = await pendingDispatches.prepare([overview.user.id, "schedule-run", scheduleId]);
-      const receipt = await api<ScheduleOccurrence>(`/api/schedules/${segment(scheduleId)}/run`, { key: pending.key });
-      pendingDispatches.complete(pending);
-      return receipt;
+    case "automations": return automations(ownedBots(), overview.groups, overview.features, {
+      async createSchedule(spec, reload) {
+        const pending = has("schedule-creation-idempotency")
+          ? await pendingDispatches.prepare([overview.user.id, "create-schedule", spec]) : undefined;
+        await api("/api/schedules", { ...spec, key: pending?.key });
+        await reload();
+        if (pending) pendingDispatches.complete(pending);
+      },
+      async runSchedule(scheduleId) {
+        const pending = await pendingDispatches.prepare([overview.user.id, "schedule-run", scheduleId]);
+        const receipt = await api<ScheduleOccurrence>(`/api/schedules/${segment(scheduleId)}/run`, { key: pending.key });
+        pendingDispatches.complete(pending);
+        return receipt;
+      },
     });
     case "connections": return connections(ownedBots(), overview.groups);
     case "done-mentions":
