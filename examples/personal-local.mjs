@@ -15,7 +15,7 @@ export function readPersonalSession() {
   const session = JSON.parse(text);
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(session?.baseUrl ?? "") || !/^[a-f0-9]{64}$/.test(session?.token ?? "")
       || typeof session.botId !== "string" || typeof session.conversationId !== "string") {
-    throw new Error("个人 Bot 会话配置无效，请重新启动 pnpm bot:serve。");
+    throw new Error("Personal Bot session settings are invalid. Restart pnpm bot:serve.");
   }
   return session;
 }

@@ -1,0 +1,56 @@
+# Architecture
+
+Hyperbot is a TypeScript application server with a Python agent worker. The server can run without either reference app. External clients use a versioned HTTP API or the TypeScript SDK. The worker and a separately deployed desktop host use private protocols.
+
+```mermaid
+flowchart TB
+  subgraph Clients
+    CLI["Personal CLI"]
+    Chat["Chat reference app"]
+    Task["Task workbench"]
+    App["Custom application"]
+  end
+  Clients <-->|"HTTP and resumable SSE"| API["API · identity, policy, tools, events"]
+  Sources["Clock · signed webhook · Composio"] --> API
+  API <--> DB[("SQLite · durable state and event cursors")]
+  API <-->|"Loopback execution and tool protocol"| Worker["Python · openJiuwen Agent Core"]
+  API --> Artifacts[("Artifact storage")]
+  API --> Desktop["Desktop host · per-bot Linux desktops"]
+  API --> Connectors["Composio or custom transport"]
+  Worker --> Model["OpenAI-compatible model"]
+```
+
+| Location | Responsibility |
+| --- | --- |
+| [apps/server](../apps/server/src) | Authorization, API, scheduling, dispatch, recovery, tool execution, and desktop coordination |
+| [workers/agent](../workers/agent) | Agent Core, model requests, native interruptions, and runtime continuation |
+| [packages/contracts](../packages/contracts/src) | Shared public types and the worker contract |
+| [packages/sdk](../packages/sdk/src) | HTTP and resumable event-stream client |
+| [packages/core](../packages/core/src) | Extension interfaces and default context policies |
+| [packages/local-app](../packages/local-app/src) | Reference-app sessions, API proxy, and shared browser components |
+| [apps/chat](../apps/chat) and [examples/task-app](../examples/task-app) | Optional local interfaces |
+| [apps/computer-image](../apps/computer-image) | Linux desktop image and browser-control bridge |
+
+## Run lifecycle
+
+1. An authorized client or trigger submits a task. The API records its identity, destination, input, bot profile version, and idempotency key before it schedules execution.
+2. The dispatcher claims an execution lease. The API selects the permitted history, memory, and attachments at the run's cutoff and records the context policy version.
+3. The worker streams output and requests tools. The server checks tool schema, scope, version, and approval requirements. It persists events and results for clients to replay.
+4. A question, approval, or takeover can pause the run. A desktop operation can wait for capacity without holding an execution slot. A group handoff creates a child run under the receiving bot's identity.
+5. The API settles the run and maintains separate receipts for result and artifact delivery. A failed delivery can be retried with the original output.
+
+A fresh enqueue has attempt `0`. Eligible retries retain the run ID and create a new attempt. A client can bind cancellation, retry, or a run-specific takeover to the attempt it displayed.
+
+## Context and memory
+
+Private chats pass recent authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. The default compressor clips old turns to fit the configured token budget. A custom compressor can produce a summary tied to source message IDs. Run context records the selected policy, budget, and references.
+
+Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. Pin durable preferences and use tags to improve keyword recall. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running.
+
+## Execution and recovery
+
+PersistentAgent is the default. It keeps a stable Agent Core session for each conversation and bot while maintaining checkpoints per execution. It supports text-based desktop reads through window accessibility and browser structure. Screenshot-based execution uses ReAct. Set `HYPERBOT_PERSISTENT_AGENT=0` to select ReAct for all work.
+
+Queued jobs keep their IDs after restart. The server resumes a dispatched attempt when it has a committed result or a compatible checkpoint. A process-local continuation becomes unavailable when its worker exits. A write or desktop operation with an unknown result is recorded for verification. Inspect the external result before taking another action.
+
+SQLite stores metadata, leases, messages, and events. Artifacts use separate byte storage with a digest. A desktop profile is stored in its own volume. See [operations](operations.md) for backups and [extensions](extensions.md) for alternative providers.

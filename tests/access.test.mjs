@@ -321,8 +321,8 @@ test("a Bot share isolates app-private conversations and shared recall, and revo
   assert.deepEqual(captured.memories, ["Shared group preference"]);
   assert.deepEqual(captured.history, []);
   assert.deepEqual(captured.tools.map(({ name }) => name), ["ask_user"]);
-  const change = await peer.sendMessage(chat.id, "记住：其他使用者的内容", randomUUID());
-  assert.match((await finish(peer, change.id)).output, /只能使用 Bot 已共享的记忆/);
+  const change = await peer.sendMessage(chat.id, "Remember: another user's content", randomUUID());
+  assert.match((await finish(peer, change.id)).output, /can only use Bot shared memories/);
   assert.equal((await owner.listMemories(bot.id)).length, 2);
 
   const parked = await peer.sendMessage(chat.id, "Pause shared", randomUUID());

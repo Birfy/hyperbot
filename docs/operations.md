@@ -1,0 +1,80 @@
+# Operations
+
+## Configuration
+
+Use [.env.example](../.env.example) as a starting point. Keep secrets in the service's environment or an ignored local file. For independent processes, export configuration as shown in [Getting started](getting-started.md#separate-api-and-worker).
+
+| Area | Variables and defaults |
+| --- | --- |
+| API | `HYPERBOT_API_TOKEN`, `HYPERBOT_PORT=8701`, `HYPERBOT_DB=data/hyperbot.sqlite`, `HYPERBOT_LOG_LEVEL=info` |
+| Worker | `HYPERBOT_WORKER_TOKEN`, `HYPERBOT_WORKER_PORT=8702`, `HYPERBOT_WORKER_URL=http://127.0.0.1:8702`, model ID, API base, and key |
+| Execution | `HYPERBOT_MAX_ACTIVE_RUNS=2`, `HYPERBOT_CONTEXT_TOKEN_BUDGET=12000`, `HYPERBOT_PERSISTENT_AGENT=1`, `HYPERBOT_MODEL_ACCEPTS_IMAGES` |
+| Desktop | `HYPERBOT_DESKTOP_IMAGE`, `HYPERBOT_DESKTOP_SOCKET`, `HYPERBOT_DESKTOP_TOKEN`, `HYPERBOT_DESKTOP_LIMIT=2`, `HYPERBOT_DESKTOP_IDLE_MS=600000` |
+| Apps | `HYPERBOT_API_URL`, `HYPERBOT_CHAT_*`, `HYPERBOT_TASK_*` |
+| Connectors | `HYPERBOT_COMPOSIO_API_KEY`, `HYPERBOT_COMPOSIO_TOOLKITS`, `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`, `HYPERBOT_PUBLIC_URL` |
+| Customization | `HYPERBOT_DISABLED_FEATURES`, `HYPERBOT_SERVER_EXTENSION`, `HYPERBOT_SERVER_EXTENSIONS` |
+
+Keep the worker on loopback. Stop the API before stopping the worker so active work has time to checkpoint. The standalone API gives in-flight work five seconds to drain. The personal launcher allows 25 seconds and manages shutdown order. After the drain window, the API asks the worker to stop remaining executions by execution ID. The [backup CLI](../apps/server/src/backup-cli.ts) and [server entry point](../apps/server/src/main.ts) are also included in the headless candidate.
+
+## Access
+
+Use the deployment administrator to create users, service principals, workspaces, and application registrations. Issue a credential for each application and user pair. Typical scopes are `bots`, `groups`, `computers`, `connections`, and `workspace`. If an application has an origin allowlist, configure the corresponding origin on its SDK and reference-app server.
+
+- **Credential rotation** — create a replacement with `createAppCredential`, deploy it, then call `revokeAppCredential` on the old record. Revocation closes the old credential's streams and computer leases. Disabling the entire application also interrupts its unfinished work.
+- **Workspaces** — issue a one-use invitation for a registered application with `inviteWorkspaceMember`. It expires after 24 hours. Accept it with `HyperbotClient.acceptWorkspaceInvitation`. Existing single-workspace installations migrate into a stable default workspace.
+- **Service principals** — use `createServicePrincipal` with an optional human operator. Use separate credentials for the automation and the operator. Group access still requires membership. Updating the operator invalidates old computer leases.
+- **Sharing** — use `shareBot` or `shareArtifact` to grant access to a specific application and user in the same workspace. Individual artifacts have their own authorization. A bot share grants a limited task and chat capability. Profile, memory, and computer administration stay with the owner.
+
+For bot profile edits, supply the previous `profileVersion` as `expectedVersion`. PNG avatars support up to 256 pixels on the longest side and 40 KiB. For memory changes, use the current entry version to avoid overwriting a concurrent edit.
+
+## Diagnose and recover
+
+Start with `GET /v1/health` and `GET /v1/capabilities`. Check worker readiness and configured features. Use `runSummary` for the current failure stage, run events for prior attempts, and `listResultDeliveries` for delivery problems. Structured server logs include run, bot, attempt, and execution identifiers.
+
+For a paused or interrupted task, verify that the worker, backend version, required memory and attachments, and operator credentials still match. If an external result is unknown, inspect it before starting new work. If only delivery failed, retry that delivery from the saved result.
+
+## Backup, restore, and migrations
+
+Stop the API and desktop service before offline backup. The portable backup includes SQLite, artifact bytes, optional memory adapter state, and supported desktop profiles. It can be verified before restoration. To include Docker profiles, pass the desktop image to both backup and restore.
+
+```sh
+HYPERBOT_DB=data/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local \
+  pnpm backup create /backup/hyperbot
+pnpm backup verify /backup/hyperbot
+HYPERBOT_DB=/srv/hyperbot-restored/hyperbot.sqlite HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local \
+  pnpm backup restore /backup/hyperbot
+```
+
+Use an empty target directory and a compatible desktop archive adapter. To switch memory or artifact providers, load the original provider while creating the backup and load the new provider while restoring. Keep the original directory until you have opened and checked the restored deployment. The server migrates SQLite on startup. To migrate offline, set the API and worker credentials and run `node apps/server/dist/main.js --migrate-only`.
+
+## Verification and CI
+
+```sh
+pnpm build
+pnpm test
+pnpm test:performance
+pnpm --filter @hyperbot/chat exec playwright install chromium
+pnpm build:chat && pnpm test:chat
+pnpm build:task && pnpm test:task
+docker build -t hyperbot-desktop:test apps/computer-image
+pnpm test:desktops
+```
+
+Use `HYPERBOT_TEST_PYTHON` to select a Python interpreter that has the worker requirements installed. The browser tests write screenshots and traces to `test-results/`. The headless performance baseline records startup, idle resources, queue receipt, event delivery, replay, and two-bot concurrency. CI checks a 300 ms p95 queue receipt and a 1 s p95 for the first running state. Provider and desktop timings are reported independently.
+
+| Workflow | Coverage |
+| --- | --- |
+| [CI](../.github/workflows/ci.yml) | Core and SDK contracts, browser workflows, Linux desktop isolation, and performance |
+| [Trusted integration](../.github/workflows/integration.yml) | Huawei Cloud, real Composio reads, desktop tests, and the full group acceptance |
+| [Release candidate](../.github/workflows/release.yml) | CI and integration on the candidate SHA, clean headless install, v1 database migration, older SDK compatibility, and independently built extensions |
+
+Run `pnpm test:modelarts` with the model configuration to verify clarification, memory, approval, recovery, and input boundaries through the actual Huawei endpoint. Run `pnpm test:composio` with the configured Composio test account for the real read-only smoke scenario.
+
+The trusted integration uses GitHub environments `modelarts`, `composio`, and `live-acceptance`. Configure only dedicated provider test credentials. The full group test requires a dedicated GitHub test repository, the Composio account, authorization config and enabled commit trigger, and a GitHub token with write access scoped to that repository. The read-only group scenario uses a signed fixture event and never creates a repository commit.
+
+```sh
+HYPERBOT_LIVE_GROUP_CONNECTOR_READ=1 node --env-file=.env.composio --test \
+  --test-name-pattern='^Huawei Cloud and read-only Composio' tests/live/desktops.test.mjs
+```
+
+See [the setup preflight](../tests/live/check-group-setup.mjs) and [workflow environment variables](../.github/workflows/live-group.yml) for the real-event scenario. Run it only against the dedicated test repository.

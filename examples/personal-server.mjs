@@ -29,7 +29,7 @@ async function ready({ child, exited }, label, stopping) {
   const result = Promise.withResolvers();
   const signal = AbortSignal.any([stopping, AbortSignal.timeout(45_000)]);
   signal.throwIfAborted();
-  const abort = () => result.reject(new Error(`${label} 启动未完成。`));
+  const abort = () => result.reject(new Error(`${label} did not finish starting.`));
   const lines = createInterface({ input: child.stdout });
   lines.on("line", (line) => {
     const prefix = `${label} listening at `;
@@ -37,7 +37,7 @@ async function ready({ child, exited }, label, stopping) {
     const address = line.slice(prefix.length);
     if (/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(address)) result.resolve(address);
   });
-  void exited.then((status) => result.reject(new Error(`${label} 启动时退出（${status}）。`)));
+  void exited.then((status) => result.reject(new Error(`${label} exited during startup (${status}).`)));
   signal.addEventListener("abort", abort, { once: true });
   try { return await result.promise; }
   finally {
@@ -60,7 +60,7 @@ async function stop(service, graceMs = 3_000) {
 async function serve() {
   const directory = personalDirectory();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const unlock = lockFile(join(directory, ".personal-launcher.sqlite"), "这个个人 Bot 已经在运行。");
+  const unlock = lockFile(join(directory, ".personal-launcher.sqlite"), "This personal Bot is already running.");
   const shutdown = new AbortController();
   const close = () => shutdown.abort();
   const stopped = new Promise((resolve) => shutdown.signal.addEventListener("abort", () => resolve({ service: "shutdown" }), { once: true }));
@@ -108,7 +108,7 @@ async function serve() {
     migration = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" }, ["--migrate-only"]);
     const migrationStatus = await Promise.race([migration.exited, stopped]);
     shutdown.signal.throwIfAborted();
-    if (migrationStatus !== 0) throw new Error(`Hyperbot 数据库迁移失败（${migrationStatus}）。`);
+    if (migrationStatus !== 0) throw new Error(`Hyperbot database migration failed (${migrationStatus}).`);
     const workerUrl = await startReadyWorker("0", shutdown.signal);
     server = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: workerUrl });
     const baseUrl = await ready(server, "Hyperbot API", shutdown.signal);
@@ -122,7 +122,7 @@ async function serve() {
     const port = new URL(workerUrl).port;
     const baseExited = new AbortController();
     const serverExited = server.exited.then((status) => {
-      const error = new Error(`Hyperbot 基座已退出（${status}）。`);
+      const error = new Error(`Hyperbot server exited (${status}).`);
       baseExited.abort(error);
       return { service: "server", error };
     });
@@ -133,10 +133,10 @@ async function serve() {
       if (event.service === "shutdown" || shutdown.signal.aborted) break;
       if (event.service === "server") throw event.error;
       if (performance.now() - workerReadyAt >= 60_000) recoveries = 0;
-      if (recoveries >= 3) throw new Error(`Worker 多次退出（${event.status}）。`);
+      if (recoveries >= 3) throw new Error(`Worker exited repeatedly (${event.status}).`);
       recoveries += 1;
       await startReadyWorker(port, mayRecover);
-      console.log("Hyperbot Worker 已恢复。");
+      console.log("Hyperbot Worker recovered.");
     }
   } catch (error) {
     if (!shutdown.signal.aborted) throw error;
@@ -144,7 +144,7 @@ async function serve() {
     try { rmSync(personalSessionPath(), { force: true }); }
     finally {
       if (await stop(server, 30_000) === "SIGKILL") {
-        console.error("Hyperbot 基座未能完成正常关停。重启后可检查中断的任务和已保存的结果。");
+        console.error("Hyperbot server did not shut down cleanly. You can inspect interrupted tasks and saved results after restarting.");
         process.exitCode = 1;
       }
       await stop(worker);

@@ -292,13 +292,13 @@ test("native group handoff keeps scoped context and resumes after both processes
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "group.sqlite");
   const requests = [];
-  const before = "超出摘要前仍保留的历史 history-seed";
-  const quoteText = "需明确引用才能读取的早期群消息 older-quote";
-  const late = "本轮触发后才写入的消息 late-marker";
-  const foreign = "另一个群的历史 outside-secret";
-  const handoff = "整理交接简报";
-  const summary = "使用已选材料完成简报";
-  const selectedText = "# 授权给接手 Bot 的资料\n";
+  const before = "History retained from before the summary history-seed";
+  const quoteText = "Earlier group message that requires an explicit quote older-quote";
+  const late = "Message written after this turn was triggered late-marker";
+  const foreign = "History from another group outside-secret";
+  const handoff = "Prepare the handoff briefing";
+  const summary = "Use the selected material to finish the briefing";
+  const selectedText = "# Authorize access for the handoff Bot materials\n";
   let foreignGroupId;
   let writerId;
   const fixture = "persistent-group-fixture";
@@ -309,22 +309,22 @@ test("native group handoff keeps scoped context and resumes after both processes
     const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
     const results = new Map(body.messages.filter(({ role }) => role === "tool")
       .map(({ tool_call_id, content }) => [tool_call_id, content]));
-    const judging = body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"));
+    const judging = body.messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'));
     const stage = judging ? "participation" : tools.has("delegate") ? "scout" : "writer";
     requests.push({ stage, body, results });
     const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] });
-    let message = { role: "assistant", content: "接力任务已完成。" };
+    let message = { role: "assistant", content: "The handoff task is complete." };
     if (judging) {
       message.content = JSON.stringify({ decision: "ignore", effort: "quick", reason: "fixture" });
     } else if (stage === "scout") {
       if (!results.has("current-group")) message = call("current-group", "search_group_messages", { query: "history-seed" });
       else if (!results.has("foreign-group")) message = call("foreign-group", "search_group_messages", { group_ids: [foreignGroupId] });
-      else if (!results.has("selected-file")) message = call("selected-file", "save_text_artifact", { name: "资料.md", text: selectedText, format: "markdown" });
+      else if (!results.has("selected-file")) message = call("selected-file", "save_text_artifact", { name: "profile.md", text: selectedText, format: "markdown" });
       else message = call("delegate", "delegate", { bot_id: writerId, instruction: handoff, summary,
         artifact_ids: [results.get("selected-file")?.match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
     } else if (!results.has("format")) {
-      message = call("format", "ask_user", { question: "需要哪种格式？", options: ["简洁", "详细"] });
+      message = call("format", "ask_user", { question: "Which format should I use?", options: ["Concise", "Detailed"] });
     } else if (!results.has("read")) {
       const matching = body.messages.filter(({ role }) => role === "user");
       const requestContent = matching.findLast(({ content }) => typeof content === "string" && content.includes("input_artifacts"));
@@ -389,10 +389,10 @@ test("native group handoff keeps scoped context and resumes after both processes
   await client.postGroupMessage(foreignGroupId, { input: foreign, mentionedBotIds: [] }, randomUUID());
   const { message: quote } = await feedClient.postGroupMessage(group.id, { input: quoteText }, randomUUID());
   for (let index = 0; index < 33; index += 1) {
-    await client.postGroupMessage(group.id, { input: `群记录 ${index}` }, randomUUID());
+    await client.postGroupMessage(group.id, { input: `Group history ${index}` }, randomUUID());
   }
   await feedClient.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
-  const original = "先研究再交接这条群消息";
+  const original = "Research this group message before handing it off";
   const { runs: [parent] } = await feedClient.postGroupMessage(group.id, {
     input: original, mentionedBotIds: [scout.id], handoffBotId: writerId, replyToMessageId: quote.id,
   }, randomUUID());
@@ -427,7 +427,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   assert.deepEqual(await client.listActions(childId), [question]);
   dropFinalFor = childId;
   try {
-    await client.resolveAction(question.id, { decision: "answer", text: "简洁" });
+    await client.resolveAction(question.id, { decision: "answer", text: "Concise" });
     await Promise.race([committedChild.promise, sleep(10_000, undefined, { ref: false })
       .then(() => assert.fail(`Worker never committed its group reply\n${diagnostics()}`))]);
     assert.equal((await client.getRun(childId)).state, "running");
@@ -439,9 +439,9 @@ test("native group handoff keeps scoped context and resumes after both processes
   client = new HyperbotClient(host.address, apiToken);
   const final = await client.waitForRun(parent.id, undefined, AbortSignal.timeout(12_000));
   assert.equal(final.state, "succeeded", diagnostics());
-  assert.equal((await client.getRun(childId)).output, "接力任务已完成。");
+  assert.equal((await client.getRun(childId)).output, "The handoff task is complete.");
   assert.deepEqual((await client.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
-    .map(({ authorId, runId, text }) => [authorId, runId, text]), [[writerId, childId, "接力任务已完成。"]]);
+    .map(({ authorId, runId, text }) => [authorId, runId, text]), [[writerId, childId, "The handoff task is complete."]]);
   assert.deepEqual(await client.listGroupArtifacts(group.id), []);
 
   const judging = requests.filter(({ stage }) => stage === "participation");
@@ -467,7 +467,7 @@ test("native group handoff keeps scoped context and resumes after both processes
     assert(!contents(call).includes(late));
   }
   assert.equal(JSON.parse(writerCalls.at(-1).results.get("read")).text, selectedText);
-  assert(writerCalls.at(-1).results.get("format").includes("简洁"));
+  assert(writerCalls.at(-1).results.get("format").includes("Concise"));
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     assert.equal(db.prepare("SELECT count(*) AS count FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(childId).count, 1);
@@ -480,7 +480,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   } finally { db.close(); }
 
   const { runs: [revoked] } = await client.postGroupMessage(group.id, {
-    input: "请先确认格式再开始新简报", mentionedBotIds: [writerId],
+    input: "Confirm the format before writing the new briefing", mentionedBotIds: [writerId],
   }, randomUUID());
   const pendingAction = await waitFor(async () => (await client.listActions(revoked.id))
     .find(({ kind }) => kind === "clarification"), revoked.id);
@@ -492,7 +492,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   client = new HyperbotClient(host.address, apiToken);
   const rejected = await client.getRun(revoked.id);
   assert.deepEqual([rejected.state, rejected.error], ["failed", "execution_authorization_revoked"]);
-  await assert.rejects(client.resolveAction(pendingAction.id, { decision: "answer", text: "简洁" }), { status: 409 });
+  await assert.rejects(client.resolveAction(pendingAction.id, { decision: "answer", text: "Concise" }), { status: 409 });
   assert.equal(requests.length, beforeRevocation);
 });
 
@@ -513,17 +513,17 @@ test("native approval and attachment access are rechecked after a cold Worker an
       && typeof content === "string" && content.startsWith("{"));
     const context = user && JSON.parse(user.content);
     const materials = context?.input_artifacts;
-    let message = { role: "assistant", content: "文件已交付。" };
+    let message = { role: "assistant", content: "The file was delivered." };
     if (materials?.length) {
       const result = body.messages.find(({ tool_call_id }) => tool_call_id === "read-note");
       if (!result) message = call("read-note", "read_artifact", { artifact_id: materials[0].id });
-      else if (context.current_request === "读取共享文件后暂停" && !tools.has("confirm-shared-note")) {
-        assert(String(result.content).includes("确认过的文字"));
-        message = call("confirm-shared-note", "ask_user", { question: "继续处理共享文件吗？" });
+      else if (context.current_request === "Read the shared file, then pause" && !tools.has("confirm-shared-note")) {
+        assert(String(result.content).includes("Confirmed text"));
+        message = call("confirm-shared-note", "ask_user", { question: "Continue with the shared file?" });
       }
-      else message = { role: "assistant", content: String(result.content).includes("确认过的文字") ? "已读取原文件。" : "文件无法读取。" };
-    } else if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
-    else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "报告用什么格式？", options: ["详细", "简洁"] });
+      else message = { role: "assistant", content: String(result.content).includes("Confirmed text") ? "The original file was read." : "The file could not be read." };
+    } else if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "Memo.md", text: "# Confirmed text\n", format: "markdown" });
+    else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "What format should the report use?", options: ["Detailed", "Concise"] });
     modelReply(response, body, message, { id: `tool-native-${requests.length}`, model: "persistent-tools-fixture" });
   }));
   const apiToken = "native-tools-base-key-local";
@@ -568,7 +568,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   const bot = await client.createBot("Writer", "Use the requested tools to write the note.");
   await client.setBotTool(bot.id, "save_text_artifact", true);
   await client.setBotTool(bot.id, "ask_user", true);
-  const run = await client.createRun(bot.id, "保存备忘录", randomUUID());
+  const run = await client.createRun(bot.id, "Save a memo", randomUUID());
   async function actionOf(kind, runId = run.id, observer = client) {
     const deadline = AbortSignal.timeout(12_000);
     for (;;) {
@@ -583,7 +583,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   }
 
   const write = await actionOf("approval");
-  assert.deepEqual(write.parameters, { name: "备忘.md", text: "# 确认过的文字\n", format: "markdown" });
+  assert.deepEqual(write.parameters, { name: "Memo.md", text: "# Confirmed text\n", format: "markdown" });
   assert.deepEqual(await client.listArtifacts(run.id), []);
   await stop(host.child);
   await stop(worker.child);
@@ -612,21 +612,21 @@ test("native approval and attachment access are rechecked after a cold Worker an
   client = new HyperbotClient(host.address, apiToken);
 
   const question = await actionOf("clarification");
-  assert.equal(question.parameters.question, "报告用什么格式？");
+  assert.equal(question.parameters.question, "What format should the report use?");
   assert.deepEqual(await client.resolveAction(write.id, { decision: "approve" }), approved);
   const [artifact] = await client.listArtifacts(run.id);
   assert.equal(artifact.id, savedArtifact.id);
-  assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# 确认过的文字\n");
-  await client.resolveAction(question.id, { decision: "answer", text: "简洁" });
+  assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Confirmed text\n");
+  await client.resolveAction(question.id, { decision: "answer", text: "Concise" });
   const answer = await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
-  assert.equal(answer.output, "文件已交付。", worker.diagnostics());
+  assert.equal(answer.output, "The file was delivered.", worker.diagnostics());
   assert.equal((await client.listArtifacts(run.id)).length, 1);
   assert.equal(requests.length, 3);
   const last = requests.at(-1).messages.filter(({ role }) => role === "tool");
   assert.deepEqual(last.map(({ tool_call_id }) => tool_call_id), ["save-note", "ask-size"]);
-  assert.equal(last[1].content, "简洁");
+  assert.equal(last[1].content, "Concise");
 
-  const uncertain = await client.createRun(bot.id, "保存另一份备忘录", randomUUID());
+  const uncertain = await client.createRun(bot.id, "Save another memo", randomUUID());
   const uncertainWrite = await actionOf("approval", uncertain.id);
   const killed = once(host.child, "exit");
   host.child.kill("SIGKILL");
@@ -648,7 +648,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   assert.deepEqual(await client.listArtifacts(uncertain.id), []);
   assert.equal(requests.length, 4);
 
-  const parked = await client.createRun(bot.id, "等待关闭模块的审批", randomUUID());
+  const parked = await client.createRun(bot.id, "Waiting for approval for a disabled module", randomUUID());
   const parkedWrite = await actionOf("approval", parked.id);
   await stop(host.child);
   host = await startHost("local-tools");
@@ -659,10 +659,10 @@ test("native approval and attachment access are rechecked after a cold Worker an
   assert.deepEqual(await client.listArtifacts(parked.id), []);
   assert.equal(requests.length, 5);
 
-  const followup = await client.createRun(bot.id, "读取之前交付的文件", randomUUID(), { artifactIds: [artifact.id] });
+  const followup = await client.createRun(bot.id, "Read the previously delivered file", randomUUID(), { artifactIds: [artifact.id] });
   assert.equal(followup.conversationId, null);
   const read = await client.waitForRun(followup.id, undefined, AbortSignal.timeout(10_000));
-  assert.equal(read.output, "已读取原文件。", worker.diagnostics());
+  assert.equal(read.output, "The original file was read.", worker.diagnostics());
   assert.deepEqual((await client.listInputArtifacts(followup.id)).map(({ id }) => id), [artifact.id]);
 
   await stop(host.child);
@@ -674,9 +674,9 @@ test("native approval and attachment access are rechecked after a cold Worker an
   let reader = new HyperbotClient(host.address, credential);
   const readerBot = await reader.createBot("Reviewer", "Read the shared attachment.", { enabledTools: ["ask_user"] });
   const shared = await client.shareArtifact(artifact.id, application.id, recipient.id);
-  const waiting = await reader.createRun(readerBot.id, "读取共享文件后暂停", randomUUID(), { artifactIds: [artifact.id] });
+  const waiting = await reader.createRun(readerBot.id, "Read the shared file, then pause", randomUUID(), { artifactIds: [artifact.id] });
   const waitingQuestion = await actionOf("clarification", waiting.id, reader);
-  assert.equal(waitingQuestion.parameters.question, "继续处理共享文件吗？");
+  assert.equal(waitingQuestion.parameters.question, "Continue with the shared file?");
   const beforeRevocation = requests.length;
   await client.revokeArtifactShare(artifact.id, shared.id);
   await stop(host.child);
@@ -685,6 +685,6 @@ test("native approval and attachment access are rechecked after a cold Worker an
   const revoked = await reader.getRun(waiting.id);
   assert.deepEqual([revoked.state, revoked.error], ["interrupted", "input_artifact_context_unavailable"]);
   assert.deepEqual(await reader.listActions(waiting.id), []);
-  await assert.rejects(reader.resolveAction(waitingQuestion.id, { decision: "answer", text: "继续" }), { status: 409 });
+  await assert.rejects(reader.resolveAction(waitingQuestion.id, { decision: "answer", text: "Continue" }), { status: 409 });
   assert.equal(requests.length, beforeRevocation);
 });

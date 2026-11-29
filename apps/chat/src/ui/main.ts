@@ -59,14 +59,14 @@ function profileChanged(bot: Bot) {
   thread.name = bot.name;
   $(".workspace-name h1").textContent = bot.name;
   $(".workspace-name .avatar").outerHTML = threadAvatar(thread);
-  $<HTMLTextAreaElement>("#message-text").placeholder = `发送消息给 ${bot.name}`;
+  $<HTMLTextAreaElement>("#message-text").placeholder = `Message ${bot.name}`;
   drawLog(thread);
 }
 
 function signIn() {
   root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
-    <h1>登录聊天</h1><form id="sign-in"><label>访问密钥<input type="password" name="key" required autofocus autocomplete="current-password"></label>
-    <button class="primary" type="submit">继续</button></form></section></main>`;
+    <h1>Sign in to chat</h1><form id="sign-in"><label>Access key<input type="password" name="key" required autofocus autocomplete="current-password"></label>
+    <button class="primary" type="submit">Continue</button></form></section></main>`;
   root.setAttribute("aria-busy", "false");
   const form = $<HTMLFormElement>("#sign-in");
   form.onsubmit = (event) => {
@@ -83,19 +83,19 @@ async function start() {
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
     root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
-      <h1>无法打开聊天</h1><p>${h(error instanceof Error ? error.message : error)}</p><button data-cmd="reload" type="button">重试</button></section></main>`;
+      <h1>Could not open chat</h1><p>${h(error instanceof Error ? error.message : error)}</p><button data-cmd="reload" type="button">Retry</button></section></main>`;
     root.setAttribute("aria-busy", "false");
     return;
   }
   root.innerHTML = `<div class="layout">
-    <aside class="navigation" id="navigation" aria-label="工作区导航">
+    <aside class="navigation" id="navigation" aria-label="Workspace navigation">
       <div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
       <div class="nav-body" id="nav-items"></div>
       <div class="profile"><div>${avatar(overview.user.name, "user")}<span>${h(overview.user.name)}</span></div>
-        <button class="icon-button" type="button" aria-label="退出登录" data-cmd="sign-out">↪</button></div>
+        <button class="icon-button" type="button" aria-label="Sign out" data-cmd="sign-out">↪</button></div>
     </aside>
-    <button type="button" class="nav-backdrop" data-cmd="navigation" aria-label="收起导航" tabindex="-1"></button>
-    <main id="workspace" aria-label="聊天"></main>
+    <button type="button" class="nav-backdrop" data-cmd="navigation" aria-label="Close navigation" tabindex="-1"></button>
+    <main id="workspace" aria-label="Chat"></main>
   </div>`;
   root.setAttribute("aria-busy", "false");
   drawNav();
@@ -124,21 +124,21 @@ function drawNav() {
         aria-current="${thread?.id === item.id ? "page" : "false"}">${avatar(item.name, kind, botAvatarUrl(item))}<span>${h(item.name)}</span></button>
   `).join("");
   $("#nav-items").innerHTML = `
-    <button class="nav-item utility" type="button" data-cmd="inbox"><span aria-hidden="true">◉</span><span>待我处理</span>
+    <button class="nav-item utility" type="button" data-cmd="inbox"><span aria-hidden="true">◉</span><span>Needs attention</span>
       ${inbox.length ? `<span class="badge">${inbox.length}</span>` : ""}</button>
     ${has("direct-runs") ? `<section><div class="nav-title"><h2>Bot</h2>
-      <button class="icon-button" type="button" data-cmd="new-bot" aria-label="新建 Bot">＋</button></div>${collection(overview.bots, "bot")}</section>` : ""}
-    ${has("group-chat") ? `<section><div class="nav-title"><h2>群聊</h2>
-      <button class="icon-button" type="button" data-cmd="new-group" aria-label="新建群聊">＋</button></div>${collection(overview.groups, "group")}</section>` : ""}
+      <button class="icon-button" type="button" data-cmd="new-bot" aria-label="New Bot">+</button></div>${collection(overview.bots, "bot")}</section>` : ""}
+    ${has("group-chat") ? `<section><div class="nav-title"><h2>Group chat</h2>
+      <button class="icon-button" type="button" data-cmd="new-group" aria-label="New group">+</button></div>${collection(overview.groups, "group")}</section>` : ""}
     <div class="nav-utilities">
-      ${has("schedules") || has("webhooks") || has("connector-triggers") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>自动化</button>` : ""}
-      ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>已连接应用</button>` : ""}
+      ${has("schedules") || has("webhooks") || has("connector-triggers") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>Automations</button>` : ""}
+      ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>Connected apps</button>` : ""}
     </div>`;
 }
 
 function emptyWorkspace() {
-  $("#workspace").innerHTML = `<header class="workspace-heading"><button class="icon-button mobile-nav" data-cmd="navigation" aria-label="展开导航">☰</button><h1>聊天</h1></header>
-    <div class="empty"><h2>开始一段对话</h2>${has("direct-runs") ? '<button class="primary" type="button" data-cmd="new-bot">新建 Bot</button>' : ""}</div>`;
+  $("#workspace").innerHTML = `<header class="workspace-heading"><button class="icon-button mobile-nav" data-cmd="navigation" aria-label="Open navigation">☰</button><h1>Chat</h1></header>
+    <div class="empty"><h2>Start a conversation</h2>${has("direct-runs") ? '<button class="primary" type="button" data-cmd="new-bot">New Bot</button>' : ""}</div>`;
 }
 
 async function select(selection: Selection, history: "push" | "replace" = "replace") {
@@ -163,7 +163,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   root.querySelector(".layout")?.classList.remove("nav-open");
   drawNav();
   drawWorkspace(current);
-  $("#chat-log").innerHTML = `<div class="empty">正在读取对话…</div>`;
+  $("#chat-log").innerHTML = `<div class="empty">Loading conversation…</div>`;
   try {
     if (current.kind === "bot") {
       const path = `/api/bots/${segment(current.id)}/conversations`;
@@ -208,7 +208,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   } catch (error) {
     if (thread === current) {
       $("#chat-log").innerHTML = `<div class="empty"><p>${h(error instanceof Error ? error.message : error)}</p>
-        <button data-cmd="refresh-thread" type="button">重试</button></div>`;
+        <button data-cmd="refresh-thread" type="button">Retry</button></div>`;
     }
   }
 }
@@ -222,16 +222,16 @@ function applyHistory(current: Thread, mode: "push" | "replace") {
 
 function drawWorkspace(current: Thread) {
   $("#workspace").innerHTML = `<header class="workspace-heading"><div class="workspace-name">
-    <button class="icon-button mobile-nav" type="button" data-cmd="navigation" aria-label="展开导航">☰</button>
-    ${threadAvatar(current)}<div><h1>${h(current.name)}</h1><span id="connection-state" class="muted">连接中</span></div></div>
+    <button class="icon-button mobile-nav" type="button" data-cmd="navigation" aria-label="Open navigation">☰</button>
+    ${threadAvatar(current)}<div><h1>${h(current.name)}</h1><span id="connection-state" class="muted">Connecting</span></div></div>
     <div id="workspace-controls" class="actions"></div></header>
-    <div id="chat-log" class="chat-log" aria-label="聊天记录"></div>
+    <div id="chat-log" class="chat-log" aria-label="Chat history"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
       <div id="composer-quote" class="composer-quote" hidden></div>
-      <textarea name="input" id="message-text" rows="2" required disabled maxlength="12000" aria-label="消息" placeholder="${current.kind === "bot" ? "发送消息给 " + h(current.name) : "向群聊发送消息"}"></textarea>
+      <textarea name="input" id="message-text" rows="2" required disabled maxlength="12000" aria-label="Message" placeholder="${current.kind === "bot" ? "Message " + h(current.name) : "Message the group"}"></textarea>
       <div id="composer-files" class="actions" hidden></div>
       <div class="composer-actions"><div id="mention-controls"></div>
-        <button class="primary" id="send-message" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
+        <button class="primary" id="send-message" type="submit" disabled>Send <span aria-hidden="true">↑</span></button>
       </div></form></footer>`;
   drawHeader(current);
   const composer = $<HTMLFormElement>("#composer");
@@ -255,17 +255,17 @@ function drawWorkspace(current: Thread) {
 function drawHeader(current: Thread) {
   const node = $("#workspace-controls");
   if (current.kind === "group") {
-    node.innerHTML = `<button type="button" data-cmd="group-files">群文件</button>
-      <button type="button" data-cmd="members">成员${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
+    node.innerHTML = `<button type="button" data-cmd="group-files">Group files</button>
+      <button type="button" data-cmd="members">Members${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
     return;
   }
   const shared = overview.bots.find(({ id }) => id === current.id)?.shared;
   node.innerHTML = `
-    ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="私聊历史">${current.conversations.map(({ id, preview }) =>
+    ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="Private chat history">${current.conversations.map(({ id, preview }) =>
       `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>${h(privateConversationLabel(id, preview))}</option>`).join("")}</select>` : ""}
-    <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>新会话</button>
+    <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>New conversation</button>
     ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
-    ${shared ? '<span class="status">共享 Bot</span>' : '<button type="button" data-cmd="bot-settings">设置</button>'}`;
+    ${shared ? '<span class="status">Shared Bot</span>' : '<button type="button" data-cmd="bot-settings">Settings</button>'}`;
   const picker = node.querySelector<HTMLSelectElement>("#conversation-picker");
   if (picker) picker.onchange = () => void select({ kind: "bot", id: current.id, conversationId: picker.value }, "push");
 }
@@ -279,16 +279,16 @@ function drawMentions(current: Thread) {
   const wasOpen = node.querySelector<HTMLDetailsElement>("details")?.open;
   const currentItems = items.filter(({ id }) => current.mentions.has(id));
   const canHandoff = has("bot-handoff") && currentItems.length === 1 && items.length > 1;
-  node.innerHTML = `<details id="mentions" ${wasOpen ? "open" : ""}><summary>@ 点名${currentItems.length ? ` · ${currentItems.length}` : ""}</summary>
-    <fieldset class="mention-list"><legend>要回复的 Bot</legend>${items.map((item) =>
+  node.innerHTML = `<details id="mentions" ${wasOpen ? "open" : ""}><summary>@ Mentions${currentItems.length ? ` · ${currentItems.length}` : ""}</summary>
+    <fieldset class="mention-list"><legend>Choose bots to respond</legend>${items.map((item) =>
       `<label><input type="checkbox" value="${h(item.id)}" ${current.mentions.has(item.id) ? "checked" : ""}> ${h(item.name)}</label>`).join("")}
-    <button type="button" data-cmd="done-mentions">完成</button></fieldset></details>
-    ${canHandoff ? `<label class="handoff-select">接手 Bot <select id="handoff"><option value="">无</option>${choiceOptions(items
+    <button type="button" data-cmd="done-mentions">Done</button></fieldset></details>
+    ${canHandoff ? `<label class="handoff-select">Handoff Bot <select id="handoff"><option value="">None</option>${choiceOptions(items
       .filter(({ id }) => !current.mentions.has(id)))}</select></label>` : ""}
     ${currentItems.length ? `<span class="mention-preview">${currentItems.map(({ name }) => `@${h(name)}`).join(" ")}</span>` : ""}`;
   for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
     box.onchange = () => {
-      if (box.checked && current.mentions.size >= 8) { box.checked = false; notice("一条消息最多点名 8 个 Bot。"); return; }
+      if (box.checked && current.mentions.size >= 8) { box.checked = false; notice("A message can mention up to 8 bots."); return; }
       if (box.checked) current.mentions.add(box.value); else current.mentions.delete(box.value);
       if (current.mentions.size !== 1 || current.mentions.has(current.handoff)) current.handoff = "";
       drawMentions(current);
@@ -306,11 +306,11 @@ function drawReferences(current: Thread) {
   const preview = $("#composer-quote");
   preview.hidden = !current.quote;
   preview.innerHTML = current.quote ? `<div class="quote">${quoteText(current.quote)}</div>
-    <button class="icon-button" type="button" data-cmd="remove-quote" aria-label="移除消息引用">×</button>` : "";
+    <button class="icon-button" type="button" data-cmd="remove-quote" aria-label="Remove quote">×</button>` : "";
   const list = $("#composer-files");
   list.hidden = !current.references.size;
   list.innerHTML = [...current.references.values()].map((file) => `<button type="button" data-cmd="remove-file-reference"
-    data-id="${h(file.id)}" aria-label="移除引用 ${h(file.name)}">${h(file.name)} ×</button>`).join("");
+    data-id="${h(file.id)}" aria-label="Remove reference ${h(file.name)}">${h(file.name)} ×</button>`).join("");
 }
 
 function saveDraft(current: Thread, input: string) {
@@ -484,7 +484,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
     reload();
   }, (status, reconnected) => {
     if (thread !== current) return;
-    const captions = { connected: "已连接", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "会话暂时不可用" };
+    const captions = { connected: "Connected", reconnecting: "Reconnecting…", offline: "Disconnected", unavailable: "Conversation temporarily unavailable" };
     $("#connection-state").textContent = captions[status];
     if (reconnected) {
       reload();
@@ -646,7 +646,7 @@ async function startInbox() {
 }
 
 function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly ArtifactReference[] = []) {
-  const stage = run.parentRunId ? "接手" : run.childRunId ? "发起接力" : "";
+  const stage = run.parentRunId ? "Handoff" : run.childRunId ? "Started handoff" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
   const artifacts = (current.artifacts.get(run.id) ?? []).filter((file) => !replyFiles.some(({ id }) => id === file.id));
   const pending = owned ? current.pendingDeliveries.get(run.id) ?? [] : [];
@@ -657,20 +657,20 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared)
         ? desktopButton(run.botId, nameOf(run.botId), run.id, undefined, runAttempt(run)) : ""}
-      ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">停止任务</button>` : ""}
+      ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">Stop task</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
-        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
-      ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Retry handoff</button>` : ""}
+      ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">Files</button>` : ""}
     </div></div>
     ${current.kind === "group" ? outputPreview(run) : ""}
     ${run.output && pending.some(({ artifactId }) => artifactId === null)
       ? `<p class="message-text" data-pending-reply>${h(run.output)}</p>` : ""}
     ${pending.map(({ id, artifactId }) => {
       const file = artifacts.find((item) => item.id === artifactId);
-      const label = artifactId ? file?.name ?? "群聊文件" : "群聊回复";
-      return `<div class="actions"><span class="muted">${h(label)}待投递</span>
+      const label = artifactId ? file?.name ?? "Group file" : "Group reply";
+      return `<div class="actions"><span class="muted">${h(label)} · pending delivery</span>
         <button type="button" data-cmd="retry-delivery" data-id="${h(id)}" data-run="${h(run.id)}"
-          ${artifactId ? `aria-label="${h(`重试投递 ${label}`)}"` : ""}>重试投递</button></div>`;
+          ${artifactId ? `aria-label="${h(`Retry delivery ${label}`)}"` : ""}>Retry delivery</button></div>`;
     }).join("")}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
     ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
@@ -710,13 +710,13 @@ function drawLog(current: Thread, forceScroll = false) {
   const recent = current.kind === "bot" ? renderPrivate(current) : renderGroup(current);
   const located = current.located ? [current.located.source, current.located.reply]
     .filter((message): message is GroupMessage => !!message && !current.messages.has(message.id)) : [];
-  const context = located.length ? `<section aria-label="较早的任务消息">
-    <div class="actions"><span class="muted">已定位较早的任务消息</span>
-      <button type="button" data-cmd="clear-located">返回最新消息</button></div>
+  const context = located.length ? `<section aria-label="Earlier task message">
+    <div class="actions"><span class="muted">Found an earlier task message</span>
+      <button type="button" data-cmd="clear-located">Back to latest messages</button></div>
     ${renderGroup(current, located)}</section>` : "";
-  log.innerHTML = `<div class="log-inner">${context}${current.before ? '<button class="older" type="button" data-cmd="older">加载更早的消息</button>' : ""}
+  log.innerHTML = `<div class="log-inner">${context}${current.before ? '<button class="older" type="button" data-cmd="older">Load earlier messages</button>' : ""}
     ${recent || `<div class="empty">${threadAvatar(current)}<h2>${h(current.name)}</h2>
-      <p>${current.kind === "group" ? "发送消息，或点名群里的 Bot。" : "发一条消息开始对话。"}</p></div>`}</div>`;
+      <p>${current.kind === "group" ? "Send a message or mention a Bot." : "Send a message to start the conversation."}</p></div>`}</div>`;
   if (forceScroll || nearBottom || oldHeight === 0) log.scrollTop = log.scrollHeight;
   else log.scrollTop = oldTop;
   if (focusKey?.cmd) [...log.querySelectorAll<HTMLButtonElement>("button[data-cmd]")]
@@ -727,7 +727,7 @@ function drawLog(current: Thread, forceScroll = false) {
 
 function quoteText({ authorName, text }: MessageQuote) {
   const excerpt = text.replace(/\s+/g, " ").trim().slice(0, 160).toWellFormed();
-  return `<strong>${h(authorName)}</strong><span>${h(excerpt || "文件消息")}${text.length > 160 ? "…" : ""}</span>`;
+  return `<strong>${h(authorName)}</strong><span>${h(excerpt || "File message")}${text.length > 160 ? "…" : ""}</span>`;
 }
 
 function renderQuote(current: Thread, quote?: MessageQuote) {
@@ -735,13 +735,13 @@ function renderQuote(current: Thread, quote?: MessageQuote) {
   const content = quoteText(quote);
   return threadMessage(current, quote.messageId)
     ? `<button class="quote" type="button" data-cmd="jump-to-quote" data-id="${h(quote.messageId)}"
-      aria-label="跳到引用消息">${content}</button>`
+      aria-label="Go to quoted message">${content}</button>`
     : `<blockquote class="quote">${content}</blockquote>`;
 }
 
 function quoteAction(message?: Message | GroupMessage) {
   return message && has("message-quotes") ? `<button class="quote-action" type="button" data-cmd="quote-message"
-    data-id="${h(message.id)}">引用消息</button>` : "";
+    data-id="${h(message.id)}">Quote message</button>` : "";
 }
 
 function messageAnchor(message?: Message | GroupMessage) {
@@ -794,7 +794,7 @@ function renderGroup(current: Thread, messages: Iterable<Message | GroupMessage>
     return `<article class="turn"><div class="line ${mine ? "own" : "answer"}">
       ${mine ? "" : avatar(message.authorName, message.authorKind, memberAvatarUrl(current, message.authorId))}
       <div class="message-content" ${messageAnchor(message)}><div class="byline"><strong>${h(message.authorName)}</strong>
-        ${message.authorKind === "bot" ? "<span>Bot</span>" : message.authorSubjectKind ? "<span>服务主体</span>" : ""}
+        ${message.authorKind === "bot" ? "<span>Bot</span>" : message.authorSubjectKind ? "<span>Service principal</span>" : ""}
         <time datetime="${h(message.at)}">${time(message.at)}</time></div>
         ${renderQuote(current, message.replyTo)}
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
@@ -808,12 +808,12 @@ function fileLink(file: ArtifactReference, reference = false) {
   return `<div class="artifact"><a href="/api/artifacts/${segment(file.id)}/download" download>${h(file.name)}</a>
     ${artifactPreviewButton(file, has("artifact-preview"))}
     ${reference ? `<button type="button" data-cmd="reference-artifact" data-id="${h(file.id)}"
-      aria-label="${h(`引用 ${file.name}`)}">引用</button>` : ""}</div>`;
+      aria-label="${h(`Reference ${file.name}`)}">Reference</button>` : ""}</div>`;
 }
 
 function referenceArtifact(current: Thread, { id, name, size, mediaType }: ArtifactReference): boolean {
   if (!current.references.has(id) && current.references.size >= 8) {
-    notice("一条消息最多引用 8 份文件。");
+    notice("A message can reference at most 8 files.");
     return false;
   }
   current.references.set(id, { id, name, size, mediaType });
@@ -824,9 +824,9 @@ function referenceArtifact(current: Thread, { id, name, size, mediaType }: Artif
 async function showGroupFiles(current: Thread) {
   const files = await api<Artifact[]>(`/api/groups/${segment(current.id)}/artifacts`);
   if (thread !== current) return;
-  const dialog = controls("群文件", `<div class="sheet-body">${files.length ? `<ul class="settings-list">${files.map((file) =>
-    `<li>${fileLink(file)}<button type="button" data-reference="${h(file.id)}" aria-label="引用 ${h(file.name)}">引用</button></li>`).join("")}</ul>`
-    : '<p class="muted">群里还没有共享文件。</p>'}</div>`);
+  const dialog = controls("Group files", `<div class="sheet-body">${files.length ? `<ul class="settings-list">${files.map((file) =>
+    `<li>${fileLink(file)}<button type="button" data-reference="${h(file.id)}" aria-label="Reference ${h(file.name)}">Reference</button></li>`).join("")}</ul>`
+    : '<p class="muted">No shared files in this group yet.</p>'}</div>`);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-reference]")) button.onclick = () => {
     const file = files.find(({ id }) => id === button.dataset.reference);
     if (!file || thread !== current || !referenceArtifact(current, file)) return;
@@ -837,10 +837,10 @@ async function showGroupFiles(current: Thread) {
 
 function newEntry(kind: "bot" | "group") {
   const bot = kind === "bot";
-  const dialog = controls(bot ? "新建 Bot" : "新建群聊", `<form class="sheet-body" id="new-entry">
-    <label>名称<input name="name" required maxlength="100" autocomplete="off"></label>
-    ${bot ? '<label>Bot 指令<textarea name="instructions" rows="4" required maxlength="4000" placeholder="这个 Bot 擅长什么？"></textarea></label>' : ""}
-    <button type="submit" class="primary">${bot ? "创建并聊天" : "创建群聊"}</button></form>`);
+  const dialog = controls(bot ? "New Bot" : "New group", `<form class="sheet-body" id="new-entry">
+    <label>Name<input name="name" required maxlength="100" autocomplete="off"></label>
+    ${bot ? '<label>Bot instructions<textarea name="instructions" rows="4" required maxlength="4000" placeholder="What should this bot do?"></textarea></label>' : ""}
+    <button type="submit" class="primary">${bot ? "Create and chat" : "Create group"}</button></form>`);
   const form = $<HTMLFormElement>("#new-entry");
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -872,13 +872,13 @@ function showMembers(current: Thread) {
   const ownerId = overview.groups.find(({ id }) => id === current.id)?.ownerId;
   const owner = ownerId === overview.user.id;
   const remaining = ownedBots().filter((bot) => !current.members.some(({ id }) => id === bot.id));
-  const dialog = controls("群成员", `<div class="sheet-body">
+  const dialog = controls("Group members", `<div class="sheet-body">
     <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
-      <small>${member.kind === "bot" ? "Bot" : `${member.subjectKind ? "服务主体" : "真人"}${member.id === ownerId ? " · 群主" : ""}`}</small></div>
-      ${owner && member.id !== ownerId ? `<button type="button" data-member-id="${h(member.id)}" data-kind="${member.kind}" aria-label="移除 ${h(member.name)}">移除</button>` : ""}</li>`).join("")}</ul>
-    ${owner ? `<form id="add-bot" class="inline-form"><label>添加 Bot<select name="memberId" required>
-        ${choiceOptions(remaining, '<option value="">选择 Bot</option>')}</select></label><button type="submit" ${remaining.length ? "" : "disabled"}>添加</button></form>
-      <form id="add-human" class="inline-form"><label>真人或服务主体 ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">添加</button></form>` : ""}
+      <small>${member.kind === "bot" ? "Bot" : `${member.subjectKind ? "Service principal" : "Person"}${member.id === ownerId ? " · Group owner" : ""}`}</small></div>
+      ${owner && member.id !== ownerId ? `<button type="button" data-member-id="${h(member.id)}" data-kind="${member.kind}" aria-label="Remove ${h(member.name)}">Remove</button>` : ""}</li>`).join("")}</ul>
+    ${owner ? `<form id="add-bot" class="inline-form"><label>Add Bot<select name="memberId" required>
+        ${choiceOptions(remaining, '<option value="">Select a Bot</option>')}</select></label><button type="submit" ${remaining.length ? "" : "disabled"}>Add</button></form>
+      <form id="add-human" class="inline-form"><label>Person or service principal ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">Add</button></form>` : ""}
   </div>`);
   const path = `/api/groups/${segment(current.id)}/members`;
   async function updated() {
@@ -904,15 +904,15 @@ function showMembers(current: Thread) {
 
 async function showInbox() {
   await refreshInbox();
-  const dialog = controls("待我处理", '<div class="sheet-body" id="inbox-items"></div>');
+  const dialog = controls("Needs attention", '<div class="sheet-body" id="inbox-items"></div>');
   drawInbox($("#inbox-items", dialog));
 }
 
 function drawInbox(element: HTMLElement) {
   const html = inbox.length ? inbox.map((action) => `<article class="inbox-entry">
     <div><strong>${h(nameOf(action.botId))}</strong><p>${h(action.parameters.question ?? action.parameters.reason ?? action.toolName)}</p></div>
-    <button type="button" data-cmd="open-action" data-id="${h(action.runId)}" data-action="${h(action.id)}">打开任务</button></article>`).join("")
-    : '<p class="muted">目前没有待处理的任务。</p>';
+    <button type="button" data-cmd="open-action" data-id="${h(action.runId)}" data-action="${h(action.id)}">Open task</button></article>`).join("")
+    : '<p class="muted">Nothing needs your attention.</p>';
   if (element.innerHTML === html) return;
   const focused = document.activeElement;
   const active = focused instanceof HTMLElement && element.contains(focused) ? focused.dataset.action : undefined;
@@ -990,7 +990,7 @@ async function openAction(id: string) {
     if (status === "unavailable" && detail.isConnected) {
       revision += 1;
       clearTimeout(refresh);
-      detail.textContent = "当前无法访问该任务。";
+      detail.textContent = "This task is currently unavailable.";
     }
   });
   function close() {
@@ -1185,7 +1185,7 @@ async function perform(button: HTMLButtonElement) {
         const files = current.artifacts.get(runId);
         if (receipt.artifactId && files) current.artifacts.set(runId, files.map((file) =>
           file.id === receipt.artifactId ? { ...file, published: true } : file));
-      } else notice("投递暂未完成。已保存的结果仍可查看。");
+      } else notice("Delivery is pending. Saved results are still available.");
       if (current === thread) drawLog(current);
       break;
     }
@@ -1197,7 +1197,7 @@ async function perform(button: HTMLButtonElement) {
       if (current) {
         await refreshArtifacts(current, [id]);
         const items = current.artifacts.get(id) ?? [];
-        if (!items.length) notice("这个任务还没有文件。");
+        if (!items.length) notice("There are no files for this task yet.");
       }
       break;
     case "clear-located":

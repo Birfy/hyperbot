@@ -10,7 +10,7 @@ if (!input || !token) {
 
 const client = new HyperbotClient(process.env.HYPERBOT_API_URL ?? "http://127.0.0.1:8701", token);
 const bots = await client.listBots();
-const bot = bots[0] ?? await client.createBot("助手", "你是用户的任务助手。按要求完成任务，给出清晰的结果。");
+const bot = bots[0] ?? await client.createBot("Assistant", "You are the user's task assistant. Complete the requested work and present the result clearly.");
 const run = await client.createRun(bot.id, input, randomUUID());
 const result = await client.waitForRun(run.id, (event) => {
   if (event.type === "run.state_changed") console.error(event.state, event.runId);

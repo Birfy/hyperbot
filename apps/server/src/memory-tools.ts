@@ -30,25 +30,26 @@ export class MemoryTools implements ToolProvider {
 export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolScope, input: string, canWrite: boolean,
                                  beforeWrite: () => void): string | undefined {
   if (!scope.conversationId || scope.groupId || scope.triggerSource) return undefined;
-  const command = /^(记住|忘掉)(?:\s*[：:]\s*|\s+|(?=我|以后|下次|每次))([\s\S]+)$/u.exec(input);
+  const command = /^(remember|forget)\s*:\s*([\s\S]+)$/iu.exec(input)
+    ?? /^(\u8bb0\u4f4f|\u5fd8\u6389)(?:\s*[\uff1a:]\s*|\s+|(?=\u6211|\u4ee5\u540e|\u4e0b\u6b21|\u6bcf\u6b21))([\s\S]+)$/u.exec(input);
   if (!command) return undefined;
-  if (!memory) return "当前部署已关闭 Bot 记忆。";
-  if (!canWrite) return "这条会话只能使用 Bot 已共享的记忆。";
+  if (!memory) return "This deployment has disabled Bot memory.";
+  if (!canWrite) return "This conversation can only use Bot shared memories.";
   const text = command[2].trim();
-  if (text.length > 1_000) return "请将记忆指令缩短到 1000 字以内。";
+  if (text.length > 1_000) return "Shorten the memory command to 1000 characters or fewer.";
   const source: MemorySource = { kind: "conversation", userId: scope.userId, runId: scope.runId, actionId: null };
-  if (command[1] === "记住") {
+  if (command[1].toLowerCase() === "remember" || command[1] === "\u8bb0\u4f4f") {
     beforeWrite();
     memory.addMemory(scope.botId, text, {}, source);
-    return "已存为我的私有记忆。";
+    return "Saved to private memory.";
   }
   const matches = memory.findMemories(scope.botId, text);
-  if (matches.length > 1) return "有多条记忆完全匹配。请在 Bot 设置中选择要删除的那条。";
+  if (matches.length > 1) return "Several memories match exactly. Select the one to delete in Bot settings.";
   const [match] = matches;
-  if (!match) return "未找到这条记忆。请使用完整内容或记忆 ID。";
+  if (!match) return "Memory not found. Use its exact text or memory ID.";
   beforeWrite();
   const removed = memory.deleteMemoryIfVersion
     ? memory.deleteMemoryIfVersion(scope.botId, match.id, match.version, source) : memory.deleteMemory(scope.botId, match.id, source);
-  if (removed === "conflict") return "这条记忆已更新。请核对最新内容后再删除。";
-  return removed ? "已删除这条记忆。" : "未找到这条记忆。请使用完整内容或记忆 ID。";
+  if (removed === "conflict") return "This memory was updated. Review the latest version before deleting it.";
+  return removed ? "Memory deleted." : "Memory not found. Use its exact text or memory ID.";
 }

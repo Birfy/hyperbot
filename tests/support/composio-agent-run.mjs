@@ -34,7 +34,7 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const participation = body.messages.some(({ content }) => typeof content === "string"
-        && content.includes("只输出一个 JSON 对象"));
+        && content.includes('"decision":"ignore|respond|intervene"'));
       const offer = body.tools?.find(({ function: definition }) => definition.name === tool);
       const result = body.messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "read-repository");
       const fullName = typeof result?.content === "string"
