@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { lockFile } from "../apps/server/dist/data-directory.js";
 import { openPersonalBot } from "./personal-profile.mjs";
@@ -100,11 +101,19 @@ async function serve() {
         worker.exited.then((status) => ({ service: "worker", status }))]);
       if (event.service === "shutdown" || shutdown.signal.aborted) break;
       if (event.service === "server") throw new Error(`Hyperbot 基座已退出（${event.status}）。`);
-      if (performance.now() - workerReadyAt >= 60_000) recoveries = 0;
+      if (workerReadyAt !== undefined && performance.now() - workerReadyAt >= 60_000) recoveries = 0;
       if (recoveries >= 3) throw new Error(`Worker 多次退出（${event.status}）。`);
       recoveries += 1;
+      workerReadyAt = undefined;
       worker = startWorker(port);
-      await ready(worker, "Hyperbot worker", shutdown.signal);
+      try { await ready(worker, "Hyperbot worker", shutdown.signal); }
+      catch (error) {
+        if (shutdown.signal.aborted) throw error;
+        console.error(error instanceof Error ? error.message : error);
+        await stop(worker);
+        await sleep(250, undefined, { signal: shutdown.signal });
+        continue;
+      }
       workerReadyAt = performance.now();
       console.log("Hyperbot Worker 已恢复。");
     }

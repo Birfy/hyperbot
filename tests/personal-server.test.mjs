@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,8 +23,9 @@ async function workerPid(supervisor) {
   return worker && Number(worker[0]);
 }
 
-async function waitFor(condition) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function waitFor(condition, timeout = 10_000) {
+  const deadline = performance.now() + timeout;
+  while (performance.now() < deadline) {
     if (await condition()) return;
     await sleep(100);
   }
@@ -42,8 +45,23 @@ test("personal startup keeps one owner and recovers its Bot while permitting a s
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
+  const pythonLauncher = join(directory, "python-launcher");
+  const failedWorkerStart = join(directory, "failed-worker-start");
+  const allowWorkerStart = join(directory, "allow-worker-start");
+  await writeFile(pythonLauncher, `#!/bin/sh
+set -eu
+if [ "$HYPERBOT_WORKER_PORT" != 0 ]; then
+  if [ ! -e "$HYPERBOT_PERSONAL_DIR/failed-worker-start" ]; then
+    touch "$HYPERBOT_PERSONAL_DIR/failed-worker-start"
+    exit 1
+  fi
+  while [ ! -e "$HYPERBOT_PERSONAL_DIR/allow-worker-start" ]; do sleep 0.1; done
+fi
+exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
+`, { mode: 0o700 });
   const env = {
-    HYPERBOT_PERSONAL_DIR: directory, HYPERBOT_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
+    HYPERBOT_PERSONAL_DIR: directory, HYPERBOT_PYTHON: pythonLauncher,
+    HYPERBOT_TEST_WORKER_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
     HYPERBOT_MODEL: "personal-fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
     HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_API_URL: "", HYPERBOT_API_TOKEN: "", HYPERBOT_CHAT_CREDENTIAL: "",
     HYPERBOT_BOT_ID: "", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_DISABLED_FEATURES: "",
@@ -75,10 +93,16 @@ test("personal startup keeps one owner and recovers its Bot while permitting a s
   const originalWorker = await workerPid(supervisor.child);
   assert(Number.isInteger(originalWorker));
   process.kill(originalWorker, "SIGKILL");
+  await waitFor(() => existsSync(failedWorkerStart));
+  const queued = await owner.sendMessage(first.conversationId, "Keep this task during the outage", randomUUID());
+  assert.equal(queued.state, "queued");
+  await writeFile(allowWorkerStart, "");
   await waitFor(async () => {
     const replacement = await workerPid(supervisor.child);
     return replacement && replacement !== originalWorker && (await owner.health()).status === "ready";
-  });
+  }, 20_000);
+  const completed = await owner.waitForRun(queued.id, undefined, AbortSignal.timeout(15_000));
+  assert.equal(completed.output, "Personal fixture answered.");
   assert.equal((await session()).conversationId, first.conversationId);
   await consoleMessage("After the Worker recovers");
 
@@ -119,6 +143,6 @@ test("personal startup keeps one owner and recovers its Bot while permitting a s
   await admin.addGroupMember(group.id, "user", user.id);
   assert.equal((await member.conversation(group.id)).kind, "group");
   await assert.rejects(member.conversation(first.conversationId), { status: 404 });
-  assert.equal((await admin.conversationMessages(first.conversationId)).length, 6);
+  assert.equal((await admin.conversationMessages(first.conversationId)).length, 8);
   await stop(standalone.child);
 });
