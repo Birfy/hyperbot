@@ -240,7 +240,7 @@ export class Queue {
   private scheduled?: Promise<void>;
   private wakeRequested = false;
   private stopping = false;
-  private retryAfter = 0;
+  private workerRetry?: ReturnType<typeof setTimeout>;
   private computerRetry?: ReturnType<typeof setTimeout>;
   private readonly offered = new Map<string, PreparedContext>();
   private readonly active = new Map<string, { control: AbortController; done: Promise<void>; workerId?: string }>();
@@ -281,6 +281,7 @@ export class Queue {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    clearTimeout(this.workerRetry);
     clearTimeout(this.computerRetry);
     await this.scheduled;
     await Promise.all([...this.active.values()].map(({ done }) => done));
@@ -314,9 +315,13 @@ export class Queue {
       this.offered.delete(pause.runId);
       this.trackControl(pause.runId, this.discard(pause.runId, pause.continuation, pause.workerId ?? undefined));
     }
-    if (Date.now() < this.retryAfter || this.active.size >= this.concurrency) return;
+    if (this.workerRetry || this.active.size >= this.concurrency) return;
     const workerId = this.runtime.workerId ? await this.runtime.workerId() : undefined;
-    if (this.stopping || workerId === null || Date.now() < this.retryAfter) return;
+    if (this.stopping || this.workerRetry) return;
+    if (workerId === null) {
+      this.scheduleWorkerRetry();
+      return;
+    }
     if (workerId) {
       for (const runId of this.store.interruptLostContinuations(workerId)) this.offered.delete(runId);
     }
@@ -336,6 +341,14 @@ export class Queue {
       }).catch((error: unknown) => this.report(error, run.id));
       this.active.set(run.id, { control, done, workerId });
     }
+  }
+
+  private scheduleWorkerRetry(): void {
+    if (this.stopping || this.workerRetry) return;
+    this.workerRetry = setTimeout(() => {
+      this.workerRetry = undefined;
+      this.wake();
+    }, 1_000).unref();
   }
 
   private scheduleComputerRetry(): void {
@@ -422,7 +435,7 @@ export class Queue {
         return;
       }
       if (error instanceof WorkerUnavailable) {
-        this.retryAfter = Date.now() + 1_000;
+        this.scheduleWorkerRetry();
         if (!pause) {
           this.store.requeueUnstarted(run);
           this.offered.delete(run.id);

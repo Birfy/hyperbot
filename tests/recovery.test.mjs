@@ -291,6 +291,32 @@ test("caller timeout stops one execution and lets automation retry on the same W
   }
 });
 
+test("queued work resumes after Worker readiness returns without another submission", { timeout: 12_000 }, async (t) => {
+  const probedUnavailable = Promise.withResolvers();
+  const executions = [];
+  let workerAvailable = false;
+  const client = await workbench(t, {
+    async workerId() {
+      if (workerAvailable) return "a".repeat(32);
+      probedUnavailable.resolve();
+      return null;
+    },
+    async execute({ runId }) {
+      executions.push(runId);
+      return { protocol: 1, runId, output: "Worker recovered." };
+    },
+  });
+  const bot = await client.createBot("Bot", "Run after the Worker becomes ready.");
+  const queued = await client.createRun(bot.id, "Wait in the queue", randomUUID());
+  await probedUnavailable.promise;
+  assert.equal((await client.getRun(queued.id)).state, "queued");
+  assert.deepEqual(executions, []);
+  workerAvailable = true;
+  const finished = await client.waitForRun(queued.id, undefined, AbortSignal.timeout(3_500));
+  assert.deepEqual([finished.id, finished.output], [queued.id, "Worker recovered."]);
+  assert.deepEqual(executions, [queued.id]);
+});
+
 test("a Worker replacement between readiness and acceptance releases the lease and retries unstarted work", { timeout: 25_000 }, async (t) => {
   const first = "a".repeat(32);
   const next = "b".repeat(32);
