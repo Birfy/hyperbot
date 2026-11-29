@@ -160,13 +160,17 @@ test("run, conversation and group streams wake on local commits and replay commi
   const group = await client.createGroup("Updates");
   const bot = await client.createBot("Bot", "Wait for the test handoff.");
   const conversation = await client.createConversation(bot.id);
+  const emptyConversation = await client.createConversation(bot.id);
   const run = await client.sendMessage(conversation.id, "Wait for completion.", randomUUID());
   await started.promise;
   const running = store.eventsAfter(run.id, 0).at(-1);
   assert.equal(running?.state, "running");
+  assert.deepEqual(await client.conversationRunSnapshot(emptyConversation.id), { runs: [], eventCursor: 0 });
+  const snapshot = await client.conversationRunSnapshot(conversation.id);
+  assert.deepEqual(snapshot, { runs: await client.listRuns(conversation.id), eventCursor: running.id });
 
   const runStream = client.events(run.id, running.id, signal.signal);
-  const conversationStream = client.conversationEvents(conversation.id, running.id, signal.signal);
+  const conversationStream = client.conversationEvents(conversation.id, snapshot.eventCursor, signal.signal);
   const allRunEvents = client.runEvents({}, running.id, signal.signal);
   const groupStream = client.groupEvents(group.id, 0, signal.signal);
   const runUpdate = observe(`run:${run.id}`, runStream);

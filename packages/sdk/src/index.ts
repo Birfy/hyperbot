@@ -4,7 +4,7 @@ import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conver
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
-  ConversationDetails, ConversationMember, ConversationPage, Group,
+  ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
@@ -481,6 +481,10 @@ export class HyperbotClient {
 
   listRuns(conversationId: string): Promise<Run[]> {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/runs`);
+  }
+
+  conversationRunSnapshot(conversationId: string): Promise<ConversationRunSnapshot> {
+    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/runs?includeEventCursor=1`);
   }
 
   getRun(id: string): Promise<Run> {

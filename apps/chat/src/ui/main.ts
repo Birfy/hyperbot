@@ -1,4 +1,4 @@
-import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
+import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, ConversationRunSnapshot, Group, GroupChatPage, GroupDispatch,
   GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
   RunSummary, ScheduleOccurrence } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
@@ -178,8 +178,8 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       applyHistory(current, history);
       $<HTMLTextAreaElement>("#message-text").value = draftText(current);
       drawReferences(current);
-      await refreshPrivate(current);
-      if (thread === current) subscribe(current, `/api/conversations/${segment(conversation.id)}/events`);
+      const cursor = await refreshPrivate(current, true);
+      if (thread === current) subscribe(current, `/api/conversations/${segment(conversation.id)}/events`, cursor);
     } else {
       const path = `/api/groups/${segment(current.id)}`;
       const page = await api<GroupChatPage>(`${path}/chat`);
@@ -401,12 +401,15 @@ function loadPage(current: Thread, page: GroupChatPage | ConversationPage, prepe
   if (prepend || first === undefined || first === page.messages[0]?.id) current.before = page.before;
 }
 
-async function refreshPrivate(current: Thread) {
+async function refreshPrivate(current: Thread, includeEventCursor = false) {
   if (!current.conversationId) return;
   const request = ++current.privateRefresh;
   const path = `/api/conversations/${segment(current.conversationId)}`;
+  const snapshot = includeEventCursor && has("conversation-run-snapshot")
+    ? await api<ConversationRunSnapshot>(`${path}/runs?includeEventCursor=1`) : undefined;
+  // The message view must be read at or after the run watermark.
   const [runs, messages] = await Promise.all([
-    api<Run[]>(`${path}/runs`),
+    snapshot?.runs ?? api<Run[]>(`${path}/runs`),
     has("message-quotes") ? api<ConversationPage>(`${path}/chat`) : undefined,
   ]);
   if (thread !== current || request !== current.privateRefresh) return;
@@ -417,6 +420,7 @@ async function refreshPrivate(current: Thread) {
   drawHeader(current);
   drawLog(current);
   void refreshArtifacts(current, runs.filter(({ state }) => isDone(state) || state === "waiting_user").slice(-8).map(({ id }) => id));
+  return snapshot?.eventCursor;
 }
 
 function pruneMentions(current: Thread) {

@@ -62,10 +62,12 @@ test("previous and installed SDKs and independently built extensions work with t
   assert(sdkFile.startsWith(consumerModules));
   assert((await realpath(resolveInstalled("@hyperbot/contracts/worker-protocol-v1.json"))).startsWith(consumerModules));
   await writeFile(join(consumer, "client.mts"), `
-    import type { Run, Schedule, ScheduleSpec, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
+    import type { ConversationRunSnapshot, Run, Schedule, ScheduleSpec, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
     import { HyperbotClient } from "@hyperbot/sdk";
     export const readRun = (url: string, token: string, id: string): Promise<Run> =>
       new HyperbotClient(url, token).getRun(id);
+    export const readConversationRuns = (client: HyperbotClient, id: string): Promise<ConversationRunSnapshot> =>
+      client.conversationRunSnapshot(id);
     export const createSchedule = (client: HyperbotClient, spec: ScheduleSpec): Promise<Schedule> =>
       client.createAutomation("schedule", spec);
     export const createWebhook = (client: HyperbotClient, spec: WebhookSpec): Promise<WebhookRegistration> =>
@@ -227,6 +229,9 @@ test("previous and installed SDKs and independently built extensions work with t
   installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
   assert.equal((await installed.getRun(final.id)).output, final.output);
+  assert.deepEqual(await installed.conversationRunSnapshot("legacy-private"), {
+    runs: await client.listRuns("legacy-private"), eventCursor: events.at(-1).id,
+  });
   assert.deepEqual((await installed.runContext(final.id)).memoryRecall, memoryRecall);
   const replayedEvents = [];
   for await (const event of installed.runEvents({ runId: final.id }, events[0].id, AbortSignal.timeout(5_000))) {

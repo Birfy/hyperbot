@@ -325,7 +325,7 @@ const automation = new HyperbotClient(baseUrl, token);
 
 私聊和群聊使用相同的消息契约。用 SDK 的 `conversation` 和 `conversationMembers` 获取会话类型、成员和角色，再用 `postMessage(conversationId, message, key)` 发送消息。私聊自动交给选定 Bot，群聊可用 `mentionedBotIds` 点名。返回值包含已提交的消息和关联运行。会话消息的幂等键按会话和发信人检查。
 
-用 `conversationChat` 加载近期消息和相关任务，以返回的 `eventCursor` 启动 `messageEvents`，即可收到同一会话后续提交的消息。用 `before` 加载更早的历史，或用 `conversationMessages` 从指定消息向后读取。支持 `conversation-run-events` 的基座可用同一个 `conversationEvents` 接口订阅私聊和群聊的任务进度。消息事件与任务事件使用各自的游标。移除成员或撤销应用授权会停止相应访问。
+用 `conversationChat` 加载近期消息和相关任务，以返回的 `eventCursor` 启动 `messageEvents`，即可收到同一会话后续提交的消息。用 `before` 加载更早的历史，或用 `conversationMessages` 从指定消息向后读取。支持 `conversation-run-events` 的基座可用同一个 `conversationEvents` 接口订阅私聊和群聊的任务进度。支持 `conversation-run-snapshot` 时，打开私聊可先用 `conversationRunSnapshot` 读取任务及其游标，再用这个游标启动 `conversationEvents`。消息事件与任务事件使用各自的游标。移除成员或撤销应用授权会停止相应访问。
 
 消息可以引用当前用户有权使用的文件。群聊引用该群已发布的文件。私聊可以引用自身产物、已获授权的群文件或显式共享给当前应用和账号的文件。执行时再次校验引用权限。
 

@@ -28,7 +28,7 @@ import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules
 import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
-  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
+  type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage, type ConversationRunSnapshot,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
@@ -350,6 +350,15 @@ export class Store implements MemoryStore {
 
   listRuns(conversationId: string): Run[] {
     return this.db.all(`SELECT ${runColumns} FROM runs WHERE conversation_id = ? ORDER BY rowid`, conversationId);
+  }
+
+  conversationRunSnapshot(conversationId: string): ConversationRunSnapshot {
+    // Capture the watermark before reading runs so concurrent commits remain eligible for replay.
+    const { eventCursor } = this.db.get<{ eventCursor: number }>(`
+      SELECT COALESCE(MAX((SELECT MAX(id) FROM events WHERE run_id = runs.id)), 0) AS eventCursor
+      FROM runs WHERE conversation_id = ?
+    `, conversationId)!;
+    return { runs: this.listRuns(conversationId), eventCursor };
   }
 
   groupChatPage(groupId: string, before?: string, principal?: Principal): GroupChatPage | undefined {

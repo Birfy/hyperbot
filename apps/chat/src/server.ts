@@ -46,7 +46,9 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
       await client.deleteMemory(params.id, params.memoryId, expected === undefined ? undefined : Number(expected));
       return reply.code(204).send();
     });
-  app.get<Id>("/api/conversations/:id/runs", ({ params, localClient: client }) => client.listRuns(params.id));
+  app.get<Id & { Querystring: { includeEventCursor?: string } }>("/api/conversations/:id/runs",
+    ({ params, query, localClient: client }) => query.includeEventCursor === "1"
+      ? client.conversationRunSnapshot(params.id) : client.listRuns(params.id));
   app.get<Id & { Querystring: { before?: string } }>("/api/conversations/:id/chat",
     ({ params, query, localClient: client }) => client.conversationChat(params.id, query.before));
   app.post<WithBody<Key & GroupMessageInput>>("/api/conversations/:id/dispatch",

@@ -266,7 +266,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares", "run-input-artifacts",
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
@@ -322,10 +322,11 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const previews = store.conversations.privatePreviews(conversations.map(({ id }) => id), principal.userId, principal.appId);
     return conversations.map((conversation) => ({ ...conversation, preview: previews.get(conversation.id) ?? null }));
   });
-  app.get<{ Params: { id: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { includeEventCursor?: string } }>("/v1/conversations/:id/runs", async (request, reply) => {
     if (!request.principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
-    if (!usableConversation(request.params.id, request.principal)) return issue(reply, 404, "conversation_not_found");
-    return store.listRuns(request.params.id);
+    const { id } = request.params;
+    if (!usableConversation(id, request.principal)) return issue(reply, 404, "conversation_not_found");
+    return request.query.includeEventCursor === "1" ? store.conversationRunSnapshot(id) : store.listRuns(id);
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id", async ({ params, principal }, reply) =>
     readableConversation(params.id, principal) ?? issue(reply, 404, "conversation_not_found"));

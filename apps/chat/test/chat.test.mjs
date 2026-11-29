@@ -162,11 +162,33 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     await preview.getByText("第一段，第二段，断线期间的内容", { exact: true }).waitFor();
     const resumed = await client.getRun(run.id);
     assert.deepEqual([resumed.state, resumed.output], ["running", null]);
-    finish.resolve();
-    const reply = page.getByText("第一段，第二段，断线期间的内容，完成。", { exact: true });
-    await reply.waitFor();
-    assert.equal(await reply.count(), 1);
-    await preview.waitFor({ state: "hidden" });
+
+    const expectedCursor = store.eventsAfter(run.id, 0).at(-1).id;
+    const returnedPage = await context.newPage();
+    const openingCursor = Promise.withResolvers();
+    const connect = Promise.withResolvers();
+    await returnedPage.route(`**/api/conversations/${conversation.id}/events?*`, async (route) => {
+      openingCursor.resolve(Number(new URL(route.request().url()).searchParams.get("cursor")));
+      await connect.promise;
+      await route.continue();
+    });
+    try {
+      await returnedPage.goto(page.url(), { waitUntil: "domcontentloaded" });
+      await returnedPage.locator("[data-stream-output]").getByText("第一段，第二段，断线期间的内容", { exact: true }).waitFor();
+      assert.equal(await openingCursor.promise, expectedCursor);
+      finish.resolve();
+      await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000));
+      connect.resolve();
+      for (const tab of [page, returnedPage]) {
+        const reply = tab.getByText("第一段，第二段，断线期间的内容，完成。", { exact: true });
+        await reply.waitFor();
+        assert.equal(await reply.count(), 1);
+        await tab.locator("[data-stream-output]").waitFor({ state: "hidden" });
+      }
+    } finally {
+      connect.resolve();
+      await returnedPage.close();
+    }
   } finally {
     sendSecond.resolve();
     sendOffline.resolve();

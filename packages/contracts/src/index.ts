@@ -260,6 +260,7 @@ export interface ConversationPage {
   eventCursor: number;
   before: string | null;
 }
+export interface ConversationRunSnapshot { runs: Run[]; eventCursor: number }
 export interface MessageEvent {
   id: number; at: string; conversationId: string; type: "conversation.message.created"; message: Message;
 }

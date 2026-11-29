@@ -157,6 +157,10 @@ test("the same conversation API sends private and group messages, scopes keys an
   await assert.rejects(member.conversationMessages(privateChat.id), { status: 404 });
   await assert.rejects(member.conversationMembers(privateChat.id), { status: 404 });
   await assert.rejects(member.messageEvents(privateChat.id).next(), { status: 404 });
+  await assert.rejects(member.conversationRunSnapshot(privateChat.id), { status: 403, code: "scope_required" });
+  const botApp = await owner.createApplication("Bot reader", ["bots"]);
+  const botReader = new HyperbotClient(base, await owner.issueAppCredential(botApp.id, user.id));
+  await assert.rejects(botReader.conversationRunSnapshot(privateChat.id), { status: 404, code: "conversation_not_found" });
 
   const key = "same-key";
   const question = await owner.postMessage(privateChat.id, { input: "Private request" }, key);
