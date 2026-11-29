@@ -1098,6 +1098,13 @@ async function perform(button: HTMLButtonElement) {
       }
       break;
     case "automations": return automations(ownedBots(), overview.groups, overview.features, {
+      async createConnectorTrigger(spec, reload) {
+        const pending = has("connector-trigger-creation-idempotency")
+          ? await pendingDispatches.prepare([overview.user.id, "create-connector-trigger", spec]) : undefined;
+        await api("/api/connector-triggers", { ...spec, key: pending?.key });
+        await reload();
+        if (pending) pendingDispatches.complete(pending);
+      },
       async createWebhook(spec, reveal) {
         const pending = has("webhook-creation-idempotency")
           ? await pendingDispatches.prepare([overview.user.id, "create-webhook", spec]) : undefined;

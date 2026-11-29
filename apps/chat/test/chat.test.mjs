@@ -250,6 +250,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const signingKey = "browser-project-signing-key";
   const verifier = new ComposioSdkTransport("browser-project-fixture");
   const disabledTriggers = [];
+  let createdTriggers = 0;
   let remoteRevocationAttempts = 0;
   let authorizationCallback;
   const connector = new ComposioProvider(store, {
@@ -260,6 +261,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
     async isActive(account) { return account.remoteId === "ca_browser_second"; },
     async createTrigger(account, slug, config) {
       assert.deepEqual([account.remoteId, slug, config], ["ca_browser_github", triggerSlug, { owner: "demo", repo: "updates" }]);
+      createdTriggers++;
       return "ti_browser_github";
     },
     async disableTrigger(id) {
@@ -457,10 +459,22 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await triggerForm.getByLabel("名称", { exact: true }).fill("提交提醒");
   await triggerForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
   await triggerForm.getByLabel("任务指令").fill("汇总本次提交。");
+  const lostTrigger = Promise.withResolvers();
+  await page.route("**/api/connector-triggers", async (route) => {
+    const response = await route.fetch();
+    assert(response.ok());
+    const rule = await response.json();
+    await route.abort();
+    lostTrigger.resolve(rule);
+  }, { times: 1 });
+  await triggerForm.getByRole("button", { name: "订阅事件" }).click();
+  const committedTrigger = await lostTrigger.promise;
   await triggerForm.getByRole("button", { name: "订阅事件" }).click();
   const triggerRow = automations.getByRole("listitem").filter({ hasText: "提交提醒" });
   await triggerRow.getByText(triggerSlug, { exact: true }).waitFor();
   const [trigger] = await sdk.listConnectorTriggers();
+  assert.deepEqual(await sdk.listConnectorTriggers(), [committedTrigger]);
+  assert.equal(createdTriggers, 1);
   assert.deepEqual([trigger.conversationId, trigger.trigger], [null, triggerSlug]);
   await triggerRow.getByRole("button", { name: "运行记录" }).click();
   await triggerRow.getByText("还没有运行记录。", { exact: true }).waitFor();

@@ -44,6 +44,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const links = [];
   const operations = [];
   const disabled = [];
+  let triggerCreations = 0;
   const cancelled = new Set();
   const definitionsByRun = new Map();
   const eventStarted = Promise.withResolvers();
@@ -96,6 +97,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       assert.equal(account.remoteId, "ca_example_1");
       assert.equal(slug, commit);
       assert.deepEqual(params, { owner: "acme", repo: "docs" });
+      triggerCreations++;
       return "ti_repo";
     },
     async disableTrigger(remoteId) {
@@ -234,10 +236,16 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.deepEqual([revokedGrant.state, revokedGrant.error], ["failed", "execution_authorization_revoked"]);
   assert.equal(operations.length, 1);
 
-  const rule = await owner.createAutomation("composio", {
+  const triggerSpec = {
     connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Commit", botId: bot.id, groupId: group.id,
     instruction: "Review the event", payloadFields: ["message"],
-  });
+  };
+  const triggerKey = "create-commit-subscription";
+  const rule = await owner.createAutomation("composio", triggerSpec, triggerKey);
+  assert.deepEqual(await owner.createConnectorTrigger({ ...triggerSpec, triggerConfig: { repo: "docs", owner: "acme" } }, triggerKey), rule);
+  await assert.rejects(owner.createConnectorTrigger({ ...triggerSpec, name: "Other subscription" }, triggerKey),
+    { status: 409, code: "idempotency_conflict" });
+  assert.equal(triggerCreations, 1);
   assert.equal(rule.enabled, true);
   assert.equal(rule.remoteId, undefined);
   function event(eventId, metadata = {}, data = { message: "Release", secret: "outside field policy" }, invalid = false, signal) {
@@ -326,9 +334,12 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   await owner.disableConnectorTrigger(rule.id);
   await owner.disableConnectorTrigger(rule.id);
   assert.equal((await owner.listConnectorTriggers())[0].remoteDisable, "confirmed");
+  assert.deepEqual(await owner.createConnectorTrigger(triggerSpec, triggerKey), { ...rule, enabled: false, remoteDisable: "confirmed" });
   const privateRule = await owner.createConnectorTrigger(privateSpec);
   assert.equal(privateRule.remoteDisable, undefined);
   assert.deepEqual([privateRule.id, privateRule.conversationId, privateRule.groupId], [rule.id, conversation.id, null]);
+  await assert.rejects(owner.createConnectorTrigger(triggerSpec, triggerKey), { status: 409, code: "connector_trigger_creation_superseded" });
+  assert.equal(triggerCreations, 2);
   beforeRebind.release.resolve();
   assert.equal((await obsoleteDelivery).status, 204);
   assert(!(await owner.connectorTriggerHistory(privateRule.id)).some(({ eventId }) => eventId === beforeRebind.id));
@@ -427,6 +438,71 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     assert.equal((await callback(3)).status, 400);
   } finally { mockedTime.mock.restore(); }
   assert.equal((await owner.listConnections()).length, 2);
+});
+
+test("Composio subscription creation receipts survive an uncertain response and a server restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-trigger-creation-"));
+  const database = join(directory, "base.sqlite");
+  const token = "trigger-creation-owner-token";
+  let app;
+  t.after(async () => { try { await app?.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
+  const seed = new Store(database);
+  const principal = seed.access.admin();
+  const bot = seed.createBot("Reporter", "Review a commit.");
+  seed.connections.saveLink(randomUUID(), "creation-recovery", principal, "github", "ac_fixture", "ca_fixture", Date.now() + 60_000);
+  assert(seed.connections.activateLink(seed.connections.link("creation-recovery")));
+  const [account] = seed.connections.list(principal.userId);
+  seed.close();
+
+  const spec = { connectionId: account.id, botId: bot.id, trigger: commit, triggerConfig: { owner: "acme", repo: "docs" },
+    name: "Commit report", instruction: "Review the commit." };
+  const key = "commit-report-subscription";
+  const native = new ComposioSdkTransport("fixture-project-key");
+  t.mock.method(native.client.triggers, "getType", async () => ({ config: { type: "object" } }));
+  t.mock.method(native.client.triggers, "disable", async () => {});
+  const remote = new Map();
+  const upsert = t.mock.method(native.client.triggers, "create", async (user, trigger, body) => {
+    assert.deepEqual([user, trigger, body.connectedAccountId, body.triggerConfig.owner], [principal.userId, commit, "ca_fixture", "acme"]);
+    const configKey = JSON.stringify(body);
+    if (remote.has(configKey)) return { triggerId: remote.get(configKey) };
+    remote.set(configKey, `ti_recovered_${remote.size}`);
+    throw new Error("Fixture lost the provider response after accepting the upsert");
+  });
+  const customCreate = t.mock.fn(async () => assert.fail("A replacement transport cannot replay the uncertain upsert"));
+  const policy = readConnectorPolicy(JSON.stringify({ github: { authConfigId: "ac_fixture", tools: {}, triggers: [commit] } }));
+  async function open(transport) {
+    const store = new Store(database);
+    const connector = new ComposioProvider(store, transport, policy, new URL("http://127.0.0.1"), secret);
+    app = createApi({ store, token, connector, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      runtime: { execute: async () => assert.fail("No event was delivered") } });
+    return new HyperbotClient(await app.listen({ port: 0, host: "127.0.0.1" }), token);
+  }
+  let client = await open(native);
+  await assert.rejects(client.createConnectorTrigger(spec, key), { status: 502, code: "connector_trigger_unavailable" });
+  assert.deepEqual(await client.listConnectorTriggers(), []);
+  await app.close();
+  client = await open({ createTrigger: customCreate });
+  await assert.rejects(client.createConnectorTrigger(spec, key), { status: 409, code: "connector_trigger_creation_outcome_unknown" });
+  assert.equal(customCreate.mock.callCount(), 0);
+  await app.close();
+  client = await open(native);
+  await assert.rejects(client.createConnectorTrigger({ ...spec, triggerConfig: { owner: "acme", repo: "other" } }, key),
+    { status: 409, code: "idempotency_conflict" });
+  const rule = await client.createAutomation("composio", spec, key);
+  assert.equal(remote.size, 1);
+  assert.equal((await client.listConnectorTriggers())[0].id, rule.id);
+  await app.close();
+  client = await open(native);
+  assert.deepEqual(await client.createConnectorTrigger(spec, key), rule);
+  assert.equal(upsert.mock.callCount(), 2);
+
+  const second = { ...spec, triggerConfig: { ...spec.triggerConfig, repo: "other" } };
+  await assert.rejects(client.createConnectorTrigger(second, "lost-other-report"), { status: 502 });
+  const replacement = await client.createConnectorTrigger(second, "replace-other-report");
+  await client.disableConnectorTrigger(replacement.id);
+  await assert.rejects(client.createConnectorTrigger(second, "lost-other-report"),
+    { status: 409, code: "connector_trigger_creation_superseded" });
+  assert.equal(upsert.mock.callCount(), 4);
 });
 
 test("legacy connection and trigger revocations stay pending until remote receipts survive restart", async (t) => {

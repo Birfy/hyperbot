@@ -79,6 +79,8 @@ const errors: Record<string, string> = {
   connector_trigger_unavailable: "无法订阅应用事件。请检查账号授权和事件配置。",
   invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
   connector_trigger_change_in_progress: "该账号的事件订阅正在更新。请稍后重试。",
+  connector_trigger_creation_superseded: "此订阅已有更新。请刷新自动化列表查看当前状态。",
+  connector_trigger_creation_outcome_unknown: "远端订阅结果未知。请先在连接服务中核对订阅状态。",
   memory_version_conflict: "这条记忆已在别处更新。请核对最新内容后再试。",
 };
 

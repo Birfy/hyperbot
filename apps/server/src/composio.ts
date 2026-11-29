@@ -148,6 +148,10 @@ export class ComposioProvider implements ScopedToolProvider {
     }
   }
 
+  get triggerUpsertBinding(): string | null {
+    return this.transport instanceof ComposioSdkTransport ? "composio-trigger-upsert-v1" : null;
+  }
+
   toolkits(): ConnectorToolkit[] {
     return Array.from(this.policy, ([slug, config]) => ({ slug, tools: Object.keys(config.tools), triggers: config.triggers }));
   }

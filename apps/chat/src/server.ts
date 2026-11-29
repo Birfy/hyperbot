@@ -113,7 +113,10 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   });
   app.get("/api/connectors", ({ localClient: client }) => client.connectorToolkits());
   app.get("/api/connector-triggers", ({ localClient: client }) => client.listConnectorTriggers({ includeLatest: true }));
-  app.post<{ Body: ConnectorTriggerSpec }>("/api/connector-triggers", ({ body, localClient: client }) => client.createConnectorTrigger(body));
+  app.post<{ Body: ConnectorTriggerSpec & { key?: string } }>("/api/connector-triggers", ({ body: { key, ...spec }, localClient: client }, reply) => {
+    if (key !== undefined && !validKey(key)) return reply.code(400).send({ error: "invalid_idempotency_key" });
+    return client.createConnectorTrigger(spec, key);
+  });
   app.get<Id>("/api/connector-triggers/:id/history", ({ params, localClient: client }) => client.connectorTriggerHistory(params.id));
   app.delete<Id>("/api/connector-triggers/:id", async ({ params, localClient: client }, reply) => {
     await client.disableConnectorTrigger(params.id);

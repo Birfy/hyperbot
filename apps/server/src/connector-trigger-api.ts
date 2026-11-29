@@ -1,10 +1,15 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { isObject, type ComposioProvider, type VerifiedTriggerEvent } from "./composio.js";
-import { field, issue, value } from "./http.js";
+import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
 import { payloadDigest, WebhookVerificationAborted, withWebhookVerification } from "./webhooks.js";
+
+function requestDigest(input: unknown): string {
+  return payloadDigest(Buffer.from(JSON.stringify(input, (_name, entry: unknown) => isObject(entry)
+    ? Object.fromEntries(Object.keys(entry).sort().map((field) => [field, entry[field]])) : entry)));
+}
 
 export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ComposioProvider,
                                              wake: () => void, stopping: AbortSignal) {
@@ -34,9 +39,11 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     return store.automationDeliveries("composio", id, request.principal);
   });
 
-  async function create(request: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
+  async function create(request: Pick<FastifyRequest, "body" | "principal" | "headers">, reply: FastifyReply) {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
-    const { body, principal } = request;
+    const { body, principal, headers } = request;
+    const key = headers["idempotency-key"];
+    if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
     const connectionId = field(body, "connectionId", 64);
     const botId = field(body, "botId", 64);
     const name = field(body, "name", 100);
@@ -64,16 +71,27 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       && store.access.canUsePrincipal(principal, "connections")
       && store.canConfigureAutomation(principal, botId, target);
     if (!destinationAvailable()) return issue(reply, 404, "automation_destination_unavailable");
+    const spec = { connectionId, trigger, triggerConfig, name, botId, instruction, payloadFields: [...new Set(payloadFields)], ...target };
+    const upsertHash = requestDigest([connectionId, trigger, triggerConfig]);
+    const creation = key === undefined ? undefined : {
+      key, hash: requestDigest(spec), retryBinding: connector.triggerUpsertBinding, upsertHash,
+    };
+    if (creation) {
+      const replay = connectorTriggers.creationReplay(principal, creation);
+      if (replay === "conflict") return issue(reply, 409, "idempotency_conflict");
+      if (replay === "superseded") return issue(reply, 409, "connector_trigger_creation_superseded");
+      if (replay === "outcome_unknown") return issue(reply, 409, changingTriggers.has(connectionId)
+        ? "connector_trigger_change_in_progress" : "connector_trigger_creation_outcome_unknown");
+      if (replay) return reply.code(200).send(replay);
+    }
     if (changingTriggers.has(connectionId)) return issue(reply, 409, "connector_trigger_change_in_progress");
     changingTriggers.add(connectionId);
     try {
+      if (creation) connectorTriggers.reserveCreation(principal, creation);
       const remoteId = await connector.transport.createTrigger(account, trigger, triggerConfig, destinationAvailable);
       if (!destinationAvailable()) return issue(reply, 409, "connector_trigger_unavailable");
       const previous = connectorTriggers.forRemoteId(remoteId);
-      const rule = connectorTriggers.save({
-        connectionId, trigger, triggerConfig, name, botId, instruction,
-        payloadFields: [...new Set(payloadFields)], ...target,
-      }, principal, remoteId);
+      const rule = connectorTriggers.save(spec, principal, remoteId, { request: creation, upsertHash });
       if (!rule) return issue(reply, 409, "connector_trigger_conflict");
       if (previous) reboundAt.set(rule.id, ++bindingRevision);
       return reply.code(201).send(rule);

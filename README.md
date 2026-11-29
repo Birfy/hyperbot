@@ -548,6 +548,8 @@ HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools":{"GIT
 
 应用使用 `createConnectorTrigger` 创建绑定账号和仓库的提交事件。管理员在 Composio 项目中注册 `/v1/hooks/composio`，将签名密钥填为 `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`。基座用官方 SDK 对原始请求体验签，并按触发器、账号及事件 ID 校验和去重。`payloadFields` 决定哪些事件字段进入任务。规则可绑定同一 Bot 的私聊，或绑定群聊并指定接手 Bot。停用规则后，基座立即停止接收该规则的事件。若 Composio 尚未确认，自动化面板会保留重试入口，SDK 可从 `listConnectorTriggers` 读取 `remoteDisable`，并用原规则 ID 调用 `disableConnectorTrigger` 补做停用。同一账号有订阅变更进行时，新的订阅变更可在请求完成后重试。 [Composio 账号授权](https://docs.composio.dev/docs/auth-configuration/connected-accounts) · [Composio 事件接收](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
 
+支持 `connector-trigger-creation-idempotency` 的基座可接收 `createConnectorTrigger(spec, key)` 或 `createAutomation("composio", spec, key)` 的创建键。HTTP 客户端使用 `Idempotency-Key`。已保存的订阅在重试时返回原规则。若内置 Composio 传输没收到远端回执，重试会固定到同一个账号、触发类型和配置，使用 Composio 的幂等更新。自定义传输的结果未知时需要先查证。规则重新绑定或相同远端配置已由新请求保存后，过期的创建键返回 `connector_trigger_creation_superseded`。 [Composio 触发器更新接口](https://docs.composio.dev/reference/api-reference/triggers/postTriggerInstancesBySlugUpsert)
+
 运行 `pnpm test:composio`，用已授权的 Composio 账号从 Hyperbot 群聊经 Agent Core 读取测试仓库。验收通过回调确认账号状态，并核对固定仓库参数、独立应用的权限和本地授权撤销。测试使用本地确定性模型。除项目密钥外，提供 `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`、`HYPERBOT_COMPOSIO_LIVE_USER_ID`、`HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID` 和 `HYPERBOT_COMPOSIO_LIVE_REPO`，仓库格式为 `owner/repo`。GitHub Actions 可在 `main` 手动触发此只读验收。
 
 ## 代码入口

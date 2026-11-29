@@ -888,3 +888,18 @@ export function migrateWebhookCreationRequests(db: Sqlite): void {
     PRAGMA user_version = 49;
   `));
 }
+
+export function migrateConnectorTriggerCreationRequests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS connector_trigger_creation_requests (
+      owner_id TEXT NOT NULL, application_scope TEXT NOT NULL, request_key TEXT NOT NULL,
+      request_hash TEXT NOT NULL, trigger_id TEXT REFERENCES connector_triggers(id) ON DELETE CASCADE,
+      retry_binding TEXT, upsert_hash TEXT NOT NULL, superseded INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (owner_id, application_scope, request_key)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS connector_trigger_creation_requests_by_rule ON connector_trigger_creation_requests(trigger_id);
+    CREATE INDEX IF NOT EXISTS connector_trigger_pending_upserts ON connector_trigger_creation_requests(upsert_hash)
+      WHERE trigger_id IS NULL AND superseded = 0;
+    PRAGMA user_version = 50;
+  `));
+}

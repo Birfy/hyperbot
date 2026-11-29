@@ -1,4 +1,4 @@
-import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationDestinations, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
+import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationDestinations, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec, Conversation,
   Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, ScheduleSpec, WebhookAuthentication, WebhookCreation,
   WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
@@ -7,6 +7,7 @@ import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, noti
 type WebhookDialogReceipt = { id: string; authentication?: WebhookAuthentication } &
   ({ secret: string; rotated?: true } | { replayed: true; enabled: boolean });
 type AutomationActions = {
+  createConnectorTrigger(spec: ConnectorTriggerSpec, reload: () => Promise<void>): Promise<void>;
   createSchedule(spec: ScheduleSpec, reload: () => Promise<void>): Promise<void>;
   runSchedule(id: string): Promise<ScheduleOccurrence>;
   createWebhook(spec: WebhookSpec, reveal: (result: WebhookCreation) => Promise<void>): Promise<void>;
@@ -275,11 +276,10 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       void submitted(triggerForm, async () => {
         const value = formValues(triggerForm);
         const triggerConfig = jsonObject(value("triggerConfig"), "事件配置应为 JSON 对象。");
-        await api("/api/connector-triggers", {
+        await actions.createConnectorTrigger({
           ...inputFields(value), connectionId: value("connectionId"), trigger: value("trigger"),
           triggerConfig, payloadFields: payloadFields(value("payload")),
-        });
-        await reload();
+        }, reload);
       });
     };
   }

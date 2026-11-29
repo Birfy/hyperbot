@@ -4,6 +4,7 @@ import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
 export type ConnectorTriggerRecord = ConnectorTrigger & { userId: string; appId: string | null; remoteId: string };
+type CreationRequest = { key: string; hash: string; retryBinding: string | null; upsertHash: string };
 type Row = Omit<ConnectorTriggerRecord, "payloadFields" | "enabled" | "remoteDisable"> & {
   payloadFields: string; enabled: number; disableConfirmed: number;
 };
@@ -31,27 +32,58 @@ export class ConnectorTriggerStore {
     return row && this.decode(row);
   }
 
-  save(spec: ConnectorTriggerSpec, principal: Principal, remoteId: string): ConnectorTrigger | undefined {
-    const prior = this.forRemoteId(remoteId);
-    if (prior && (prior.enabled || prior.userId !== principal.userId || prior.connectionId !== spec.connectionId)) return undefined;
-    if (prior) {
-      return this.db.transaction(() => {
+  creationReplay(principal: Principal, { key, hash, retryBinding }: CreationRequest):
+    ConnectorTrigger | "conflict" | "superseded" | "outcome_unknown" | undefined {
+    const receipt = this.db.get<{ triggerId: string | null; hash: string; retryBinding: string | null; superseded: number }>(`
+      SELECT trigger_id AS triggerId, request_hash AS hash, retry_binding AS retryBinding, superseded FROM connector_trigger_creation_requests
+      WHERE owner_id = ? AND application_scope = ? AND request_key = ?
+    `, principal.userId, principal.appId ?? "", key);
+    if (!receipt) return undefined;
+    if (receipt.hash !== hash) return "conflict";
+    if (receipt.superseded) return "superseded";
+    if (receipt.triggerId) return this.public(this.get(receipt.triggerId)!);
+    if (!retryBinding || receipt.retryBinding !== retryBinding) return "outcome_unknown";
+  }
+
+  reserveCreation(principal: Principal, request: CreationRequest): void {
+    this.db.prepare(`INSERT INTO connector_trigger_creation_requests (owner_id, application_scope, request_key, request_hash, retry_binding, upsert_hash)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (owner_id, application_scope, request_key) DO NOTHING`)
+      .run(principal.userId, principal.appId ?? "", request.key, request.hash, request.retryBinding, request.upsertHash);
+  }
+
+  save(spec: ConnectorTriggerSpec, principal: Principal, remoteId: string,
+       { request, upsertHash }: { request?: CreationRequest; upsertHash?: string } = {}): ConnectorTrigger | undefined {
+    return this.db.transaction(() => {
+      const prior = this.forRemoteId(remoteId);
+      if (prior && (prior.enabled || prior.userId !== principal.userId || prior.connectionId !== spec.connectionId)) return undefined;
+      const id = prior?.id ?? randomUUID();
+      if (prior) {
         this.db.prepare(`
           UPDATE connector_triggers SET application_id = ?, trigger_slug = ?, name = ?, bot_id = ?, conversation_id = ?, group_id = ?,
             handoff_bot_id = ?, instruction = ?, payload_fields = ?, enabled = 1 WHERE id = ?
         `).run(principal.appId, spec.trigger, spec.name, spec.botId, spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null,
-          spec.instruction, JSON.stringify(spec.payloadFields ?? []), prior.id);
-        this.db.prepare("DELETE FROM connector_trigger_disable_receipts WHERE trigger_id = ?").run(prior.id);
-        return this.public(this.get(prior.id)!);
-      });
-    }
-    const id = randomUUID();
-    this.db.prepare(`
-      INSERT INTO connector_triggers (id, remote_id, connection_id, owner_id, application_id, trigger_slug,
-        name, bot_id, conversation_id, group_id, handoff_bot_id, instruction, payload_fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, remoteId, spec.connectionId, principal.userId, principal.appId, spec.trigger, spec.name, spec.botId,
-      spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null, spec.instruction, JSON.stringify(spec.payloadFields ?? []));
-    return this.public(this.get(id)!);
+          spec.instruction, JSON.stringify(spec.payloadFields ?? []), id);
+        this.db.prepare("DELETE FROM connector_trigger_disable_receipts WHERE trigger_id = ?").run(id);
+        this.db.prepare("UPDATE connector_trigger_creation_requests SET superseded = 1 WHERE trigger_id = ?").run(id);
+      } else {
+        this.db.prepare(`
+          INSERT INTO connector_triggers (id, remote_id, connection_id, owner_id, application_id, trigger_slug,
+            name, bot_id, conversation_id, group_id, handoff_bot_id, instruction, payload_fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, remoteId, spec.connectionId, principal.userId, principal.appId, spec.trigger, spec.name, spec.botId,
+          spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null, spec.instruction, JSON.stringify(spec.payloadFields ?? []));
+      }
+      if (request) {
+        const receipt = this.db.prepare(`UPDATE connector_trigger_creation_requests SET trigger_id = ?
+          WHERE owner_id = ? AND application_scope = ? AND request_key = ? AND request_hash = ? AND trigger_id IS NULL`)
+          .run(id, principal.userId, principal.appId ?? "", request.key, request.hash);
+        if (receipt.changes !== 1) throw new Error("Connector subscription creation receipt no longer matches");
+      }
+      if (upsertHash) {
+        this.db.prepare(`UPDATE connector_trigger_creation_requests SET superseded = 1
+          WHERE upsert_hash = ? AND trigger_id IS NULL AND superseded = 0`).run(upsertHash);
+      }
+      return this.public(this.get(id)!);
+    });
   }
 
   disable(id: string): void {

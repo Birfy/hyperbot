@@ -190,13 +190,14 @@ export class HyperbotClient {
 
   createAutomation(source: "schedule", spec: ScheduleSpec, key?: string): Promise<Schedule>;
   createAutomation(source: "webhook", spec: WebhookSpec, key: string): Promise<WebhookCreation>;
+  createAutomation(source: "composio", spec: ConnectorTriggerSpec, key: string): Promise<ConnectorTrigger>;
   createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source]): Promise<AutomationRegistrations[Source]>;
   createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source], key?: string): Promise<AutomationRegistrations[Source] | WebhookCreation> {
     return this.request("/v1/automations", { source, spec }, key);
   }
 
-  createConnectorTrigger(spec: ConnectorTriggerSpec): Promise<ConnectorTrigger> {
-    return this.request("/v1/connector-triggers", spec);
+  createConnectorTrigger(spec: ConnectorTriggerSpec, key?: string): Promise<ConnectorTrigger> {
+    return this.request("/v1/connector-triggers", spec, key);
   }
 
   async disableConnectorTrigger(id: string): Promise<void> {
