@@ -74,8 +74,8 @@ async function waitUntil(check, description, milliseconds = 8_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-async function workbench(t, runtime, { tools, persistentAgent = false, store = new Store(":memory:") } = {}) {
-  const app = createApi({ store, runtime, token: ownerToken, memories: store, compressor: new RecentTurns(),
+async function workbench(t, runtime, { tools, logger, persistentAgent = false, store = new Store(":memory:") } = {}) {
+  const app = createApi({ store, runtime, token: ownerToken, logger, memories: store, compressor: new RecentTurns(),
     retriever: new KeywordMemories(), maxActiveRuns: 1, persistentAgent, ...(tools ? { tools } : {}) });
   t.after(() => app.close());
   const origin = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -254,7 +254,9 @@ test("caller timeout stops one execution and lets automation retry on the same W
   for (const persistentAgent of [false, true]) {
     const mode = persistentAgent ? "PersistentAgent" : "ReAct";
     await t.test(mode, async (caseContext) => {
-      const client = await workbench(caseContext, new WorkerRuntime(new URL(worker.address), workerToken, 2_000), { persistentAgent });
+      const diagnostics = [];
+      const logger = { level: "info", stream: { write(line) { diagnostics.push(JSON.parse(line)); } } };
+      const client = await workbench(caseContext, new WorkerRuntime(new URL(worker.address), workerToken, 2_000), { persistentAgent, logger });
       const bot = await client.createBot("Timeout fixture", "Answer accurately.");
       const warmup = await client.createRun(bot.id, `Ready for ${mode}`, randomUUID());
       assert.equal((await done(client, warmup.id)).state, "succeeded");
@@ -277,6 +279,14 @@ test("caller timeout stops one execution and lets automation retry on the same W
       const retried = await done(client, runId);
       assert.deepEqual([retried.id, retried.attempt, retried.state, retried.output], [runId, 1, "succeeded", "Completed"]);
       assert.deepEqual(model.requests.filter(({ input }) => input === instruction).map(({ state }) => state), ["disconnected", "replied"]);
+      const states = diagnostics.filter((entry) => entry.event === "run.state_changed" && entry.runId === runId);
+      const first = states.find(({ attempt, state }) => attempt === 0 && state === "running");
+      const interrupted = states.find(({ state }) => state === "interrupted");
+      const success = states.find(({ state }) => state === "succeeded");
+      assert.match(first.executionId, /^[0-9a-f-]{36}$/);
+      assert.deepEqual([interrupted.executionId, interrupted.workerId], [first.executionId, first.workerId]);
+      assert.equal(success.workerId, first.workerId);
+      assert.notEqual(success.executionId, first.executionId);
     });
   }
 });

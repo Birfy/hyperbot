@@ -474,7 +474,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
                 receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint, streaming), 2)
                 if streaming:
-                    self.send_stream(receipt, request.runId)
+                    self.send_stream(receipt, request.runId, execution_id)
                     return
                 result = self.await_worker(receipt.result(), 95)
                 response = self.step_reply(request.runId, result)
@@ -483,7 +483,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 result = self.await_worker(asyncio.wait_for(handler(request), timeout=timeout), timeout + 1)
                 response = RunRequest.model_validate({"protocol": 1, "runId": request.runId, **result})
         except Exception as error:
-            status, code = self.execution_error(error, request.runId)
+            status, code = self.execution_error(error, request.runId, execution_id)
             self.send_error_reply(status, code)
             return
         self.send_json(200, response.model_dump())
@@ -496,8 +496,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             pending.cancel()
             raise
 
-    @staticmethod
-    def execution_error(error, run_id):
+    def execution_error(self, error, run_id, execution_id):
         if isinstance(error, RequestCancelled):
             return 409, "execution_cancelled"
         if isinstance(error, ContinuationUnavailable):
@@ -509,6 +508,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         if isinstance(error, TimeoutError):
             return 504, "worker_timeout"
         LOGGER.warning("%s", json.dumps({"event": "worker.execution_failed", "runId": run_id,
+                                        "executionId": execution_id, "workerId": self.runtime.worker_id,
                                         "code": "execution_failed", "kind": type(error).__name__}))
         return 502, "execution_failed"
 
@@ -521,7 +521,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         model = WorkerAnswer if "output" in result else WorkerPause
         return model.model_validate(reply)
 
-    def send_stream(self, receipt: ExecutionReceipt, run_id: str):
+    def send_stream(self, receipt: ExecutionReceipt, run_id: str, execution_id: str | None):
         def send(frame):
             self.wfile.write((frame.model_dump_json() + "\n").encode())
 
@@ -542,7 +542,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception as error:
-                status, code = self.execution_error(error, run_id)
+                status, code = self.execution_error(error, run_id, execution_id)
                 send(ErrorFrame.model_validate({"type": "error", "status": status, "error": code}))
                 return
             send(result)

@@ -768,3 +768,15 @@ export function migrateAgentMemoryReferences(db: Sqlite): void {
     PRAGMA user_version = 37;
   `));
 }
+
+export function migrateRunAttemptExecutions(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS run_attempt_executions (
+      run_id TEXT NOT NULL REFERENCES runs(id), attempt INTEGER NOT NULL,
+      execution_id TEXT NOT NULL, worker_id TEXT, PRIMARY KEY (run_id, attempt)
+    ) STRICT;
+    INSERT OR IGNORE INTO run_attempt_executions (run_id, attempt, execution_id, worker_id)
+      SELECT r.id, r.execution_attempt, lease.id, lease.worker_id FROM run_leases lease JOIN runs r ON r.id = lease.run_id;
+    PRAGMA user_version = 38;
+  `));
+}

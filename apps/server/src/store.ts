@@ -7,7 +7,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateBinaryArtifacts, migrateBotProfiles, migrateApplicationCredentials, migrateServicePrincipals,
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
-  migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences } from "./database.js";
+  migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -141,7 +141,7 @@ export class Store implements MemoryStore {
       migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
-      migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences];
+      migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -690,6 +690,9 @@ export class Store implements MemoryStore {
       const leaseId = randomUUID();
       this.db.prepare("INSERT INTO run_leases (run_id, id, acquired_at, worker_id) VALUES (?, ?, ?, ?)")
         .run(run.id, leaseId, new Date().toISOString(), workerId ?? null);
+      this.db.prepare(`INSERT INTO run_attempt_executions (run_id, attempt, execution_id, worker_id) VALUES (?, ?, ?, ?)
+        ON CONFLICT (run_id, attempt) DO UPDATE SET execution_id = excluded.execution_id, worker_id = excluded.worker_id`)
+        .run(run.id, run.attempt ?? 0, leaseId, workerId ?? null);
       if (!resumable) {
         this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
         this.addEvent(run.id, "running");

@@ -21,6 +21,7 @@ type RunTrace = {
   runId: string;
   botId: string;
   executionId: string | null;
+  workerId: string | null;
   conversationId: string | null;
   parentRunId: string | null;
   triggerSource: AutomationSource | "chat" | "task";
@@ -43,7 +44,8 @@ export type DiagnosticObserver = (diagnostic: RunDiagnostic) => void;
 
 export function runTrace(db: Sqlite, runId: string, attempt: number | undefined): RunTrace | undefined {
   const record = db.get<Omit<RunTrace, "triggerEventHash"> & { externalEventId: string | null }>(`
-    SELECT r.id AS runId, r.bot_id AS botId, lease.id AS executionId, r.conversation_id AS conversationId, r.parent_run_id AS parentRunId,
+    SELECT r.id AS runId, r.bot_id AS botId, e.execution_id AS executionId, e.worker_id AS workerId,
+      r.conversation_id AS conversationId, r.parent_run_id AS parentRunId,
       COALESCE(r.trigger_source, CASE WHEN r.origin_message_id IS NULL THEN 'task' ELSE 'chat' END) AS triggerSource,
       COALESCE(s.schedule_id, w.webhook_id, t.trigger_id, r.origin_message_id) AS triggerId,
       s.id AS triggerOccurrenceId, COALESCE(w.external_id, t.event_id) AS externalEventId,
@@ -53,11 +55,11 @@ export function runTrace(db: Sqlite, runId: string, attempt: number | undefined)
     LEFT JOIN schedule_occurrences s ON s.run_id = COALESCE(r.parent_run_id, r.id)
     LEFT JOIN webhook_deliveries w ON w.run_id = COALESCE(r.parent_run_id, r.id)
     LEFT JOIN connector_trigger_deliveries t ON t.run_id = COALESCE(r.parent_run_id, r.id)
-    LEFT JOIN run_leases lease ON lease.run_id = r.id
+    LEFT JOIN run_attempt_executions e ON e.run_id = r.id AND e.attempt = COALESCE(?, r.execution_attempt)
     LEFT JOIN messages result ON result.run_id = r.id
     LEFT JOIN agent_requests a ON a.run_id = r.id AND a.attempt = COALESCE(?, r.execution_attempt)
     WHERE r.id = ?
-  `, attempt ?? null, attempt ?? null, runId);
+  `, attempt ?? null, attempt ?? null, attempt ?? null, runId);
   if (!record) return undefined;
   const { externalEventId, ...trace } = record;
   return externalEventId ? { ...trace, triggerEventHash: createHash("sha256").update(externalEventId).digest("hex") } : trace;

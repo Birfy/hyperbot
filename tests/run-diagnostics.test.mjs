@@ -8,6 +8,7 @@ import test from "node:test";
 import { createApi } from "../apps/server/dist/api.js";
 import { Sqlite } from "../apps/server/dist/database.js";
 import { WorkerRuntime } from "../apps/server/dist/runtime.js";
+import { localAdmin } from "../apps/server/dist/access.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
@@ -82,11 +83,16 @@ test("run diagnostics correlate webhook, retry and delivery without logging user
     && entry.triggerSource === "webhook" && entry.conversationId === group.id && entry.botId === bot.id));
   assert(states.slice(1).every(({ elapsedMs }) => Number.isFinite(elapsedMs) && elapsedMs >= 0));
   assert.equal(states[2].failureStage, "execution");
+  assert.match(states[1].executionId, /^[0-9a-f-]{36}$/);
+  assert.equal(states[2].executionId, states[1].executionId);
+  assert.equal(states[3].executionId, null);
+  assert.notEqual(states[4].executionId, states[1].executionId);
   const deliveries = records.filter(({ event }) => event === "run.delivery");
   assert.deepEqual(deliveries.map(({ runId, status, deliveryId, deliveryAttempt, messageId }) =>
     [runId, status, deliveryId, deliveryAttempt, messageId]), [
     [runId, "pending", pending.id, 1, null], [runId, "published", pending.id, 2, delivered.messageId],
   ]);
+  assert(deliveries.every(({ executionId }) => executionId === states[4].executionId));
   assert(records.some(({ event, route }) => event === "http.error" && route === "/fixture/failure/:secret"));
   const json = JSON.stringify(records);
   for (const privateValue of [note, secret, token, providerError, signature, eventId]) assert(!json.includes(privateValue));
@@ -160,7 +166,60 @@ test("real Worker reports provider failure with the run ID and never writes prom
   const failed = records.find(({ event, state, runId }) => event === "run.state_changed" && state === "failed" && runId === run.id);
   assert(failed?.agentSessionId && failed.agentSessionId !== run.id);
   assert.equal(failed.conversationId, chat.id);
+  const workerFailure = workerOutput.split("\n").find((line) => line.includes('"worker.execution_failed"'));
+  assert(workerFailure);
+  const workerTrace = JSON.parse(workerFailure.slice(workerFailure.indexOf("{")));
+  assert.match(failed.executionId, /^[0-9a-f-]{36}$/);
+  assert.match(failed.workerId, /^[0-9a-f]{32}$/);
+  assert.deepEqual([workerTrace.runId, workerTrace.executionId, workerTrace.workerId],
+    [failed.runId, failed.executionId, failed.workerId]);
   assert(!JSON.stringify(records).includes(provider));
+});
+
+test("upgrading a live v37 lease retains its execution identity when startup interrupts the run", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-execution-diagnostics-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "hyperbot.sqlite");
+  let store = new Store(path);
+  t.after(() => store.close());
+  const bot = store.createBot("Debug", "Explain execution state.");
+  const { run } = store.enqueue(bot.id, null, "Before migration", "migration", localAdmin);
+  const workerId = "a".repeat(32);
+  const lease = store.claim(workerId);
+  assert.equal(lease.id, run.id);
+  store.close();
+  const old = new Sqlite(path);
+  try { old.exec("DROP TABLE run_attempt_executions; PRAGMA user_version = 37"); }
+  finally { old.close(); }
+
+  store = new Store(path);
+  const records = [];
+  store.observeRuns((record) => records.push(record));
+  store.interruptStaleRuns();
+  store.recordRunDiagnostic(run.id, { event: "run.issue", code: "host_restarted" });
+  assert.deepEqual(records.map(({ state, executionId, workerId: worker }) => [state, executionId, worker]), [
+    ["interrupted", lease.leaseId, workerId], [undefined, lease.leaseId, workerId],
+  ]);
+  assert.equal(store.getRun(run.id).error, "host_restarted");
+
+  const { run: resumed } = store.enqueue(bot.id, null, "Wait between steps", "continuation", localAdmin);
+  const initial = store.claim(workerId);
+  assert.equal(initial.id, resumed.id);
+  const name = "ask_user";
+  store.startToolPause(resumed.id, "waiting-for-answer", [{
+    interruptId: "ask", callId: "ask", name, parameters: { question: "Continue?" },
+    definition: { name, version: "1", description: "Ask a question", effect: "user_input", parameters: {} },
+  }], Date.now() + 10_000);
+  store.releaseRunLease(initial);
+  const [question] = store.tools.calls(store.tools.pause(resumed.id));
+  store.resolveAction(store.actions.get(question.id), { decision: "answer", text: "Continue" });
+  const replacement = "b".repeat(32);
+  const latest = store.claim(replacement);
+  assert.equal(latest.id, resumed.id);
+  assert.equal(latest.attempt, initial.attempt);
+  store.finish(resumed.id, "succeeded", "Done", null, { releaseLeaseId: latest.leaseId });
+  const trace = records.at(-1);
+  assert.deepEqual([trace.state, trace.executionId, trace.workerId], ["succeeded", latest.leaseId, replacement]);
 });
 
 test("commit observers never report rolled-back operations", () => {
