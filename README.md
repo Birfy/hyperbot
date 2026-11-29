@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/assets/hyperbot.png" width="112" height="112" alt="Hyperbot logo">
   <h1>Hyperbot</h1>
-  <p><strong>A headless runtime for bots that remember, collaborate, and use computers.</strong></p>
+  <p><strong>A plugin-based application platform for bots that remember, collaborate, and use computers.</strong></p>
   <p>
     <a href="#quickstart">Quickstart</a> ·
     <a href="#demo">Demo</a> ·
@@ -51,18 +51,39 @@ The launcher starts the API and Agent Core worker and stores the bot, conversati
 
 ```mermaid
 flowchart LR
-  Clients["CLI · Chat · Workbench · your app"] <-->|"HTTP + SSE"| API["Hyperbot API · TypeScript"]
-  Triggers["Schedules · Webhooks · Composio events"] --> API
-  API <--> State[("SQLite · runs, messages, memory")]
-  API <-->|"Execution + tool protocol"| Worker["openJiuwen Agent Core · Python"]
-  API --> Tools["Tools · Composio · bot desktops"]
+  Clients["CLI · Chat · Workbench · your app"] <-->|"HTTP and SSE"| HTTP["@hyperbot/http"]
+  Profile["Deployment profile"] --> Runtime["@hyperbot/runtime"]
+  Runtime --> HTTP
+  Runtime --> Providers["Capability plugins"]
+  HTTP --> Providers
+  Providers --> Worker["openJiuwen Agent Core · Python"]
+  Providers --> DB[("SQLite · durable state")]
+  Providers --> Integrations["Per-Bot Linux desktops · Composio"]
 ```
 
-The TypeScript server owns the public API, Bot and group membership, conversations, run state, permissions, approvals, recovery, and delivery receipts. It stores that state in SQLite. The Python worker delegates Agent execution, interruption and continuation to openJiuwen Agent Core. It also uses Agent Core's `ContextEngine` and `FullCompactProcessor` for older conversation history and `LongTermMemoryExtractor` for optional Bot preference capture. The personal launcher is single-user by default. Applications that need shared groups and separate credentials can use the full server setup.
+`apps/server` loads a profile and starts the API, a separate desktop host, or an offline maintenance command. `@hyperbot/runtime` resolves service dependencies, activates providers, and cleans them up on shutdown or failed startup. The same lifecycle applies to built-in and third-party plugins.
+
+| Package | Responsibility |
+| --- | --- |
+| `@hyperbot/agent-core` | Python Agent Core worker and its TypeScript bridge. Agent Core executes runs and handles interruptions, continuations, native history compaction, and Bot preference extraction. |
+| `@hyperbot/execution` | Run queue, context assembly, tool dispatch, and coordination with the Bot's computer. |
+| `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
+| `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
+| `@hyperbot/automation` | Schedule polling and Webhook verification. |
+| `@hyperbot/computer`, `@hyperbot/composio` | Per-Bot persistent desktop and CUA, plus account-bound connectors and app triggers. |
+| `@hyperbot/core`, `@hyperbot/contracts`, `@hyperbot/sdk` | Plugin contracts, public data and protocol types, and the client SDK. |
+
+Chat and Workbench consume the public API as separate applications. The headless build, runtime, and plugin packages can be installed without either UI.
 
 ## Plugins
 
-Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Capability implementations belong in separately buildable `@hyperbot/*` packages. Choose `personal`, `minimal`, `application`, or a local JSON profile with `HYPERBOT_PROFILE`. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
+**Everything is a plugin.** Use `HYPERBOT_PROFILE` as the entry point for provider selection. A JSON profile chooses a base, lists trusted extension modules, and can disable optional capabilities.
+
+- `personal` is the default for `pnpm bot:serve` and gives one operator private Bot conversations.
+- `minimal` starts private chat and direct runs with Agent Core, Bot memory, and file support.
+- `application` enables multi-Bot groups, schedules, webhooks, and configured Computer and Composio integrations.
+
+Each Bot retains its own memory and Computer identity across sessions. Computer availability depends on the selected backend and its configuration.
 
 | Capability | Built-in behavior and extension points |
 | --- | --- |
@@ -76,13 +97,14 @@ Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` 
 | Connected apps | `platformServices.connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
 | Schedules, webhooks, and delivery | `automationServices.schedulePoller` selects due candidates, `automationServices.webhookIngress` verifies signed input, and `groupServices.publisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
+| Conversations, sessions, and approvals | `stateServices` supplies transaction-bound providers for message storage, Agent sessions, and approval receipts. |
 | Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
 
 Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Bots inherit the Worker model unless an owner selects a model. The provider endpoint and credentials are configured on the Worker.
 
 ### Add a tool
 
-Save this example as `release-tools.mjs` in a package that depends on `@hyperbot/core`.
+In this checkout, save this example as `apps/server/release-tools.mjs`. For a standalone plugin package, declare `@hyperbot/core` as a dependency.
 
 ```js
 import { toolServices } from "@hyperbot/core";
@@ -114,15 +136,19 @@ export default {
 };
 ```
 
-Load the module when starting the base:
-
-Create a `profile.json` next to the module and launch it with `HYPERBOT_PROFILE=./profile.json pnpm bot:serve`.
+Create `apps/server/profile.json` next to the module. The profile resolves extension paths relative to its own location.
 
 ```json
 {
   "base": "personal",
   "extensions": ["./release-tools.mjs"]
 }
+```
+
+From the repository root, run the personal launcher with this profile.
+
+```sh
+HYPERBOT_PROFILE=./apps/server/profile.json pnpm bot:serve
 ```
 
 Enable the tool in the Bot's settings or call `client.setBotTool(botId, "release_channel", true)` from an authorized SDK client. Ask the Bot which release channel it uses. Multiple tool providers can coexist with distinct names. Policies and storage adapters have one provider per port. Install only modules you trust to run in the server process. See [server extensions](docs/extensions.md) for versioning, access scopes, and storage migration.
@@ -158,7 +184,7 @@ export default {
 };
 ```
 
-Save it as `short-history.mjs` and list it alongside the tool plugin in the profile’s `extensions` array. New runs use the policy automatically. The deployment's existing model credentials are shared by the Worker and its Agent Core capabilities.
+Save it as `apps/server/short-history.mjs` and list it alongside the tool plugin in the profile’s `extensions` array. New runs use the policy automatically. The deployment's existing model credentials are shared by the Worker and its Agent Core capabilities.
 
 ## Documentation
 
@@ -172,4 +198,4 @@ Save it as `short-history.mjs` and list it alongside the tool plugin in the prof
 | [Server extensions](docs/extensions.md) | Replaceable policies, stores, transports, and tools |
 | [Operations](docs/operations.md) | Configuration, access, diagnostics, backups, and release checks |
 
-Run `pnpm test` after building to run the core suite. The [verification guide](docs/operations.md#verification-and-ci) lists browser, desktop, and provider tests.
+Run `pnpm build` and `pnpm test` to check dependency resolution, provider replacement, and task recovery. GitHub CI also covers the reference apps, desktop isolation, and headless performance. The release workflow installs an independent plugin from package artifacts. The live suite exercises the real model and Composio. [Verification and CI](docs/operations.md#verification-and-ci) · [Development goal](docs/development-goal.md)
