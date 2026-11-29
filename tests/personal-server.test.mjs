@@ -161,6 +161,8 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
     }, 2_000);
     await assert.rejects(restartedOwner.createRun(second.botId, "Reject new work", randomUUID()),
       { status: 503, code: "server_shutting_down" });
+    await sleep(3_400);
+    assert.equal(restarted.child.exitCode, null, "The supervisor must wait for the pending model response");
   } finally { releaseDrainingModel.resolve(); }
   assert.deepEqual(await stopped, [0, null]);
   await assert.rejects(readFile(sessionFile), { code: "ENOENT" });

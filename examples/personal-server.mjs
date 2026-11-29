@@ -47,13 +47,13 @@ async function ready({ child, exited }, label, stopping) {
   }
 }
 
-async function stop(service) {
+async function stop(service, graceMs = 3_000) {
   if (!service) return;
   const { child, exited } = service;
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.stdin.end();
-  const force = setTimeout(() => child.kill("SIGKILL"), 3_000);
-  try { await exited; }
+  const force = setTimeout(() => child.kill("SIGKILL"), graceMs);
+  try { return await exited; }
   finally { clearTimeout(force); }
 }
 
@@ -123,7 +123,10 @@ async function serve() {
   } finally {
     try { rmSync(personalSessionPath(), { force: true }); }
     finally {
-      await stop(server);
+      if (await stop(server, 30_000) === "SIGKILL") {
+        console.error("Hyperbot 基座未能完成正常关停。重启后可检查中断的任务和已保存的结果。");
+        process.exitCode = 1;
+      }
       await stop(worker);
       process.off("SIGINT", close);
       process.off("SIGTERM", close);
