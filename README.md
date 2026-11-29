@@ -122,7 +122,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Execution | `executionServices.queue` supplies dispatch, continuation recovery, and draining. `executionServices.agentStateChannel` connects the Worker to durable state over a dedicated loopback listener. |
 | Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
 | Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
-| Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
+| Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, Agent Core BM25 recall, and per-Bot opt-in extraction through Agent Core. |
 | Model usage and caps | Native Agent Core calls have scoped usage reports. Add `modelCapsPlugin` from `@hyperbot/usage` to enforce server or Bot limits through the profile. |
 | In-flight instructions | Add `nativeSteeringPlugin` from `@hyperbot/steering` for selected Bot and operator scopes. Apps use `steerRun` and `runSteering` to send updates and check receipts. |
 | Runtime hooks | Add `nativeRunHooksPlugin` to provide bounded model guidance and deny selected tools through native Agent Core rails. |

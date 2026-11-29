@@ -8,6 +8,7 @@ const REQUEST_SCHEMA = {
   execute: "ExecutionRequest",
   "compact-context": "CompactContextRequest",
   "extract-memory": "MemoryExtractionRequest",
+  "recall-memory": "MemoryRecallRequest",
   "load-skill": "SkillLoadRequest",
   "read-attachment": "AttachmentReadRequest",
   "mcp-discover": "McpDiscoverRequest",
@@ -91,6 +92,18 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const result: unknown = await response.json();
     if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
       || result.indices.some((index) => index >= statements.length)) throw new Error("Invalid Agent Core memory extraction reply");
+    return result.indices;
+  }
+
+  async rankMemory(query: string, documents: string[], signal?: AbortSignal): Promise<number[]> {
+    const runId = randomUUID();
+    const response = await this.send("recall-memory", { protocol: 1, runId, query, documents }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("MemoryRecallReply", result) || result.runId !== runId
+      || result.indices.some((index) => index >= documents.length) || new Set(result.indices).size !== result.indices.length) {
+      throw new Error("Invalid Agent Core memory recall reply");
+    }
     return result.indices;
   }
 

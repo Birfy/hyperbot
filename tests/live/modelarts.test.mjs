@@ -345,7 +345,9 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   const query = await client.sendMessage(next.id, "What title do I prefer for my setup instructions? Return only the title.", randomUUID());
   const result = await client.waitForRun(query.id, undefined, AbortSignal.timeout(45_000));
   assert.equal(result.state, "succeeded", result.error);
-  assert.equal((await client.runContext(query.id)).model.id, model);
+  const runContext = await client.runContext(query.id);
+  assert.equal(runContext.model.id, model);
+  assert.deepEqual(runContext.memoryRecall, { strategy: { id: "agent-core-bm25", version: "1" }, selectedCount: 1 });
   assert.equal(result.output?.trim(), uniqueLabel);
 });
 
@@ -798,8 +800,8 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
     assert.equal((await terminal("--resume", toolRun.id)).stdout.trim(), code);
 
     const defaultReference = `Cedar Notes ${randomInt(100, 1_000)}`;
-    const override = `Maple Notes ${randomInt(100, 1_000)}`;
-    await client.addMemory(bot.id, `My default newsletter heading is ${defaultReference}.`, { pinned: true });
+    const override = `Maple Notes ${randomInt(100, 1_000)}!`;
+    await client.addMemory(bot.id, `My default newsletter heading is "${defaultReference}".`, { pinned: true });
     const memoryChat = await client.createConversation(bot.id);
     async function reply(input) {
       const sent = await client.sendMessage(memoryChat.id, input, randomUUID());
@@ -808,7 +810,7 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
       return outcome.output?.trim();
     }
     assert.equal(await reply("What is my default newsletter heading? Reply only with the heading."), defaultReference);
-    assert.equal((await terminal(`For this newsletter use the heading ${override}. Reply only with this heading.`)).stdout.trim(), override);
+    assert.equal((await terminal(`For this newsletter use the heading "${override}". Reply only with this heading.`)).stdout.trim(), override);
     assert.equal((await client.listBots()).length, 1);
     assert.equal((await client.listConversations(bot.id))[0].id, memoryChat.id);
 

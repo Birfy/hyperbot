@@ -119,6 +119,15 @@ class MemoryExtractionReply(RunRequest):
     indices: list[Annotated[int, Field(ge=0, le=4)]] = Field(max_length=5)
 
 
+class MemoryRecallRequest(RunRequest):
+    query: str = Field(max_length=8_192)
+    documents: list[Annotated[str, Field(max_length=1_536)]] = Field(min_length=1, max_length=128)
+
+
+class MemoryRecallReply(RunRequest):
+    indices: list[Annotated[int, Field(ge=0, le=127)]] = Field(max_length=128)
+
+
 class SkillResource(ProtocolModel):
     path: str = Field(max_length=88, pattern=r"^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*$")
     content: str = Field(min_length=1, max_length=4096)
@@ -574,7 +583,8 @@ HOST_REPLIES = {
 
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
-    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
+    MemoryExtractionRequest, MemoryExtractionReply, MemoryRecallRequest, MemoryRecallReply,
+    SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,
     McpResourceDiscoverReply, McpResourceReadRequest, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,

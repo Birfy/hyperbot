@@ -50,3 +50,5 @@ The profile resolves a runtime store factory before migration or activation. Exe
 The minimal embedded deployment runs without the optional desktop host, Composio SDK, HTTP adapter, and reference applications installed. The shared desktop validation lives in the lightweight protocol package. CI deploys the base without optional dependencies and runs a task through the native Worker.
 
 The server and embedded runtime share the `personal` default. Operators choose the `application` profile for group chat and shared workspaces. Profile switching retains the stored conversations and group records.
+
+Bot memory uses the native Agent Core extractor and its in-memory BM25 ranker. Hyperbot stores revision and visibility metadata and supplies only eligible Bot memories to recall. Profiles can replace storage, recall, and capture independently.

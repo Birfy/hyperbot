@@ -7,9 +7,10 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { createApi } from "../packages/http/dist/api.js";
-import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { agentPlugins, WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
-import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { agentServices, KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { activatePlugins } from "../packages/runtime/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
@@ -254,6 +255,21 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text, oldShared.text]);
   assert(postRestartCandidates.at(-1).some(({ id }) => id === oldShared.id));
   assert(!postRestartCandidates.at(-1).some(({ id }) => id === oldPrivate.id));
+
+  const native = await activatePlugins(agentPlugins(() => new WorkerRuntime(new URL(worker.address), workerToken)));
+  t.after(() => native.close());
+  await app.close();
+  ({ base, admin, store } = await open(native.require(agentServices.memoryRecall)));
+  const reopenedPeer = new HyperbotClient(base, credential);
+  const scoped = await reopenedPeer.postGroupMessage(group.id, { input: "Coral archive", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal((await finish(scoped.runs[0])).state, "succeeded");
+  assert.deepEqual(requests.at(-1).bot_notes, [shared.text, oldShared.text]);
+  assert.deepEqual((await reopenedPeer.runContext(scoped.runs[0].id)).memoryRecall,
+    { strategy: { id: "agent-core-bm25", version: "1" }, selectedCount: 2 });
+
+  const runtime = native.require(agentServices.runtime);
+  assert.deepEqual(await runtime.rankMemory("交付模板", ["选项甲", "使用交付模板", "模板"]), [1, 2]);
+  assert.deepEqual(await runtime.rankMemory("delivery archive", ["delivery", "delivery archive", "another note"]), [1, 0]);
 });
 
 test("revoked Bot memory interrupts paused work and asynchronous recall before the next model call", { timeout: 55_000 }, async (t) => {

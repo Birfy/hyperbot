@@ -1,6 +1,7 @@
 import type { HyperbotPlugin } from "@hyperbot/runtime";
-import { agentServices, KeywordMemories, RollingSummary, type AgentCoreRuntime } from "@hyperbot/core";
+import { agentServices, RollingSummary, type AgentCoreRuntime } from "@hyperbot/core";
 import { AgentCoreMemoryCapture } from "./memory-capture.js";
+import { AgentCoreMemoryRecall } from "./memory-recall.js";
 
 export function agentPlugins(createRuntime: () => AgentCoreRuntime): readonly HyperbotPlugin[] {
   const { runtime, context, models, nativeContext, nativeModels, memoryRecall, memoryCapture } = agentServices;
@@ -17,8 +18,8 @@ export function agentPlugins(createRuntime: () => AgentCoreRuntime): readonly Hy
     { id: "agent-models", version: "1", provides: [models], requires: [nativeModels], activate(host) {
       host.provide(models, host.require(nativeModels));
     } },
-    { id: "bot-memory-recall", version: "1", provides: [memoryRecall], activate(host) {
-      host.provide(memoryRecall, new KeywordMemories());
+    { id: "bot-memory-recall", version: "2", provides: [memoryRecall], requires: [runtime], activate(host) {
+      host.provide(memoryRecall, new AgentCoreMemoryRecall(host.require(runtime)));
     } },
     { id: "bot-memory-capture", version: "1", provides: [memoryCapture], requires: [runtime], activate(host) {
       host.provide(memoryCapture, new AgentCoreMemoryCapture(host.require(runtime)));

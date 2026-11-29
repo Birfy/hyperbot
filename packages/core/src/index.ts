@@ -75,6 +75,7 @@ export type SkillResource = { path: string; content: string };
 export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]>;
+  rankMemory?(query: string, documents: string[], signal?: AbortSignal): Promise<number[]>;
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;

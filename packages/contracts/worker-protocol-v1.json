@@ -2715,6 +2715,78 @@
       "title": "MemoryExtractionRequest",
       "type": "object"
     },
+    "MemoryRecallReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "indices": {
+          "items": {
+            "maximum": 127,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "title": "Indices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "indices"
+      ],
+      "title": "MemoryRecallReply",
+      "type": "object"
+    },
+    "MemoryRecallRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 8192,
+          "title": "Query",
+          "type": "string"
+        },
+        "documents": {
+          "items": {
+            "maxLength": 1536,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Documents",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "query",
+        "documents"
+      ],
+      "title": "MemoryRecallRequest",
+      "type": "object"
+    },
     "MessageQuote": {
       "additionalProperties": false,
       "properties": {
