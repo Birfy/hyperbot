@@ -52,14 +52,19 @@ jobs:
       - run: npm install --global pnpm@11.25.0
       - run: |
           printf 'HYPERBOT_HEADLESS_DIR=%s\nHYPERBOT_PREVIOUS_SDK=%s\n' \
-            "$RUNNER_TEMP/hyperbot-candidate" "$RUNNER_TEMP/hyperbot-baseline/packages/sdk/dist/index.js" >> "$GITHUB_ENV"
-      - name: Assemble headless distribution
+            "$RUNNER_TEMP/hyperbot-unpacked" "$RUNNER_TEMP/hyperbot-baseline/packages/sdk/dist/index.js" >> "$GITHUB_ENV"
+      - name: Package and extract the headless candidate
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-          pnpm --filter @hyperbot/server --prod deploy --legacy "$HYPERBOT_HEADLESS_DIR/server"
-          mkdir -p "$HYPERBOT_HEADLESS_DIR/worker"
-          cp workers/agent/*.py workers/agent/requirements.txt "$HYPERBOT_HEADLESS_DIR/worker/"
+          staging="$RUNNER_TEMP/hyperbot-staging"
+          archive="$RUNNER_TEMP/hyperbot-headless-${GITHUB_SHA}.tar.gz"
+          pnpm --filter @hyperbot/server --prod deploy --legacy "$staging/server"
+          mkdir -p "$staging/worker" "$HYPERBOT_HEADLESS_DIR"
+          cp workers/agent/*.py workers/agent/requirements.txt "$staging/worker/"
+          tar -C "$staging" -czf "$archive" server worker
+          rm -r "$staging"
+          tar -C "$HYPERBOT_HEADLESS_DIR" -xzf "$archive"
           python -m pip install -r "$HYPERBOT_HEADLESS_DIR/worker/requirements.txt"
       - name: Build the previous SDK from its original commit
         env:
@@ -81,7 +86,6 @@ jobs:
           name: headless-check-results
           path: release-results.xml
           if-no-files-found: ignore
-      - run: tar -C "$HYPERBOT_HEADLESS_DIR" -czf "$RUNNER_TEMP/hyperbot-headless-${GITHUB_SHA}.tar.gz" server worker
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: headless-candidate-${{ github.sha }}

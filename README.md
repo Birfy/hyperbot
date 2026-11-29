@@ -562,4 +562,4 @@ pnpm test:performance
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
 - `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
-- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。候选验证从 `previous_sdk_sha` 指定的历史提交构建 SDK，使用它连接从独立目录启动的无界面包，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。旧 SDK 验证通过后，Actions 提供包含 Node.js 基座和 Python Worker 的 `headless-candidate` 压缩包。
+- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。旧 SDK 验证通过后，Actions 上传同一份 `headless-candidate` 压缩包。
