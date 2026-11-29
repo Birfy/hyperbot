@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { accessServices, automationServices, groupServices, storageServices, usageServices, type ArtifactStore, type MemoryStore } from "@hyperbot/core";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { eventServices } from "@hyperbot/events";
 import { FileArtifactStore, MemoryArtifactStore } from "./artifacts.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 import { openServerStorage, storageSelection } from "./data-storage.js";
@@ -22,7 +23,7 @@ export const persistenceServices = Object.freeze({
 export function sqlitePlugin(configuredPath: string, features: FeatureSwitches): HyperbotPlugin {
   const { store, artifacts, memories } = persistenceServices;
   const optional = [accessServices.authorization, groupServices.router, groupServices.handoff, groupServices.publisher,
-    storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy];
+    storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy, eventServices.transport];
   return {
     id: "sqlite-persistence", version: "1", provides: [store, artifacts, memories],
     optional, requires: Object.values(stateServices),
@@ -43,6 +44,7 @@ export function sqlitePlugin(configuredPath: string, features: FeatureSwitches):
         messageRouter: host.get(groupServices.router),
         handoffPolicy: host.get(groupServices.handoff),
         usagePolicy: host.get(usageServices.policy),
+        eventTransport: host.get(eventServices.transport),
       }, {
         conversation: host.require(stateServices.conversation),
         approvals: host.require(stateServices.approvals),

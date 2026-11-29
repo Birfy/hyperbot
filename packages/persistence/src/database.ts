@@ -1,13 +1,18 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type DatabaseSyncOptions } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { EventUpdates, type EventTopic } from "./event-updates.js";
+import { EventUpdates, type EventTopic, type EventTransport } from "@hyperbot/events";
 
 type SqlValue = string | number | null;
 
 export class Sqlite extends DatabaseSync {
-  readonly eventUpdates = new EventUpdates();
+  readonly eventUpdates: EventUpdates;
   private pendingEvents?: Set<EventTopic>;
   private committedActions?: (() => void)[];
+
+  constructor(path: ConstructorParameters<typeof DatabaseSync>[0], options: DatabaseSyncOptions = {}, transport?: EventTransport) {
+    super(path, options);
+    this.eventUpdates = new EventUpdates(transport);
+  }
 
   eventChanged(topic: EventTopic): void {
     if (this.pendingEvents) this.pendingEvents.add(topic);

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -86,6 +86,7 @@ test("Huawei Cloud runs schedules and webhooks through deployed automation plugi
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-automation-"));
+  const topics = join(folder, "event-topics.txt");
   let worker, server;
   t.after(async () => {
     if (server) await stop(server.child);
@@ -93,9 +94,20 @@ test("Huawei Cloud runs schedules and webhooks through deployed automation plugi
     await rm(folder, { recursive: true, force: true });
   });
   await writeFile(join(folder, "profile.json"), JSON.stringify({ base: "application", extensions: ["./automation.mjs"] }));
-  await writeFile(join(folder, "automation.mjs"), `import { automationServices as services } from ${
-    JSON.stringify(new URL("../../packages/core/dist/index.js", import.meta.url).href)};
+  await writeFile(join(folder, "automation.mjs"), `
+import { EventEmitter } from "node:events";
+import { appendFileSync } from "node:fs";
+import { eventServices } from ${JSON.stringify(new URL("../../packages/events/dist/index.js", import.meta.url).href)};
+import { automationServices as services } from ${JSON.stringify(new URL("../../packages/core/dist/index.js", import.meta.url).href)};
 export default { apiVersion: 1, id: "live-automation", version: "1", plugins: [{
+  id: "live-event-transport", version: "1", provides: [eventServices.transport], activate(host) {
+    const bus = new EventEmitter();
+    host.provide(eventServices.transport, {
+      subscribe(topic, wake) { bus.on(topic, wake); return () => bus.off(topic, wake); },
+      notify(topic) { appendFileSync(${JSON.stringify(topics)}, topic + "\\n"); bus.emit(topic); },
+    });
+  },
+}, {
   id: "automation-schedule", version: "1", provides: [services.schedulePoller], requires: [services.scheduleCandidates],
   activate(host) {
     const source = host.require(services.scheduleCandidates);
@@ -156,6 +168,9 @@ export default { apiVersion: 1, id: "live-automation", version: "1", plugins: [{
   const result = await client.waitForRun(history[0].runId, undefined, AbortSignal.timeout(45_000));
   assert.equal(result.output?.trim(), scheduled);
   assert.equal((await client.scheduleHistory(schedule.id)).length, 1);
+  const notifications = (await readFile(topics, "utf8")).trim().split("\n");
+  assert(notifications.includes(`run:${runId}`));
+  assert(notifications.includes(`run:${history[0].runId}`));
 });
 
 test("Huawei Cloud recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {

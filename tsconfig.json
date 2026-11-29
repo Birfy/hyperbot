@@ -17,6 +17,9 @@
       "path": "./packages/runtime"
     },
     {
+      "path": "./packages/events"
+    },
+    {
       "path": "./packages/automation"
     },
     {

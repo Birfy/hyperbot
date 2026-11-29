@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import type { FastifyReply } from "fastify";
 import { issue } from "./http.js";
-import type { EventTopic, EventUpdates } from "@hyperbot/persistence/event-updates";
+import type { EventTopic, EventUpdates } from "@hyperbot/events";
 
 type EventPage<T> = { events: T[]; scanned?: number; done?: boolean; drain?: boolean; idlePollMs?: number };
 type EventSource = { updates: EventUpdates; topic: EventTopic };
@@ -37,7 +37,7 @@ async function* stream<T extends { id: number }>(
     const remaining = deadline - Date.now();
     if (done || (remaining <= 0 && !(drain && events.length))) return;
     if (events.length) continue;
-    // Reading and registering the waiter are synchronous, so a local change cannot fall between them.
+    // A notification triggers another scoped read using the same durable cursor.
     await updates.wait(topic, signal, Math.min(idlePollMs, remaining));
   }
 }

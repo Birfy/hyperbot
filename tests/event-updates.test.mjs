@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,6 +12,10 @@ import { Sqlite } from "../packages/persistence/dist/database.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { EventUpdates, eventServices } from "../packages/events/dist/index.js";
+import { activatePlugins } from "../packages/runtime/dist/index.js";
+import { persistenceServices, sqlitePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
+import { FeatureSwitches } from "../packages/persistence/dist/features.js";
 
 test("SDK wait resumes from the last delivered event after a transient disconnect", { timeout: 8_000 }, async (t) => {
   const firstEvent = { id: 11, type: "run.state_changed", runId: "fixture", state: "running" };
@@ -83,14 +88,16 @@ test("SDK wait resumes from the last delivered event after a transient disconnec
 });
 
 test("event wakeups publish each changed topic after commit and discard a rolled-back transaction", (t) => {
-  const db = new Sqlite(":memory:");
+  const observed = [];
+  const db = new Sqlite(":memory:", undefined, {
+    subscribe() { throw new Error("No subscriber expected"); },
+    notify(topic) {
+      assert.equal(db.isTransaction, false);
+      observed.push({ topic, values: db.all("SELECT value FROM fixture").map(({ value }) => value) });
+    },
+  });
   t.after(() => db.close());
   db.exec("CREATE TABLE fixture (value TEXT)");
-  const observed = [];
-  t.mock.method(db.eventUpdates, "notify", (topic) => {
-    assert.equal(db.isTransaction, false);
-    observed.push({ topic, values: db.all("SELECT value FROM fixture").map(({ value }) => value) });
-  });
   assert.throws(() => db.transaction(() => {
     db.prepare("INSERT INTO fixture VALUES ('discarded')").run();
     db.eventChanged("group:discarded");
@@ -110,10 +117,49 @@ test("event wakeups publish each changed topic after commit and discard a rolled
   ]);
 });
 
+test("event transport failures preserve committed writes and leave a bounded poll", async (t) => {
+  const db = new Sqlite(":memory:", undefined, {
+    subscribe() { throw new Error("Listener unavailable"); },
+    notify(topic) {
+      if (topic === "runs") throw new Error("Synchronous failure");
+      return Promise.reject(new Error("Asynchronous failure"));
+    },
+  });
+  t.after(() => db.close());
+  db.exec("CREATE TABLE fixture (value TEXT)");
+  db.transaction(() => {
+    db.prepare("INSERT INTO fixture VALUES ('durable')").run();
+    db.eventChanged("runs");
+    db.eventChanged("actions");
+  });
+  const signal = AbortSignal.timeout(3_000);
+  await db.eventUpdates.wait("runs", signal, 25);
+  assert.equal(signal.aborted, false);
+  assert.equal(db.get("SELECT value FROM fixture").value, "durable");
+
+  let disposed = 0;
+  const updates = new EventUpdates({
+    subscribe(_topic, wake) { wake(); return () => disposed++; },
+    notify() {},
+  });
+  await updates.wait("runs", signal, 3_000);
+  assert.equal(disposed, 1);
+});
+
 test("run, conversation and group streams wake on local commits and replay commits from another connection", { timeout: 12_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-event-updates-"));
   const path = join(directory, "test.sqlite");
-  const store = new Store(path);
+  const bus = new EventEmitter();
+  const host = await activatePlugins([
+    sqlitePlugin(path, new FeatureSwitches()), ...sqliteStatePlugins,
+    { id: "fixture-event-transport", version: "1", provides: [eventServices.transport], activate(context) {
+      context.provide(eventServices.transport, {
+        subscribe(topic, wake) { bus.on(topic, wake); return () => bus.off(topic, wake); },
+        notify(topic) { bus.emit(topic); },
+      });
+    } },
+  ], [persistenceServices.store], "required");
+  const store = host.require(persistenceServices.store);
   const outside = new Store(path);
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -131,13 +177,15 @@ test("run, conversation and group streams wake on local commits and replay commi
     },
   };
   const token = "sse-notifications-test-token";
-  const app = createApi({ store, runtime, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories() });
+  const app = createApi({ store, runtime, token, memories: store, closeStoreOnClose: false,
+    compressor: new RecentTurns(), retriever: new KeywordMemories() });
   t.after(async () => {
     release.resolve();
     signal.abort();
     try { await app.close(); }
     finally {
       outside.close();
+      await host.close();
       await rm(directory, { recursive: true, force: true });
     }
   });

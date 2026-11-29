@@ -27,7 +27,7 @@ test("previous and installed SDKs and independently built extensions work with t
   const serverFile = join(candidate, "server", "dist", "main.js");
   const workerFile = join(candidate, "worker", "worker.py");
   const require = createRequire(serverFile);
-  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "@hyperbot/runtime", "@hyperbot/agent-core", "@hyperbot/automation",
+  for (const name of ["@hyperbot/contracts", "@hyperbot/core", "@hyperbot/runtime", "@hyperbot/events", "@hyperbot/agent-core", "@hyperbot/automation",
     "@hyperbot/computer", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution", "@hyperbot/http"]) {
     assert((await realpath(require.resolve(name))).startsWith(`${join(candidate, "server", "node_modules")}${sep}`), name);
   }
@@ -48,7 +48,7 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core, runtime, automation, skills, hooks, mcp, steering, usage] = ["contracts", "sdk", "core", "runtime", "automation", "skills", "hooks", "mcp", "steering", "usage"].map((name) => {
+  const [contracts, sdk, core, runtime, eventPack, automation, skills, hooks, mcp, steering, usage] = ["contracts", "sdk", "core", "runtime", "events", "automation", "skills", "hooks", "mcp", "steering", "usage"].map((name) => {
     const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
@@ -92,7 +92,7 @@ test("previous and installed SDKs and independently built extensions work with t
   await writeFile(join(extensionDirectory, "package.json"), '{"name":"hyperbot-external-extension","private":true}');
   await writeFile(join(extensionDirectory, "pnpm-workspace.yaml"),
     `overrides:\n  "@hyperbot/contracts": "file:./${contracts}"\n  "@hyperbot/runtime": "file:./${runtime}"\n  "@hyperbot/core": "file:./${core}"\n`);
-  const pluginPacks = [contracts, core, runtime, automation, skills, hooks, mcp, steering, usage];
+  const pluginPacks = [contracts, core, runtime, eventPack, automation, skills, hooks, mcp, steering, usage];
   await Promise.all(pluginPacks.map((file) => copyFile(join(packs, file), join(extensionDirectory, file))));
   await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", ...pluginPacks.map((file) => `./${file}`)], {
     cwd: extensionDirectory, timeout: 15_000,
@@ -114,21 +114,32 @@ test("previous and installed SDKs and independently built extensions work with t
     import { mcpPlugin } from "@hyperbot/mcp";
     import { nativeSteeringPlugin } from "@hyperbot/steering";
     import { modelCapsPlugin } from "@hyperbot/usage";
+    import { eventServices, type EventTopic } from "@hyperbot/events";
     import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
       override readonly implementation = { id: "release-keyword", version: "2" };
     }
+    const topics = new Set<string>();
     const plugins = [{ id: "bot-memory-recall", version: "2", provides: [agentServices.memoryRecall],
       activate(host) { host.provide(agentServices.memoryRecall, new ReleaseMemories()); } }, {
       id: "automation-webhook", version: "2", provides: [automationServices.webhookIngress],
       activate(host) { host.provide(automationServices.webhookIngress, nativeWebhookIngress); },
+    }, {
+      id: "release-events", version: "1", provides: [eventServices.transport],
+      activate(host) { host.provide(eventServices.transport, {
+        subscribe() { return () => {}; },
+        notify(topic: EventTopic) { topics.add(topic); },
+      }); },
     }, {
       id: "release-tool", version: "1", contributes: [toolServices.registered],
       activate(host) { host.contribute(toolServices.registered, {
         definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
           description: "Read the status of the installed candidate extension.",
           parameters: { type: "object", properties: {}, additionalProperties: false } }],
-        async execute() { return { content: ${JSON.stringify(extensionReply)} }; },
+        async execute(_name, _input, { runId }) {
+          const content = topics.has("run:" + runId) ? ${JSON.stringify(extensionReply)} : "Run was not published.";
+          return { content };
+        },
       }); },
     }, nativeSkillsPlugin([{
       name: "release-status", file: new URL("./SKILL.md", import.meta.url),

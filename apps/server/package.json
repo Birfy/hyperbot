@@ -16,6 +16,7 @@
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/http": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/events": "workspace:*",
     "@hyperbot/runtime": "workspace:*"
   }
 }

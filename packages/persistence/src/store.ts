@@ -15,6 +15,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
   migrateOneTimeFollowUps } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
+import type { EventTransport } from "@hyperbot/events";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary, type ModelUsagePolicy } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
@@ -151,6 +152,7 @@ type StorePolicies = {
   messageRouter?: MessageRouter;
   handoffPolicy?: HandoffPolicy;
   usagePolicy?: ModelUsagePolicy;
+  eventTransport?: EventTransport;
 };
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
@@ -189,7 +191,7 @@ export class Store implements MemoryStore {
 
   constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher(),
               private policies: StorePolicies = {}, factories = sqliteStateFactories) {
-    this.db = new Sqlite(path);
+    this.db = new Sqlite(path, undefined, policies.eventTransport);
     try {
       this.deliveries = new ResultDeliveries(this.db, publisher);
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");

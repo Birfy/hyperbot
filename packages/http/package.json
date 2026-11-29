@@ -19,6 +19,7 @@
     "@hyperbot/core": "workspace:*",
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/events": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
     "fastify": "^5.6.2"
   }

@@ -68,6 +68,7 @@ flowchart LR
 | `@hyperbot/agent-core` | Python Agent Core worker and its TypeScript bridge. Jiuwen PersistentAgent executes text, file and desktop tasks with durable tool continuations. Agent Core also provides history compaction and Bot preference extraction. |
 | `@hyperbot/execution` | Run queue and recovery, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
+| `@hyperbot/events` | Typed event notifications and bounded subscription waits for application streams and background runners. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
 | `@hyperbot/mcp` | Optional Agent Core MCP tools with explicit grants and write approvals. |
 | `@hyperbot/usage` | Optional caps on model calls and reported tokens across Bots and execution attempts. |
@@ -109,6 +110,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
 | Schedules, webhooks, and delivery | `automationServices.scheduleRunner` manages polling, `schedulePoller` selects candidates, and `scheduleDispatch` admits due work transactionally. Webhook verification and group delivery have their own provider ports. |
 | Conversations, sessions, and approvals | `stateServices` supplies transaction-bound providers for message storage, Agent sessions, and approval receipts. |
+| Event notifications | `eventServices.transport` supplies wakeups for committed topics. Event replay and access checks use the durable log. |
 | Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
 
 Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Bots inherit the Worker model unless an owner selects a model. The provider endpoint and credentials are configured on the Worker.

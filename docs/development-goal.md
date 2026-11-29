@@ -40,3 +40,5 @@ The Agent Core state channel is a separate execution plugin. An embedding can ex
 The Computer manager initializes, reconnects, and maintains per-Bot desktops through the profile lifecycle. The public API consumes the manager as a service, and embedded Agent Core tasks can use the same desktop tools without it.
 
 The context plugin selects the history budget alongside its versioned policy. The run records the budget and applies it to Agent Core compaction and fallback history.
+
+The `@hyperbot/events` package makes notifications independently replaceable. SQLite publishes topics after commit. Subscribers keep their authorized durable cursors and continue polling if the notification transport fails.

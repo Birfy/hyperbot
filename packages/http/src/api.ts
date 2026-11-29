@@ -19,7 +19,7 @@ import type { ComputerService } from "@hyperbot/execution/computers";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { serveEvents } from "./events.js";
-import type { EventTopic } from "@hyperbot/persistence/event-updates";
+import type { EventTopic } from "@hyperbot/events";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";

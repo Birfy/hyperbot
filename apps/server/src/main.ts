@@ -1,5 +1,6 @@
 import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates, sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins } from "@hyperbot/runtime";
+import { localEventTransportPlugin } from "@hyperbot/events";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
 import { agentStateChannelPlugin, builtinToolPlugins, executionPlugin, executionServices, executionToolServices,
@@ -41,7 +42,7 @@ let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
 if (!migrateOnly) {
   builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
     ...platformPlugins(process.env, features, [apiToken, workerToken]));
-  replaceable.push(agentStateChannelPlugin, executionPlugin, httpPlugin);
+  replaceable.push(localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, httpPlugin);
   if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
     maxActive: Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
   if (features.enabled("app-connections") && (process.env.HYPERBOT_COMPOSIO_TOOLKITS || process.env.HYPERBOT_COMPOSIO_API_KEY

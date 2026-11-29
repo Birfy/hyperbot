@@ -48,6 +48,9 @@ importers:
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@hyperbot/events':
+        specifier: workspace:*
+        version: link:../../packages/events
       '@hyperbot/execution':
         specifier: workspace:*
         version: link:../../packages/execution
@@ -142,6 +145,12 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/events:
+    dependencies:
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/execution:
     dependencies:
       '@hyperbot/agent-core':
@@ -198,6 +207,9 @@ importers:
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core
+      '@hyperbot/events':
+        specifier: workspace:*
+        version: link:../events
       '@hyperbot/execution':
         specifier: workspace:*
         version: link:../execution
@@ -249,6 +261,9 @@ importers:
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core
+      '@hyperbot/events':
+        specifier: workspace:*
+        version: link:../events
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
