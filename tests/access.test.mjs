@@ -129,9 +129,15 @@ test("workspace invitations bind one human credential to a registered app and of
 
 test("sharing a workspace artifact grants only that file to one subject in one application", async (t) => {
   const attachmentRequests = [];
+  const queuedInput = "Read the private attachment after the earlier task";
+  let dispatchedRevokedAttachment = false;
   let resumedRevokedAttachment = false;
   const { base, admin } = await serve(t, new Store(":memory:"), {
     async execute(request) {
+      if (request.input === queuedInput) {
+        dispatchedRevokedAttachment = true;
+        return { protocol: 1, runId: request.runId, output: "Finished without the attachment" };
+      }
       const park = request.input === "Pause after reading the private attachment";
       if (request.input === "Read the private attachment" || park) {
         if (!park) attachmentRequests.push(request);
@@ -232,14 +238,21 @@ test("sharing a workspace artifact grants only that file to one subject in one a
     { status: 400, code: "invalid_artifact_references" });
   assert.deepEqual(attachmentRequests.map(({ inputArtifacts }) => inputArtifacts.map(({ id }) => id)), [[artifact.id], [artifact.id]]);
   assert.deepEqual((await privateReader.listInputArtifacts(standalone.id)).map(({ id }) => id), [artifact.id]);
-  const waiting = await privateReader.createRun(readerBot.id, "Pause after reading the private attachment", randomUUID(), material);
+  const chatMaterial = { ...material, conversationId: privateChat.id };
+  const waiting = await privateReader.createRun(readerBot.id, "Pause after reading the private attachment", randomUUID(), chatMaterial);
   const fileConfirmation = await action(privateReader, waiting.id);
+  const queued = await privateReader.createRun(readerBot.id, queuedInput, randomUUID(), chatMaterial);
+  assert.equal((await privateReader.getRun(queued.id)).state, "queued");
   await owner.revokeArtifactShare(artifact.id, privateShare.id);
   await privateReader.resolveAction(fileConfirmation.id, { decision: "answer", text: "Continue" });
   const stopped = await finish(waiting.id);
   assert.deepEqual([stopped.state, stopped.error], ["interrupted", "input_artifact_context_unavailable"]);
   assert.equal((await privateReader.runSummary(waiting.id)).failureStage, "context");
   assert.equal(resumedRevokedAttachment, false);
+  const interrupted = await finish(queued.id);
+  assert.deepEqual([interrupted.state, interrupted.error], ["interrupted", "input_artifact_context_unavailable"]);
+  assert.equal((await privateReader.runSummary(queued.id)).failureStage, "context");
+  assert.equal(dispatchedRevokedAttachment, false);
   assert.deepEqual(await privateReader.listInputArtifacts(attached.id), []);
   assert.deepEqual(await privateReader.listInputArtifacts(standalone.id), []);
   assert.equal((await privateReader.createRun(readerBot.id, input.input, "standalone-file", material)).id, standalone.id);

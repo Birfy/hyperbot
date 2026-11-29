@@ -1223,8 +1223,11 @@ export class Store implements MemoryStore {
 
   authorizedInputArtifacts(id: string): Artifact[] {
     const run = this.runRecord(id);
-    if (!run || !this.authorized(run)) return [];
-    const files = this.tools.inputArtifacts(id);
+    return run ? this.filterInputArtifacts(run, this.tools.inputArtifacts(id)) : [];
+  }
+
+  private filterInputArtifacts(run: RunRecord, files: Artifact[]): Artifact[] {
+    if (!files.length || !this.authorized(run)) return [];
     return run.groupId ? files.filter((file) => file.groupId === run.groupId && (file.published || file.runId === run.parentRunId))
       : files.filter((file) => this.canReferencePrivateArtifact(file, { userId: run.ownerId, appId: run.appId }));
   }
@@ -1366,10 +1369,13 @@ export class Store implements MemoryStore {
     this.addEvent(run.id, "waiting_child");
   }
 
-  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage"> & { delegatedInput?: string } {
+  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage">
+    & { delegatedInput?: string; missingInputArtifacts?: true } {
     const run = this.runRecord(id);
     if (!run) return {};
-    const artifacts = this.authorizedInputArtifacts(id).map(artifactReference);
+    const files = this.tools.inputArtifacts(id);
+    const artifacts = this.filterInputArtifacts(run, files).map(artifactReference);
+    if (artifacts.length !== files.length) return { missingInputArtifacts: true };
     const inputs = artifacts.length ? { inputArtifacts: artifacts } : {};
     if (run.parentRunId && run.handoffText !== null) {
       const parent = this.getRun(run.parentRunId)!;

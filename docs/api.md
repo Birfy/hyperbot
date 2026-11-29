@@ -70,4 +70,8 @@ for await (const event of client.actionEvents(inbox.eventCursor, signal)) {
 
 Use `resolveAction(id, { decision: "answer", text })` to answer a question, or `{ decision: "approve" }` and `{ decision: "deny" }` for an approval. Return a desktop through the [computer lease API](computers.md#human-takeover). Tool configuration uses `listBotTools` and `setBotTool`. Tool grants and human permissions are checked again at execution.
 
-Files remain private to eligible callers until published to a group or explicitly shared with a scoped application and user. Use `previewArtifact` for supported text, `downloadArtifact` for full bytes, and `listInputArtifacts` to enumerate available inputs. See the [contracts source](../packages/contracts/src/index.ts) for payload types and the [SDK implementation](../packages/sdk/src/index.ts) for complete method signatures.
+Files remain private to eligible callers until published to a group or explicitly shared with a scoped application and user. Use `previewArtifact` for supported text, `downloadArtifact` for full bytes, and `listInputArtifacts` to enumerate available inputs.
+
+The API checks the submitted attachments before starting or resuming a run. If the execution principal loses access to a required attachment, the API interrupts the run with `input_artifact_context_unavailable` before invoking the model.
+
+See the [contracts source](../packages/contracts/src/index.ts) for payload types and the [SDK implementation](../packages/sdk/src/index.ts) for complete method signatures.

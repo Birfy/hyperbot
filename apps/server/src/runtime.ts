@@ -518,7 +518,8 @@ export class Queue {
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
-    const { delegatedInput, ...context } = this.store.executionContext(run.id);
+    const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);
+    if (missingInputArtifacts) throw new InputArtifactContextUnavailable();
     const input = delegatedInput ?? run.input;
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const visibility = sharedOnly ? "shared" : undefined;
