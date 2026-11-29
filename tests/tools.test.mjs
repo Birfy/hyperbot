@@ -234,11 +234,12 @@ test("uncertain writes are persisted once and never replayed", async (t) => {
   assert.deepEqual([writes, resumes, discarded], [1, 0, 1]);
 });
 
-test("disabling the submitting app preserves an in-flight write as an unknown outcome", { timeout: 15_000 }, async (t) => {
+test("app revocation and explicit cancellation preserve an in-flight write as an unknown outcome", { timeout: 15_000 }, async (t) => {
   const store = new Store(":memory:");
-  const started = Promise.withResolvers();
-  const finished = Promise.withResolvers();
+  let started = Promise.withResolvers();
+  let finished = Promise.withResolvers();
   let resumeCount = 0;
+  let writes = 0;
   const app = createApi({
     store, token: ownerToken, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     runtime: {
@@ -251,6 +252,7 @@ test("disabling the submitting app preserves an in-flight write as an unknown ou
       definitions: () => [{ name: "post_report", version: "1", description: "Post a report", effect: "write",
         parameters: { type: "object", additionalProperties: false } }],
       async execute() {
+        writes++;
         started.resolve();
         await finished.promise;
         return { content: "Late receipt" };
@@ -276,4 +278,31 @@ test("disabling the submitting app preserves an in-flight write as an unknown ou
   const outcome = await admin.getRun(run.id);
   assert.deepEqual([outcome.state, outcome.error, outcome.output], ["interrupted", "tool_outcome_unknown", null]);
   assert(store.tools.hasUnknownCalls(run.id));
+  finished.resolve();
+  started = Promise.withResolvers();
+  finished = Promise.withResolvers();
+
+  const schedule = await admin.createSchedule({ botId: bot.id, name: "Report", instruction: "Publish the report",
+    startAtLocal: "2099-01-01T08:00", timeZone: "UTC", cadence: "daily" });
+  const { runId } = await admin.runScheduleNow(schedule.id, "scheduled-write");
+  const scheduledApproval = await pending(admin, runId, "approval");
+  await admin.resolveAction(scheduledApproval.id, { decision: "approve" });
+  await started.promise;
+  const cancelled = await admin.cancelRun(runId);
+  assert.deepEqual([cancelled.state, cancelled.error, cancelled.output], ["interrupted", "tool_outcome_unknown", null]);
+  assert.deepEqual(await admin.cancelRun(runId), cancelled);
+  assert(store.tools.hasUnknownCalls(runId));
+  finished.resolve();
+  for await (const event of admin.events(runId, 0, AbortSignal.timeout(4_000))) {
+    if (event.state !== "interrupted") continue;
+    assert.deepEqual([event.error, event.failureStage], ["tool_outcome_unknown", "tool"]);
+    break;
+  }
+  const [history] = await admin.scheduleHistory(schedule.id);
+  assert.deepEqual([history.runId, history.runState, history.runError, history.failureStage, history.canRetry],
+    [runId, "interrupted", "tool_outcome_unknown", "tool", undefined]);
+  assert.deepEqual((await admin.runSummary(runId)).failureStage, "tool");
+  await assert.rejects(admin.retryAutomation(runId, "unsafe-retry"), { status: 409, code: "automation_retry_unavailable" });
+  assert.deepEqual(await admin.getRun(runId), cancelled);
+  assert.deepEqual([writes, resumeCount], [2, 0]);
 });

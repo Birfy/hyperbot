@@ -208,6 +208,25 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert.equal(store.getRun(cancellable.childRunId).state, "cancelled");
   assert.deepEqual(store.cancelRun(cancellable).stopped, []);
   assert.equal(store.claim(), undefined);
+
+  const uncertain = enqueue("Cancel an in-flight child write");
+  const writingChild = store.claim();
+  assert.equal(writingChild.id, uncertain.childRunId);
+  store.startToolPause(writingChild.id, "confirm-publish", [{
+    interruptId: "publish", callId: "publish", name: "publish_fixture", parameters: {},
+    definition: { name: "publish_fixture", version: "1", description: "Publish an update", effect: "write", parameters: {} },
+  }], Date.now() + 10_000);
+  const [approval] = store.tools.calls(store.tools.pause(writingChild.id));
+  store.resolveAction(store.actions.get(approval.id), { decision: "approve" });
+  assert.equal(store.tools.beginCall(approval.id), true);
+  assert.deepEqual(store.cancelRun(writingChild).stopped.map(({ runId }) => runId), [uncertain.id, writingChild.id]);
+  for (const id of [uncertain.id, writingChild.id]) {
+    const { state, error } = store.getRun(id);
+    assert.deepEqual([state, error], ["interrupted", "tool_outcome_unknown"]);
+  }
+  assert(store.tools.hasUnknownCalls(writingChild.id));
+  store.releaseRunLease(writingChild);
+  assert.equal(store.retryHandoff(writingChild.id, "unsafe-retry", localAdmin), "unavailable");
 });
 
 test("disabling an application closes its stream and rejects its pending execution and publication", async (t) => {

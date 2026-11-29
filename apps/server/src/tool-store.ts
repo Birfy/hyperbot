@@ -183,4 +183,9 @@ export class ToolStore {
     return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'executing' LIMIT 1", runId);
   }
 
+  hasUnconfirmedSideEffects(runId: string): boolean {
+    return !!this.db.get(`SELECT 1 FROM tool_calls WHERE run_id = ? AND status IN ('executing', 'unknown')
+      AND (effect IS NULL OR effect IN ('write', 'desktop')) LIMIT 1`, runId);
+  }
+
 }

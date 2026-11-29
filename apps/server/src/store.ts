@@ -966,15 +966,18 @@ export class Store implements MemoryStore {
       const current = this.getRun(run.id)!;
       if (isTerminal(current.state)) return { run: current, stopped };
       const root = current.parentRunId ? this.getRun(current.parentRunId)! : current;
+      const ids = root.childRunId ? [root.id, root.childRunId] : [root.id];
+      const uncertain = ids.some((id) => this.tools.hasUnconfirmedSideEffects(id));
+      const error = uncertain ? "tool_outcome_unknown" : "cancelled";
       const abort = this.db.prepare(`
-        UPDATE runs SET state = 'interrupted', error = 'cancelled' WHERE id = ? AND state IN ('queued', 'running')
+        UPDATE runs SET state = 'interrupted', error = ? WHERE id = ? AND state IN ('queued', 'running')
       `);
-      for (const id of [root.id, root.childRunId]) {
-        if (!id || !abort.run(id).changes) continue;
+      for (const id of ids) {
+        if (!abort.run(error, id).changes) continue;
         const pause = this.tools.pause(id);
         this.interruptTools(id);
         this.clearRunOutput(id);
-        this.addEvent(id, "cancelled");
+        this.addEvent(id, uncertain ? "interrupted" : "cancelled");
         stopped.push({ runId: id, pause });
       }
       return { run: this.getRun(current.id)!, stopped };
