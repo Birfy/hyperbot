@@ -574,6 +574,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "Retry delivery Group reply" }).waitFor();
   const childReceiptsPath = `**/api/runs/${childId}/deliveries`;
   const unavailableReceipts = (route) => route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } });
+  const handoffDelivery = page.getByRole("button", { name: "Retry delivery Group reply from the receiving bot", exact: true });
   await page.route(childReceiptsPath, unavailableReceipts);
   try {
     await page.getByRole("button", { name: "Open parent task" }).click();
@@ -581,10 +582,17 @@ test("task workbench and chat continue the same authorized Agent Core run across
     await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
     await page.getByText("Some delivery receipts could not be loaded.", { exact: true }).waitFor();
     assert.equal(await page.getByRole("heading", { name: "Could not open task" }).count(), 0);
+    const refreshAttempt = page.waitForResponse((response) =>
+      response.url().endsWith(`/api/runs/${childId}/deliveries`) && response.status() === 503);
+    await page.getByRole("button", { name: "Refresh delivery status", exact: true }).click();
+    await refreshAttempt;
   } finally { await page.unroute(childReceiptsPath, unavailableReceipts); }
-  await page.getByRole("button", { name: "Refresh delivery status", exact: true }).click();
+  // The event feed may refresh the receipt as soon as the route is available.
+  const readyToRefresh = page.locator('button[data-cmd="refresh-delivery"]:enabled');
+  await readyToRefresh.or(handoffDelivery).first().evaluate((button) => {
+    if (button.dataset.cmd === "refresh-delivery") button.click();
+  });
   await page.locator("#event-status").getByText("Awaiting delivery", { exact: true }).waitFor();
-  const handoffDelivery = page.getByRole("button", { name: "Retry delivery Group reply from the receiving bot", exact: true });
   await handoffDelivery.waitFor();
   const pendingEvents = page.locator("#timeline").getByText("Group delivery needs retry", { exact: true });
   await pendingEvents.first().waitFor();
