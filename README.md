@@ -49,6 +49,8 @@ pnpm bot:serve
 
 启动器会启动基座和 Worker，在本机生成临时凭据。Worker 意外退出时，基座保留排队任务，启动器最多连续尝试恢复三次。数据默认写入 `data/personal`，可用 `HYPERBOT_PERSONAL_DIR` 指定目录。启动器优先使用 `.venv/bin/python`，可通过 `HYPERBOT_PYTHON` 指定其他 Python 3.12 环境。
 
+正常退出时，个人启动器先关闭基座，再停止 Worker。基座停止接单和调度，撤销人工接管租约，已有执行可以在关停期限内提交检查点和结果。未领取的任务会在下次启动后继续排队。
+
 在另一个终端发消息。
 
 ```sh

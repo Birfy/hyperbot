@@ -12,12 +12,13 @@ function isCadence(input: unknown): input is ScheduleCadence {
 }
 
 export function registerScheduleApi(app: FastifyInstance, store: Store, wake: () => void, clock: () => number,
-                                    interval = 1_000, source: ScheduleSource = store.schedules) {
+                                    shutdown: AbortSignal, interval = 1_000, source: ScheduleSource = store.schedules) {
   const { schedules } = store;
   let timer: ReturnType<typeof setInterval> | undefined;
   app.addHook("onReady", async () => {
     const activeSince = clock();
     function tick() {
+      if (shutdown.aborted) return;
       try {
         const now = clock();
         for (const due of source.due(now)) {

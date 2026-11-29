@@ -122,14 +122,22 @@ test("automation retry enters behind existing turns and blocks completed or unce
 
 test("SDK schedules a group run, pauses and resumes, and makes run-now idempotent", async (t) => {
   let now = ms("2026-11-28T12:00Z");
+  const running = Promise.withResolvers();
+  const release = Promise.withResolvers();
   const store = new Store(":memory:");
   const token = "local-schedules-test-token1";
   const app = createApi({
     store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     clock: () => now, schedulePollMs: 15,
-    runtime: { execute: async ({ runId }) => ({ protocol: 1, runId, output: "ready" }) },
+    runtime: { async execute({ runId, input }) {
+      if (input === "Finish before closing") {
+        running.resolve();
+        await release.promise;
+      }
+      return { protocol: 1, runId, output: "ready" };
+    } },
   });
-  t.after(() => app.close());
+  t.after(() => { release.resolve(); return app.close(); });
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
   const client = new HyperbotClient(address, token);
   const bot = await client.createBot("Reporter", "Write a report");
@@ -163,4 +171,21 @@ test("SDK schedules a group run, pauses and resumes, and makes run-now idempoten
     ["schedule", "Schedule · Reports"], ["chat", "ready"],
   ]);
   assert.equal((await client.listSchedules())[0].nextRunAt, "2026-11-30T12:01:00.000Z");
+
+  await client.createRun(bot.id, "Finish before closing", "drain");
+  await running.promise;
+  const closing = app.close();
+  try {
+    const signal = AbortSignal.timeout(2_000);
+    for (;;) {
+      const check = await fetch(new URL("/v1/health", address), { signal, headers: { authorization: `Bearer ${token}` } });
+      if ((await check.json()).error === "server_shutting_down") break;
+      await sleep(10, undefined, { signal });
+    }
+    now = ms("2026-11-30T12:01Z");
+    await sleep(60);
+    assert.equal(store.schedules.history(recurring.id).length, 3);
+    assert.equal(store.schedules.get(recurring.id).nextDue, now);
+  } finally { release.resolve(); }
+  await closing;
 });

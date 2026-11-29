@@ -41,6 +41,7 @@ export class ComputerManager {
   private maintenance?: ReturnType<typeof setInterval>;
   private sweeping?: Promise<void>;
   private initialized = false;
+  private readonly shutdown = new AbortController();
 
   constructor(private store: Store, private backend: ComputerBackend, private maxActive = 2,
               private idleMs = 10 * 60_000, private clock: () => number = Date.now, private providerRevision = "embedded") {
@@ -103,6 +104,8 @@ export class ComputerManager {
 
   async stopMaintenance(): Promise<void> {
     clearInterval(this.maintenance);
+    this.shutdown.abort(new ComputerError("computer_lease_invalid"));
+    for (const desktop of this.desktops.values()) desktop.human = undefined;
     await this.sweeping;
   }
 
@@ -186,7 +189,7 @@ export class ComputerManager {
       disconnected.throwIfAborted();
       const lease = this.requireLease(desktop, principal, token);
       const revoked = new AbortController();
-      const signal = AbortSignal.any([disconnected, revoked.signal]);
+      const signal = AbortSignal.any([disconnected, revoked.signal, this.shutdown.signal]);
       const monitor = setInterval(() => {
         if (signal.aborted) return;
         try { this.requireLease(desktop, principal, token); }
@@ -405,7 +408,7 @@ export class ComputerManager {
   }
 
   private allowedHuman(principal: HumanPrincipal, botId: string): boolean {
-    return this.store.access.isHuman(principal.userId) && this.store.access.canUsePrincipal(principal, "computers")
+    return !this.shutdown.signal.aborted && this.store.access.isHuman(principal.userId) && this.store.access.canUsePrincipal(principal, "computers")
       && this.store.canOperateBot(botId, principal.userId);
   }
 

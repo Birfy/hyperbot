@@ -52,7 +52,7 @@ async function host(t, runtime, options) {
     maxActiveRuns: options?.maxActiveRuns });
   t.after(() => app.close());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  return { backend, address, store, client: new HyperbotClient(address, ownerToken) };
+  return { backend, address, store, computers, client: new HyperbotClient(address, ownerToken) };
 }
 
 async function pendingAction(client, id, kind = "takeover") {
@@ -358,9 +358,9 @@ test("computer API isolates Bot desktops and enforces owner, app, capacity and l
   assert.deepEqual(backend.inputByDesktop.get(a.id), [move, move]);
 });
 
-test("revoking a takeover credential or closing its input request cancels pending desktop work", { timeout: 20_000 }, async (t) => {
+test("revoking a takeover credential, disconnecting or stopping the host cancels pending desktop input", { timeout: 20_000 }, async (t) => {
   const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
-  const { backend, address, client } = await host(t, runtime);
+  const { backend, address, client, computers } = await host(t, runtime);
   const bot = await client.createBot("Controlled desktop", "Wait for the human.");
   const { id: computerId } = await client.botComputer(bot.id);
   const app = await client.createApplication("Desktop client", ["computers"]);
@@ -403,6 +403,16 @@ test("revoking a takeover credential or closing its input request cancels pendin
   assert(!backend.inputByDesktop.has(computerId));
   const fresh = await second.takeOverComputer(bot.id);
   await second.sendComputerInput(bot.id, fresh.token, move);
+  assert.deepEqual(backend.inputByDesktop.get(computerId), [move]);
+
+  const draining = delayNextInput();
+  const interrupted = assert.rejects(second.sendComputerInput(bot.id, fresh.token, move),
+    { status: 409, code: "computer_lease_invalid" });
+  await draining.entered;
+  await computers.stopMaintenance();
+  await interrupted;
+  assert.equal(await draining.stopped, true);
+  await assert.rejects(second.takeOverComputer(bot.id), { status: 404 });
   assert.deepEqual(backend.inputByDesktop.get(computerId), [move]);
 });
 

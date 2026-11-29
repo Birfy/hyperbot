@@ -32,19 +32,30 @@ async function waitFor(condition, timeout = 10_000) {
   assert.fail("The managed process did not reach the expected state");
 }
 
-test("personal startup keeps one owner and recovers its Bot while permitting a separate multi-user deployment", { timeout: 80_000 }, async (t) => {
+test("the personal launcher recovers its Worker and drains accepted runs before shutdown", { timeout: 80_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-personal-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  const drainingInput = "Finish this answer during shutdown";
+  let drainingModelStarted = false;
+  const releaseDrainingModel = Promise.withResolvers();
   const model = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.messages.some(({ role, content }) => role === "user" && String(content).includes(drainingInput))) {
+      drainingModelStarted = true;
+      await releaseDrainingModel.promise;
+      if (response.destroyed) return;
+    }
     modelReply(response, body, { role: "assistant", content: "Personal fixture answered." }, {
       id: "personal-response", model: "personal-fixture", usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
     });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => model.close(resolve)));
+  t.after(() => {
+    releaseDrainingModel.resolve();
+    return new Promise((resolve) => model.close(resolve));
+  });
   const pythonLauncher = join(directory, "python-launcher");
   const failedWorkerStart = join(directory, "failed-worker-start");
   const allowWorkerStart = join(directory, "allow-worker-start");
@@ -128,7 +139,30 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   assert(second.token !== first.token);
   await assert.rejects(new HyperbotClient(second.baseUrl, first.token).currentUser(), { status: 401 });
   await consoleMessage("After the launcher restarts");
-  await stop(restarted.child);
+  const restartedOwner = new HyperbotClient(second.baseUrl, second.token);
+  const active = await restartedOwner.sendMessage(second.conversationId, drainingInput, randomUUID());
+  await waitFor(() => drainingModelStarted);
+  let cursor;
+  for await (const event of restartedOwner.events(active.id, 0, AbortSignal.timeout(4_000))) {
+    if (event.state === "running") { cursor = event.id; break; }
+  }
+  assert(Number.isSafeInteger(cursor));
+  const deferred = await restartedOwner.createRun(second.botId, "Keep this task queued during shutdown", randomUUID());
+  assert.equal(deferred.state, "queued");
+  const stopped = once(restarted.child, "exit");
+  restarted.child.kill("SIGTERM");
+  try {
+    await waitFor(async () => {
+      const response = await fetch(new URL("/v1/health", second.baseUrl), {
+        headers: { authorization: `Bearer ${second.token}` }, signal: AbortSignal.timeout(500),
+      });
+      const body = await response.json();
+      return response.status === 503 && body.error === "server_shutting_down";
+    }, 2_000);
+    await assert.rejects(restartedOwner.createRun(second.botId, "Reject new work", randomUUID()),
+      { status: 503, code: "server_shutting_down" });
+  } finally { releaseDrainingModel.resolve(); }
+  assert.deepEqual(await stopped, [0, null]);
   await assert.rejects(readFile(sessionFile), { code: "ENOENT" });
 
   const standaloneToken = "personal-test-standalone-owner";
@@ -145,6 +179,11 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   await admin.addGroupMember(group.id, "user", user.id);
   assert.equal((await member.conversation(group.id)).kind, "group");
   await assert.rejects(member.conversation(first.conversationId), { status: 404 });
-  assert.equal((await admin.conversationMessages(first.conversationId)).length, 8);
+  assert.equal((await admin.conversationMessages(first.conversationId)).length, 10);
+  const final = await admin.getRun(active.id);
+  assert.deepEqual([final.state, final.output], ["succeeded", "Personal fixture answered."]);
+  const replay = await Array.fromAsync(admin.events(active.id, cursor, AbortSignal.timeout(4_000)));
+  assert.deepEqual(replay.filter(({ type }) => type === "run.state_changed").map(({ state }) => state), ["succeeded"]);
+  assert.equal((await admin.getRun(deferred.id)).state, "queued");
   await stop(standalone.child);
 });

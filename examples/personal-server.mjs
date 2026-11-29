@@ -13,7 +13,8 @@ if (existsSync(".env")) process.loadEnvFile();
 process.umask(0o077);
 
 function launch(command, file, env) {
-  const child = spawn(command, [file], { env: { ...process.env, ...env, HYPERBOT_STOP_WITH_PARENT: "1" },
+  const child = spawn(command, [file], { detached: process.platform !== "win32",
+    env: { ...process.env, ...env, HYPERBOT_STOP_WITH_PARENT: "1" },
     stdio: ["pipe", "pipe", "inherit"] });
   child.stdin.on("error", () => { /* The child may have exited before the pipe is closed. */ });
   child.stdout.pipe(process.stdout, { end: false });
@@ -122,7 +123,8 @@ async function serve() {
   } finally {
     try { rmSync(personalSessionPath(), { force: true }); }
     finally {
-      await Promise.all([stop(worker), stop(server)]);
+      await stop(server);
+      await stop(worker);
       process.off("SIGINT", close);
       process.off("SIGTERM", close);
       unlock();

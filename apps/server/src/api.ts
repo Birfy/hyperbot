@@ -75,7 +75,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(desktopTools ? [desktopTools] : []),
   ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
-    forceCloseConnections: true });
+    forceCloseConnections: true, return503OnClosing: false });
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
@@ -100,6 +100,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     else app.log.error({ event: "queue.error", code }, "Job queue failed");
   }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools);
   const expected = Buffer.from(`Bearer ${token}`);
+  const shutdown = new AbortController();
   let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
   function authenticate({ headers }: FastifyRequest) {
@@ -116,12 +117,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     return typeof credential === "string" ? store.access.resolve(credential, headers.origin) : undefined;
   }
   function authorize(request: FastifyRequest): Principal | undefined {
+    if (shutdown.signal.aborted) return undefined;
     const principal = authenticate(request);
     return principal === "origin_not_allowed" ? undefined : principal;
   }
   function authenticateRequest(request: FastifyRequest, reply: FastifyReply) {
+    if (request.routeOptions.config.agentStateCallback) return;
+    if (shutdown.signal.aborted) return issue(reply, 503, "server_shutting_down");
     if (request.routeOptions.config.signedWebhook || request.routeOptions.config.connectorCallback
-      || request.routeOptions.config.agentStateCallback || request.routeOptions.config.workspaceInvitationAcceptance) return;
+      || request.routeOptions.config.workspaceInvitationAcceptance) return;
     const principal = authenticate(request);
     if (principal === "origin_not_allowed") return issue(reply, 403, principal);
     if (!principal) {
@@ -136,7 +140,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.addHook("preHandler", async (request, reply) => {
     // Credential or origin policy may have changed while the body was being read.
-    if (request.body !== undefined) return authenticateRequest(request, reply);
+    if (request.body !== undefined || shutdown.signal.aborted) return authenticateRequest(request, reply);
   });
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
@@ -164,6 +168,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     taskTimer = setInterval(() => queue.wake(), 5000).unref();
   });
   app.addHook("preClose", async () => {
+    shutdown.abort();
     clearInterval(taskTimer);
     await Promise.all([queue.stop(), computers?.stopMaintenance()]);
   });
@@ -181,7 +186,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     registerUnavailable(app, "webhooks", "/v1/webhooks");
     app.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));
   }
-  if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, schedulePollMs, scheduleSource);
+  if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, shutdown.signal, schedulePollMs, scheduleSource);
   else registerUnavailable(app, "schedules", "/v1/schedules");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize);
   registerComputerApi(app, store, computers, () => queue.wake());
