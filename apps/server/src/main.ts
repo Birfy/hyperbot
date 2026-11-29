@@ -38,6 +38,13 @@ const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path)
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
 const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
+if (process.argv.includes("--migrate-only")) {
+  try { storage.close(); }
+  finally {
+    try { store.close(); } finally { unlock?.(); }
+  }
+  process.exit(0);
+}
 const artifacts = storage.artifacts ?? (path === ":memory:" ? new MemoryArtifactStore() : new FileArtifactStore(join(dirname(path), "artifacts")));
 const desktopImage = process.env.HYPERBOT_DESKTOP_IMAGE;
 const desktopSocket = process.env.HYPERBOT_DESKTOP_SOCKET;

@@ -12,8 +12,8 @@ import { personalDirectory, personalSessionPath, publishPersonalSession } from "
 if (existsSync(".env")) process.loadEnvFile();
 process.umask(0o077);
 
-function launch(command, file, env) {
-  const child = spawn(command, [file], { detached: process.platform !== "win32",
+function launch(command, file, env, args = []) {
+  const child = spawn(command, [file, ...args], { detached: process.platform !== "win32",
     env: { ...process.env, ...env, HYPERBOT_STOP_WITH_PARENT: "1" },
     stdio: ["pipe", "pipe", "inherit"] });
   child.stdin.on("error", () => { /* The child may have exited before the pipe is closed. */ });
@@ -66,6 +66,7 @@ async function serve() {
   const stopped = new Promise((resolve) => shutdown.signal.addEventListener("abort", () => resolve({ service: "shutdown" }), { once: true }));
   process.once("SIGINT", close);
   process.once("SIGTERM", close);
+  let migration;
   let worker;
   let server;
   try {
@@ -76,14 +77,20 @@ async function serve() {
     const startWorker = (port) => launch(python, "workers/agent/worker.py", {
       HYPERBOT_WORKER_PORT: port, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_API_TOKEN: "",
     });
-    worker = startWorker("0");
-    const workerUrl = await ready(worker, "Hyperbot worker", shutdown.signal);
-    server = launch(process.execPath, "apps/server/dist/main.js", {
-      HYPERBOT_PORT: "0", HYPERBOT_WORKER_URL: workerUrl, HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
+    const serverFile = "apps/server/dist/main.js";
+    const serverEnv = {
+      HYPERBOT_PORT: "0", HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL_KEY: "",
       HYPERBOT_DISABLED_FEATURES: ["group-chat", process.env.HYPERBOT_DISABLED_FEATURES].filter(Boolean).join(","),
       HYPERBOT_MAX_ACTIVE_RUNS: "1",
-    });
+    };
+    migration = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" }, ["--migrate-only"]);
+    const migrationStatus = await Promise.race([migration.exited, stopped]);
+    shutdown.signal.throwIfAborted();
+    if (migrationStatus !== 0) throw new Error(`Hyperbot 数据库迁移失败（${migrationStatus}）。`);
+    worker = startWorker("0");
+    const workerUrl = await ready(worker, "Hyperbot worker", shutdown.signal);
+    server = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: workerUrl });
     const baseUrl = await ready(server, "Hyperbot API", shutdown.signal);
     const client = new HyperbotClient(baseUrl, token);
     const bot = await openPersonalBot(client, process.env.HYPERBOT_BOT_ID || undefined);
@@ -127,6 +134,7 @@ async function serve() {
         process.exitCode = 1;
       }
       await stop(worker);
+      await stop(migration);
       process.off("SIGINT", close);
       process.off("SIGTERM", close);
       unlock();

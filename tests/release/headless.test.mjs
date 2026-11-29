@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -90,14 +91,27 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   const options = { cwd: directory };
+  const hostEnv = {
+    HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
+    HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
+    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
+  };
+  await runCommand(process.execPath, [serverFile, "--migrate-only"], {
+    ...options, env: { ...process.env, ...hostEnv, HYPERBOT_DB: db, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" },
+    timeout: 8_000,
+  });
+  const migrated = new DatabaseSync(db, { readOnly: true });
+  try {
+    assert.equal(migrated.prepare("SELECT kind FROM conversations WHERE id = ?").get("legacy-private").kind, "private");
+    assert.equal(migrated.prepare("SELECT output FROM runs WHERE id = ?").get("legacy-run").output, "old answer");
+  } finally { migrated.close(); }
+
   worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? fileURLToPath(new URL("../../.venv/bin/python", import.meta.url)), workerFile, {
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
   const startHost = (database = db) => start(t, process.execPath, serverFile, {
-    HYPERBOT_DB: database, HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
-    HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
-    HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
+    ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address,
   }, "Hyperbot API listening at ", options);
   host = await startHost();
   let client = new HyperbotClient(host.address, token);
