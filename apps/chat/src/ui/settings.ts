@@ -95,9 +95,19 @@ export async function botSettings(botId: string, memoryEnabled: boolean, onSaved
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
     void reopen(button.dataset.editMemory).catch(notice);
-  for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = () =>
-    void api(`${path}/memories/${segment(button.dataset.deleteMemory!)}`, undefined, "DELETE")
-      .then(() => reopen()).catch(notice);
+  for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = async () => {
+    const item = memories.find(({ id }) => id === button.dataset.deleteMemory);
+    if (!item) return;
+    button.disabled = true;
+    try {
+      await api(`${path}/memories/${segment(item.id)}?expectedVersion=${item.version}`, undefined, "DELETE");
+      if (dialog.open && button.isConnected) await reopen();
+    } catch (error) {
+      if (!dialog.open || !button.isConnected) return;
+      if (error instanceof ChatError && error.code === "memory_version_conflict") await reopen().catch(() => {});
+      notice(error);
+    } finally { button.disabled = false; }
+  };
   dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void reopen().catch(notice));
   if (editing) form.querySelector("textarea")?.focus();
 }

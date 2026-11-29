@@ -367,7 +367,7 @@ const result = await client.waitForRun(dispatch.runs[0].id);
 
 在 Bot 私聊发送 `记住：周报用项目符号` 保存私有记忆，发送 `忘掉：周报用项目符号` 可按完整内容删除。也可以用记忆 ID 指定要删除的条目。Bot 设置支持编辑内容、标签、可见范围和常用偏好。群执行只接收该 Bot 被所有者标记为 `shared` 的条目。每次执行最多召回五条，其中至多两条常用偏好无需关键词匹配。
 
-`addMemory`、`updateMemory`、`deleteMemory` 和 `memoryHistory` 供 Bot 所有者管理条目。编辑请求可携带 `expectedVersion` 防止覆盖其他客户端的修改。`sourceRunId` 可关联该 Bot 的一条授权私聊记录。历史保留修改人、来源和时间。删除会清除记忆正文和标签，并立即停止召回。旧库迁移后的记忆默认为私有。
+`addMemory`、`updateMemory`、`deleteMemory` 和 `memoryHistory` 供 Bot 所有者管理条目。编辑和删除可携带 `expectedVersion`，避免旧界面修改或删除更新后的内容。多个进程共用自定义记忆存储时，适配器可实现 `deleteMemoryIfVersion`，在一次存储事务内核对版本并删除。`sourceRunId` 可关联该 Bot 的一条授权私聊记录。历史保留修改人、来源和时间。删除会清除记忆正文和标签，并立即停止召回。旧库迁移后的记忆默认为私有。
 
 暂停的任务恢复前会重新核对已经召回的记忆。原条目被删除、改写或失去可见权限时，任务以 `memory_context_unavailable` 中断，原运行和已交付的文件仍可查询。新任务按当前权限重新召回。
 

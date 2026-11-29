@@ -160,6 +160,8 @@ test("move a live data set from native storage to extensions and restore it back
     assert.deepEqual(await switched.memoryHistory(bot.id, removed.id), deletedHistory);
     await assert.rejects(switched.updateMemory(bot.id, removed.id, { text: "Restore deleted state" }), { status: 404 });
     await assert.rejects(switched.updateMemory(bot.id, memory.id, { expectedVersion: 1, text: "Stale edit" }), { status: 409 });
+    await assert.rejects(switched.deleteMemory(bot.id, memory.id, 1), { status: 409, code: "memory_version_conflict" });
+    assert.deepEqual(await switched.listMemories(bot.id), [edited]);
     const replay = await switched.postGroupMessage(group.id, { input: "Previous input", mentionedBotIds: [bot.id] }, "old-run-key");
     assert.equal(replay.message.id, previous.message.id);
     assert.equal(replay.runs[0].id, previousRun.id);

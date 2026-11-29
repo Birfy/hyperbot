@@ -112,6 +112,7 @@ export interface MemoryStore {
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource): Memory;
   updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource): Memory | "conflict" | undefined;
   deleteMemory(botId: string, memoryId: string, source?: MemorySource): boolean;
+  deleteMemoryIfVersion?(botId: string, memoryId: string, expectedVersion: number, source?: MemorySource): boolean | "conflict";
   findMemories(botId: string, exactTextOrId: string): Memory[];
   memoryHistory(botId: string, memoryId: string): MemoryRevision[];
 }

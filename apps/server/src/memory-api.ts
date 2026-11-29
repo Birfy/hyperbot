@@ -63,13 +63,27 @@ export function registerMemoryApi(app: FastifyInstance, store: Store, memories: 
     return edited ?? issue(reply, 404, "memory_not_found");
   });
 
-  app.delete<{ Params: EntryParams }>("/v1/bots/:id/memories/:memoryId", async (request, reply) => {
-    const { params: { id, memoryId }, principal } = request;
+  app.delete<{ Params: EntryParams; Querystring: { expectedVersion?: string } }>("/v1/bots/:id/memories/:memoryId", async (request, reply) => {
+    const { params: { id, memoryId }, principal, query } = request;
     if (!owner(request, id)) return issue(reply, 404, "bot_not_found");
-    if (!memories.deleteMemory(id, memoryId, { kind: "manual", userId: principal.userId, runId: null, actionId: null })) {
-      return issue(reply, 404, "memory_not_found");
+    const source: MemorySource = { kind: "manual", userId: principal.userId, runId: null, actionId: null };
+    const expected = query.expectedVersion;
+    if (expected === undefined) {
+      return memories.deleteMemory(id, memoryId, source) ? reply.code(204).send() : issue(reply, 404, "memory_not_found");
     }
-    return reply.code(204).send();
+    const version = Number(expected);
+    if (typeof expected !== "string" || !/^\d+$/.test(expected) || !Number.isSafeInteger(version) || version < 1) {
+      return issue(reply, 400, "invalid_memory");
+    }
+    if (!memories.deleteMemoryIfVersion) {
+      const current = memories.findMemories(id, memoryId).find((memory) => memory.id === memoryId);
+      if (!current) return issue(reply, 404, "memory_not_found");
+      if (current.version !== version) return issue(reply, 409, "memory_version_conflict");
+    }
+    const removed = memories.deleteMemoryIfVersion
+      ? memories.deleteMemoryIfVersion(id, memoryId, version, source) : memories.deleteMemory(id, memoryId, source);
+    if (removed === "conflict") return issue(reply, 409, "memory_version_conflict");
+    return removed ? reply.code(204).send() : issue(reply, 404, "memory_not_found");
   });
 
   app.get<{ Params: EntryParams }>("/v1/bots/:id/memories/:memoryId/history", async (request, reply) => {

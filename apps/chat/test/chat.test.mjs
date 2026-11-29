@@ -419,6 +419,12 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await settings.getByRole("button", { name: "保存修改" }).click();
   await settings.getByText("先列出关键结论", { exact: true }).waitFor();
   await settings.getByText("Bot 所在群可用 · 摘要 · 写作", { exact: true }).waitFor();
+  const [note] = await userClient.listMemories(atlas.id);
+  const revised = await userClient.updateMemory(atlas.id, note.id, { text: "先给出结论和来源", expectedVersion: note.version });
+  await settings.getByRole("button", { name: "删除", exact: true }).click();
+  await settings.getByText(revised.text, { exact: true }).waitFor();
+  await settings.getByText("这条记忆已在别处更新。请核对最新内容后再试。", { exact: true }).waitFor();
+  assert.equal((await userClient.listMemories(atlas.id))[0]?.version, revised.version);
   await settings.getByRole("button", { name: "删除", exact: true }).click();
   await settings.getByText("还没有保存的记忆。", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "关闭" }).click();

@@ -72,7 +72,7 @@ const errors: Record<string, string> = {
   webhook_authentication_unavailable: "当前部署不支持这种 Webhook 鉴权方式。",
   connector_trigger_unavailable: "无法订阅应用事件。请检查账号授权和事件配置。",
   invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
-  memory_version_conflict: "这条记忆已在别处更新。请重新打开 Bot 设置后再编辑。",
+  memory_version_conflict: "这条记忆已在别处更新。请核对最新内容后再试。",
 };
 
 export class ChatError extends Error {

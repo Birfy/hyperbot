@@ -69,7 +69,21 @@ export class SqliteMemories implements PortableMemoryStore {
   }
 
   deleteMemory(botId: string, id: string, source: MemorySource = manual): boolean {
+    return this.removeMemory(botId, id, source) === true;
+  }
+
+  deleteMemoryIfVersion(botId: string, id: string, expectedVersion: number, source: MemorySource = manual): boolean | "conflict" {
+    return this.removeMemory(botId, id, source, expectedVersion);
+  }
+
+  private removeMemory(botId: string, id: string, source: MemorySource, expectedVersion?: number): boolean | "conflict" {
     return this.db.transaction(() => {
+      if (expectedVersion !== undefined) {
+        const current = this.db.get<{ version: number }>(
+          "SELECT version FROM memories WHERE bot_id = ? AND id = ? AND deleted_at IS NULL", botId, id);
+        if (!current) return false;
+        if (current.version !== expectedVersion) return "conflict";
+      }
       const row = this.db.get<{ version: number }>(`UPDATE memories SET text = '', tags = '[]', visibility = 'private',
         pinned = 0, deleted_at = ?, version = version + 1 WHERE bot_id = ? AND id = ? AND deleted_at IS NULL RETURNING version`,
         new Date().toISOString(), botId, id);

@@ -82,6 +82,9 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.equal(edited.updatedFrom.runId, command.id);
   assert.ok(edited.createdAt && edited.updatedAt);
   await assert.rejects(admin.updateMemory(bot.id, personal.id, { pinned: true, expectedVersion: 1 }), { status: 409 });
+  await assert.rejects(admin.deleteMemory(bot.id, personal.id, 1), { status: 409, code: "memory_version_conflict" });
+  await assert.rejects(admin.deleteMemory(bot.id, personal.id, 0), { status: 400, code: "invalid_memory" });
+  assert.equal((await admin.listMemories(bot.id)).find(({ id }) => id === personal.id)?.text, edited.text);
   await assert.rejects(admin.updateMemory(otherBot.id, personal.id, { text: "wrong bot" }), { status: 404 });
   await assert.rejects(admin.addMemory(otherBot.id, "wrong source", { sourceRunId: command.id }), { status: 400 });
   await assert.rejects(admin.addMemory(bot.id, "bad scope", { visibility: "public" }), { status: 400 });
@@ -137,7 +140,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
 
   const forgotten = await send(chat, `忘掉：${fromChat.text}`);
   assert.equal((await finish(forgotten)).output, "已删除这条记忆。");
-  await admin.deleteMemory(bot.id, edited.id);
+  await admin.deleteMemory(bot.id, edited.id, edited.version);
   const history = await admin.memoryHistory(bot.id, edited.id);
   assert.deepEqual(history.map(({ version, operation }) => [version, operation]), [[1, "created"], [2, "updated"], [3, "deleted"]]);
   assert.equal(history[1].source.runId, command.id);

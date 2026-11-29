@@ -35,10 +35,15 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     client.addMemory(params.id, body.text, body));
   app.patch<{ Params: { id: string; memoryId: string }; Body: MemoryEdit }>("/api/bots/:id/memories/:memoryId",
     ({ params, body, localClient: client }) => client.updateMemory(params.id, params.memoryId, body));
-  app.delete<{ Params: { id: string; memoryId: string } }>("/api/bots/:id/memories/:memoryId", async ({ params, localClient: client }, reply) => {
-    await client.deleteMemory(params.id, params.memoryId);
-    return reply.code(204).send();
-  });
+  app.delete<{ Params: { id: string; memoryId: string }; Querystring: { expectedVersion?: string } }>(
+    "/api/bots/:id/memories/:memoryId", async ({ params, query, localClient: client }, reply) => {
+      const expected = query.expectedVersion;
+      if (expected !== undefined && (typeof expected !== "string" || !/^\d+$/.test(expected))) {
+        return reply.code(400).send({ error: "invalid_memory" });
+      }
+      await client.deleteMemory(params.id, params.memoryId, expected === undefined ? undefined : Number(expected));
+      return reply.code(204).send();
+    });
   app.get<Id>("/api/conversations/:id/runs", ({ params, localClient: client }) => client.listRuns(params.id));
   app.get<Id & { Querystring: { before?: string } }>("/api/conversations/:id/chat",
     ({ params, query, localClient: client }) => client.conversationChat(params.id, query.before));

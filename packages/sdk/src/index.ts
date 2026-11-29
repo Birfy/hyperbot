@@ -519,8 +519,9 @@ export class HyperbotClient {
     return this.request(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}/history`);
   }
 
-  async deleteMemory(botId: string, memoryId: string): Promise<void> {
-    await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}`, { method: "DELETE" });
+  async deleteMemory(botId: string, memoryId: string, expectedVersion?: number): Promise<void> {
+    const query = expectedVersion === undefined ? "" : `?expectedVersion=${encodeURIComponent(expectedVersion)}`;
+    await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}${query}`, { method: "DELETE" });
   }
 
   events(runId: string, cursor = 0, signal?: AbortSignal, options: { follow?: boolean } = {}): AsyncGenerator<RunEvent> {

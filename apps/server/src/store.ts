@@ -1583,6 +1583,10 @@ export class Store implements MemoryStore {
     return this.memories.deleteMemory(botId, memoryId, source);
   }
 
+  deleteMemoryIfVersion(botId: string, memoryId: string, expectedVersion: number, source?: MemorySource) {
+    return this.memories.deleteMemoryIfVersion(botId, memoryId, expectedVersion, source);
+  }
+
   findMemories(botId: string, exactTextOrId: string) {
     return this.memories.findMemories(botId, exactTextOrId);
   }

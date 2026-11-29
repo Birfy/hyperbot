@@ -42,6 +42,10 @@ export function runMemoryCommand(memory: MemoryStore | undefined, scope: ToolSco
   }
   const matches = memory.findMemories(scope.botId, text);
   if (matches.length > 1) return "有多条记忆完全匹配。请在 Bot 设置中选择要删除的那条。";
-  return matches[0] && memory.deleteMemory(scope.botId, matches[0].id, source)
-    ? "已删除这条记忆。" : "未找到这条记忆。请使用完整内容或记忆 ID。";
+  const [match] = matches;
+  if (!match) return "未找到这条记忆。请使用完整内容或记忆 ID。";
+  const removed = memory.deleteMemoryIfVersion
+    ? memory.deleteMemoryIfVersion(scope.botId, match.id, match.version, source) : memory.deleteMemory(scope.botId, match.id, source);
+  if (removed === "conflict") return "这条记忆已更新。请核对最新内容后再删除。";
+  return removed ? "已删除这条记忆。" : "未找到这条记忆。请使用完整内容或记忆 ID。";
 }
