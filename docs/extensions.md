@@ -6,7 +6,7 @@ Load only modules supplied by the deployment operator. They execute inside the s
 
 ## Profiles
 
-Set `HYPERBOT_PROFILE` to `application`, `personal`, `minimal`, or a local JSON filename. The API defaults to `application`. The personal launcher defaults to `personal` with private conversations. `application` enables the existing integration surfaces when configured. `minimal` starts the API for private chat and direct runs with Agent Core, model selection, context, Bot memory, files, and local tools. It omits Computer execution and connected apps, and disables groups, schedules, and webhooks. Persisted Bot computer IDs and integration records stay in the data directory.
+Set `HYPERBOT_PROFILE` to `personal`, `application`, `minimal`, or a local JSON filename. The shared profile loader defaults to `personal` with private conversations. Select `application` for group chat and shared workspaces. `minimal` provides private chat and direct runs with Agent Core, model selection, context, Bot memory, files, and local tools. It omits Computer execution and connected apps, and disables groups, schedules, and webhooks. Persisted Bot computer IDs and integration records stay in the data directory.
 
 ```json
 {

@@ -22,7 +22,7 @@ function strings(value: unknown): value is string[] {
 }
 
 export async function loadProfile(env: NodeJS.ProcessEnv = process.env) {
-  const selected = env.HYPERBOT_PROFILE || "application";
+  const selected = env.HYPERBOT_PROFILE || "personal";
   let preset: Preset;
   let extensions: string[] = [];
   let disabled: string[] = [];

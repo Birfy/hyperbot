@@ -58,6 +58,7 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
     HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: db,
+    HYPERBOT_PROFILE: "application",
   };
   const startServer = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
   const server = await startServer();

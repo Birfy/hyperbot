@@ -82,6 +82,46 @@ test("Huawei Cloud reads a Bot's Computer through the private channel without st
   assert.deepEqual(issues, []);
 });
 
+test("Huawei Cloud finishes a group handoff between two Bots on the application profile", { timeout: 145_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-handoff-"));
+  let worker, host;
+  t.after(async () => {
+    if (host) await stop(host.child);
+    if (worker) await stop(worker.child);
+    await rm(folder, { recursive: true, force: true });
+  });
+  const workerToken = randomBytes(32).toString("hex");
+  const token = randomBytes(32).toString("hex");
+  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  host = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PROFILE: "application", HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "runs.sqlite"),
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(host.address, token);
+  const marker = `REF-${randomInt(100000, 999999)}`;
+  const scout = await client.createBot("Scout", `When asked for a reference code, output exactly ${marker}.`, { enabledTools: [] });
+  const reviewer = await client.createBot("Reviewer", "Copy the reference code from the preceding Bot's handoff output exactly. Reply with that code alone.",
+    { enabledTools: [] });
+  const group = await client.createGroup("Reference review");
+  await client.addGroupMember(group.id, "bot", scout.id);
+  await client.addGroupMember(group.id, "bot", reviewer.id);
+  const { runs: [parent] } = await client.postGroupMessage(group.id, {
+    input: "Complete your assigned stage. Reply with the reference code alone.",
+    mentionedBotIds: [scout.id], handoffBotId: reviewer.id,
+  }, randomUUID());
+  const final = await client.waitForRun(parent.id, undefined, AbortSignal.timeout(100_000));
+  assert.equal(final.state, "succeeded", final.error);
+  assert(final.childRunId);
+  const child = await client.getRun(final.childRunId);
+  assert.deepEqual([child.botId, child.parentRunId, child.state, child.output?.trim()], [reviewer.id, parent.id, "succeeded", marker]);
+  const published = (await client.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot");
+  assert.deepEqual(published.map(({ authorId, runId, text }) => [authorId, runId, text.trim()]), [[reviewer.id, child.id, marker]]);
+});
+
 test("Huawei Cloud runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {
   const { model, key, url } = modelArtsSettings();
   const token = randomBytes(32).toString("hex");

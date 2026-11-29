@@ -102,7 +102,6 @@ async function serve() {
     const serverEnv = {
       HYPERBOT_PORT: "0", HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL_KEY: "",
-      HYPERBOT_PROFILE: process.env.HYPERBOT_PROFILE || "personal",
       HYPERBOT_MAX_ACTIVE_RUNS: "1",
     };
     migration = launch(process.execPath, serverFile, { ...serverEnv, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" }, ["--migrate-only"]);

@@ -14,7 +14,6 @@ const workerToken = secret("HYPERBOT_WORKER_TOKEN");
 if (apiToken === workerToken) throw new Error("Public API and worker credentials must differ");
 const options = {
   database: process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite",
-  profile: process.env.HYPERBOT_PROFILE || "application",
   env: process.env,
 };
 if (process.argv.includes("--migrate-only")) {

@@ -192,6 +192,7 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   const standalone = await start(t, process.execPath, "apps/server/dist/main.js", {
     ...env, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: standaloneToken,
     HYPERBOT_WORKER_TOKEN: "personal-test-standalone-worker", HYPERBOT_WORKER_URL: "http://127.0.0.1:1",
+    HYPERBOT_PROFILE: "application",
   }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(standalone.address, standaloneToken);
   assert((await admin.capabilities()).features.includes("group-chat"));

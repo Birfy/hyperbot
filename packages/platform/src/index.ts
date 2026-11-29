@@ -33,7 +33,7 @@ export interface HyperbotProfileOptions extends ProfileConfiguration {
 }
 
 async function assemble({ database, profile, env = {}, plugins: additional = [] }: ProfileConfiguration, run?: HyperbotProfileOptions) {
-  const { features, extensions } = await loadProfile({ HYPERBOT_PROFILE: profile ?? env.HYPERBOT_PROFILE ?? "personal" });
+  const { features, extensions } = await loadProfile({ HYPERBOT_PROFILE: profile ?? env.HYPERBOT_PROFILE });
   const { modules, plugins } = await loadServerExtensions(extensions);
   for (const plugin of additional) {
     if (plugins.has(plugin.id)) throw new Error(`Duplicate profile plugin: ${plugin.id}`);

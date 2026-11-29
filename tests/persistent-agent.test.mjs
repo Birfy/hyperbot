@@ -375,7 +375,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   }), releaseFinal.resolve);
   const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath,
+    HYPERBOT_DB: dbPath, HYPERBOT_PROFILE: "application",
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let client = new HyperbotClient(host.address, apiToken);

@@ -36,7 +36,7 @@ set +a
 pnpm start
 ```
 
-The API defaults to `127.0.0.1:8701` and the worker to `127.0.0.1:8702`. To change the worker address, set `HYPERBOT_WORKER_PORT` on the worker and `HYPERBOT_WORKER_URL` on the API. The personal launcher disables group chat. Use the separate services for group chat, shared workspaces, or independent applications.
+The API defaults to `127.0.0.1:8701` and the worker to `127.0.0.1:8702`. To change the worker address, set `HYPERBOT_WORKER_PORT` on the worker and `HYPERBOT_WORKER_URL` on the API. Start with the default `personal` profile for private conversations. Select `HYPERBOT_PROFILE=application` for group chat and shared workspaces.
 
 ## Browser applications
 

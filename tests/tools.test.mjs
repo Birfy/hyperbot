@@ -87,6 +87,7 @@ test("PersistentAgent pauses, resumes addressed tools, and delivers an approved 
   const serverEnv = {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_MAX_ACTIVE_RUNS: "1",
+    HYPERBOT_PROFILE: "application",
   };
   const launch = () => start(t, process.execPath, "apps/server/dist/main.js", serverEnv, "Hyperbot API listening at ");
   const server = await launch();

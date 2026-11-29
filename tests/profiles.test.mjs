@@ -103,4 +103,17 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
   assert.equal(awake.id, computer.id);
   assert.equal(awake.width, 900);
   assert.equal((await full.getRun(run.id)).output, "Profile ready.");
+  const room = await full.createGroup("Explicit application profile");
+  await stop(application.child);
+
+  const defaultProfile = await boot({ HYPERBOT_PROFILE: "" });
+  const personal = new HyperbotClient(defaultProfile.address, token);
+  assert(!(await personal.capabilities()).features.includes("group-chat"));
+  await assert.rejects(personal.createGroup("Disabled by default"), unavailable);
+  assert.equal((await personal.getRun(run.id)).output, "Profile ready.");
+  await stop(defaultProfile.child);
+
+  const reopened = await boot({ HYPERBOT_PROFILE: profile });
+  const shared = new HyperbotClient(reopened.address, token);
+  assert.equal((await shared.conversation(room.id)).kind, "group");
 });
