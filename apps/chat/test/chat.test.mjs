@@ -887,6 +887,29 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.deepEqual(referenced.artifacts.map(({ id }) => id), [published.id]);
   assert.equal(referenced.replyTo.text, "测试服务身份的消息");
 
+  const olderDispatch = await userClient.postGroupMessage(group.id,
+    { input: "生成一份简报", mentionedBotIds: [atlas.id] }, randomUUID());
+  const [olderRun] = olderDispatch.runs;
+  const olderDeadline = AbortSignal.timeout(10_000);
+  while (!(await userClient.listActions(olderRun.id)).length) await sleep(40, undefined, { signal: olderDeadline });
+  for (let index = 1; index <= 61; index++) {
+    const latest = await userClient.postGroupMessage(group.id, { input: `后续闲聊 ${index}` }, randomUUID());
+    assert.deepEqual(latest.runs, []);
+  }
+  assert(!(await userClient.groupChat(group.id)).messages.some(({ id }) => id === olderDispatch.message.id));
+  await page.reload();
+  await page.getByRole("button", { name: /待我处理\s*1/ }).click();
+  await page.getByRole("dialog", { name: "待我处理" }).getByRole("button", { name: "打开任务" }).click();
+  const located = page.getByRole("region", { name: "较早的任务消息" });
+  await located.locator(`[data-message-id="${olderDispatch.message.id}"]`).waitFor();
+  await page.getByText("后续闲聊 61", { exact: true }).waitFor();
+  await located.getByRole("button", { name: "Markdown", exact: true }).click();
+  await located.getByRole("button", { name: "允许这一次" }).click();
+  assert.equal((await userClient.waitForRun(olderRun.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  await located.getByRole("button", { name: "返回最新消息" }).click();
+  await located.waitFor({ state: "hidden" });
+  await page.getByText("后续闲聊 61", { exact: true }).waitFor();
+
   const serviceBot = await serviceClient.createBot("Briefing service", "Generate reports.");
   await serviceClient.setBotTool(serviceBot.id, "ask_user", true);
   await serviceClient.setBotTool(serviceBot.id, "save_text_artifact", true);

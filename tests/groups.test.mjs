@@ -177,6 +177,13 @@ test("the same conversation API sends private and group messages, scopes keys an
   assert.deepEqual(groupPage.messages.map(({ authorKind, text }) => [authorKind, text]).sort(), [
     ["bot", "Reply from First"], ["bot", "Reply from Second"], ["user", "Group request"],
   ]);
+  const context = await member.groupRunContext(group.id, dispatch.runs[0].id);
+  assert.deepEqual(context.source, old.message);
+  assert.equal(context.reply.runId, dispatch.runs[0].id);
+  assert.deepEqual(context.runs.map(({ id }) => id), dispatch.runs.map(({ id }) => id));
+  const anotherGroup = await owner.createGroup("An unrelated room");
+  await assert.rejects(owner.groupRunContext(anotherGroup.id, dispatch.runs[0].id), { status: 404 });
+  await assert.rejects(owner.groupRunContext(group.id, direct.id), { status: 404 });
   await assert.rejects(member.conversationChat(group.id, question.message.id), { status: 400 });
   await assert.rejects(member.postGroupMessage(group.id, { input: "Cross-scope quote", replyToMessageId: question.message.id },
     "cross-scope-quote"), { status: 404, code: "quoted_message_not_found" });
@@ -195,6 +202,7 @@ test("the same conversation API sends private and group messages, scopes keys an
     await owner.removeGroupMember(group.id, "user", user.id);
     assert.equal((await stream.next()).done, true);
     await assert.rejects(member.conversationChat(group.id), { status: 404 });
+    await assert.rejects(member.groupRunContext(group.id, dispatch.runs[0].id), { status: 404 });
   } finally {
     await stream.return();
   }

@@ -70,6 +70,11 @@ export class GroupStore {
     return message && groupMessage(message);
   }
 
+  replyForRun(groupId: string, runId: string): GroupMessage | undefined {
+    const message = this.conversations.replyForRun(groupId, runId);
+    return message && groupMessage(message);
+  }
+
   messages(groupId: string, after?: string): GroupMessage[] | undefined {
     return this.conversations.messages(groupId, after)?.map(groupMessage);
   }

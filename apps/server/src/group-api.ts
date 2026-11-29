@@ -96,6 +96,12 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
     if (before !== undefined && !isConversationResourceId(before)) return issue(reply, 400, "invalid_message_cursor");
     return store.groupChatPage(id, before) ?? issue(reply, 400, "invalid_message_cursor");
   });
+  app.get<{ Params: { id: string; runId: string } }>("/v1/groups/:id/runs/:runId/context", async (request, reply) => {
+    const { id, runId } = request.params;
+    if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
+    if (!isConversationResourceId(runId)) return issue(reply, 404, "run_not_found");
+    return store.groupRunContext(id, runId, request.principal) ?? issue(reply, 404, "run_not_found");
+  });
   app.get<{ Params: { id: string }; Querystring: { include?: string } }>("/v1/groups/:id/events", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");

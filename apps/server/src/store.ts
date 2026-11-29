@@ -30,7 +30,7 @@ import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type GroupMessage, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
+  type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
@@ -327,6 +327,16 @@ export class Store implements MemoryStore {
     const page = this.groups.chatPage(groupId, before);
     if (!page) return undefined;
     return { ...page, runs: this.messageRuns(groupId, page.messages.map(({ id }) => id)) };
+  }
+
+  groupRunContext(groupId: string, runId: string, principal: Principal): GroupRunContext | undefined {
+    const run = this.visibleRun(runId, principal);
+    if (!run || run.groupId !== groupId) return undefined;
+    const message = this.messageForRun(groupId, run.id);
+    const source = message && this.groups.message(groupId, message.id);
+    if (!source) return undefined;
+    const reply = this.groups.replyForRun(groupId, run.childRunId ?? run.id);
+    return { source, ...(reply ? { reply } : {}), runs: this.messageRuns(groupId, [source.id]).map(({ run: related }) => related) };
   }
 
   conversationChatPage(conversationId: string, before?: string): ConversationPage | undefined {

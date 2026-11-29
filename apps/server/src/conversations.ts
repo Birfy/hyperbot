@@ -167,6 +167,12 @@ export class ConversationStore {
     return row && decode(row);
   }
 
+  replyForRun(conversationId: string, runId: string): Message | undefined {
+    const row = this.db.get<MessageRow>(`SELECT ${messageColumns} FROM messages
+      WHERE conversation_id = ? AND run_id = ?`, conversationId, runId);
+    return row && decode(row);
+  }
+
   quotedMessage(conversationId: string, sourceId: string): MessageQuote | undefined {
     return this.db.get<MessageQuote>(`SELECT q.id AS messageId, q.author_name AS authorName, substr(q.text, 1, 4000) AS text
       FROM messages m JOIN messages q ON q.id = m.reply_to_id AND q.conversation_id = m.conversation_id AND q.sequence < m.sequence

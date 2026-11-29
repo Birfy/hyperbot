@@ -261,6 +261,11 @@ export interface GroupChatPage {
   eventCursor: number;
   before: string | null;
 }
+export interface GroupRunContext {
+  source: GroupMessage;
+  reply?: GroupMessage;
+  runs: Run[];
+}
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
   | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state" | "attempt">; sourceMessageId: string }

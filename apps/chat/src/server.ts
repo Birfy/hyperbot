@@ -73,6 +73,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
       return reply.code(204).send();
     });
   app.get<Id & { Querystring: { before?: string } }>("/api/groups/:id/chat", ({ params, query, localClient: client }) => client.groupChat(params.id, query.before));
+  app.get<{ Params: { id: string; runId: string } }>("/api/groups/:id/runs/:runId/context",
+    ({ params, localClient: client }) => client.groupRunContext(params.id, params.runId));
   app.get<Id>("/api/groups/:id/artifacts", ({ params, localClient: client }) => client.listGroupArtifacts(params.id));
   app.post<WithBody<Key & GroupMessageInput>>("/api/groups/:id/messages",
     ({ params, body: { key, ...message }, localClient: client }, reply) => validKey(key) ? client.postGroupMessage(params.id, message, key)

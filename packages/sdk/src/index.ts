@@ -5,7 +5,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
   ComputerInput, ComputerLease, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, Group,
-  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
+  GroupChatPage, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
 import type { AutomationDelivery, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
@@ -263,6 +263,10 @@ export class HyperbotClient {
   listGroupMessages(groupId: string, after?: string): Promise<GroupMessage[]> {
     const cursor = after ? `?after=${encodeURIComponent(after)}` : "";
     return this.request(`/v1/groups/${encodeURIComponent(groupId)}/messages${cursor}`);
+  }
+
+  groupRunContext(groupId: string, runId: string): Promise<GroupRunContext> {
+    return this.request(`/v1/groups/${encodeURIComponent(groupId)}/runs/${encodeURIComponent(runId)}/context`);
   }
 
   groupChat(groupId: string, before?: string): Promise<GroupChatPage> {
