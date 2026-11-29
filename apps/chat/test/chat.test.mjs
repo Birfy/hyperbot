@@ -755,5 +755,42 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await page.getByRole("button", { name: "关闭" }).click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await page.screenshot({ path: join(output, "mobile-chat.png") });
+
+  await page.setViewportSize({ width: 1320, height: 900 });
+  await page.getByRole("button", { name: "自动化" }).click();
+  const scheduleRow = automations.locator("li").filter({ hasText: "工作日接力" });
+  const runSchedule = scheduleRow.getByRole("button", { name: "立即运行" });
+  const scheduleHistory = () => userClient.scheduleHistory(schedule.id);
+  const notices = page.locator("#notice");
+  let firstReceipt;
+  await page.route(`**/api/schedules/${schedule.id}/run`, async (route) => {
+    const accepted = await route.fetch();
+    assert.equal(accepted.status(), 200);
+    firstReceipt = await accepted.json();
+    await route.abort();
+  }, { times: 1 });
+  await runSchedule.click();
+  await notices.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  assert(firstReceipt?.runId);
+  assert.deepEqual((await scheduleHistory()).map(({ id }) => id), [firstReceipt.id]);
+
+  await page.reload();
+  await page.getByRole("button", { name: "自动化" }).click();
+  await page.route(`**/api/schedules/${schedule.id}/history`, (route) =>
+    route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } }), { times: 1 });
+  await runSchedule.click();
+  const openTask = scheduleRow.getByRole("button", { name: "打开任务" });
+  await openTask.waitFor();
+  assert.equal(await openTask.getAttribute("data-id"), firstReceipt.runId);
+  await notices.getByText("本次运行已提交。暂时无法读取运行记录。", { exact: true }).waitFor();
+  await scheduleRow.getByRole("button", { name: "运行记录" }).click();
+  assert.deepEqual((await scheduleHistory()).map(({ id }) => id), [firstReceipt.id]);
+
+  await runSchedule.click();
+  await openTask.nth(1).waitFor();
+  const history = await scheduleHistory();
+  assert.equal(history.length, 2);
+  assert.equal(history[1].id, firstReceipt.id);
+  assert.notEqual(history[0].runId, firstReceipt.runId);
   assert.deepEqual(errors, [], worker.diagnostics());
 });

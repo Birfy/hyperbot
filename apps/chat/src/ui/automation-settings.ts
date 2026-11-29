@@ -6,7 +6,9 @@ import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment
 
 type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
 
-export async function automations(bots: Bot[], groups: Group[], features: readonly string[], issued?: IssuedWebhook) {
+export async function automations(bots: Bot[], groups: Group[], features: readonly string[],
+                                  runSchedule: (id: string) => Promise<ScheduleOccurrence>, issued?: IssuedWebhook): Promise<void> {
+  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, runSchedule, webhook);
   const schedulesEnabled = features.includes("schedules");
   const webhooksEnabled = features.includes("webhooks");
   const bearerEnabled = features.includes("webhook-bearer");
@@ -153,7 +155,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         ...inputFields(value),
         startAtLocal: value("startAtLocal"), timeZone: value("timeZone"), cadence: value("cadence") as ScheduleCadence,
       });
-      await automations(bots, groups, features);
+      await reload();
     });
   };
   const hookForm = dialog.querySelector<HTMLFormElement>("#new-hook");
@@ -166,7 +168,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         ...inputFields(value), payloadFields: payloadFields(value("payload")),
         ...(bearerEnabled ? { authentication: value("authentication") } : {}),
       });
-      await automations(bots, groups, features, { id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
+      await reload({ id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
     });
   };
   const triggerForm = dialog.querySelector<HTMLFormElement>("#new-trigger");
@@ -188,7 +190,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
           ...inputFields(value), connectionId: value("connectionId"), trigger: value("trigger"),
           triggerConfig, payloadFields: payloadFields(value("payload")),
         });
-        await automations(bots, groups, features);
+        await reload();
       });
     };
   }
@@ -199,13 +201,20 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     try {
       if (button.dataset.mode === "toggle") {
         await api(path, { enabled: button.dataset.enabled !== "true" }, "PUT");
-        await automations(bots, groups, features);
+        await reload();
       } else {
-        if (button.dataset.mode === "run") await api(`${path}/run`, { key: crypto.randomUUID() });
-        await showAutomationHistory(button, async () => (await api<ScheduleOccurrence[]>(`${path}/history`)).map((item) => ({
-          at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
-          runId: item.runId, runAttempt: item.runAttempt, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
-        })));
+        const receipt = button.dataset.mode === "run" ? await runSchedule(id) : undefined;
+        await showAutomationHistory(button, async () => {
+          const history = await api<ScheduleOccurrence[]>(`${path}/history`).catch((error: unknown) => {
+            if (!receipt) throw error;
+            if (button.isConnected) notice("本次运行已提交。暂时无法读取运行记录。");
+            return [receipt];
+          });
+          return history.map((item) => ({
+            at: item.scheduledAt, label: item.runState ? labels[item.runState] : occurrence(item.status),
+            runId: item.runId, runAttempt: item.runAttempt, error: item.runError, failureStage: item.failureStage, canRetry: item.canRetry,
+          }));
+        });
       }
     } catch (error) { notice(error); }
     finally { button.disabled = false; }
@@ -217,11 +226,11 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         const { disableEvent, eventHistory, id, rotateHook } = button.dataset;
         if (rotateHook) {
           const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, undefined, "POST");
-          await automations(bots, groups, features, { id: rotateHook, secret, rotated: true,
+          await reload({ id: rotateHook, secret, rotated: true,
             authentication: hooks.find(({ id }) => id === rotateHook)?.authentication });
         } else if (disableEvent) {
           await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");
-          await automations(bots, groups, features);
+          await reload();
         } else {
           await showAutomationHistory(button, async () => (await api<AutomationDelivery[]>(`/api/${eventHistory}/${segment(id!)}/history`)).map((item) => ({
             at: item.acceptedAt, eventId: item.eventId, label: labels[item.runState], runId: item.runId, error: item.runError,

@@ -1,5 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, Group, GroupChatPage, GroupDispatch,
-  GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run, RunSummary } from "@hyperbot/contracts";
+  GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
+  RunSummary, ScheduleOccurrence } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
@@ -967,7 +968,12 @@ async function perform(button: HTMLButtonElement) {
         $("#message-text").focus();
       }
       break;
-    case "automations": return automations(ownedBots(), overview.groups, overview.features);
+    case "automations": return automations(ownedBots(), overview.groups, overview.features, async (scheduleId) => {
+      const pending = await pendingDispatches.prepare([overview.user.id, "schedule-run", scheduleId]);
+      const receipt = await api<ScheduleOccurrence>(`/api/schedules/${segment(scheduleId)}/run`, { key: pending.key });
+      pendingDispatches.complete(pending);
+      return receipt;
+    });
     case "connections": return connections(ownedBots(), overview.groups);
     case "done-mentions":
       $<HTMLDetailsElement>("#mentions").open = false;
