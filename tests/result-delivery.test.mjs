@@ -19,9 +19,9 @@ test("local publication rolls back partial effects and replays the saved result 
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-delivery-"));
   const path = join(folder, "base.sqlite");
   const adminToken = "result-delivery-test-admin-token";
-  const input = "生成发布日报";
-  const output = "日报已编写。";
-  const document = "# 本日报告\n";
+  const input = "Generate a release report";
+  const output = "The daily report was written.";
+  const document = "# Today's report\n";
   const calls = [];
   let executes = 0;
   let resumes = 0;
@@ -41,7 +41,7 @@ test("local publication rolls back partial effects and replays the saved result 
           assert(tools.some(({ name }) => name === "save_text_artifact"));
           return { protocol: 1, runId, continuation: "fixture", tools: [{
             name: "save_text_artifact", callId: "save-report", interruptId: "approval-report",
-            parameters: { name: "日报.md", text: document, format: "markdown" },
+            parameters: { name: "Daily report.md", text: document, format: "markdown" },
           }] };
         },
         async resume(runId, _continuation, replies) {

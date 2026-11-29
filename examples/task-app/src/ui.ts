@@ -6,8 +6,8 @@ import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOp
   mergeRunPreview, notice, observeEvents, PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
-const connectionLabels = { connecting: "连接中", connected: "实时更新", reconnecting: "正在重连…",
-  offline: "连接已断开", unavailable: "任务不可用" };
+const connectionLabels = { connecting: "Connecting", connected: "Live updates", reconnecting: "Reconnecting…",
+  offline: "Disconnected", unavailable: "Task unavailable" };
 type Selection = {
   id: string; summary?: RunSummary; actions: ActionRequest[]; artifacts: Artifact[]; inputs: Artifact[];
   deliveries: ResultDelivery[]; events: Map<number, RunEvent>;
@@ -18,7 +18,7 @@ type Selection = {
 const root = $("#app");
 const pendingTasks = new PendingSubmissions("hyperbot.pending-workbench-tasks");
 const rendered = new WeakMap<HTMLElement, string>();
-const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const dateTime = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
 let workspace: Workspace | undefined;
 let selection: Selection | undefined;
 let page: RunPage = { items: [], before: null };
@@ -42,8 +42,8 @@ function markup(element: HTMLElement, html: string) {
 
 function signIn() {
   root.innerHTML = `<main class="sign-in"><div class="login-card"><div class="brand"><span class="mark">H</span>Hyperbot</div>
-    <h1>登录任务工作台</h1><form id="sign-in"><label>访问密钥<input type="password" name="key" required autofocus autocomplete="current-password"></label>
-      <button class="primary" type="submit">进入工作台</button></form></div></main>`;
+    <h1>Sign in to the task workbench</h1><form id="sign-in"><label>Access key<input type="password" name="key" required autofocus autocomplete="current-password"></label>
+      <button class="primary" type="submit">Open workbench</button></form></div></main>`;
   root.setAttribute("aria-busy", "false");
   const form = $<HTMLFormElement>("#sign-in");
   form.onsubmit = (event) => {
@@ -60,27 +60,27 @@ async function boot() {
   try { workspace = await api<Workspace>("/api/workspace"); }
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
-    root.innerHTML = `<main class="sign-in"><div class="login-card"><h1>无法打开工作台</h1>
-      <p>${h(error instanceof Error ? error.message : error)}</p><button type="button" data-cmd="retry-boot">重试</button></div></main>`;
+    root.innerHTML = `<main class="sign-in"><div class="login-card"><h1>Could not open the workbench</h1>
+      <p>${h(error instanceof Error ? error.message : error)}</p><button type="button" data-cmd="retry-boot">Retry</button></div></main>`;
     root.setAttribute("aria-busy", "false");
     return;
   }
   root.innerHTML = `<header class="topbar">
-    <div class="brand"><span class="mark">H</span>Hyperbot <span class="product">任务工作台</span></div>
-    <div class="actions">${supports("action-inbox-events") ? '<button type="button" class="quiet" data-cmd="inbox">待我处理</button>' : ""}
+    <div class="brand"><span class="mark">H</span>Hyperbot <span class="product">Task Workbench</span></div>
+    <div class="actions">${supports("action-inbox-events") ? '<button type="button" class="quiet" data-cmd="inbox">Needs attention</button>' : ""}
       <span class="identity">${avatar(workspace.user.name, "user")}${h(workspace.user.name)}</span>
-      <button type="button" class="quiet" data-cmd="sign-out" aria-label="退出登录">退出</button></div>
+      <button type="button" class="quiet" data-cmd="sign-out" aria-label="Sign out">Sign out</button></div>
     </header><main class="workspace">
     <section class="queue" aria-labelledby="tasks-title">
-      <div class="queue-heading"><h1 id="tasks-title">任务</h1>
-        ${supports("direct-runs") ? '<button type="button" class="primary" data-cmd="create-task">＋ 新建任务</button>' : ""}</div>
-      <div class="queue-controls"><label>任务状态<select id="state-filter">
-        <option value="">全部</option>${Object.entries(labels).map(([value, label]) => `<option value="${h(value)}">${h(label)}</option>`).join("")}</select></label>
-        <button class="quiet" type="button" data-cmd="refresh">刷新</button></div>
+      <div class="queue-heading"><h1 id="tasks-title">Tasks</h1>
+        ${supports("direct-runs") ? '<button type="button" class="primary" data-cmd="create-task">+ New task</button>' : ""}</div>
+      <div class="queue-controls"><label>Task status<select id="state-filter">
+        <option value="">All</option>${Object.entries(labels).map(([value, label]) => `<option value="${h(value)}">${h(label)}</option>`).join("")}</select></label>
+        <button class="quiet" type="button" data-cmd="refresh">Refresh</button></div>
       <div id="task-list" aria-live="off"></div>
-      ${supports("direct-runs") ? '<button type="button" class="link-button create-bot" data-cmd="create-bot">新建 Bot</button>' : ""}
+      ${supports("direct-runs") ? '<button type="button" class="link-button create-bot" data-cmd="create-bot">New Bot</button>' : ""}
     </section>
-    <section class="detail" id="task-detail" aria-label="任务详情"></section>
+    <section class="detail" id="task-detail" aria-label="Task details"></section>
     </main>`;
   root.setAttribute("aria-busy", "false");
   $<HTMLSelectElement>("#state-filter").onchange = () => {
@@ -93,7 +93,7 @@ async function boot() {
   const initialListSequence = listSequence;
   const list = initialList.catch((error: unknown) => {
     if (workspace !== activeWorkspace || initialListSequence !== listSequence) return;
-    markup($("#task-list"), "<p class=\"empty\">暂时无法读取任务。</p>");
+    markup($("#task-list"), "<p class=\"empty\">Could not load tasks.</p>");
     notice(error);
   });
   if (linkedTask) await select(linkedTask, false);
@@ -151,7 +151,7 @@ function statusTag(runState: RunState) {
 }
 
 function groupOrSession(item: RunSummary) {
-  return item.groupName ?? (item.run.conversationId ? "私聊会话" : "独立任务");
+  return item.groupName ?? (item.run.conversationId ? "Private conversation" : "Standalone task");
 }
 
 function taskLabel(input: string) {
@@ -192,13 +192,13 @@ function drawList() {
       <span class="task-title">${h(taskLabel(item.run.input))}</span>${statusTag(item.run.state)}
       <span class="task-meta">${h(item.botName)} · ${h(groupOrSession(item))}</span>
       <time datetime="${h(item.createdAt)}">${h(runTime(item.createdAt))}</time></button></li>`).join("")}</ul>
-      ${page.before ? '<button type="button" class="link-button" data-cmd="older">加载更早的任务</button>' : ""}`
-    : `<p class="empty">${state ? "没有处于此状态的任务。" : "这里会显示当前账号可查看的任务。"}</p>`);
+      ${page.before ? '<button type="button" class="link-button" data-cmd="older">Load earlier tasks</button>' : ""}`
+    : `<p class="empty">${state ? "No tasks in this state." : "Tasks available to this account will appear here."}</p>`);
   if (activeId) [...node.querySelectorAll<HTMLButtonElement>("button[data-id]")].find(({ dataset }) => dataset.id === activeId)?.focus({ preventScroll: true });
 }
 
 function drawEmpty() {
-  $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>选择一个任务</h2><p>在这里查看执行步骤、待办和交付文件。</p></div>`;
+  $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>Select a task</h2><p>Review execution steps, requests, and delivered files here.</p></div>`;
 }
 
 function selectedFromHash() {
@@ -228,16 +228,16 @@ async function select(id: string, updateHistory = true) {
   }
   drawList();
   $("#task-detail").innerHTML = `<div class="detail-shell">
-    <div id="detail-heading" tabindex="-1"><p class="empty">正在读取任务…</p></div>
+    <div id="detail-heading" tabindex="-1"><p class="empty">Loading task…</p></div>
     <div id="detail-actions"></div><div id="detail-output"></div>
-    <section class="panel"><div class="panel-title"><h3>执行记录</h3><span id="event-status" class="muted" role="status">连接中</span></div>
+    <section class="panel"><div class="panel-title"><h3>Execution history</h3><span id="event-status" class="muted" role="status">Connecting</span></div>
       <ol id="timeline" class="timeline"></ol></section></div>`;
   try { await refreshDetail(current); }
   catch (error) {
     if (selection === current) {
-      $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>无法打开任务</h2>
+      $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>Could not open task</h2>
         <p>${h(error instanceof Error ? error.message : error)}</p>
-        <button type="button" data-cmd="retry-detail">重试任务详情</button></div>`;
+        <button type="button" data-cmd="retry-detail">Reload task details</button></div>`;
     }
     return;
   }
@@ -296,28 +296,28 @@ function drawDetail(current: Selection) {
     <h2>${h(taskLabel(run.input))}</h2>
     <div class="actions run-controls">
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined, undefined, run.attempt ?? 0) : ""}
-      ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">停止任务</button>` : ""}
+      ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Stop task</button>` : ""}
       ${supports("handoff-retry") && (canRetryHandoff ?? (canPublish && run.parentRunId && run.state === "failed"))
-        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试接手</button>` : ""}
-      ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">重试自动化</button>` : ""}
-      ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
-      ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">查看接手任务</button>` : ""}</div>
+        ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Retry handoff</button>` : ""}
+      ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Retry automation</button>` : ""}
+      ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">Open parent task</button>` : ""}
+      ${run.childRunId ? `<button type="button" data-cmd="select" data-id="${h(run.childRunId)}">Open handoff task</button>` : ""}</div>
     </header>`);
   markup($("#detail-actions"), current.actions.map((action) => actionCard(action, botName)).join(""));
-  markup($("#detail-output"), `<section class="panel"><h3>任务指令</h3><p class="reading">${h(run.input)}</p></section>
-    ${current.inputs.length ? `<section class="panel"><h3>输入文件</h3>${current.inputs.map((item) => artifactLink(item, fileActions)).join("")}</section>` : ""}
+  markup($("#detail-output"), `<section class="panel"><h3>Task instructions</h3><p class="reading">${h(run.input)}</p></section>
+    ${current.inputs.length ? `<section class="panel"><h3>Input files</h3>${current.inputs.map((item) => artifactLink(item, fileActions)).join("")}</section>` : ""}
     ${output || (run.error && run.state !== "cancelled") || current.artifacts.length ? `<section class="panel">
-      <h3>任务结果</h3>
+      <h3>Task output</h3>
       ${output ? `<p class="reading"${run.output === null ? " data-stream-output" : ""}>${h(output)}</p>` : ""}
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${run.error && run.state !== "cancelled" ? `<p class="failure">${h(failure(run.error))}</p>` : ""}
       ${current.artifacts.map((item) => artifactLink(item, { ...fileActions,
         canPublish: canPublish && !!run.groupId && !pending.some(({ artifactId }) => artifactId === item.id) })).join("")}</section>` : ""}
-    ${pending.length ? `<section class="panel"><h3>待投递</h3>${pending.map((item) => {
-      const title = item.runId !== run.id ? "接手 Bot 的群聊回复"
-        : item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "任务文件" : "群聊回复";
+    ${pending.length ? `<section class="panel"><h3>Pending delivery</h3>${pending.map((item) => {
+      const title = item.runId !== run.id ? "Group reply from the receiving bot"
+        : item.artifactId ? current.artifacts.find(({ id }) => id === item.artifactId)?.name ?? "Task file" : "Group reply";
       return `<p>${h(title)} <button type="button" data-cmd="retry-delivery" data-id="${h(item.id)}"
-        aria-label="${h(`重试投递 ${title}`)}">重试投递</button></p>`;
+        aria-label="${h(`Retry delivery ${title}`)}">Retry delivery</button></p>`;
     }).join("")}</section>` : ""}`);
 }
 
@@ -326,20 +326,20 @@ function drawTimeline(current: Selection) {
   const archived = run && isDone(run.state) && current.terminalAttempt === (run.attempt ?? 0);
   const waitingForDelivery = current.deliveries.some(({ status }) => status === "pending");
   $("#event-status").textContent = current.connection === "connected" && archived
-    ? (waitingForDelivery ? "等待投递" : "归档完成") : connectionLabels[current.connection];
+    ? (waitingForDelivery ? "Awaiting delivery" : "Complete") : connectionLabels[current.connection];
   const events = [...current.events.values()].sort((left, right) => left.id - right.id);
   markup($("#timeline"), events.length ? events.map((event) => {
     const label = event.type === "run.state_changed" ? labels[event.state]
-      : event.type === "action.required" ? "请求用户处理"
-      : event.type === "action.resolved" ? "用户已处理"
-      : event.type === "action.expired" ? "处理请求已关闭"
-      : event.type === "run.delivery_changed" ? (event.delivery.status === "published" ? "群聊投递完成" : "群聊投递待重试")
-      : "已共享产物";
+      : event.type === "action.required" ? "User input requested"
+      : event.type === "action.resolved" ? "Handled"
+      : event.type === "action.expired" ? "Request closed"
+      : event.type === "run.delivery_changed" ? (event.delivery.status === "published" ? "Group delivery complete" : "Group delivery needs retry")
+      : "Shared artifact";
     const error = event.type === "run.state_changed" && event.error;
     const stage = event.type === "run.state_changed" && event.failureStage;
     return `<li><span>${h(label)}${stage ? ` · ${h(failureStageName[stage])}` : ""}${error ? ` · ${h(failure(error))}` : ""}</span>
       <time datetime="${h(event.at)}">${time(event.at)}</time></li>`;
-  }).join("") : "<li class=\"muted\">正在读取记录。</li>");
+  }).join("") : "<li class=\"muted\">Loading history.</li>");
 }
 
 function scheduleDetailRefresh(current: Selection) {
@@ -396,10 +396,10 @@ function subscribe(current: Selection) {
 }
 
 function newBot(initialFile?: Artifact) {
-  const dialog = controls("新建 Bot", `<form id="new-bot" class="sheet-body">
-    <label>Bot 名称<input name="name" required maxlength="100"></label>
-    <label>Bot 指令<textarea name="instructions" required maxlength="4000" rows="4"></textarea></label>
-    <button class="primary" type="submit">创建 Bot</button></form>`);
+  const dialog = controls("New Bot", `<form id="new-bot" class="sheet-body">
+    <label>Bot Name<input name="name" required maxlength="100"></label>
+    <label>Bot instructions<textarea name="instructions" required maxlength="4000" rows="4"></textarea></label>
+    <button class="primary" type="submit">Create Bot</button></form>`);
   const form = $<HTMLFormElement>("#new-bot");
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -416,17 +416,17 @@ function newBot(initialFile?: Artifact) {
 function newTask(botId = "", initialFile?: Artifact) {
   if (!workspace?.bots.length) return newBot(initialFile);
   const activeWorkspace = workspace;
-  const dialog = controls("新建任务", `<form id="new-task" class="sheet-body">
-    <label>执行 Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
-    <label>任务说明<textarea name="input" rows="5" required maxlength="12000" placeholder="描述你希望 Bot 交付的结果"></textarea></label>
-    <label>关联会话<select name="conversationId"><option value="">无，作为独立任务运行</option></select></label>
-    ${initialFile ? `<div class="artifact" id="task-attachment"><span>输入文件 · ${h(initialFile.name)}</span>
-      <button type="button" id="remove-task-attachment" aria-label="${h(`移除文件 ${initialFile.name}`)}">移除</button></div>` : ""}
-    <button class="primary" type="submit">提交任务</button></form>`);
+  const dialog = controls("New task", `<form id="new-task" class="sheet-body">
+    <label>Run Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
+    <label>Task description<textarea name="input" rows="5" required maxlength="12000" placeholder="Describe what the bot should deliver"></textarea></label>
+    <label>Linked conversation<select name="conversationId"><option value="">None (run as a standalone task)</option></select></label>
+    ${initialFile ? `<div class="artifact" id="task-attachment"><span>Input files · ${h(initialFile.name)}</span>
+      <button type="button" id="remove-task-attachment" aria-label="${h(`Remove file ${initialFile.name}`)}">Remove</button></div>` : ""}
+    <button class="primary" type="submit">Submit task</button></form>`);
   const form = $<HTMLFormElement>("#new-task");
   const bots = $<HTMLSelectElement>('[name="botId"]', form);
   const conversations = $<HTMLSelectElement>('[name="conversationId"]', form);
-  const without = '<option value="">无，作为独立任务运行</option>';
+  const without = '<option value="">None (run as a standalone task)</option>';
   let file = initialFile;
   const remove = form.querySelector<HTMLButtonElement>("#remove-task-attachment");
   if (remove) remove.onclick = () => {
@@ -445,7 +445,7 @@ function newTask(botId = "", initialFile?: Artifact) {
       const items = await api<Conversation[]>(`/api/bots/${segment(id)}/conversations`);
       if (serial !== lookup) return;
       conversations.innerHTML = without + choiceOptions(items.map((item, index) =>
-        ({ id: item.id, name: `会话 ${items.length - index}` }))) + '<option value="new">新建会话</option>';
+        ({ id: item.id, name: `Conversation ${items.length - index}` }))) + '<option value="new">New conversation</option>';
     } catch (error) { if (serial === lookup) notice(error); }
     finally { if (serial === lookup) conversations.disabled = false; }
   }
@@ -480,7 +480,7 @@ function newTask(botId = "", initialFile?: Artifact) {
 }
 
 function openInbox() {
-  const dialog = controls("待我处理", '<div class="sheet-body" data-inbox><p role="status">正在读取待办…</p></div>');
+  const dialog = controls("Needs attention", '<div class="sheet-body" data-inbox><p role="status">Loading requests…</p></div>');
   const content = $("[data-inbox]", dialog);
   const active = () => dialog.open && content.isConnected;
   let feed: EventFeed | undefined;
@@ -496,14 +496,14 @@ function openInbox() {
           (selection?.id === action.runId ? selection.summary : undefined);
         const botName = summary?.botName ?? workspace?.bots.find(({ id }) => id === action.botId)?.name ?? "Bot";
         const title = summary && taskLabel(summary.run.input);
-        const label = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
+        const label = action.kind === "approval" ? "Approval required" : action.kind === "takeover" ? "Computer takeover needed" : "Your answer is needed";
         const reason = action.kind === "approval" ? action.parameters.name ?? action.toolName
           : action.kind === "takeover" ? action.parameters.reason : action.parameters.question;
         return `<li class="action-card"><h3>${h(label)} · ${h(botName)}</h3>
           ${title ? `<p>${h(title)}</p>` : ""}<p class="reading">${h(reason)}</p>
           <button type="button" data-cmd="inbox-task" data-id="${h(action.runId)}" data-action="${h(action.id)}"
-            aria-label="${h(`打开任务 · ${title ?? `${botName} · ${label}`}`)}">打开任务</button></li>`;
-      }).join("")}</ul>` : '<p role="status">没有待处理的请求。</p>');
+            aria-label="${h(`Open task · ${title ?? `${botName} · ${label}`}`)}">Open task</button></li>`;
+      }).join("")}</ul>` : '<p role="status">No pending requests.</p>');
       if (focused) (content.querySelector<HTMLButtonElement>(`[data-action="${CSS.escape(focused)}"]`) ??
         dialog.querySelector<HTMLButtonElement>("button[data-close]"))?.focus({ preventScroll: true });
       feed ??= observeEvents<ActionInboxEvent>("/api/actions/events", snapshot.eventCursor, refresh, (status, reconnected) => {
@@ -512,7 +512,7 @@ function openInbox() {
         if (reconnected) void refresh();
       });
     } catch {
-      if (active() && request === generation) markup(content, '<p role="status">暂时无法读取待办。</p><button type="button" data-inbox-retry>重试</button>');
+      if (active() && request === generation) markup(content, '<p role="status">Could not load pending requests.</p><button type="button" data-inbox-retry>Retry</button>');
     }
   }
   content.onclick = (event) => {
@@ -589,7 +589,7 @@ async function perform(button: HTMLButtonElement) {
       if (current && pending) {
         const delivery = await api<ResultDelivery>(`${pathOf(pending.runId)}/deliveries/${segment(id)}/retry`, {});
         if (selection === current) await refreshDetail(current);
-        if (delivery.status === "pending") notice("投递暂未完成。已保存的结果仍可查看。");
+        if (delivery.status === "pending") notice("Delivery is pending. Saved results are still available.");
       }
       break;
     }

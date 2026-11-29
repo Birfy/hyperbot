@@ -63,7 +63,7 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
       message = call("choice_1", "ask_user", { question: "Which format?", options: ["Text", "Markdown"] });
     } else if (last.tool_call_id === "choice_1") {
       assert.match(last.content, /Markdown/);
-      message = call("file_1", "save_text_artifact", { name: "日报.md", text: "# Report\nReady.\n", format: "markdown" });
+      message = call("file_1", "save_text_artifact", { name: "Daily report.md", text: "# Report\nReady.\n", format: "markdown" });
     } else if (last.tool_call_id === "file_1") {
       assert.match(last.content, /Artifact ID:/);
       message = { role: "assistant", content: "Report saved." };
@@ -126,7 +126,7 @@ test("ReAct pauses, resumes addressed tools, and delivers an approved artifact",
   const approval = await pending(client, runId, "approval").catch((error) => {
     throw new Error(`${error.message}\n${worker.diagnostics()}\n${server.diagnostics()}`);
   });
-  assert.equal(approval.parameters.name, "日报.md");
+  assert.equal(approval.parameters.name, "Daily report.md");
   assert.deepEqual(await client.listArtifacts(runId), []);
   await client.resolveAction(approval.id, { decision: "approve" });
   const completed = await client.waitForRun(runId, undefined, AbortSignal.timeout(10_000));
@@ -192,7 +192,7 @@ test("artifact previews preserve a UTF-8 boundary and leave binary downloads int
     return id;
   }
   const text = "a".repeat(64 * 1024 - 1);
-  const full = `${text}中。`;
+  const full = `${text}\u20ac continuation`;
   const file = save("report.txt", "text/plain", Buffer.from(full));
   assert.deepEqual(await client.previewArtifact(file), { id: file, name: "report.txt", mediaType: "text/plain", text, truncated: true });
   assert.equal(await (await client.downloadArtifact(file)).text(), full);

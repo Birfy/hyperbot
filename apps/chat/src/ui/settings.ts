@@ -8,9 +8,9 @@ export function botAvatarUrl(bot?: Pick<Bot, "id" | "hasAvatar" | "profileVersio
 
 async function encodeAvatar(file: File) {
   if (file.size > 8 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-    throw new Error("请选择不超过 8 MB 的 PNG、JPEG 或 WebP 图片。");
+    throw new Error("Choose a PNG, JPEG, or WebP image up to 8 MB.");
   }
-  const image = await createImageBitmap(file).catch(() => { throw new Error("无法读取这张图片，请选择其他头像。"); });
+  const image = await createImageBitmap(file).catch(() => { throw new Error("This image could not be read. Choose another avatar."); });
   try {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 96;
@@ -27,34 +27,34 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
   ]);
   const reopen = (memoryId?: string) => botSettings(botId, memoryEnabled, user, onSaved, memoryId);
   const editing = memories.find(({ id }) => id === editingId);
-  const visibility = (item: Memory) => item.visibility === "shared" ? "Bot 所在群可用" : "仅自己可用";
-  const dialog = controls(`${bot.name}的设置`, `<div class="sheet-body">
-    <section class="settings-section"><h3>Bot 资料</h3><form id="bot-profile">
-      <label>显示名称<input name="name" required maxlength="100" value="${h(bot.name)}"></label>
-      <label>角色指令<textarea name="instructions" rows="3" required maxlength="4000">${h(bot.instructions)}</textarea></label>
+  const visibility = (item: Memory) => item.visibility === "shared" ? "Available in the bot’s groups" : "Private to me";
+  const dialog = controls(`${bot.name} settings`, `<div class="sheet-body">
+    <section class="settings-section"><h3>Bot profile</h3><form id="bot-profile">
+      <label>Display name<input name="name" required maxlength="100" value="${h(bot.name)}"></label>
+      <label>Bot instructions<textarea name="instructions" rows="3" required maxlength="4000">${h(bot.instructions)}</textarea></label>
       <div class="form-row">${avatar(bot.name, "bot", botAvatarUrl(bot))}
-        <label>上传头像<input name="avatar" type="file" accept="image/png,image/jpeg,image/webp"></label></div>
-      ${bot.hasAvatar ? '<label class="inline-form"><input name="removeAvatar" type="checkbox">移除当前头像</label>' : ""}
-      <div class="actions"><button type="submit">保存资料</button></div>
+        <label>Upload avatar<input name="avatar" type="file" accept="image/png,image/jpeg,image/webp"></label></div>
+      ${bot.hasAvatar ? '<label class="inline-form"><input name="removeAvatar" type="checkbox">Remove current avatar</label>' : ""}
+      <div class="actions"><button type="submit">Save profile</button></div>
     </form></section>
-    <section class="settings-section"><h3>工具</h3>
+    <section class="settings-section"><h3>Tools</h3>
     <ul class="settings-list">${tools.map((tool) => `<li><label><input type="checkbox" data-tool="${h(tool.name)}" ${tool.enabled ? "checked" : ""}>
       <span><strong>${h(toolTitle(tool.name))}</strong><small>${h(tool.description)}</small></span></label></li>`).join("")}</ul></section>
-    ${memoryEnabled ? `<section class="settings-section"><h3>Bot 记忆</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
-      `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["常用偏好"] : []), ...item.tags].join(" · "))}</small>
-        <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">编辑</button>
-        <button type="button" data-delete-memory="${h(item.id)}">删除</button>
+    ${memoryEnabled ? `<section class="settings-section"><h3>Bot Memory</h3>${memories.length ? `<ul class="settings-list">${memories.map((item) =>
+      `<li class="stacked"><span>${h(item.text)}</span><small>${h([visibility(item), ...(item.pinned ? ["Pinned preference"] : []), ...item.tags].join(" · "))}</small>
+        <div class="actions"><button type="button" data-edit-memory="${h(item.id)}">Edit</button>
+        <button type="button" data-delete-memory="${h(item.id)}">Delete</button>
         <button type="button" data-memory-history="${h(item.id)}" aria-expanded="false"
-          aria-controls="memory-history-${h(item.id)}">修改记录</button></div>
-        <div id="memory-history-${h(item.id)}" data-memory-revisions hidden></div></li>`).join("")}</ul>` : '<p class="muted">还没有保存的记忆。</p>'}
+          aria-controls="memory-history-${h(item.id)}">Revision history</button></div>
+        <div id="memory-history-${h(item.id)}" data-memory-revisions hidden></div></li>`).join("")}</ul>` : '<p class="muted">No saved memories yet.</p>'}
     <form id="memory-form">
-      <label>${editing ? "编辑记忆" : "新记忆"}<textarea name="text" rows="2" required maxlength="1000">${h(editing?.text)}</textarea></label>
-      <div class="form-row"><label>可见范围<select name="visibility"><option value="private">仅自己可用</option>
-        <option value="shared" ${editing?.visibility === "shared" ? "selected" : ""}>Bot 所在群可用</option></select></label>
-      <label>标签（逗号分隔）<input name="tags" value="${h(editing?.tags.join(", "))}" maxlength="334"></label></div>
-      <label class="inline-form"><input name="pinned" type="checkbox" ${editing?.pinned ? "checked" : ""}>设为常用偏好</label>
-      <div class="actions"><button type="submit">${editing ? "保存修改" : "保存记忆"}</button>
-      ${editing ? '<button type="button" data-close-memory-edit>取消编辑</button>' : ""}</div>
+      <label>${editing ? "Edit memory" : "New memory"}<textarea name="text" rows="2" required maxlength="1000">${h(editing?.text)}</textarea></label>
+      <div class="form-row"><label>Visibility<select name="visibility"><option value="private">Private to me</option>
+        <option value="shared" ${editing?.visibility === "shared" ? "selected" : ""}>Bot groups</option></select></label>
+      <label>Tags (comma-separated)<input name="tags" value="${h(editing?.tags.join(", "))}" maxlength="334"></label></div>
+      <label class="inline-form"><input name="pinned" type="checkbox" ${editing?.pinned ? "checked" : ""}>Pin as a preference</label>
+      <div class="actions"><button type="submit">${editing ? "Save changes" : "Save memory"}</button>
+      ${editing ? '<button type="button" data-close-memory-edit>Cancel editing</button>' : ""}</div>
     </form></section>` : ""}</div>`);
   const profile = $<HTMLFormElement>("#bot-profile", dialog);
   const file = $<HTMLInputElement>('input[name="avatar"]', profile);
@@ -90,7 +90,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
       const field = formValues(form);
       const data = {
         text: field("text"), visibility: field("visibility"), pinned: new FormData(form).has("pinned"),
-        tags: field("tags").split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+        tags: field("tags").split(/[,, ]/).map((tag) => tag.trim()).filter(Boolean),
       };
       if (editing) await api(`${path}/memories/${segment(editing.id)}`, { ...data, expectedVersion: editing.version }, "PATCH");
       else await api(`${path}/memories`, data);
@@ -104,7 +104,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
     if (panel.hidden) return;
-    panel.innerHTML = '<p role="status">正在读取修改记录…</p>';
+    panel.innerHTML = '<p role="status">Loading revision history…</p>';
     button.disabled = true;
     try {
       const revisions = await api<MemoryRevision[]>(`${path}/memories/${segment(button.dataset.memoryHistory!)}/history`);
@@ -131,35 +131,35 @@ export async function botSettings(botId: string, memoryEnabled: boolean, user: L
 }
 
 function memoryHistory(revisions: MemoryRevision[], user: LocalUser) {
-  const kinds = { legacy: "历史导入", manual: "手动管理", conversation: "私聊指令", agent: "Bot 建议" };
-  const operations = { created: "创建", updated: "修改", deleted: "删除" };
-  const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+  const kinds = { legacy: "Imported", manual: "Manual", conversation: "Private chat instruction", agent: "Bot suggestion" };
+  const operations = { created: "Create", updated: "Update", deleted: "Delete" };
+  const dateTime = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
   return `<ul class="settings-list">${revisions.toReversed().map(({ at, operation, source, version }) => {
     const actor = source.userId === user.id ? user.name : source.userId;
     return `<li class="stacked"><strong>${h(operations[operation])} · ${h(kinds[source.kind])}</strong>
-      <small>版本 ${h(version)}${actor ? ` · ${h(actor)}` : ""}${at ? ` · <time datetime="${h(at)}">${h(dateTime.format(new Date(at)))}</time>` : ""}</small>
-      ${source.runId ? `<button type="button" data-cmd="open-action" data-id="${h(source.runId)}">打开来源任务</button>` : ""}</li>`;
+      <small>Version ${h(version)}${actor ? ` · ${h(actor)}` : ""}${at ? ` · <time datetime="${h(at)}">${h(dateTime.format(new Date(at)))}</time>` : ""}</small>
+      ${source.runId ? `<button type="button" data-cmd="open-action" data-id="${h(source.runId)}">Open source task</button>` : ""}</li>`;
   }).join("")}</ul>`;
 }
 
 function toolTitle(tool: string) {
   const names: Record<string, string> = {
-    computer_view: "查看电脑画面", computer_input: "操作电脑", computer_request_takeover: "请求人工接管",
-    computer_read_window: "读取当前窗口", computer_browser_read: "查看浏览器标签页", computer_browser_input: "操作浏览器",
-    computer_export_file: "将电脑文件保存为产物", computer_stage_artifact: "将任务附件复制到电脑",
-    ask_user: "向用户提问", save_text_artifact: "交付文本文件", get_utc_time: "查询 UTC 时间",
-    propose_bot_memory: "请求保存记忆",
+    computer_view: "View computer screen", computer_input: "Control the computer", computer_request_takeover: "Request human takeover",
+    computer_read_window: "Read the active window", computer_browser_read: "List browser tabs", computer_browser_input: "Control the browser",
+    computer_export_file: "Save a computer file as an artifact", computer_stage_artifact: "Copy an attachment to the computer",
+    ask_user: "Ask the user", save_text_artifact: "Deliver a text file", get_utc_time: "Get UTC time",
+    propose_bot_memory: "Request to save memory",
   };
   return names[tool] ?? tool;
 }
 
 function authorizationPanel(link: ConnectionLink, status: ConnectionLinkStatus["status"]) {
-  const labels = { pending: "仍在等待授权完成。", active: "授权完成，账号已连接。", expired: "授权链接已过期，请获取新链接。",
-    revoked: "这次授权的账号已撤销。" };
+  const labels = { pending: "Waiting for authorization.", active: "Authorization complete. Account connected.", expired: "The authorization link expired. Get a new link.",
+    revoked: "The authorized account was revoked." };
   const url = status === "pending" ? new URL(link.url) : undefined;
-  return `<section class="action-card"><h3>应用授权</h3><p role="status">${labels[status]}</p>
-    ${url?.protocol === "https:" ? `<a class="button primary" href="${h(url.href)}" target="_blank" rel="noopener noreferrer">打开授权页面</a>
-      <button id="refresh-connections" type="button">授权后刷新</button>` : ""}</section>`;
+  return `<section class="action-card"><h3>App authorization</h3><p role="status">${labels[status]}</p>
+    ${url?.protocol === "https:" ? `<a class="button primary" href="${h(url.href)}" target="_blank" rel="noopener noreferrer">Open authorization page</a>
+      <button id="refresh-connections" type="button">Refresh after authorizing</button>` : ""}</section>`;
 }
 
 export async function connections(bots: Bot[], groups: Group[], link?: ConnectionLink, previousView?: HTMLElement): Promise<void> {
@@ -172,26 +172,26 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
   const permissions = new Map(await Promise.all(active.map(async ({ id }) =>
     [id, await api<ConnectionGrant[]>(`/api/connections/${segment(id)}/grants`)] as const)));
   if (previousView && (!previousView.isConnected || !previousView.closest("dialog")?.open)) return;
-  const dialog = controls("已连接应用", `<div class="sheet-body" data-connection-view>
+  const dialog = controls("Connected apps", `<div class="sheet-body" data-connection-view>
     <div data-authorization ${link && status ? "" : "hidden"}>${link && status ? authorizationPanel(link, status.status) : ""}</div>
-    <form id="connect-toolkit" class="inline-form"><label>连接应用<select name="toolkit" required>${toolkits.map(({ slug }) =>
+    <form id="connect-toolkit" class="inline-form"><label>Connect an app<select name="toolkit" required>${toolkits.map(({ slug }) =>
       `<option value="${h(slug)}">${h(slug)}</option>`).join("")}</select></label>
-      <button type="submit" ${toolkits.length ? "" : "disabled"}>获取授权链接</button></form>
+      <button type="submit" ${toolkits.length ? "" : "disabled"}>Get authorization link</button></form>
     ${active.length ? active.map((account) => `<section class="settings-section"><div class="desktop-bar"><h3>${h(account.toolkit)}</h3>
-      <button type="button" data-disconnect="${h(account.id)}">撤销账号</button></div>
+      <button type="button" data-disconnect="${h(account.id)}">Disconnect account</button></div>
       <ul class="settings-list">${(permissions.get(account.id) ?? []).map((grant) => `<li><span><strong>${h(grant.tool)}</strong>
-        <small>${h(bots.find(({ id }) => id === grant.botId)?.name ?? "Bot")}${grant.groupId ? ` · ${h(groups.find(({ id }) => id === grant.groupId)?.name ?? "群聊")}` : ""}</small></span>
-        <button type="button" data-revoke="${h(account.id)}/${h(grant.id)}">撤销工具</button></li>`).join("")}</ul>
-      ${bots.length ? `<details><summary>向 Bot 授权工具</summary><form data-grant="${h(account.id)}">
+        <small>${h(bots.find(({ id }) => id === grant.botId)?.name ?? "Bot")}${grant.groupId ? ` · ${h(groups.find(({ id }) => id === grant.groupId)?.name ?? "Group chat")}` : ""}</small></span>
+        <button type="button" data-revoke="${h(account.id)}/${h(grant.id)}">Revoke tool</button></li>`).join("")}</ul>
+      ${bots.length ? `<details><summary>Grant Bot tool access</summary><form data-grant="${h(account.id)}">
         <div class="form-row"><label>Bot<select name="botId" required>${choiceOptions(bots)}</select></label>
-        <label>作用范围<select name="groupId">${choiceOptions(groups, '<option value="">私有</option>')}</select></label></div>
-        <label>工具<select name="tool" required>${(toolkits.find(({ slug }) => slug === account.toolkit)?.tools ?? []).map((tool) =>
+        <label>Scope<select name="groupId">${choiceOptions(groups, '<option value="">Private</option>')}</select></label></div>
+        <label>Tools<select name="tool" required>${(toolkits.find(({ slug }) => slug === account.toolkit)?.tools ?? []).map((tool) =>
           `<option value="${h(tool)}">${h(tool)}</option>`).join("")}</select></label>
-        <label>固定参数（JSON，可选）<input name="args" placeholder='{"owner":"team","repo":"example"}'></label>
-        <button type="submit">授权</button></form></details>` : ""}</section>`).join("") : '<p class="muted">还没有已授权账号。</p>'}
-    ${unconfirmed.length ? `<section class="settings-section"><h3>待确认的远端撤销</h3>
+        <label>Fixed arguments (JSON, optional)<input name="args" placeholder='{"owner":"team","repo":"example"}'></label>
+        <button type="submit">Authorize</button></form></details>` : ""}</section>`).join("") : '<p class="muted">No connected accounts yet.</p>'}
+    ${unconfirmed.length ? `<section class="settings-section"><h3>Pending remote revocations</h3>
       <ul class="settings-list">${unconfirmed.map((account) => `<li><strong>${h(account.toolkit)}</strong>
-        <button type="button" data-disconnect="${h(account.id)}">重试远端撤销</button></li>`).join("")}</ul></section>` : ""}</div>`);
+        <button type="button" data-disconnect="${h(account.id)}">Retry remote revocation</button></li>`).join("")}</ul></section>` : ""}</div>`);
   let pending = status?.status === "pending" ? link : undefined;
   const view = $("[data-connection-view]", dialog);
   const authorization = $("[data-authorization]", view);
@@ -238,8 +238,8 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
         remoteRevocationUnconfirmed = true;
       }
       await reload();
-      if (remoteRevocationUnconfirmed) notice("本地访问已撤销，Composio 尚未确认远端撤销。");
-      else if (!grant) notice("账号已撤销，远端状态已确认。");
+      if (remoteRevocationUnconfirmed) notice("Local access was revoked.Composio has not confirmed revocation.");
+      else if (!grant) notice("Account disconnected. Remote revocation confirmed.");
     })().catch(notice).finally(() => { button.disabled = false; });
   };
   for (const grant of dialog.querySelectorAll<HTMLFormElement>("form[data-grant]")) grant.onsubmit = (event) => {
@@ -249,7 +249,7 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
       const raw = value("args");
       const fixedArguments: unknown = raw ? JSON.parse(raw) : undefined;
       if (fixedArguments !== undefined && (!fixedArguments || typeof fixedArguments !== "object" || Array.isArray(fixedArguments)
-        || Object.values(fixedArguments).some((item) => typeof item !== "string"))) throw new Error("固定参数应为 JSON 对象，每个值使用字符串。");
+        || Object.values(fixedArguments).some((item) => typeof item !== "string"))) throw new Error("Fixed arguments must be a JSON object with string values.");
       await api(`/api/connections/${segment(grant.dataset.grant!)}`, { botId: value("botId"), tool: value("tool"),
         groupId: value("groupId") || undefined, fixedArguments });
       await reload();

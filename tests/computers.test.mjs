@@ -658,7 +658,7 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   const lease = await client.takeOverComputer(bot.id, { actionId: action.id });
   await assert.rejects(client.resolveAction(action.id, { decision: "answer", text: "Done" }), { status: 409 });
   await assert.rejects(client.takeOverComputer(other.id, { actionId: action.id }), { status: 404 });
-  const input = { type: "text", text: "示例用户名" };
+  const input = { type: "text", text: "example username" };
   await client.sendComputerInput(bot.id, lease.token, input);
   const independent = await client.createRun(other.id, "Continue in parallel", randomUUID());
   assert.equal((await client.waitForRun(independent.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");

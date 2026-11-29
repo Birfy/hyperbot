@@ -1,0 +1,80 @@
+# Getting started
+
+## Personal bot
+
+Complete the [quickstart](../README.md#quickstart) and keep `pnpm bot:serve` running. Each `pnpm bot` command uses the same private conversation. The launcher generates local credentials and starts the API and worker on loopback. Set `HYPERBOT_PERSONAL_DIR` to choose a data directory, or `HYPERBOT_PYTHON` to select a different Python 3.12 executable.
+
+The terminal displays clarification questions and write approvals. If you leave a task pending, run `pnpm bot --resume <run-id>` to return to it. When using an existing endpoint, set `HYPERBOT_API_URL` and `HYPERBOT_API_TOKEN`. Set `HYPERBOT_BOT_ID` when multiple bots are available.
+
+## Separate API and worker
+
+Install and build as in the quickstart. Set these values in your ignored `.env` file before starting the services.
+
+| Variable | Use |
+| --- | --- |
+| `HYPERBOT_API_TOKEN` | Deployment administrator credential. Generate a random value with `openssl rand -hex 32`. |
+| `HYPERBOT_WORKER_TOKEN` | Shared secret for the API and worker. Generate a separate random value. |
+| `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, `HYPERBOT_MODEL_KEY` | Model ID, API base URL, and model key. |
+| `HYPERBOT_DB` | Optional SQLite path. The default is `data/hyperbot.sqlite`. |
+
+Export the configuration in each terminal. The standalone API, worker, and reference apps read their process environment.
+
+```sh
+set -a
+. ./.env
+set +a
+.venv/bin/python workers/agent/worker.py
+```
+
+Start the API in a second terminal.
+
+```sh
+set -a
+. ./.env
+set +a
+pnpm start
+```
+
+The API defaults to `127.0.0.1:8701` and the worker to `127.0.0.1:8702`. To change the worker address, set `HYPERBOT_WORKER_PORT` on the worker and `HYPERBOT_WORKER_URL` on the API. The personal launcher disables group chat. Use the separate services for group chat, shared workspaces, or independent applications.
+
+## Browser applications
+
+Create an application and a credential for a human user. For a local development instance, use the built SDK from a Node.js shell script in the repository root.
+
+```js
+import { HyperbotClient } from "./packages/sdk/dist/index.js";
+
+const admin = new HyperbotClient("http://127.0.0.1:8701", process.env.HYPERBOT_API_TOKEN);
+const user = await admin.createUser("Local operator");
+const app = await admin.createApplication("Local Chat", ["bots", "groups", "computers", "connections"]);
+const token = await admin.issueAppCredential(app.id, user.id);
+console.log(token);
+```
+
+Run the script with `node --env-file=.env your-script.mjs`. Store the resulting token server-side in `HYPERBOT_CHAT_CREDENTIAL`. Generate a separate `HYPERBOT_CHAT_ACCESS_KEY` for browser sign-in. For the Workbench, register a second app for the same user and set `HYPERBOT_TASK_CREDENTIAL` and `HYPERBOT_TASK_ACCESS_KEY`. Give each application only the scopes it needs.
+
+Export `.env` in the terminal that starts each app, as shown above.
+
+| App | Start | Open |
+| --- | --- | --- |
+| Chat | `pnpm build:chat && pnpm chat` | [localhost:8710](http://127.0.0.1:8710) |
+| Task Workbench | `pnpm build:task && pnpm task` | [localhost:8720](http://127.0.0.1:8720) |
+
+In Chat, create a bot or group, use `@` to mention bots, and open **Needs attention** for approvals, questions, and computer requests. In the Workbench, create a standalone task or link it to a private conversation, inspect its execution history, and download delivered files. Two apps authorized for the same user can work on the same task.
+
+### Multiple users
+
+The reference apps default to a single access key. To allow multiple users, issue each user an application credential and generate an independent access key. Put the entries below in a server-side JSON file and set its absolute path as `HYPERBOT_CHAT_ACCOUNTS_FILE` or `HYPERBOT_TASK_ACCOUNTS_FILE`.
+
+```json
+[
+  { "credential": "<app credential for Alice>", "accessKey": "<access key for Alice>" },
+  { "credential": "<app credential for Bob>", "accessKey": "<access key for Bob>" }
+]
+```
+
+The plugin keeps browser sessions in memory. Users sign in again after a plugin restart. Bot profiles, memberships, and conversations remain in the base.
+
+## Model providers
+
+Set the API base URL and model ID supplied by your provider. For the Huawei Cloud MaaS integration tested in this repository, the Guiyang endpoint is `https://api.modelarts-maas.com/openai/v1` and the model ID is `deepseek-v4.1-flash-1017`. Set `HYPERBOT_MODEL_ACCEPTS_IMAGES=0` for a text-only endpoint or `1` for an image-capable endpoint. The default for the original `deepseek-v4-flash` model ID is text-only. See the [Huawei Cloud OpenAI-compatible API](https://support.huaweicloud.com/model-call-maas/model-call-021.html).

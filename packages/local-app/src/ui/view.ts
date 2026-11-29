@@ -5,12 +5,12 @@ export const $ = <E extends HTMLElement = HTMLElement>(selector: string, root: P
 
 const encoded = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const h = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => encoded[char as keyof typeof encoded]);
-export const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+export const time = (value: string) => new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 export const segment = (value: string) => encodeURIComponent(value);
 export const isDone = (state: RunState) => ["succeeded", "failed", "interrupted", "cancelled"].includes(state);
 export const labels: Record<RunState, string> = {
-  queued: "排队中", running: "运行中", waiting_user: "等待你处理", waiting_computer: "等待电脑", waiting_child: "接力中",
-  succeeded: "完成", failed: "执行失败", interrupted: "任务中断", cancelled: "已取消",
+  queued: "Queued", running: "Running", waiting_user: "Needs your attention", waiting_computer: "Waiting for computer", waiting_child: "Handing off",
+  succeeded: "Done", failed: "Execution failed", interrupted: "Interrupted", cancelled: "Cancelled",
 };
 
 export function applyOutputChange(run: Run, change: RunOutputChange): Run | undefined {
@@ -28,66 +28,66 @@ export function mergeRunPreview(snapshot: Run, current?: Run): Run {
 
 export function privateConversationLabel(id: string, preview?: string | null): string {
   const title = preview && (preview.length > 48 ? preview.slice(0, 48).toWellFormed() + "…" : preview);
-  return `私聊 · ${title ? title + " · " : ""}${id.slice(0, 8)}`;
+  return `Private chat · ${title ? title + " · " : ""}${id.slice(0, 8)}`;
 }
 
 export function automationLabel(run: Pick<Run, "triggerSource" | "triggerName">): string | undefined {
   if (!run.triggerSource) return undefined;
-  const label = { schedule: "定时任务", webhook: "Webhook", composio: "Composio" }[run.triggerSource];
+  const label = { schedule: "Schedules", webhook: "Webhook", composio: "Composio" }[run.triggerSource];
   return run.triggerName ? `${label} · ${run.triggerName}` : label;
 }
 
 const errors: Record<string, string> = {
-  hyperbot_unavailable: "暂时连不上 Hyperbot 基座，请检查基座是否运行。",
-  invalid_access_key: "应用访问密钥有误。",
-  human_session_required: "此应用需要使用真人账号登录。",
-  human_action_required: "请由获准的真人账号处理。",
-  unauthorized: "基座凭据失效，请检查插件配置。",
-  sign_in_required: "登录已过期，请刷新并重新登录。",
-  network_offline: "连接中断。恢复网络后可以重试。",
-  bot_not_in_group: "该 Bot 已不在群聊，请重新选择。",
-  group_routing_unavailable: "群聊暂时无法分派任务，请稍后重试。",
-  handoff_policy_denied: "当前接力规则不允许这两个 Bot 交接。",
-  artifact_not_found: "这份文件当前不可访问，请重新选择文件。",
-  artifact_content_unavailable: "暂时无法读取文件内容。",
-  artifact_preview_unavailable: "这份文件无法预览，可以下载后打开。",
-  invalid_artifact_references: "文件引用无效，一次最多可引用 8 份文件。",
-  conversation_not_found: "这条私聊当前不可访问。",
-  quoted_message_not_found: "无法引用这条消息，请从当前会话重新选择。",
-  invalid_message_reference: "消息引用无效，请重新选择。",
-  result_delivery_pending: "群投递未完成。文件已保存，可以重试。",
-  delivery_destination_unavailable: "当前无法投递到原群，请检查群成员和应用权限。",
-  handoff_retry_unavailable: "当前接手任务不可重试。请检查成员权限和已有的工具结果。",
-  automation_retry_unavailable: "当前任务无法重试，请核对执行权限和上一轮的工具操作。",
-  computer_already_leased: "这台电脑正在被接管。",
-  computer_frame_unavailable: "暂时无法读取电脑画面。",
-  computer_backend_unavailable: "桌面服务暂时不可用。",
-  computer_in_use: "这台电脑正在执行任务。",
-  computer_backend_changed: "电脑后端已切换，原任务无法继续接管。",
-  computer_reserved_for_run: "这台电脑已分配给任务。请从该任务打开电脑。",
-  computer_lease_required: "接管后可查看桌面画面。",
-  computer_lease_invalid: "接管权限已过期或失效。",
-  computer_not_found: "当前账号没有这台电脑的访问权限。",
-  run_not_found: "当前账号没有这个任务的访问权限。",
-  run_attempt_changed: "任务已进入新的执行轮次。请查看当前状态后再操作。",
-  idempotency_conflict: "该请求已经提交，请刷新后查看结果。",
-  action_unavailable: "这个待办已经过期。",
-  invalid_request: "请检查输入的内容。",
-  invalid_bot: "请检查名称、指令和头像。头像须为不超过 40 KB、边长不超过 256 像素的 PNG。",
-  bot_version_conflict: "Bot 资料已在别处更新。请重新打开设置后再编辑。",
-  automation_destination_unavailable: "执行 Bot 或投递目标当前不可用。请检查会话和群成员。",
-  webhook_authentication_unavailable: "当前部署不支持这种 Webhook 鉴权方式。",
-  connector_trigger_unavailable: "无法订阅应用事件。请检查账号授权和事件配置。",
-  invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
-  connector_trigger_change_in_progress: "该账号的事件订阅正在更新。请稍后重试。",
-  connector_trigger_creation_superseded: "此订阅已有更新。请刷新自动化列表查看当前状态。",
-  connector_trigger_creation_outcome_unknown: "远端订阅结果未知。请先在连接服务中核对订阅状态。",
-  memory_version_conflict: "这条记忆已在别处更新。请核对最新内容后再试。",
+  hyperbot_unavailable: "Could not reach the Hyperbot server. Check that it is running.",
+  invalid_access_key: "The app access key is incorrect.",
+  human_session_required: "Sign in with a human account to use this app.",
+  human_action_required: "An authorized human account must handle this request.",
+  unauthorized: "server credentials are invalid. Check the app configuration.",
+  sign_in_required: "Your session expired. Refresh and sign in again.",
+  network_offline: "Connection lost. Retry when back online.",
+  bot_not_in_group: "The Bot is no longer in the group. Choose another.",
+  group_routing_unavailable: "The group could not dispatch tasks. Try again shortly.",
+  handoff_policy_denied: "The current policy does not allow a handoff between these bots.",
+  artifact_not_found: "This file is currently unavailable. Select another file.",
+  artifact_content_unavailable: "File content is temporarily unavailable.",
+  artifact_preview_unavailable: "This file cannot be previewed. Download it to open it.",
+  invalid_artifact_references: "Invalid file references. You can reference up to 8 files.",
+  conversation_not_found: "This private conversation is currently unavailable.",
+  quoted_message_not_found: "This message cannot be quoted. Select a message in the current conversation.",
+  invalid_message_reference: "Invalid quote. Select the message again.",
+  result_delivery_pending: "Group delivery is pending. Saved files are available and delivery can be retried.",
+  delivery_destination_unavailable: "Could not deliver to the original group. Check group membership and app permissions.",
+  handoff_retry_unavailable: "This handoff cannot be retried. Check group membership and existing tool results.",
+  automation_retry_unavailable: "This task cannot be retried. Check execution access and the previous tool operations.",
+  computer_already_leased: "Someone is already controlling this computer.",
+  computer_frame_unavailable: "Could not read the computer screen.",
+  computer_backend_unavailable: "The desktop service is temporarily unavailable.",
+  computer_in_use: "This computer is running a task.",
+  computer_backend_changed: "The desktop backend changed. This task can no longer take over the computer.",
+  computer_reserved_for_run: "This computer is reserved for a task. Open it from that task.",
+  computer_lease_required: "Take over to see the desktop.",
+  computer_lease_invalid: "The takeover lease expired or is no longer valid.",
+  computer_not_found: "This account cannot access this computer.",
+  run_not_found: "This account cannot access the task.",
+  run_attempt_changed: "This task has a new execution attempt. Check its current status and try again.",
+  idempotency_conflict: "This request was already submitted. Refresh to see the result.",
+  action_unavailable: "This request expired.",
+  invalid_request: "Check your input.",
+  invalid_bot: "Check the name, instructions, and avatar. Use a PNG up to 40 KB and 256 × 256 pixels.",
+  bot_version_conflict: "Bot The profile was updated elsewhere. Reopen Settings before editing.",
+  automation_destination_unavailable: "Run Bot or its delivery target is unavailable. Check the conversation and group membership.",
+  webhook_authentication_unavailable: "This deployment does not support this Webhook authentication method.",
+  connector_trigger_unavailable: "Could not subscribe to app events. Check account authorization and event configuration.",
+  invalid_memory: "Check memory text and tags. Each tag can contain up to 40 characters, with up to 8 items.",
+  connector_trigger_change_in_progress: "This account's event subscriptions are being updated. Try again shortly.",
+  connector_trigger_creation_superseded: "This subscription was updated. Refresh Automations to see its current state.",
+  connector_trigger_creation_outcome_unknown: "The remote subscription outcome is unknown. Check the subscription in Composio.",
+  memory_version_conflict: "This memory was updated elsewhere. Review the latest version and try again.",
 };
 
 export class ChatError extends Error {
   constructor(readonly status: number, readonly code: string) {
-    super(errors[code] ?? `操作失败（${code}）。`);
+    super(errors[code] ?? `Request failed (${code}).`);
   }
 }
 
@@ -133,7 +133,7 @@ export function avatar(name: string, kind: "bot" | "user" | "group" = "bot", sou
 export function controls(title: string, content: string, element = $("#sheet", document) as HTMLDialogElement) {
   if (element.contains($("#notice"))) document.body.append($("#notice"));
   const id = `${element.id}-title`;
-  element.innerHTML = `<header class="sheet-heading"><h2 id="${id}">${h(title)}</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>${content}`;
+  element.innerHTML = `<header class="sheet-heading"><h2 id="${id}">${h(title)}</h2><button type="button" class="icon-button" data-close aria-label="Close">×</button></header>${content}`;
   element.querySelector("[data-close]")?.addEventListener("click", () => element.close());
   if (!element.open) element.showModal();
   return element;

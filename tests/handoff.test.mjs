@@ -15,7 +15,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   t.after(() => rm(folder, { recursive: true, force: true }));
   const privateTask = "Write using the selected file only";
   const privateSummary = "Summarize the selected report";
-  const chosenText = `${"数据🌱".repeat(340)}已选数据`;
+  const chosenText = `${"Data🌱".repeat(340)}Selected data`;
   let editorId;
   let omittedId;
   let childStarts = 0;
@@ -29,7 +29,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
-    if (body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+    if (body.messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
       modelReply(response, body, { role: "assistant", content: '{"decision":"respond","effort":"quick","reason":"fixture"}' },
         { id: "handoff-participation", model: "handoff-fixture" });
       return;
@@ -37,17 +37,17 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     const user = body.messages.findLast(({ role }) => role === "user")?.content;
     const context = user?.startsWith("{") ? JSON.parse(user) : { current_request: user };
     const results = new Map(body.messages.filter(({ role }) => role === "tool").map((entry) => [entry.tool_call_id, entry.content]));
-    const reply = { role: "assistant", content: "交付已完成。" };
+    const reply = { role: "assistant", content: "Delivery is complete." };
     function call(id, name, args) {
       reply.content = null;
       reply.tool_calls = [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }];
     }
     function fileId(id) { return results.get(id)?.match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]; }
     requests.push(context);
-    if (context.current_request === "研究后接力") {
+    if (context.current_request === "Research, then hand off") {
       if (!results.size) rootStarts++;
-      if (!results.has("chosen")) call("chosen", "save_text_artifact", { name: "已选.md", text: chosenText, format: "markdown" });
-      else if (!results.has("omitted")) call("omitted", "save_text_artifact", { name: "保留.md", text: "仅供父任务", format: "markdown" });
+      if (!results.has("chosen")) call("chosen", "save_text_artifact", { name: "Selected.md", text: chosenText, format: "markdown" });
+      else if (!results.has("omitted")) call("omitted", "save_text_artifact", { name: "Retain.md", text: "For the parent task only", format: "markdown" });
       else {
         omittedId = fileId("omitted");
         call("handoff", "delegate", { bot_id: editorId, instruction: privateTask, summary: privateSummary, artifact_ids: [fileId("chosen")] });
@@ -69,10 +69,10 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
       else if (!results.has("first-page")) call("first-page", "read_artifact", { artifact_id: selected });
       else if (!results.has("next-page")) call("next-page", "read_artifact", { artifact_id: selected, offset: 1000 });
       else toolResults.push([...results.values()]);
-    } else if (context.current_request === "检查已引用文件的内容版本") {
+    } else if (context.current_request === "Check the content version of the referenced file") {
       if (!results.has("check-version")) call("check-version", "read_artifact", { artifact_id: context.input_artifacts[0].id });
       else reply.content = results.get("check-version");
-    } else if (context.current_request === "拒绝无权接力" && !results.size) {
+    } else if (context.current_request === "Reject unauthorized handoff" && !results.size) {
       call("forbidden-handoff", "delegate", { bot_id: editorId, instruction: "No", summary: "No", artifact_ids: [omittedId] });
     }
     modelReply(response, body, reply, { id: `handoff-${requests.length}`, model: "handoff-fixture" });
@@ -109,9 +109,9 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   await owner.setBotTool(scout.id, "save_text_artifact", true);
   const finish = (runId) => owner.waitForRun(runId, undefined, AbortSignal.timeout(12_000));
   const parent = (await owner.postGroupMessage(group.id, {
-    input: "研究后接力", mentionedBotIds: [scout.id], handoffBotId: editor.id,
+    input: "Research, then hand off", mentionedBotIds: [scout.id], handoffBotId: editor.id,
   }, randomUUID())).runs[0];
-  for (const name of ["已选.md", "保留.md"]) {
+  for (const name of ["Selected.md", "Retain.md"]) {
     let action;
     const signal = AbortSignal.timeout(9_000);
     while (!action) {
@@ -191,7 +191,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     .map(({ authorId, runId }) => [authorId, runId]), [[editor.id, child.id]]);
 
   const rejected = (await owner.postGroupMessage(group.id, {
-    input: "拒绝无权接力", mentionedBotIds: [scout.id], handoffBotId: editor.id,
+    input: "Reject unauthorized handoff", mentionedBotIds: [scout.id], handoffBotId: editor.id,
   }, randomUUID())).runs[0];
   const none = await finish(rejected.id);
   assert.equal(none.error, "handoff_invalid");
@@ -202,7 +202,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   const publication = (await observer.listGroupMessages(group.id)).filter(({ source }) => source === "artifact");
   assert.deepEqual(publication.map(({ artifacts }) => artifacts.map(({ id }) => id)), [[chosen.id]]);
   assert.deepEqual((await observer.listGroupArtifacts(group.id)).map(({ id }) => id), [chosen.id]);
-  const params = { input: "请检查引用", mentionedBotIds: [editor.id], artifactIds: [chosen.id] };
+  const params = { input: "Check the reference", mentionedBotIds: [editor.id], artifactIds: [chosen.id] };
   await assert.rejects(owner.postGroupMessage(otherGroup.id, { ...params, mentionedBotIds: [] }, randomUUID()), { status: 404 });
   await assert.rejects(observer.postGroupMessage(group.id, { ...params, artifactIds: [omitted.id] }, randomUUID()), { status: 404 });
   const key = randomUUID();
@@ -216,7 +216,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   const chosenPath = join(folder, "artifacts", chosen.id);
   await writeFile(chosenPath, Buffer.alloc(Buffer.byteLength(chosenText), 0x58));
   try {
-    const corrupted = await observer.postGroupMessage(group.id, { ...params, input: "检查已引用文件的内容版本" }, randomUUID());
+    const corrupted = await observer.postGroupMessage(group.id, { ...params, input: "Check the content version of the referenced file" }, randomUUID());
     assert.match((await finish(corrupted.runs[0].id)).output, /could not complete/i);
   } finally {
     await writeFile(chosenPath, chosenText);

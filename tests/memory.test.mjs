@@ -27,10 +27,10 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
     const tools = (body.tools ?? []).map(({ function: fn }) => fn.name);
     const hasResult = body.messages.some(({ role }) => role === "tool");
     requests.push({ ...context, tools, hasResult });
-    const message = context.current_request.startsWith("提议保存") && !hasResult ? {
+    const message = context.current_request.startsWith("Propose saving") && !hasResult ? {
       role: "assistant", content: null, tool_calls: [{ id: "memory-proposal", type: "function",
-        function: { name: "propose_bot_memory", arguments: JSON.stringify({ text: "正文使用短句" }) } }],
-    } : { role: "assistant", content: "本轮结束。" };
+        function: { name: "propose_bot_memory", arguments: JSON.stringify({ text: "Use short sentences in the body" }) } }],
+    } : { role: "assistant", content: "End of this turn." };
     modelReply(response, body, message, { id: `memory-${requests.length}`, model: "memory-fixture" });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
@@ -65,18 +65,18 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   const finish = (run) => admin.waitForRun(run.id, undefined, AbortSignal.timeout(9_000));
   const send = (conversation, text) => admin.sendMessage(conversation.id, text, randomUUID());
 
-  const command = await send(chat, "记住我喜欢简报落款");
-  assert.equal((await finish(command)).output, "已存为我的私有记忆。");
+  const command = await send(chat, "\u8bb0\u4f4f\u6211 like the briefing signature");
+  assert.equal((await finish(command)).output, "Saved to private memory.");
   assert.equal(requests.length, 0);
   const [fromChat] = await admin.listMemories(bot.id);
-  assert.equal(fromChat.text, "我喜欢简报落款");
+  assert.equal(fromChat.text, "\u6211 like the briefing signature");
   assert.deepEqual(fromChat.createdFrom, { kind: "conversation", userId: user.id, runId: command.id, actionId: null });
 
-  const shared = await admin.addMemory(bot.id, "用项目符号", { visibility: "shared", pinned: true, tags: ["格式", "格式"] });
-  assert.deepEqual(shared.tags, ["格式"]);
-  const personal = await admin.addMemory(bot.id, "把正文发给我", { tags: ["简报"] });
-  await admin.addMemory(otherBot.id, "另一位 Bot 的记忆", { visibility: "shared", pinned: true });
-  const edited = await admin.updateMemory(bot.id, personal.id, { text: "正文附来源", expectedVersion: 1, sourceRunId: command.id });
+  const shared = await admin.addMemory(bot.id, "Use bullets", { visibility: "shared", pinned: true, tags: ["Format", "Format"] });
+  assert.deepEqual(shared.tags, ["Format"]);
+  const personal = await admin.addMemory(bot.id, "Send me the body text", { tags: ["Briefing"] });
+  await admin.addMemory(otherBot.id, "Another Bot memory", { visibility: "shared", pinned: true });
+  const edited = await admin.updateMemory(bot.id, personal.id, { text: "Include sources in the body", expectedVersion: 1, sourceRunId: command.id });
   assert.equal(edited.version, 2);
   assert.equal(edited.createdFrom.runId, null);
   assert.equal(edited.updatedFrom.runId, command.id);
@@ -94,19 +94,19 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   const keywords = new KeywordMemories();
   ({ base, admin, store } = await open({ retrieve(input, candidates) {
     postRestartCandidates.push(candidates);
-    if (input === "检索器替换验证") return candidates.filter(({ id }) => id === edited.id).map(({ text }) => text);
-    if (input.startsWith("记住：")) return [edited.text, ...keywords.retrieve(input, candidates)];
+    if (input === "Retriever replacement check") return candidates.filter(({ id }) => id === edited.id).map(({ text }) => text);
+    if (input.startsWith("Remember:")) return [edited.text, ...keywords.retrieve(input, candidates)];
     return keywords.retrieve(input, candidates);
   } }));
   const peer = new HyperbotClient(base, credential);
   const newChat = await admin.createConversation(bot.id);
-  assert.equal((await finish(await send(newChat, "请按简报格式撰写"))).state, "succeeded");
+  assert.equal((await finish(await send(newChat, "Write this as a briefing"))).state, "succeeded");
   assert.deepEqual(new Set(requests.at(-1).bot_notes), new Set([shared.text, fromChat.text, edited.text]));
   assert.equal(requests.at(-1).bot_notes[0], shared.text);
-  assert.equal((await finish(await send(newChat, "检索器替换验证"))).state, "succeeded");
+  assert.equal((await finish(await send(newChat, "Retriever replacement check"))).state, "succeeded");
   assert.deepEqual(requests.at(-1).bot_notes, [edited.text]);
 
-  const groupRun = await peer.postGroupMessage(group.id, { input: "记住：简报请按旧格式写", mentionedBotIds: [bot.id] }, randomUUID());
+  const groupRun = await peer.postGroupMessage(group.id, { input: "Remember: use the old briefing format", mentionedBotIds: [bot.id] }, randomUUID());
   assert.equal((await finish(groupRun.runs[0])).state, "succeeded");
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text]);
   assert.deepEqual(postRestartCandidates.at(-1).map(({ id }) => id), [shared.id]);
@@ -124,40 +124,40 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
       if (!action) await sleep(30, undefined, { signal });
     }
     assert.equal(action.toolName, "propose_bot_memory");
-    assert.deepEqual(action.parameters, { text: "正文使用短句" });
+    assert.deepEqual(action.parameters, { text: "Use short sentences in the body" });
     assert(!(await admin.listMemories(bot.id)).some(({ text }) => text === action.parameters.text));
     const resolved = await admin.resolveAction(action.id, { decision });
     assert.deepEqual(await admin.resolveAction(action.id, { decision }), resolved);
     assert.equal((await finish(run)).state, "succeeded");
     return { run, action };
   }
-  await proposal("提议保存偏好，拒绝用例", "deny");
-  const accepted = await proposal("提议保存偏好，同意用例", "approve");
-  const saved = (await admin.listMemories(bot.id)).filter(({ text }) => text === "正文使用短句");
+  await proposal("Propose saving a preference, deny case", "deny");
+  const accepted = await proposal("Propose saving a preference, approve case", "approve");
+  const saved = (await admin.listMemories(bot.id)).filter(({ text }) => text === "Use short sentences in the body");
   assert.equal(saved.length, 1);
   assert.equal(saved[0].visibility, "private");
   assert.deepEqual(saved[0].createdFrom, { kind: "agent", userId: user.id, runId: accepted.run.id, actionId: accepted.action.id });
 
-  const forgotten = await send(chat, `忘掉：${fromChat.text}`);
-  assert.equal((await finish(forgotten)).output, "已删除这条记忆。");
+  const forgotten = await send(chat, `Forget:${fromChat.text}`);
+  assert.equal((await finish(forgotten)).output, "Memory deleted.");
   await admin.deleteMemory(bot.id, edited.id, edited.version);
   const history = await admin.memoryHistory(bot.id, edited.id);
   assert.deepEqual(history.map(({ version, operation }) => [version, operation]), [[1, "created"], [2, "updated"], [3, "deleted"]]);
   assert.equal(history[1].source.runId, command.id);
   assert.equal((await admin.memoryHistory(bot.id, fromChat.id)).at(-1).source.runId, forgotten.id);
-  assert.equal((await finish(await send(chat, "请按简报格式撰写"))).state, "succeeded");
+  assert.equal((await finish(await send(chat, "Write this as a briefing"))).state, "succeeded");
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text]);
   assert.deepEqual(requests.at(-1).prior_turns, []);
 
-  const oldShared = await admin.addMemory(bot.id, "旧的交付格式", { visibility: "shared", tags: ["珊瑚档案"] });
-  const oldPrivate = await admin.addMemory(bot.id, "旧的私有备注", { tags: ["珊瑚档案"] });
-  await admin.addMemory(otherBot.id, "其他 Bot 的交付格式", { visibility: "shared", tags: ["珊瑚档案"] });
+  const oldShared = await admin.addMemory(bot.id, "Old delivery format", { visibility: "shared", tags: ["Coral archive"] });
+  const oldPrivate = await admin.addMemory(bot.id, "Old private note", { tags: ["Coral archive"] });
+  await admin.addMemory(otherBot.id, "Other Bot delivery format", { visibility: "shared", tags: ["Coral archive"] });
   for (let index = 0; index < 105; index++) store.addMemory(bot.id, `Placeholder ${index}`, { visibility: "shared" });
   store.addMemory(bot.id, oldShared.text, { visibility: "shared" });
   assert(!store.listMemories(bot.id, 100).some(({ id }) => id === oldShared.id || id === oldPrivate.id));
-  assert.equal((await finish(await send(newChat, "请按珊瑚档案处理"))).state, "succeeded");
+  assert.equal((await finish(await send(newChat, "Apply Coral archive"))).state, "succeeded");
   assert.deepEqual(new Set(requests.at(-1).bot_notes), new Set([shared.text, oldShared.text, oldPrivate.text]));
-  const olderGroup = await peer.postGroupMessage(group.id, { input: "请按珊瑚档案回应", mentionedBotIds: [bot.id] }, randomUUID());
+  const olderGroup = await peer.postGroupMessage(group.id, { input: "Consult Coral archive", mentionedBotIds: [bot.id] }, randomUUID());
   assert.equal((await finish(olderGroup.runs[0])).state, "succeeded");
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text, oldShared.text]);
   assert(postRestartCandidates.at(-1).some(({ id }) => id === oldShared.id));

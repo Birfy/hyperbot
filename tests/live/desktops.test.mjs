@@ -259,7 +259,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
 
   await aInput({ type: "open_url", url: `${fixtureUrl}/set` });
   await saw(first, "/set [empty]");
-  const text = "桌面输入";
+  const text = "Desktop input";
   await aInput({ type: "text", text });
   await saw(first, `/typed?value=${encodeURIComponent(text)} fixture=alpha`);
   await bInput({ type: "open_url", url: `${fixtureUrl}/read` });
@@ -474,31 +474,31 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   let reviewerId;
   let staged;
   const operatorId = connection?.userId ?? localAdmin.userId;
-  const reportTitle = "晨报摘要";
+  const reportTitle = "Briefing summary";
   const reviewUrl = `${fixtureUrl}/review`;
   const reviewNote = "checked_after_handback";
-  const reportPreference = `晨报标题使用：${reportTitle}`;
+  const reportPreference = `Use this morning briefing title:${reportTitle}`;
   const privateNote = "PRIVATE_REVIEWER_NOTE";
   const scoutNote = "SCOUT_MEMORY_ONLY";
-  const reportName = "晨报.md";
-  const standaloneInput = "在独立任务中使用原始报告附件";
-  const reportText = (title) => `# ${title}\n\n- 已核对测试仓库与附件。\n`;
+  const reportName = "Morning briefing.md";
+  const standaloneInput = "Use the original report attachment in a standalone task";
+  const reportText = (title) => `# ${title}\n\n- The test repository and attachment were verified.\n`;
   const reviewerTask = (name, challenge) => [
-    `先调用 computer_stage_artifact，将 input_artifacts 中唯一的 ${name} 放入本机。等待批准后继续。`,
-    `调用 computer_browser_input，用 operation=open 打开 ${reviewUrl}。`,
+    `Call computer_stage_artifact with the ID of the only attachment named ${name} in input_artifacts. Wait for approval.`,
+    `Call computer_browser_input with operation=open and url=${reviewUrl}.`,
     ...(challenge ? [
-      "保存打开页面返回的 tab_id，调用 computer_request_takeover 请用户登录。等待用户交还电脑后调用 computer_read_window 检查已认证页面。",
-      `用 computer_browser_read 的 operation=inspect 检查该 tab_id。用 computer_browser_input 的 operation=fill，expected_url=${reviewUrl}，name=Review note，text=${reviewNote}。`,
-      `使用 computer_browser_input 点击角色 button、名称 Confirm review 的按钮，expected_url 为 ${reviewUrl}。`,
-    ] : ["本轮只打开页面一次，用已有登录态访问即可。打开成功后立即调用 save_text_artifact，不再检查网页、读取窗口或提交表单。"]),
-    `根据 bot_notes 找出固定晨报标题。用 save_text_artifact 保存 Markdown，文件名 ${reportName}，首行为 # 加记忆中的标题。正文用一句话说明已核对测试仓库与附件。`,
-    "批准保存后回复：晨报已完成。",
+      "Save the page's tab_id, then call computer_request_takeover to ask the user to sign in. After they return the computer, call computer_read_window to check the authenticated page.",
+      `Inspect the saved tab_id with computer_browser_read and operation=inspect. Then call computer_browser_input with operation=fill, expected_url=${reviewUrl}, name=Review note, and text=${reviewNote}.`,
+      `Use computer_browser_input to click the element with role=button, name=Confirm review, and expected_url=${reviewUrl}.`,
+    ] : ["Open the page only once. Use the existing sign-in state. Once it opens, immediately call save_text_artifact. Stop browsing, reading the window, or submitting forms."]),
+    `Find the pinned briefing title in bot_notes. Call save_text_artifact to save ${reportName} as Markdown. Use # followed by the remembered title on the first line. Write one sentence confirming that the test repository and attachment were checked.`,
+    "After save approval, reply: The morning briefing is complete.",
   ].join(" ");
   const liveInstruction = (path, name, challenge) => [
-    `按以下顺序执行。调用 ${readRepo} 读取仓库，参数为 ${JSON.stringify(repository)}。如果读取失败，停止并报告。`,
-    `用 computer_input 调用 type=open_url 打开 ${fixtureUrl}/${path} 下载报告。调用 computer_export_file 导出 Downloads/${name} 并等待批准。`,
-    `用 delegate 把刚保存的产物 ID 放入 artifact_ids，选择唯一允许的接手 Bot ${reviewerId}，摘要为「已核对测试仓库并下载报告」。`,
-    `delegate 的 instruction 原样使用以下交接指令：${reviewerTask(name, challenge)}`,
+    `Perform these steps in order. Call ${readRepo} to read the repository with arguments ${JSON.stringify(repository)}. If reading fails, stop and report the failure.`,
+    `Call computer_input with type=open_url and url=${fixtureUrl}/${path} to download the report. Call computer_export_file to export Downloads/${name}, then wait for approval.`,
+    `Call delegate with the saved artifact ID in artifact_ids, the only authorized receiving bot ${reviewerId}, and the summary "Verified the test repository and downloaded the report".`,
+    `Pass the following as the delegate instruction verbatim: ${reviewerTask(name, challenge)}`,
   ].join(" ");
   const requests = [];
   const model = createServer(async (request, response) => {
@@ -522,13 +522,13 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
       { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
     ] });
     let reply;
-    if (body.messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+    if (body.messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
       reply = { role: "assistant", content: JSON.stringify({ decision: "ignore", effort: "quick", reason: "Explicit route fixture" }) };
     } else if (tools.has("delegate")) {
       if (!results.has("connector-read")) reply = call("connector-read", readRepo, repository);
       else if (!results.has("download")) reply = call("download", "computer_input", { type: "open_url", url: `${fixtureUrl}/${download.path}` });
       else if (!results.has("export")) reply = call("export", "computer_export_file", { path: `Downloads/${download.name}` });
-      else reply = call("delegate", "delegate", { bot_id: reviewerId, instruction: "在接手电脑上准备附件", summary: "已下载二进制报告",
+      else reply = call("delegate", "delegate", { bot_id: reviewerId, instruction: "Stage the attachment on the receiving computer", summary: "Downloaded binary report",
         artifact_ids: [results.get("export").match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]] });
     } else {
       const input = body.messages.find(({ role, content }) => role === "user" && typeof content === "string"
@@ -539,7 +539,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
           reply = call("stage-standalone", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
         } else {
           const placed = String(results.get("stage-standalone")).includes("Read-only task copy");
-          reply = { role: "assistant", content: placed ? "独立任务已取得报告附件。" : "独立任务无法读取报告。" };
+          reply = { role: "assistant", content: placed ? "The standalone task retrieved the report attachment." : "The standalone task could not read the report." };
         }
       } else if (!results.has("stage")) {
         reply = call("stage", "computer_stage_artifact", { artifact_id: context.input_artifacts?.[0]?.id });
@@ -547,7 +547,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
         staged = results.get("stage");
         reply = call("review", "computer_browser_input", { operation: "open", url: reviewUrl });
       } else if (download.name === "report.bin" && !results.has("human")) {
-        reply = call("human", "computer_request_takeover", { reason: "登录测试资料页后交还电脑。" });
+        reply = call("human", "computer_request_takeover", { reason: "Sign in to the test reference page, then return the computer." });
       } else if (download.name === "report.bin" && !results.has("review-tree")) {
         reply = call("review-tree", "computer_read_window", {});
       } else if (download.name === "report.bin" && !String(results.get("review-tree")).includes("Authenticated report")) {
@@ -567,10 +567,10 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
           role: "button", name: "Confirm review" });
       } else if (!results.has("briefing")) {
         const notes = context.bot_notes ?? [];
-        const title = notes.find((note) => note.startsWith("晨报标题使用："))?.split("：")[1] ?? "缺少标题偏好";
+        const title = notes.find((note) => note.startsWith("Use this morning briefing title:"))?.split(":")[1] ?? "Missing title preference";
         reply = call("briefing", "save_text_artifact", { name: reportName, text: reportText(title), format: "markdown" });
       } else {
-        reply = { role: "assistant", content: "晨报已完成。" };
+        reply = { role: "assistant", content: "The morning briefing is complete." };
       }
     }
     modelReply(response, body, reply, { id: `desktop-file-${requests.length}`, model: "desktop-file-fixture" });
@@ -592,8 +592,8 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     try { users.prepare("INSERT INTO users (id, name) VALUES (?, ?)").run(operatorId, "Integration operator"); }
     finally { users.close(); }
   }
-  const scout = seed.createBot("数据 Bot", "读取仓库并导出原始报告。按任务指定的工具和顺序完成交接。", operatorId);
-  const reviewer = seed.createBot("简报 Bot", "核对获准附件并交付晨报。按交接指令调用工具，从共享记忆选择标题。", operatorId);
+  const scout = seed.createBot("Data Bot", "Read the repository and export the original report. Follow the specified tool order for the handoff.", operatorId);
+  const reviewer = seed.createBot("Briefing Bot", "Review the authorized attachment and deliver the briefing. Follow the handoff instructions and select the title from shared memory.", operatorId);
   seed.addMemory(reviewer.id, reportPreference, { visibility: "shared", pinned: true });
   seed.addMemory(reviewer.id, privateNote, { pinned: true });
   seed.addMemory(scout.id, scoutNote, { visibility: "shared", pinned: true });
@@ -677,7 +677,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   diagnostics.stage("start-group-desktops");
   await Promise.all([scout, reviewer].map(({ id }) => owner.wakeComputer(id)));
   await Promise.all([first, second].map(startFixture));
-  const group = await owner.createGroup("晨报群");
+  const group = await owner.createGroup("Morning briefing group");
   for (const bot of [scout, reviewer]) await owner.addGroupMember(group.id, "bot", bot.id);
   const viewer = await admin.createUser("Viewer");
   const reader = await admin.createApplication("Group viewer", ["groups", "computers"]);
@@ -701,7 +701,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   const [account] = await owner.listConnections();
   await owner.grantConnection(account.id, { botId: scout.id, groupId: group.id, tool: readRepo, fixedArguments: repository });
   const target = (path, fileName, challenge = false) => ({ botId: scout.id, groupId: group.id, handoffBotId: reviewer.id,
-    instruction: cloud ? liveInstruction(path, fileName, challenge) : "检查提交并下载报告，交给审阅 Bot" });
+    instruction: cloud ? liveInstruction(path, fileName, challenge) : "Check the commit, download the report, then hand it to the review Bot" });
   const triggerSpec = {
     ...target("download", "report.bin", true), name: "Commit report",
     connectionId: account.id, trigger, triggerConfig: repository, payloadFields: ["message"],
@@ -715,7 +715,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     cadence: "weekdays", startAtLocal: "2027-01-04T00:01", timeZone: "UTC",
   });
   const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
-    name: "通用晨报 Webhook", authentication: "bearer", payloadFields: ["message"] });
+    name: "General briefing Webhook", authentication: "bearer", payloadFields: ["message"] });
   diagnostics.stage("deliver-connector-event");
   const triggerStartedAt = performance.now();
   const triggerReceipt = liveBriefing ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
@@ -871,7 +871,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     } else assert.deepEqual(approval.parameters, { name: reportName, text: reportText(reportTitle), format: "markdown" });
     await owner.resolveAction(approval.id, { decision: "approve" });
     const final = await owner.waitForRun(parentId, undefined, AbortSignal.timeout(cloud ? 100_000 : 25_000));
-    assert.ok(final.state === "succeeded" && final.output?.includes("晨报已完成") && final.childRunId === reviewId,
+    assert.ok(final.state === "succeeded" && final.output?.includes("The morning briefing is complete") && final.childRunId === reviewId,
       `Briefing ${parentId} did not publish its expected result (${final.error ?? final.state})`);
     const [briefing] = await owner.listArtifacts(reviewId);
     assert.deepEqual([briefing.runId, briefing.name, briefing.mediaType, briefing.published], [reviewId, reportName, "text/markdown", false]);
@@ -935,7 +935,7 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   assert.equal(replay.filter((event) => event.type === "group.message.created"
     && event.message.authorId === reviewer.id && event.message.runId === childId).length, 1);
   assert.equal(replay.filter((event) => event.type === "group.artifact.published" && event.artifact.id === briefing.id).length, 1);
-  const quote = await other.postGroupMessage(group.id, { input: "引用已交付的晨报。", artifactIds: [briefing.id] }, randomUUID());
+  const quote = await other.postGroupMessage(group.id, { input: "Reference the delivered briefing.", artifactIds: [briefing.id] }, randomUUID());
   assert.deepEqual(quote.runs, []);
   assert.deepEqual(quote.message.artifacts?.map(({ id }) => id), [briefing.id]);
 
@@ -1020,7 +1020,7 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     const stagedPath = `/tmp/hyperbot-inputs/${standalone.id}/${artifact.id}/report.bin`;
     await assert.rejects(docker("exec", second, "test", "-e", stagedPath));
     await owner.resolveAction(importApproval.id, { decision: "approve" });
-    assert.equal((await owner.waitForRun(standalone.id, undefined, AbortSignal.timeout(stageTimeout))).output, "独立任务已取得报告附件。");
+    assert.equal((await owner.waitForRun(standalone.id, undefined, AbortSignal.timeout(stageTimeout))).output, "The standalone task retrieved the report attachment.");
     assert.match(await docker("exec", second, "sha256sum", stagedPath), new RegExp(`^${hash} `));
     assert.equal(await docker("exec", second, "stat", "-c", "%a", stagedPath), "400");
     await assert.rejects(docker("exec", first, "test", "-e", stagedPath));

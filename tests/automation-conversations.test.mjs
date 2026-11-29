@@ -60,7 +60,7 @@ test("scheduled and signed events return to the selected private conversation th
       beforeRevocation.resolve();
       await release.promise;
     }
-    modelReply(response, body, { role: "assistant", content: "已完成会话任务。" },
+    modelReply(response, body, { role: "assistant", content: "The conversation task is complete." },
       { model: "automation-fixture", id: `automation-${requests.length}` });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
@@ -124,7 +124,7 @@ test("scheduled and signed events return to the selected private conversation th
   await assert.rejects(otherUser.automationDestinations(bot.id), { status: 404, code: "bot_not_found" });
 
   const scheduleSpec = {
-    name: "Daily report", botId: bot.id, conversationId: conversation.id, instruction: "记住：自动化的任务指令",
+    name: "Daily report", botId: bot.id, conversationId: conversation.id, instruction: "Remember: automated task instructions",
     timeZone: "UTC", cadence: "daily", startAtLocal: "2027-03-05T00:01",
   };
   const hookSpec = { name: "Incoming update", botId: bot.id, conversationId: conversation.id, instruction: "Read event",
@@ -190,7 +190,7 @@ test("scheduled and signed events return to the selected private conversation th
   assert.deepEqual(JSON.parse(delivered.input), {
     instruction: "Read event", webhook_data: { summary: payload.summary, conversationId: unrelated.id },
   });
-  assert.equal(delivered.output, "已完成会话任务。", worker.diagnostics());
+  assert.equal(delivered.output, "The conversation task is complete.", worker.diagnostics());
   assert.deepEqual((await sameUser.listRuns(conversation.id)).map(({ id }) => id), [initial.id, manual.id, automatic.id, delivered.id]);
   assert.deepEqual((await sameUser.listRuns(unrelated.id)).map(({ id }) => id), [separate.id]);
   assert.deepEqual(await sameUser.listMemories(bot.id), []);
@@ -233,7 +233,7 @@ test("scheduled and signed events return to the selected private conversation th
   assert.equal(store.claim(), undefined, "Cleanup still holds the old execution lease");
   holdDiscard = false;
   releaseDiscard.resolve();
-  assert.equal((await ended(owner, failed.id)).output, "已完成会话任务。", worker.diagnostics());
+  assert.equal((await ended(owner, failed.id)).output, "The conversation task is complete.", worker.diagnostics());
   assert.deepEqual(await owner.runScheduleNow(retrySchedule.id, "retry-schedule-occurrence"), retryOccurrence);
   const retryHistory = await owner.scheduleHistory(retrySchedule.id);
   assert.deepEqual(retryHistory.map(({ id, runId, runState, canRetry }) => [id, runId, runState, canRetry]),

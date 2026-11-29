@@ -4,8 +4,8 @@ import { $, api, ChatError, controls, h, notice, request, segment, submitted } f
 type Target = { botId: string; name: string } & ComputerTakeoverTarget;
 type ActiveLease = ComputerLease & Pick<Target, "runId" | "actionId">;
 const statusLabels: Record<BotComputer["state"], string> = {
-  disabled: "桌面未启用", sleeping: "休眠中", starting: "正在启动", ready: "已就绪",
-  agent: "Bot 正在使用", takeover: "人工接管中", fault: "桌面暂时不可用",
+  disabled: "Desktop disabled", sleeping: "Sleeping", starting: "Starting", ready: "Ready",
+  agent: "Bot in control", takeover: "Human takeover", fault: "Desktop temporarily unavailable",
 };
 const leases = new Map<string, ActiveLease>();
 const keyNames = new Set(["Enter", "Escape", "BackSpace", "Tab", "Space", "Delete", "Home", "End", "PageUp",
@@ -19,18 +19,18 @@ function leaseUnavailable(error: unknown): boolean {
 
 export function openDesktop(target: Target, returned: () => void) {
   closePrevious?.();
-  const dialog = controls(`${target.name}的电脑`, `<div class="desktop-body">
-    <div class="desktop-bar"><span id="desktop-status" class="status" role="status">读取状态</span>
-      <div class="actions"><button id="wake-desktop" type="button">唤醒</button><button id="sleep-desktop" type="button">休眠</button></div></div>
-    <div class="desktop-screen"><img id="desktop-frame" alt="Bot 电脑实时画面" tabindex="0" hidden>
-      <span id="desktop-empty">等待桌面画面</span></div>
+  const dialog = controls(`${target.name}'s computer`, `<div class="desktop-body">
+    <div class="desktop-bar"><span id="desktop-status" class="status" role="status">Checking status</span>
+      <div class="actions"><button id="wake-desktop" type="button">Wake</button><button id="sleep-desktop" type="button">Sleep</button></div></div>
+    <div class="desktop-screen"><img id="desktop-frame" alt="Bot computer screen" tabindex="0" hidden>
+      <span id="desktop-empty">Waiting for the desktop</span></div>
     <div class="desktop-bar"><div id="desktop-owner" class="muted" aria-live="polite"></div>
-      <div class="actions"><button id="take-desktop" type="button" class="primary">接管电脑</button>
-      <button id="return-desktop" type="button" class="primary" hidden>归还电脑</button></div></div>
-    <form id="desktop-paste" class="inline-form" hidden><input name="text" aria-label="输入到电脑" autocomplete="off" maxlength="4000"
-      placeholder="粘贴到当前窗口"><button type="submit">输入</button></form>
-    <form id="desktop-url" class="inline-form" hidden><input name="url" type="url" aria-label="打开网页地址" autocomplete="off"
-      placeholder="https://"><button type="submit">打开网页</button></form></div>`, $("#desktop") as HTMLDialogElement);
+      <div class="actions"><button id="take-desktop" type="button" class="primary">Take over</button>
+      <button id="return-desktop" type="button" class="primary" hidden>Return computer</button></div></div>
+    <form id="desktop-paste" class="inline-form" hidden><input name="text" aria-label="Send text to computer" autocomplete="off" maxlength="4000"
+      placeholder="Paste into the active window"><button type="submit">Input</button></form>
+    <form id="desktop-url" class="inline-form" hidden><input name="url" type="url" aria-label="URL to open" autocomplete="off"
+      placeholder="https://"><button type="submit">Open URL</button></form></div>`, $("#desktop") as HTMLDialogElement);
   const path = `/api/bots/${segment(target.botId)}/computer`;
   const query = target.runId ? `?runId=${segment(target.runId)}` : "";
   const screen = $<HTMLImageElement>("#desktop-frame", dialog);
@@ -86,12 +86,12 @@ export function openDesktop(target: Target, returned: () => void) {
     const active = localLease(held);
     const heldForAnotherTask = !!held && !active;
     const online = navigator.onLine;
-    const label = !online ? "连接已断开" : computer ? statusLabels[computer.state] : "读取状态";
+    const label = !online ? "Disconnected" : computer ? statusLabels[computer.state] : "Checking status";
     if (state.textContent !== label) state.textContent = label;
     if (!online) {
-      hideFrame("网络恢复后会重新读取桌面。");
+      hideFrame("The desktop view will reload when the connection returns.");
     } else if (computer?.requiresLeaseForFrame && !active) {
-      hideFrame("接管后可查看桌面画面。");
+      hideFrame("Take over to see the desktop.");
     } else if (computer && ["disabled", "sleeping", "starting", "fault"].includes(computer.state)) {
       hideFrame(statusLabels[computer.state]);
     }
@@ -106,10 +106,10 @@ export function openDesktop(target: Target, returned: () => void) {
     release.disabled = busy || !online;
     paste.hidden = openUrl.hidden = !interactive;
     screen.classList.toggle("interactive", interactive);
-    const inputStatus = pendingHandback ? "归还状态待确认，可以重试。"
-      : interactive ? "你正在操作。点击画面可输入鼠标和键盘操作。"
-      : active ? "画面恢复后可以继续操作。"
-      : heldForAnotherTask ? "电脑在另一处接管中。请回到发起接管的任务或 Bot 页面继续操作。" : "";
+    const inputStatus = pendingHandback ? "Return status could not be confirmed. You can retry."
+      : interactive ? "You have control. Click the screen to use the mouse and keyboard."
+      : active ? "Controls will be available when the screen returns."
+      : heldForAnotherTask ? "This computer is under takeover elsewhere. Return to the task or Bot page where you took over." : "";
     if (owner.textContent !== inputStatus) owner.textContent = inputStatus;
   }
 
@@ -146,7 +146,7 @@ export function openDesktop(target: Target, returned: () => void) {
       if (controller.signal.aborted) return;
       const denied = leaseUnavailable(error);
       if (observedLease && localLease(observedLease) && denied) forget(observedLease);
-      hideFrame("当前无法查看桌面画面。");
+      hideFrame("The desktop view is currently unavailable.");
       render();
       if (navigator.onLine) state.textContent = error instanceof Error ? error.message : String(error);
     } finally {
@@ -256,5 +256,5 @@ export function openDesktop(target: Target, returned: () => void) {
 
 export function desktopButton(botId: string, name: string, runId?: string, actionId?: string, attempt?: number) {
   return `<button type="button" data-cmd="desktop" data-id="${h(botId)}" data-name="${h(name)}"
-    data-run="${h(runId)}" data-action="${h(actionId)}" data-attempt="${h(runId ? attempt : undefined)}">${actionId ? "打开电脑并接管" : "电脑"}</button>`;
+    data-run="${h(runId)}" data-action="${h(actionId)}" data-attempt="${h(runId ? attempt : undefined)}">${actionId ? "Open computer and take over" : "Computer"}</button>`;
 }

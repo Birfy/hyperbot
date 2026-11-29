@@ -19,7 +19,7 @@ import { createTaskApp } from "../dist/server.js";
 const ownerKey = "workbench-browser-owner-token";
 const workerKey = "workbench-browser-worker-token";
 const output = "test-results/task";
-const checklistMarkdown = "# 交接清单\n已确认交付。\n<strong>说明</strong>\n";
+const checklistMarkdown = "# Handoff checklist\nDelivery confirmed.\n<strong>Description</strong>\n";
 
 function tool(id, name, args) {
   return { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
@@ -39,7 +39,7 @@ async function fixtureModel(t) {
     for await (const chunk of request) bytes.push(chunk);
     const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
     const { messages } = body;
-    if (messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+    if (messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
       modelReply(response, body, { role: "assistant", content: '{"decision":"respond","effort":"quick","reason":"fixture"}' },
         { id: `judge-${++requests}`, model: "workbench-model" });
       return;
@@ -48,35 +48,35 @@ async function fixtureModel(t) {
     const context = typeof user === "string" && user.startsWith("{") ? JSON.parse(user) : { current_request: user };
     const input = context.current_request;
     const previous = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
-    let message = { role: "assistant", content: "独立任务已完成。" };
-    if (input === "生成交接清单") {
-      if (!previous.has("choose")) message = tool("choose", "ask_user", { question: "清单使用哪种格式？", options: ["Markdown", "纯文本"] });
+    let message = { role: "assistant", content: "The standalone task is complete." };
+    if (input === "Generate a handoff checklist") {
+      if (!previous.has("choose")) message = tool("choose", "ask_user", { question: "What format should the checklist use?", options: ["Markdown", "Plain text"] });
       else if (!previous.has("write")) message = tool("write", "save_text_artifact", {
-        name: "交接清单.md", text: checklistMarkdown, format: "markdown",
+        name: "Handoff checklist.md", text: checklistMarkdown, format: "markdown",
       });
       else if (body.stream) {
         const stream = startModelStream(response, { id: `chatcmpl-workbench-${++requests}`, model: "workbench-model" });
-        stream.write({ content: "交接清单" });
+        stream.write({ content: "Handoff checklist" });
         await releaseReply.promise;
-        stream.write({ content: "已经交付。" });
+        stream.write({ content: " was delivered." });
         stream.finish();
         return;
-      } else message = { role: "assistant", content: "交接清单已经交付。" };
-    } else if (input === "从私聊读取交接清单" || input === "用交接清单启动独立任务") {
+      } else message = { role: "assistant", content: "Handoff checklist was delivered." };
+    } else if (input === "Read the handoff checklist from private chat" || input === "Start a standalone task with the handoff checklist") {
       const file = context.input_artifacts?.[0];
       const hasReader = body.tools?.some(({ function: definition }) => definition.name === "read_artifact");
       const result = messages.find(({ tool_call_id }) => tool_call_id === "read-notes");
       if (!result && file && hasReader) message = tool("read-notes", "read_artifact", { artifact_id: file.id });
-      else if (String(result?.content).includes("已确认交付")) message = { role: "assistant", content: "已读取原始交接清单。" };
-      else message = { role: "assistant", content: "读取附件失败。" };
-    } else if (input === "在工作台接管电脑" || previous.has("workbench-takeover")) {
+      else if (String(result?.content).includes("Delivery confirmed")) message = { role: "assistant", content: "The original handoff checklist was read." };
+      else message = { role: "assistant", content: "Could not read the attachment." };
+    } else if (input === "Take over from the workbench" || previous.has("workbench-takeover")) {
       const returned = messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "workbench-takeover");
       if (returned) returnedDesktopFrame = JSON.stringify(messages).includes("data:image/png;base64,");
-      message = returned ? { role: "assistant", content: "电脑已归还，原任务已完成。" }
-        : tool("workbench-takeover", "computer_request_takeover", { reason: "请在原窗口输入验收文字。" });
-    } else if (input === "留在待办") {
-      message = tool("park", "ask_user", { question: "需要人工确认是否继续。" });
-    } else if (input === "补跑自动化任务") {
+      message = returned ? { role: "assistant", content: "Computer returned. The original task is complete." }
+        : tool("workbench-takeover", "computer_request_takeover", { reason: "Enter the test text in the original window." });
+    } else if (input === "Keep in the inbox") {
+      message = tool("park", "ask_user", { question: "Human approval is needed to continue." });
+    } else if (input === "Retry an automation task") {
       if (failAutomation) {
         failAutomation = false;
         response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
@@ -84,18 +84,18 @@ async function fixtureModel(t) {
         }));
         return;
       }
-      message = { role: "assistant", content: "自动化已补跑。" };
-    } else if (input === "接力生成简报") {
+      message = { role: "assistant", content: "Automation retried successfully." };
+    } else if (input === "Hand off the briefing") {
       const saved = messages.find(({ tool_call_id }) => tool_call_id === "stage-file");
       if (!saved) message = tool("stage-file", "save_text_artifact", {
-        name: "阶段材料.md", text: "# 阶段材料\n", format: "markdown",
+        name: "Intermediate material.md", text: "# Intermediate material\n", format: "markdown",
       });
       else message = tool("pass-stage", "delegate", {
         bot_id: handoffTarget,
-        instruction: "用阶段材料完成简报", summary: "继续处理阶段材料。",
+        instruction: "Finish the briefing using the intermediate material", summary: "Continue working with the intermediate material.",
         artifact_ids: [String(saved.content).match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]],
       });
-    } else if (input === "用阶段材料完成简报") {
+    } else if (input === "Finish the briefing using the intermediate material") {
       if (handoffFailures > 0) {
         handoffFailures--;
         if (handoffFailures === 0) await releaseHandoffFailure.promise;
@@ -104,7 +104,7 @@ async function fixtureModel(t) {
         }));
         return;
       }
-      message = { role: "assistant", content: "接手任务已完成。" };
+      message = { role: "assistant", content: "The handoff task is complete." };
     }
     modelReply(response, body, message, {
       id: `chatcmpl-workbench-${++requests}`, model: "workbench-model", usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
@@ -119,11 +119,11 @@ async function fixtureModel(t) {
 }
 
 async function submitTask(page, input, attach = false) {
-  await page.getByRole("button", { name: "＋ 新建任务", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "新建任务" });
-  await dialog.getByLabel("任务说明").fill(input);
-  if (attach) await dialog.getByLabel("关联会话").selectOption({ label: "会话 1" });
-  await dialog.getByRole("button", { name: "提交任务" }).click();
+  await page.getByRole("button", { name: "+ New task", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New task" });
+  await dialog.getByLabel("Task description").fill(input);
+  if (attach) await dialog.getByLabel("Linked conversation").selectOption({ label: "Conversation 1" });
+  await dialog.getByRole("button", { name: "Submit task" }).click();
   await page.getByRole("heading", { name: input, level: 2 }).waitFor();
 }
 
@@ -162,7 +162,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const store = new Store(":memory:", undefined, {
     id: "workbench-publisher", version: "1",
     publish(publication, commit) {
-      const failures = publication.kind === "message" && publication.text === "接手任务已完成。" ? 2 : 1;
+      const failures = publication.kind === "message" && publication.text === "The handoff task is complete." ? 2 : 1;
       if (publication.delivery.attempts < failures) throw new Error("Local delivery unavailable");
       return commit();
     },
@@ -200,7 +200,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   }
   assert.equal((await page.request.get(`${taskUrl}/api/runs`)).status(), 401);
   const anotherApp = new HyperbotClient(baseUrl, chatCredential);
-  const seed = await anotherApp.createRun(bot.id, "工作台打开前的任务", randomUUID());
+  const seed = await anotherApp.createRun(bot.id, "Task from before opening the workbench", randomUUID());
   await anotherApp.waitForRun(seed.id, undefined, AbortSignal.timeout(8_000));
   const snapshot = await sdk.runs({ includeEventCursor: true });
   assert(snapshot.eventCursor > 0);
@@ -211,15 +211,15 @@ test("task workbench and chat continue the same authorized Agent Core run across
   }, { times: 1 });
   const openingFeed = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/events");
   await page.goto(taskUrl);
-  await page.getByLabel("访问密钥").fill(taskKey);
-  await page.getByRole("button", { name: "进入工作台" }).click();
-  await page.getByRole("heading", { name: "任务", exact: true }).waitFor();
+  await page.getByLabel("Access key").fill(taskKey);
+  await page.getByRole("button", { name: "Open workbench" }).click();
+  await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
   assert(!String(await page.content()).includes(taskCredential));
   let external;
   try {
     const feedUrl = new URL((await openingFeed).url());
     assert.equal(feedUrl.searchParams.get("cursor"), String(snapshot.eventCursor));
-    external = await anotherApp.createRun(bot.id, "工作台订阅前的跨应用任务", randomUUID());
+    external = await anotherApp.createRun(bot.id, "Cross-app task from before the workbench subscribed", randomUUID());
     await anotherApp.waitForRun(external.id, undefined, AbortSignal.timeout(8_000));
     assert.equal(await page.locator(`#task-list [data-id="${external.id}"]`).count(), 0);
   } finally {
@@ -227,53 +227,53 @@ test("task workbench and chat continue the same authorized Agent Core run across
   }
   await page.locator(`#task-list [data-id="${external.id}"] [data-state="succeeded"]`).waitFor();
 
-  await submitTask(page, "生成交接清单", true);
-  await page.getByText("清单使用哪种格式？").waitFor();
+  await submitTask(page, "Generate a handoff checklist", true);
+  await page.getByText("What format should the checklist use?").waitFor();
   const [attached] = await sdk.listRuns(conversation.id);
   assert.equal(attached.conversationId, conversation.id);
   assert(page.url().endsWith(`#run/${attached.id}`));
 
-  await page.getByLabel("任务状态").selectOption("succeeded");
-  await page.locator("#task-list").getByRole("button", { name: /工作台打开前的任务/ }).click();
+  await page.getByLabel("Task status").selectOption("succeeded");
+  await page.locator("#task-list").getByRole("button", { name: /Task from before opening the workbench/ }).click();
   await page.waitForURL(`**/#run/${seed.id}`);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "待我处理", exact: true }).click();
-  const inbox = page.getByRole("dialog", { name: "待我处理" });
-  await inbox.getByText("清单使用哪种格式？").waitFor();
+  await page.getByRole("button", { name: "Needs attention", exact: true }).click();
+  const inbox = page.getByRole("dialog", { name: "Needs attention" });
+  await inbox.getByText("What format should the checklist use?").waitFor();
   assert.equal(await page.locator(`#task-list [data-id="${attached.id}"]`).count(), 0);
 
   await chatPage.goto(`${chatUrl}/#bot/${bot.id}/${conversation.id}`);
-  await chatPage.getByLabel("访问密钥").fill(chatKey);
-  await chatPage.getByRole("button", { name: "继续" }).click();
+  await chatPage.getByLabel("Access key").fill(chatKey);
+  await chatPage.getByRole("button", { name: "Continue" }).click();
   await chatPage.getByRole("button", { name: "Markdown", exact: true }).click();
-  await inbox.getByRole("heading", { name: "请求确认 · Field Notes" }).waitFor();
-  assert.equal(await inbox.getByText("清单使用哪种格式？").count(), 0);
+  await inbox.getByRole("heading", { name: "Approval required · Field Notes" }).waitFor();
+  assert.equal(await inbox.getByText("What format should the checklist use?").count(), 0);
   await page.screenshot({ path: join(output, "mobile-inbox.png") });
-  await inbox.getByRole("button", { name: "打开任务 · Field Notes · 请求确认" }).click();
+  await inbox.getByRole("button", { name: "Open task · Field Notes · Approval required" }).click();
   await page.waitForURL(`**/#run/${attached.id}`);
-  await page.getByRole("region", { name: "请求确认" }).and(page.locator(":focus")).waitFor();
+  await page.getByRole("region", { name: "Approval required" }).and(page.locator(":focus")).waitFor();
   await page.setViewportSize({ width: 1310, height: 900 });
-  await page.getByLabel("任务状态").selectOption("");
+  await page.getByLabel("Task status").selectOption("");
   const listPath = "**/api/runs?*";
   const unavailableList = (route) => route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } });
   await page.route(listPath, unavailableList);
   await page.reload();
-  await page.getByRole("button", { name: "允许这一次" }).waitFor();
-  await page.getByText("暂时无法读取任务。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Allow once" }).waitFor();
+  await page.getByText("Could not load tasks.", { exact: true }).waitFor();
   await page.unroute(listPath, unavailableList);
-  await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await page.locator("#task-list").getByRole("button", { name: /生成交接清单/ }).waitFor();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.locator("#task-list").getByRole("button", { name: /Generate a handoff checklist/ }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
 
   const snapshotPath = `**/api/runs/${attached.id}/summary`;
   const unavailableDetail = (route) => route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } });
   await page.route(snapshotPath, unavailableDetail);
   await page.reload();
-  await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  await page.getByRole("heading", { name: "Could not open task" }).waitFor();
   await page.unroute(snapshotPath, unavailableDetail);
   const navigationLength = await page.evaluate(() => history.length);
-  await page.getByRole("button", { name: "重试任务详情", exact: true }).click();
-  await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  await page.getByRole("button", { name: "Reload task details", exact: true }).click();
+  await page.getByRole("button", { name: "Allow once" }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
   assert.equal(await page.evaluate(() => history.length), navigationLength);
   assert.equal(await page.locator("#detail-heading").evaluate((heading) => document.activeElement === heading), true);
@@ -281,16 +281,16 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const disconnectDetail = (route) => route.abort();
   await page.route(snapshotPath, disconnectDetail);
   await page.reload();
-  await page.getByRole("heading", { name: "无法打开任务" }).waitFor();
+  await page.getByRole("heading", { name: "Could not open task" }).waitFor();
   await page.unroute(snapshotPath, disconnectDetail);
-  await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await page.getByRole("button", { name: "允许这一次" }).waitFor();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("button", { name: "Allow once" }).waitFor();
   assert(page.url().endsWith(`#run/${attached.id}`));
   await page.screenshot({ path: join(output, "desktop-approval.png") });
-  await page.getByRole("button", { name: "允许这一次" }).click();
+  await page.getByRole("button", { name: "Allow once" }).click();
   const failedSnapshot = Promise.withResolvers();
   try {
-    await Promise.all([page, chatPage].map((tab) => tab.locator("[data-stream-output]").filter({ hasText: /^交接清单$/ }).waitFor()));
+    await Promise.all([page, chatPage].map((tab) => tab.locator("[data-stream-output]").filter({ hasText: /^Handoff checklist$/ }).waitFor()));
     await page.route(snapshotPath, async (route) => {
       await route.abort();
       failedSnapshot.resolve();
@@ -298,60 +298,60 @@ test("task workbench and chat continue the same authorized Agent Core run across
   } finally {
     model.releaseReply();
   }
-  await page.locator("#timeline").getByText("完成", { exact: true }).waitFor();
+  await page.locator("#timeline").getByText("Done", { exact: true }).waitFor();
   await failedSnapshot.promise;
   assert.equal(await page.locator('#detail-heading [data-state="succeeded"]').count(), 0);
   await context.setOffline(true);
-  await page.getByText("连接已断开", { exact: true }).waitFor();
+  await page.getByText("Disconnected", { exact: true }).waitFor();
   await page.unroute(snapshotPath);
   await page.route(`**/api/runs/${attached.id}/events?*`, (route) =>
     route.fulfill({ status: 503, contentType: "text/plain", body: "temporarily unavailable" }), { times: 1 });
   await context.setOffline(false);
-  await page.getByText("交接清单已经交付。", { exact: true }).waitFor();
-  await page.getByText("归档完成", { exact: true }).waitFor();
-  await chatPage.getByText("交接清单已经交付。", { exact: true }).waitFor();
-  assert.equal(await page.locator("#timeline").getByText("请求用户处理", { exact: true }).count(), 2);
+  await page.getByText("Handoff checklist was delivered.", { exact: true }).waitFor();
+  await page.getByText("Complete", { exact: true }).waitFor();
+  await chatPage.getByText("Handoff checklist was delivered.", { exact: true }).waitFor();
+  assert.equal(await page.locator("#timeline").getByText("User input requested", { exact: true }).count(), 2);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("link", { name: /交接清单\.md/ }).click();
+  await page.getByRole("link", { name: /Handoff checklist\.md/ }).click();
   const file = await download;
-  assert.equal(file.suggestedFilename(), "交接清单.md");
+  assert.equal(file.suggestedFilename(), "Handoff checklist.md");
   assert.equal(await readFile(await file.path(), "utf8"), checklistMarkdown);
-  await page.getByRole("button", { name: "预览 交接清单.md", exact: true }).click();
-  const preview = page.getByRole("dialog", { name: "交接清单.md", exact: true });
-  await preview.getByRole("link", { name: "下载文件" }).waitFor();
+  await page.getByRole("button", { name: "Preview Handoff checklist.md", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "Handoff checklist.md", exact: true });
+  await preview.getByRole("link", { name: "Download file" }).waitFor();
   assert.equal(await preview.locator("pre").textContent(), checklistMarkdown);
   assert.equal(await preview.locator("pre strong").count(), 0);
-  await preview.getByRole("button", { name: "关闭" }).click();
+  await preview.getByRole("button", { name: "Close" }).click();
   const [notes] = await sdk.listArtifacts(attached.id);
-  const quoteFile = chatPage.getByRole("button", { name: "引用 交接清单.md", exact: true });
+  const quoteFile = chatPage.getByRole("button", { name: "Reference Handoff checklist.md", exact: true });
   await quoteFile.click();
-  await chatPage.getByRole("button", { name: "移除引用 交接清单.md", exact: true }).click();
+  await chatPage.getByRole("button", { name: "Remove reference Handoff checklist.md", exact: true }).click();
   await quoteFile.click();
-  await chatPage.getByRole("textbox", { name: "消息" }).fill("从私聊读取交接清单");
-  await chatPage.getByRole("button", { name: /^发送/ }).click();
-  await chatPage.getByText("已读取原始交接清单。", { exact: true }).waitFor();
-  const privateReuse = (await sdk.listRuns(conversation.id)).find(({ input }) => input === "从私聊读取交接清单");
+  await chatPage.getByRole("textbox", { name: "Message" }).fill("Read the handoff checklist from private chat");
+  await chatPage.getByRole("button", { name: /^Send/ }).click();
+  await chatPage.getByText("The original handoff checklist was read.", { exact: true }).waitFor();
+  const privateReuse = (await sdk.listRuns(conversation.id)).find(({ input }) => input === "Read the handoff checklist from private chat");
   assert.deepEqual((await sdk.listInputArtifacts(privateReuse.id)).map(({ id }) => id), [notes.id]);
 
-  await page.getByRole("button", { name: "用 交接清单.md 新建任务" }).click();
-  const newWithFile = page.getByRole("dialog", { name: "新建任务" });
-  await newWithFile.getByText("输入文件 · 交接清单.md").waitFor();
-  await newWithFile.getByLabel("任务说明").fill("用交接清单启动独立任务");
-  await newWithFile.getByRole("button", { name: "提交任务" }).click();
-  await page.getByText("已读取原始交接清单。", { exact: true }).waitFor();
-  await page.getByRole("heading", { name: "输入文件" }).waitFor();
+  await page.getByRole("button", { name: "Create task with Handoff checklist.md" }).click();
+  const newWithFile = page.getByRole("dialog", { name: "New task" });
+  await newWithFile.getByText("Input files · Handoff checklist.md").waitFor();
+  await newWithFile.getByLabel("Task description").fill("Start a standalone task with the handoff checklist");
+  await newWithFile.getByRole("button", { name: "Submit task" }).click();
+  await page.getByText("The original handoff checklist was read.", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Input files" }).waitFor();
   const standaloneReuse = await sdk.getRun(page.url().split("#run/").at(-1));
   assert.equal(standaloneReuse.conversationId, null);
   assert.deepEqual((await sdk.listInputArtifacts(standaloneReuse.id)).map(({ id }) => id), [notes.id]);
 
-  await submitTask(page, "留在待办");
-  await page.getByText("需要人工确认是否继续。").waitFor();
+  await submitTask(page, "Keep in the inbox");
+  await page.getByText("Human approval is needed to continue.").waitFor();
   const parked = (await sdk.runs({ state: "waiting_user" })).items[0].run;
   assert.equal(parked.conversationId, null);
-  await submitTask(page, "运行另一个任务");
-  await page.getByText("独立任务已完成。", { exact: true }).waitFor();
-  const retryInput = "发送回执丢失后重试";
+  await submitTask(page, "Run another task");
+  await page.getByText("The standalone task is complete.", { exact: true }).waitFor();
+  const retryInput = "Retry after the delivery receipt is lost";
   const conversationsBefore = (await sdk.listConversations(bot.id)).length;
   let createdConversation;
   const conversationPath = `**/api/bots/${bot.id}/conversations`;
@@ -372,20 +372,20 @@ test("task workbench and chat continue the same authorized Agent Core run across
     await route.abort();
   });
   async function sendWithoutOpeningResult() {
-    await page.getByRole("button", { name: "＋ 新建任务", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "新建任务" });
-    await dialog.getByLabel("任务说明").fill(retryInput);
-    await dialog.getByLabel("关联会话").selectOption({ label: "新建会话" });
-    await dialog.getByRole("button", { name: "提交任务" }).click();
+    await page.getByRole("button", { name: "+ New task", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New task" });
+    await dialog.getByLabel("Task description").fill(retryInput);
+    await dialog.getByLabel("Linked conversation").selectOption({ label: "New conversation" });
+    await dialog.getByRole("button", { name: "Submit task" }).click();
   }
   await sendWithoutOpeningResult();
-  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await page.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
   assert(createdConversation?.id);
   assert.equal(acceptedRun, undefined);
   assert.equal((await sdk.listConversations(bot.id)).length, conversationsBefore + 1);
   await page.reload();
   await sendWithoutOpeningResult();
-  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await page.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
   assert.equal(acceptedRun?.conversationId, createdConversation.id);
   await page.reload();
   await sendWithoutOpeningResult();
@@ -394,53 +394,53 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal((await sdk.listConversations(bot.id)).length, conversationsBefore + 1);
   await page.unroute(runPath);
   await page.unroute(conversationPath);
-  await page.getByLabel("任务状态").selectOption("waiting_user");
+  await page.getByLabel("Task status").selectOption("waiting_user");
   const queue = page.locator("#task-list");
-  await queue.getByRole("button", { name: /留在待办/ }).click();
+  await queue.getByRole("button", { name: /Keep in the inbox/ }).click();
   await page.route(`**/api/runs/${parked.id}/cancel`, (route) => {
     assert.deepEqual(route.request().postDataJSON(), { expectedAttempt: 0 });
     return route.continue({ postData: { expectedAttempt: 1 } });
   }, { times: 1 });
-  await page.getByRole("button", { name: "停止任务" }).click();
-  await page.getByText("任务已进入新的执行轮次。请查看当前状态后再操作。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop task" }).click();
+  await page.getByText("This task has a new execution attempt. Check its current status and try again.", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(parked.id)).state, "waiting_user");
-  await page.getByRole("button", { name: "停止任务" }).click();
-  await page.locator("#detail-heading").getByText("已取消", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop task" }).click();
+  await page.locator("#detail-heading").getByText("Cancelled", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(parked.id)).state, "cancelled");
   assert.deepEqual((await sdk.listRuns(conversation.id)).map(({ id }) => id), [attached.id, privateReuse.id]);
 
-  await page.getByLabel("任务状态").selectOption("");
+  await page.getByLabel("Task status").selectOption("");
   const { id: computerId } = await sdk.botComputer(bot.id);
   await sdk.setBotTool(bot.id, "computer_request_takeover", true);
-  const desktopRun = await sdk.createRun(bot.id, "在工作台接管电脑", randomUUID());
-  await page.getByRole("button", { name: "待我处理", exact: true }).click();
-  await inbox.getByRole("heading", { name: "需要接管电脑 · Field Notes" }).waitFor();
-  await inbox.getByRole("button", { name: /^打开任务/ }).click();
+  const desktopRun = await sdk.createRun(bot.id, "Take over from the workbench", randomUUID());
+  await page.getByRole("button", { name: "Needs attention", exact: true }).click();
+  await inbox.getByRole("heading", { name: "Computer takeover needed · Field Notes" }).waitFor();
+  await inbox.getByRole("button", { name: /^Open task/ }).click();
   await page.waitForURL(`**/#run/${desktopRun.id}`);
-  const desktop = page.getByRole("dialog", { name: "Field Notes的电脑" });
+  const desktop = page.getByRole("dialog", { name: "Field Notes's computer" });
   await page.route(`**/api/bots/${bot.id}/computer/lease`, (route) => {
     assert.deepEqual(route.request().postDataJSON(), { runId: desktopRun.id, expectedAttempt: 0 });
     return route.continue({ postData: { runId: desktopRun.id, expectedAttempt: 1 } });
   }, { times: 1 });
-  await page.locator("#detail-heading").getByRole("button", { name: "电脑", exact: true }).click();
-  await desktop.getByRole("button", { name: "接管电脑" }).click();
-  await desktop.getByText("任务已进入新的执行轮次。请查看当前状态后再操作。", { exact: true }).waitFor();
-  await desktop.getByRole("button", { name: "关闭", exact: true }).click();
-  const takeover = page.getByRole("region", { name: "需要接管电脑" });
-  await takeover.getByRole("button", { name: "打开电脑并接管" }).click();
-  await desktop.getByRole("button", { name: "接管电脑" }).click();
-  await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
-  const input = desktop.getByRole("textbox", { name: "输入到电脑" });
-  await input.fill("工作台接管验收");
-  await desktop.getByRole("button", { name: "输入", exact: true }).click();
+  await page.locator("#detail-heading").getByRole("button", { name: "Computer", exact: true }).click();
+  await desktop.getByRole("button", { name: "Take over" }).click();
+  await desktop.getByText("This task has a new execution attempt. Check its current status and try again.", { exact: true }).waitFor();
+  await desktop.getByRole("button", { name: "Close", exact: true }).click();
+  const takeover = page.getByRole("region", { name: "Computer takeover needed" });
+  await takeover.getByRole("button", { name: "Open computer and take over" }).click();
+  await desktop.getByRole("button", { name: "Take over" }).click();
+  await desktop.getByRole("img", { name: "Bot computer screen" }).waitFor();
+  const input = desktop.getByRole("textbox", { name: "Send text to computer" });
+  await input.fill("Workbench takeover check");
+  await desktop.getByRole("button", { name: "Input", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#desktop-paste input')?.value === "");
-  assert.deepEqual(await desktopInput.promise, { id: computerId, event: { type: "text", text: "工作台接管验收" } });
+  assert.deepEqual(await desktopInput.promise, { id: computerId, event: { type: "text", text: "Workbench takeover check" } });
   await page.route(`**/api/bots/${bot.id}/computer/lease`, async (route) => {
     assert.equal(route.request().method(), "DELETE");
     await route.fulfill({ status: 503, json: { error: "computer_backend_unavailable" } });
   }, { times: 1 });
-  await desktop.getByRole("button", { name: "归还电脑" }).click();
-  await desktop.getByText("桌面服务暂时不可用。", { exact: true }).waitFor();
+  await desktop.getByRole("button", { name: "Return computer" }).click();
+  await desktop.getByText("The desktop service is temporarily unavailable.", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(desktopRun.id)).state, "waiting_user");
   await page.route(`**/api/bots/${bot.id}/computer/lease`, async (route) => {
     assert.equal(route.request().method(), "DELETE");
@@ -448,103 +448,103 @@ test("task workbench and chat continue the same authorized Agent Core run across
     assert.equal(response.status(), 204);
     await route.abort();
   }, { times: 1 });
-  await desktop.getByRole("button", { name: "归还电脑" }).click();
-  await desktop.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await desktop.getByRole("button", { name: "Return computer" }).click();
+  await desktop.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
   await sdk.waitForRun(desktopRun.id, undefined, AbortSignal.timeout(8_000));
-  await desktop.getByText("归还状态待确认，可以重试。", { exact: true }).waitFor();
-  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.getByText("Return status could not be confirmed. You can retry.", { exact: true }).waitFor();
+  await desktop.getByRole("button", { name: "Return computer" }).click();
   await desktop.waitFor({ state: "hidden" });
-  await page.getByText("电脑已归还，原任务已完成。", { exact: true }).waitFor();
+  await page.getByText("Computer returned. The original task is complete.", { exact: true }).waitFor();
   assert(page.url().endsWith(`#run/${desktopRun.id}`));
   assert.equal((await sdk.getRun(desktopRun.id)).state, "succeeded");
   assert.equal((await sdk.botComputer(bot.id)).id, computerId);
   assert.deepEqual(await sdk.listActions(desktopRun.id), []);
   assert(model.sawReturnedDesktopFrame());
-  await page.getByRole("button", { name: "电脑", exact: true }).click();
-  await desktop.getByRole("button", { name: "接管电脑" }).click();
-  await desktop.getByRole("button", { name: "归还电脑" }).click();
-  await desktop.getByRole("button", { name: "接管电脑" }).waitFor();
-  await desktop.getByRole("button", { name: "关闭" }).click();
-  const group = await sdk.createGroup("交付群");
+  await page.getByRole("button", { name: "Computer", exact: true }).click();
+  await desktop.getByRole("button", { name: "Take over" }).click();
+  await desktop.getByRole("button", { name: "Return computer" }).click();
+  await desktop.getByRole("button", { name: "Take over" }).waitFor();
+  await desktop.getByRole("button", { name: "Close" }).click();
+  const group = await sdk.createGroup("Delivery group");
   await sdk.addGroupMember(group.id, "bot", bot.id);
   const { runs: [groupRun] } = await sdk.postGroupMessage(group.id,
-    { input: "发送群通知", mentionedBotIds: [bot.id] }, randomUUID());
+    { input: "Send a group notification", mentionedBotIds: [bot.id] }, randomUUID());
   await sdk.waitForRun(groupRun.id, undefined, AbortSignal.timeout(8_000));
-  await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await queue.getByRole("button", { name: /发送群通知/ }).click();
-  await page.getByRole("heading", { name: "待投递" }).waitFor();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await queue.getByRole("button", { name: /Send a group notification/ }).click();
+  await page.getByRole("heading", { name: "Pending delivery" }).waitFor();
   assert.equal((await sdk.listGroupMessages(group.id)).length, 1);
-  await page.getByRole("button", { name: "重试投递 群聊回复" }).click();
-  await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Retry delivery Group reply" }).click();
+  await page.getByRole("heading", { name: "Pending delivery" }).waitFor({ state: "hidden" });
   const messages = await sdk.listGroupMessages(group.id);
   assert.deepEqual(messages.filter(({ authorKind }) => authorKind === "bot").map(({ runId }) => runId), [groupRun.id]);
 
   const schedule = await sdk.createSchedule({
-    botId: bot.id, name: "自动化恢复", instruction: "补跑自动化任务", startAtLocal: "2099-12-29T08:00",
+    botId: bot.id, name: "Automation recovery", instruction: "Retry an automation task", startAtLocal: "2099-12-29T08:00",
     timeZone: "UTC", cadence: "once",
   });
   const occurrence = await sdk.runScheduleNow(schedule.id, randomUUID());
   assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "failed");
-  await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await queue.getByRole("button", { name: /补跑自动化任务/ }).click();
-  await page.getByText("归档完成", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await queue.getByRole("button", { name: /Retry an automation task/ }).click();
+  await page.getByText("Complete", { exact: true }).waitFor();
   await page.route(`**/api/runs/${occurrence.runId}/retry-automation`, async (route) => {
     const accepted = await route.fetch();
     assert(accepted.ok());
     assert.equal((await accepted.json()).attempt, 1);
     await route.abort();
   }, { times: 1 });
-  await page.getByRole("button", { name: "重试自动化" }).click();
-  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Retry automation" }).click();
+  await page.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
   assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
-  await page.getByText("自动化已补跑。", { exact: true }).waitFor();
-  await page.locator("#timeline").getByText(/执行器返回失败/).waitFor();
+  await page.getByText("Automation retried successfully.", { exact: true }).waitFor();
+  await page.locator("#timeline").getByText(/The worker reported a failure/).waitFor();
   assert.equal((await sdk.getRun(occurrence.runId)).attempt, 1);
 
   const editor = await sdk.createBot("Editor", "Finish briefs from stage files.");
   model.setHandoffTarget(editor.id);
   await sdk.addGroupMember(group.id, "bot", editor.id);
   const { runs: [handoff] } = await sdk.postGroupMessage(group.id, {
-    input: "接力生成简报", mentionedBotIds: [bot.id], handoffBotId: editor.id,
+    input: "Hand off the briefing", mentionedBotIds: [bot.id], handoffBotId: editor.id,
   }, randomUUID());
   await page.goto(`${taskUrl}/#run/${handoff.id}`);
-  await page.getByRole("button", { name: "允许这一次" }).click();
+  await page.getByRole("button", { name: "Allow once" }).click();
   const failedHandoff = await sdk.waitForRun(handoff.id, undefined, AbortSignal.timeout(12_000));
   assert.equal(failedHandoff.state, "failed", worker.diagnostics());
   assert(failedHandoff.childRunId);
   const childId = failedHandoff.childRunId;
   const [stage] = await sdk.listArtifacts(handoff.id);
-  assert.equal(stage.name, "阶段材料.md");
+  assert.equal(stage.name, "Intermediate material.md");
   assert.equal((await sdk.runSummary(childId)).canRetryHandoff, true);
 
-  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
-  await page.getByRole("button", { name: "查看接手任务" }).click();
+  await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
+  await page.getByRole("button", { name: "Open handoff task" }).click();
   assert(page.url().endsWith(`#run/${childId}`));
-  await page.getByRole("heading", { name: "输入文件" }).waitFor();
-  await page.getByRole("button", { name: "预览 阶段材料.md" }).click();
-  const stagePreview = page.getByRole("dialog", { name: "阶段材料.md" });
-  await stagePreview.getByRole("link", { name: "下载文件" }).waitFor();
-  assert.equal(await stagePreview.locator("pre").textContent(), "# 阶段材料\n");
-  await stagePreview.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("heading", { name: "Input files" }).waitFor();
+  await page.getByRole("button", { name: "Preview Intermediate material.md" }).click();
+  const stagePreview = page.getByRole("dialog", { name: "Intermediate material.md" });
+  await stagePreview.getByRole("link", { name: "Download file" }).waitFor();
+  assert.equal(await stagePreview.locator("pre").textContent(), "# Intermediate material\n");
+  await stagePreview.getByRole("button", { name: "Close" }).click();
 
   await chatPage.goto(`${chatUrl}/?view=group#group/${group.id}`);
   const childCard = chatPage.locator(`[data-run-id="${childId}"]`);
-  await childCard.getByRole("button", { name: "重试接手" }).waitFor();
+  await childCard.getByRole("button", { name: "Retry handoff" }).waitFor();
   await sdk.removeGroupMember(group.id, "bot", editor.id);
   assert.equal((await sdk.runSummary(childId)).canRetryHandoff, false);
   await chatPage.reload();
-  await childCard.getByText("执行失败", { exact: true }).waitFor();
+  await childCard.getByText("Execution failed", { exact: true }).waitFor();
   await page.reload();
-  await page.locator("#detail-heading").getByText("执行失败", { exact: true }).waitFor();
-  assert.equal(await childCard.getByRole("button", { name: "重试接手" }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: "重试接手" }).count(), 0);
-  assert.equal(await page.getByRole("heading", { name: "输入文件" }).count(), 0);
-  await page.getByRole("button", { name: "查看上游任务" }).click();
-  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
+  await page.locator("#detail-heading").getByText("Execution failed", { exact: true }).waitFor();
+  assert.equal(await childCard.getByRole("button", { name: "Retry handoff" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Retry handoff" }).count(), 0);
+  assert.equal(await page.getByRole("heading", { name: "Input files" }).count(), 0);
+  await page.getByRole("button", { name: "Open parent task" }).click();
+  await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
 
   await sdk.addGroupMember(group.id, "bot", editor.id);
-  await page.getByRole("button", { name: "查看接手任务" }).click();
-  await page.getByText("归档完成", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Open handoff task" }).click();
+  await page.getByText("Complete", { exact: true }).waitFor();
   const staleSnapshot = Promise.withResolvers();
   const releaseSnapshot = Promise.withResolvers();
   await chatPage.route(`**/api/runs/${childId}/summary`, async (route) => {
@@ -558,45 +558,45 @@ test("task workbench and chat continue the same authorized Agent Core run across
     await chatPage.reload();
     assert.equal((await staleSnapshot.promise).run.attempt, 0);
     await sdk.retryHandoff(childId, randomUUID(), 0);
-    await childCard.getByText("运行中", { exact: true }).waitFor();
+    await childCard.getByText("Running", { exact: true }).waitFor();
     model.releaseHandoffFailure();
-    await childCard.getByText("执行失败", { exact: true }).waitFor();
+    await childCard.getByText("Execution failed", { exact: true }).waitFor();
   } finally {
     model.releaseHandoffFailure();
     releaseSnapshot.resolve();
   }
-  const retryLatest = childCard.getByRole("button", { name: "重试接手" }).and(chatPage.locator("[data-attempt='1']"));
+  const retryLatest = childCard.getByRole("button", { name: "Retry handoff" }).and(chatPage.locator("[data-attempt='1']"));
   await retryLatest.click();
-  await page.getByText("接手任务已完成。", { exact: true }).waitFor();
+  await page.getByText("The handoff task is complete.", { exact: true }).waitFor();
   assert(page.url().endsWith(`#run/${childId}`));
   assert.equal((await sdk.getRun(childId)).attempt, 2);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
-  await page.getByRole("button", { name: "重试投递 群聊回复" }).waitFor();
-  await page.getByRole("button", { name: "查看上游任务" }).click();
+  await page.getByRole("button", { name: "Retry delivery Group reply" }).waitFor();
+  await page.getByRole("button", { name: "Open parent task" }).click();
   await page.waitForURL(`**/#run/${handoff.id}`);
-  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
-  await page.locator("#event-status").getByText("等待投递", { exact: true }).waitFor();
-  const handoffDelivery = page.getByRole("button", { name: "重试投递 接手 Bot 的群聊回复", exact: true });
+  await page.getByRole("link", { name: /Intermediate material\.md/ }).waitFor();
+  await page.locator("#event-status").getByText("Awaiting delivery", { exact: true }).waitFor();
+  const handoffDelivery = page.getByRole("button", { name: "Retry delivery Group reply from the receiving bot", exact: true });
   await handoffDelivery.waitFor();
-  const pendingEvents = page.locator("#timeline").getByText("群聊投递待重试", { exact: true });
+  const pendingEvents = page.locator("#timeline").getByText("Group delivery needs retry", { exact: true });
   await pendingEvents.first().waitFor();
   assert.equal(await pendingEvents.count(), 1);
-  await childCard.getByRole("button", { name: "重试投递", exact: true }).click();
+  await childCard.getByRole("button", { name: "Retry delivery", exact: true }).click();
   await pendingEvents.nth(1).waitFor();
   await handoffDelivery.click();
-  await page.getByRole("heading", { name: "待投递" }).waitFor({ state: "hidden" });
-  await page.locator("#timeline").getByText("群聊投递完成", { exact: true }).waitFor();
-  await page.getByText("归档完成", { exact: true }).waitFor();
-  await chatPage.getByText("接手任务已完成。", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Pending delivery" }).waitFor({ state: "hidden" });
+  await page.locator("#timeline").getByText("Group delivery complete", { exact: true }).waitFor();
+  await page.getByText("Complete", { exact: true }).waitFor();
+  await chatPage.getByText("The handoff task is complete.", { exact: true }).waitFor();
   assert.deepEqual((await sdk.listResultDeliveries(childId)).map(({ attempts, status }) => [attempts, status]), [[3, "published"]]);
   assert.equal((await sdk.getRun(childId)).attempt, 2);
   await page.reload();
-  await page.locator("#timeline").getByText("群聊投递完成", { exact: true }).waitFor();
+  await page.locator("#timeline").getByText("Group delivery complete", { exact: true }).waitFor();
   assert.equal(await handoffDelivery.count(), 0);
   assert.deepEqual((await sdk.listGroupMessages(group.id)).filter(({ runId }) => runId === childId)
     .map(({ authorId }) => authorId), [editor.id]);
 
-  await queue.getByRole("button", { name: /生成交接清单/ }).click();
+  await queue.getByRole("button", { name: /Generate a handoff checklist/ }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await page.screenshot({ path: join(output, "mobile-result.png"), fullPage: true });

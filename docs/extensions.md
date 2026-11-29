@@ -1,0 +1,58 @@
+# Server extensions
+
+Build against `@hyperbot/core`. A default export implements `ServerExtensionV1` with `apiVersion: 1`, a stable `id`, and a `version`. Set `HYPERBOT_SERVER_EXTENSION` to a local module path or `HYPERBOT_SERVER_EXTENSIONS` to a JSON array of paths.
+
+```sh
+export HYPERBOT_SERVER_EXTENSIONS='["/srv/hyperbot/tools.mjs","/srv/hyperbot/storage.mjs"]'
+pnpm start
+```
+
+Load only modules supplied by the deployment operator. They execute inside the server process. Each singleton port has one owner. Multiple custom tool providers can coexist when their tool names are distinct.
+
+## Example tool
+
+```js
+export default {
+  apiVersion: 1,
+  id: "release-tools",
+  version: "1",
+  toolProviders: [{
+    implementation: { id: "release-metadata", version: "1" },
+    definitions() {
+      return [{
+        name: "release_channel",
+        version: "1",
+        description: "Return the configured release channel.",
+        effect: "read",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      }];
+    },
+    async execute(name, parameters, context) {
+      context.signal.throwIfAborted();
+      return { content: "internal" };
+    },
+  }],
+};
+```
+
+Enable the tool for a bot with `setBotTool(botId, "release_channel", true)`. Use `effect: "write"` for operations that require approval. Write tool implementations should report an unknown outcome when an external operation may have run without a receipt. The host records tool definitions and implementation versions when it asks for approval and rechecks them when continuing a run.
+
+## Ports
+
+| Port | Contract and replacement behavior |
+| --- | --- |
+| `identity`, `authorization` | Map presented identity to a registered credential and constrain effective scopes. The host still checks revocation, origins, resources, and membership. |
+| `messageRouter`, `handoffPolicy` | Select eligible bots in a group and restrict handoffs. Persisted dispatch decisions are reused on idempotent callbacks. |
+| `contextCompressor`, `memoryRetriever` | Select from authorized message or memory inputs. Context snapshots retain provenance and policy version. New memory retrieval can fall back to the built-in keyword policy. |
+| `memoryStore`, `artifactStore` | Provide versioned adapters using the assigned data directory. The backup interface exports original records or bytes and supports safe, repeatable import. |
+| `localTools`, `toolProviders` | Replace built-in local tools or add names. An independent provider version lets unchanged tools retain compatible approvals across extension updates. |
+| `computerBackend`, `desktopArchives` | Supply desktop lifecycle, view and input, optional browser and file operations, and offline profile export or restore. The standalone host expects 1024 × 768 frames and file transfer. Record a checkpoint revision when backend compatibility depends on the implementation. |
+| `connectorTransport` | Replace provider account linking, schema loading, execution, and triggers. Keep the configured toolkit allowlist and account boundaries. A changed transport version invalidates continuations tied to the previous implementation. |
+| `scheduleSource`, `webhookIngress` | Select candidate schedule IDs or authenticate raw webhook requests. The host retains final due-time, permission, deduplication, and destination checks. `verifyBearer` is optional for custom webhook ingress. |
+| `resultPublisher` | Publish via the transaction's group-write callback. Delivery receipts preserve the publisher version and support retry from saved output. |
+
+See [the extension contract](../packages/core/src/server-extension.ts), [tool interfaces](../packages/core/src/index.ts), and [context policy types](../packages/core/src/context.ts). Run the [headless release test](../tests/release/headless.test.mjs) for an example of a downstream TypeScript project that compiles and loads a separate tool and memory retriever.
+
+## Feature switches
+
+Set `HYPERBOT_DISABLED_FEATURES` to a comma-separated list. Supported values are `group-chat`, `bot-handoff`, `bot-memory`, `context-history`, `local-tools`, `schedules`, `webhooks`, `desktop-cua`, `app-connections`, and `connector-triggers`. Disabling groups also disables handoffs. Disabling app connections also disables connector triggers. Stored history stays available under its existing permissions. A run that depends on a now-disabled capability can be interrupted with an explicit code. Clients should inspect `GET /v1/capabilities` before displaying controls.

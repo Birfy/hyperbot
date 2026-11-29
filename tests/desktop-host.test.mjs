@@ -26,7 +26,7 @@ function fixtureBackend() {
     async start(id) { starts.push(id); running.add(id); },
     async stop(id) { running.delete(id); },
     async snapshot(id) { assert(running.has(id)); return png; },
-    async readWindow(id, application) { assert(running.has(id)); return application === "Oversized" ? "字".repeat(10_000) : `Window: ${application ?? "active"}`; },
+    async readWindow(id, application) { assert(running.has(id)); return application === "Oversized" ? "characters".repeat(10_000) : `Window: ${application ?? "active"}`; },
     async browser(id, command) { assert(running.has(id)); return JSON.stringify(command); },
     async input(id, action) { assert(running.has(id)); inputs.push(action); },
     async clearClipboard(id) { assert(running.has(id)); },
@@ -88,7 +88,7 @@ test("the private desktop protocol authenticates and bounds transfers and serial
   await remote.start(id);
   assert.deepEqual(await remote.snapshot(id), png);
   assert.equal(await remote.readWindow(id, null), "Window: active");
-  assert.equal(await remote.readWindow(id, "审阅"), "Window: 审阅");
+  assert.equal(await remote.readWindow(id, "Review"), "Window: Review");
   await assert.rejects(remote.readWindow(id, "bad\ntitle"), /operation failed/);
   await assert.rejects(remote.readWindow(id, "Oversized"), /operation failed/);
   assert.deepEqual(JSON.parse(await remote.browser(id, { operation: "tabs" })), { operation: "tabs" });
@@ -101,7 +101,7 @@ test("the private desktop protocol authenticates and bounds transfers and serial
   assert.deepEqual(await remote.exportFile(id, "Downloads/report.bin"), Buffer.from([0, 127, 128, 255]));
   await assert.rejects(remote.exportFile(id, "Downloads/../private-file"), /operation failed/);
   const runId = randomUUID();
-  const file = { id: randomUUID(), name: "简报.pdf" };
+  const file = { id: randomUUID(), name: "Briefing.pdf" };
   const contents = Buffer.from([0, 128, 255]);
   assert.equal(await remote.stageArtifact(id, runId, file, contents), `/tmp/hyperbot-inputs/${runId}/${file.id}/${file.name}`);
   assert.deepEqual(backend.staged.get(file.id), contents);

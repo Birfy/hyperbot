@@ -121,7 +121,7 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   assert.equal((await owner.health()).queue.limit, 1);
   assert(!(await owner.capabilities()).features.includes("group-chat"));
   await assert.rejects(exec(process.execPath, ["examples/personal-server.mjs"], { env: { ...process.env, ...env }, timeout: 10_000 }),
-    { code: 1, stderr: /这个个人 Bot 已经在运行/ });
+    { code: 1, stderr: /This personal Bot is already running/ });
   await consoleMessage("Before the Worker exits");
 
   const originalWorker = await workerPid(supervisor.child);
@@ -220,6 +220,6 @@ exec "$HYPERBOT_TEST_WORKER_PYTHON" "$@"
   process.kill(runningServer, "SIGKILL");
   await waitFor(() => interrupted.child.exitCode !== null, 8_000);
   assert.equal(interrupted.child.exitCode, 1);
-  assert.match(interrupted.diagnostics(), /Hyperbot 基座已退出/);
+  assert.match(interrupted.diagnostics(), /Hyperbot server exited/);
   await assert.rejects(readFile(sessionFile), { code: "ENOENT" });
 });

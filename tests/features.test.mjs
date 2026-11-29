@@ -136,7 +136,7 @@ test("deployment switches isolate optional capabilities and preserve persisted r
   const events = await Array.fromAsync(client.events(current.id));
   assert.equal(events.at(-1).state, "succeeded");
   assert.deepEqual(await Array.fromAsync(client.events(current.id, events.at(-2).id)), [events.at(-1)]);
-  assert.equal((await finish(client, await client.sendMessage(conversation.id, "记住：新的偏好", randomUUID()))).output, "当前部署已关闭 Bot 记忆。");
+  assert.equal((await finish(client, await client.sendMessage(conversation.id, "Remember: new preference", randomUUID()))).output, "This deployment has disabled Bot memory.");
 
   let sourcePolls = 0;
   const alternative = await boot("bot-handoff,schedules,connector-triggers", {

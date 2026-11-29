@@ -24,9 +24,9 @@ test("Agent Core previews arrive before the model finishes and replay from the S
     }
     const stream = startModelStream(response, { id: "live-stream", model: "stream-fixture" });
     stream.write({ reasoning_content: "private reasoning" });
-    stream.write({ content: "第一段🌲" });
+    stream.write({ content: "First part🌲" });
     await release.promise;
-    stream.write({ content: "，第二段。" });
+    stream.write({ content: ", second part." });
     stream.finish();
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
@@ -59,7 +59,7 @@ test("Agent Core previews arrive before the model finishes and replay from the S
       first = event;
       break;
     }
-    assert.deepEqual(first?.change, { revision: 1, delta: "第一段🌲" });
+    assert.deepEqual(first?.change, { revision: 1, delta: "First part🌲" });
     const snapshot = await client.getRun(run.id);
     assert.equal(snapshot.state, "running");
     assert.equal(snapshot.output, null);
@@ -74,11 +74,11 @@ test("Agent Core previews arrive before the model finishes and replay from the S
 
   const replay = await Array.fromAsync(client.events(run.id, first.id, signal));
   assert.deepEqual(replay.filter(({ type }) => type === "run.output_changed").map(({ change }) => change), [
-    { revision: 2, delta: "，第二段。" }, { revision: 3, delta: null },
+    { revision: 2, delta: ", second part." }, { revision: 3, delta: null },
   ]);
   assert.equal(replay.at(-1)?.state, "succeeded");
   const completed = await client.getRun(run.id);
-  assert.equal(completed.output, "第一段🌲，第二段。");
+  assert.equal(completed.output, "First part🌲, second part.");
   assert.equal(completed.outputPreview, null);
   assert.equal(completed.outputRevision, 3);
   const committed = (await client.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot");
