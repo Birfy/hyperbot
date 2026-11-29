@@ -1,6 +1,6 @@
 import { persistenceServices, sqlitePlugin } from "@hyperbot/persistence";
 import { activatePlugins } from "@hyperbot/runtime";
-import { agentServices, automationServices, platformServices } from "@hyperbot/core";
+import { accessServices, agentServices, automationServices, groupServices, platformServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
 import { executionPlugin } from "@hyperbot/execution";
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
@@ -50,6 +50,8 @@ if (!migrateOnly) {
 }
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
+  ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
+  ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id] : []),
   ...(!features.enabled("desktop-cua") ? [platformServices.computerBackend.id] : []),
   ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
   ...(!features.enabled("schedules") ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id] : []),
@@ -83,7 +85,7 @@ try {
     memoryCapture: memories.captureMemories ? host.require(agentServices.memoryCapture) ?? undefined : undefined,
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
-    artifacts, connector, computers, identity: extension?.identity, webhookIngress: host.get(automationServices.webhookIngress),
+    artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
     attachmentTextReader: extension.attachmentTextReader,
     localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
     toolProviderBindings,

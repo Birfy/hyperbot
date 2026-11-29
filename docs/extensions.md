@@ -25,7 +25,7 @@ Resolve extension paths relative to the profile file. The same profile can be us
 
 ## Replace a plugin
 
-Core profiles load `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer`, `connector-composio`, `automation-schedule`, and `automation-webhook`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
+Core profiles load `agent-core`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer`, `connector-composio`, `automation-schedule`, and `automation-webhook`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. Declare an optional dependency in `optional` and read it using `host.get(service)`. The provider starts first when installed. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
 
 ```ts
 import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";
@@ -48,6 +48,16 @@ export default {
 ```
 
 Declare new services with `pluginService<T>(id)` from `@hyperbot/runtime`. Import capability helpers from the owning `@hyperbot/*` package. See [the development goal](development-goal.md) for the remaining migrations and verification requirements.
+
+### Access and group providers
+
+Add a plugin in the profile for each service you supply. Use the exported `accessServices` and `groupServices` keys from `@hyperbot/core`. Give each provider its own plugin ID so feature selection can omit it independently.
+
+| Service | Provider responsibility |
+| --- | --- |
+| `accessServices.identity`, `accessServices.authorization` | Map presented identity to an active registered credential and narrow effective scopes. The host checks revocation, origins, resources, and membership. |
+| `groupServices.router`, `groupServices.handoff` | Select eligible Bots and constrain the recipient of a handoff. The host verifies group membership and reuses stored dispatch decisions on repeated delivery. |
+| `groupServices.publisher` | Publish through the transaction's group-write callback. Give the publisher a stable ID and version so durable receipts can bind and retry delivery. |
 
 ### Automation providers
 
@@ -87,8 +97,6 @@ Enable the tool for a bot with `setBotTool(botId, "release_channel", true)`. Use
 
 | Port | Contract and replacement behavior |
 | --- | --- |
-| `identity`, `authorization` | Map presented identity to a registered credential and constrain effective scopes. The host still checks revocation, origins, resources, and membership. |
-| `messageRouter`, `handoffPolicy` | Select eligible bots in a group and restrict handoffs. Persisted dispatch decisions are reused on idempotent callbacks. |
 | `contextCompressor`, `memoryRetriever` | Select from authorized message or memory inputs. Context snapshots retain provenance and policy version. A reusable compressor can receive the previous source-linked summary for an authorized private conversation. New memory retrieval can fall back to the built-in keyword policy. |
 | `modelCatalog` | A factory receives the built-in catalog and returns `list(signal)`. Curate provider models or declare their image support. Return `{ defaultModelId, models: [{ id, acceptsImages }] }` with unique IDs and an entry for the Worker default. This lists choices for new profile edits. Model inference still uses the Worker provider endpoint and Agent Core. |
 | `memoryCapture` | Classify durable preferences in completed private owner messages. Return exact statements from the supplied candidates. The host verifies the evidence and writes through an idempotent memory adapter. |
@@ -98,7 +106,6 @@ Enable the tool for a bot with `setBotTool(botId, "release_channel", true)`. Use
 | `scopedToolProviders` | Offer tools dynamically using the authorized run's `ToolScope`. Return only tools that run may use. The host validates their schemas and checks the module version and provider binding again before execution. The provider receives its original binding when the tool runs. |
 | `computerBackend`, `desktopArchives` | Supply desktop lifecycle, view and input, optional browser and file operations, and offline profile export or restore. The standalone host expects 1024 × 768 frames and file transfer. Record a checkpoint revision when backend compatibility depends on the implementation. |
 | `connectorTransport` | Replace provider account linking, schema loading, execution, and triggers. Keep the configured toolkit allowlist and account boundaries. Return the verified event creation time in `occurredAt` as Unix milliseconds for new deliveries after a provider trigger has been rebound. A changed transport version invalidates continuations tied to the previous implementation. |
-| `resultPublisher` | Publish via the transaction's group-write callback. Delivery receipts preserve the publisher version and support retry from saved output. |
 
 See [the extension contract](../packages/core/src/server-extension.ts), [tool interfaces](../packages/core/src/index.ts), and [context policy types](../packages/core/src/context.ts). Run the [headless release test](../tests/release/headless.test.mjs) for an example of a downstream TypeScript project that compiles and loads a separate tool and memory retriever.
 

@@ -74,9 +74,9 @@ Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` 
 | Files and images | `artifactStore` replaces byte storage. `attachmentTextReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
 | Bot computers | `computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `desktopArchives` handles offline profiles. The bundled backend uses Docker. |
 | Connected apps | `connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
-| Groups and handoff | `messageRouter` selects eligible Bot members. `handoffPolicy` constrains who can receive delegated work. The host checks membership and records the handoff. |
-| Schedules, webhooks, and delivery | `scheduleSource` selects due candidates, `webhookIngress` verifies signed input, and `resultPublisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
-| Identity and authorization | `identity` resolves application credentials. `authorization` constrains scopes. The host checks resource grants and revocation. |
+| Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
+| Schedules, webhooks, and delivery | `automationServices.schedulePoller` selects due candidates, `automationServices.webhookIngress` verifies signed input, and `groupServices.publisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
+| Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
 
 Deployment operators install trusted modules through the [server extension contract](packages/core/src/server-extension.ts). Bots inherit the Worker model unless an owner selects a model. The provider endpoint and credentials are configured on the Worker.
 

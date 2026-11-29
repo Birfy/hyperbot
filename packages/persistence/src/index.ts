@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import type { ArtifactStore, MemoryStore, ServerExtensionV1 } from "@hyperbot/core";
+import { accessServices, groupServices, type ArtifactStore, type MemoryStore, type ServerExtensionV1 } from "@hyperbot/core";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { FileArtifactStore, MemoryArtifactStore } from "./artifacts.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
@@ -17,17 +17,26 @@ export const persistenceServices = Object.freeze({
 });
 
 export function sqlitePlugin(configuredPath: string, features: FeatureSwitches,
-                             extension: Pick<ServerExtensionV1, "resultPublisher" | "authorization" | "messageRouter" | "handoffPolicy"
-                               | "memoryStore" | "artifactStore">): HyperbotPlugin {
+                             extension: Pick<ServerExtensionV1, "memoryStore" | "artifactStore">): HyperbotPlugin {
   const { store, artifacts, memories } = persistenceServices;
-  return { id: "sqlite-persistence", version: "1", provides: [store, artifacts, memories], activate(host) {
+  const optional = [accessServices.authorization, groupServices.router, groupServices.handoff, groupServices.publisher];
+  return { id: "sqlite-persistence", version: "1", provides: [store, artifacts, memories], optional, activate(host) {
     const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
     const directory = dirname(path);
     if (path !== ":memory:") {
       host.onDispose(lockDataDirectory(directory));
       requireRestoredDirectory(directory);
     }
-    const state = new Store(path, features, extension.resultPublisher, extension);
+    const publisher = host.get(groupServices.publisher);
+    if (publisher && (![publisher.id, publisher.version].every((value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value))
+      || typeof publisher.publish !== "function")) {
+      throw new Error("Group publisher requires a stable ID, version and publish method");
+    }
+    const state = new Store(path, features, publisher, {
+      authorization: host.get(accessServices.authorization),
+      messageRouter: host.get(groupServices.router),
+      handoffPolicy: host.get(groupServices.handoff),
+    });
     host.onDispose(() => state.close());
     const storage = openServerStorage(path, extension, features.enabled("bot-memory"));
     host.onDispose(() => storage.close());

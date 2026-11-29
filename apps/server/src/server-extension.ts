@@ -7,10 +7,6 @@ import type { ScopedToolProvider, ServerExtensionV1,
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 const methods = {
-  identity: ["resolve"],
-  authorization: ["allows"],
-  messageRouter: ["route"],
-  handoffPolicy: ["allows"],
   contextCompressor: ["compact"],
   memoryRetriever: ["retrieve"],
   memoryCapture: ["extract"],
@@ -21,9 +17,8 @@ const methods = {
   desktopArchives: ["captureIds", "capture", "checkRestore", "restore"],
   localTools: ["definitions", "execute"],
   connectorTransport: ["link", "isActive", "disableAccount", "loadTool", "execute", "createTrigger", "disableTrigger", "verifyEvent"],
-  resultPublisher: ["publish"],
 } satisfies Partial<Record<keyof ServerExtensionV1, string[]>>;
-const versioned = new Set(["contextCompressor", "resultPublisher", "memoryStore", "memoryCapture", "artifactStore",
+const versioned = new Set(["contextCompressor", "memoryStore", "memoryCapture", "artifactStore",
   "attachmentTextReader", "connectorTransport", "desktopArchives"]);
 type ServerComponents = Omit<ServerExtensionV1, "apiVersion" | "id" | "version">;
 const factories = ["modelCatalog"] as const;

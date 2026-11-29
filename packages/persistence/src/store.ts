@@ -38,7 +38,7 @@ import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResol
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
-import { materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher, type ServerExtensionV1,
+import { materializeContext, type ApplicationSubject, type AuthorizationPolicy, type HandoffPolicy, type MemoryStore, type MessageRouter, type ResultPublisher,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
 
@@ -144,7 +144,11 @@ export type MemoryCaptureJob = { runId: string; lease: string; attempts: number 
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" | MessageReferenceError | "group_routing_unavailable" | "handoff_policy_denied" };
-type StorePolicies = Pick<ServerExtensionV1, "authorization" | "messageRouter" | "handoffPolicy">;
+type StorePolicies = {
+  authorization?: AuthorizationPolicy;
+  messageRouter?: MessageRouter;
+  handoffPolicy?: HandoffPolicy;
+};
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 

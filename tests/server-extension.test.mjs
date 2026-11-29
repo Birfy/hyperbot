@@ -51,6 +51,17 @@ test("plugin services honor dependencies, roll back failed startup, and dispose 
     throw new Error("activation failed");
   } }]), /activation failed/);
   assert.deepEqual(events.slice(2), ["partial activation closed", "view closed with built-in", "source closed"]);
+
+  const optionalConsumer = { ...consumer, requires: [], optional: [source], activate(context) {
+    context.provide(view, context.get(source) ?? "no source");
+  } };
+  const alone = await activatePlugins([optionalConsumer], [view], "required");
+  assert.equal(alone.require(view), "no source");
+  await alone.close();
+  const together = await activatePlugins([optionalConsumer, provider], [view], "required");
+  assert.equal(together.require(view), "built-in");
+  await together.close();
+  await assert.rejects(activatePlugins([{ ...optionalConsumer, optional: [] }, provider]), /did not declare source/);
 });
 
 test("a context policy can compose the installed Agent Core summarizer", async (t) => {
@@ -141,7 +152,7 @@ test("an incompatible extension prevents the normal server entry point from acce
     HYPERBOT_SERVER_EXTENSION: path, HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0",
   }, "Hyperbot API listening at "), /requires apiVersion 1/);
   await writeFile(path + ".mjs", 'export default { apiVersion: 1, id: "test-module", version: "1", authorization: {} };');
-  await assert.rejects(loadServerExtension(path + ".mjs"), /Invalid server extension component: authorization/);
+  await assert.rejects(loadServerExtension(path + ".mjs"), /Unknown server extension component: authorization/);
   const partialProvider = join(directory, "partial-tool.mjs");
   await writeFile(partialProvider, `
     export default { apiVersion: 1, id: "incomplete", version: "1",
@@ -163,14 +174,18 @@ test("an incompatible extension prevents the normal server entry point from acce
   await assert.rejects(loadServerExtension(incompleteRetriever), /Invalid server extension component: memoryRetriever/);
   const first = join(directory, "one .mjs");
   const next = join(directory, "two.mjs");
-  await writeFile(first, 'export default { apiVersion: 1, id: "one", version: "1", identity: { resolve() {} } };');
-  await writeFile(next, 'export default { apiVersion: 1, id: "two", version: "1", identity: { resolve() {} } };');
+  const identityModule = (id) => `const identity = { id: "application-identity" };
+    export default { apiVersion: 1, id: "${id}", version: "1", plugins: [{
+      id: "${id}", version: "1", provides: [identity], activate(host) { host.provide(identity, { resolve() {} }); }
+    }] };`;
+  await writeFile(first, identityModule("one"));
+  await writeFile(next, identityModule("two"));
   await assert.rejects(loadServerExtensions({ HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([first, first]) }), /Duplicate server extension ID: one/);
   await assert.rejects(loadServerExtensions({ HYPERBOT_SERVER_EXTENSIONS: "{\"oops\":true}" }), /JSON array/);
   await assert.rejects(start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: "fixture-extension-admin-token", HYPERBOT_WORKER_TOKEN: "fixture-extension-worker-token",
     HYPERBOT_SERVER_EXTENSION: first, HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([next]), HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0",
-  }, "Hyperbot API listening at "), /one and two both provide identity/);
+  }, "Hyperbot API listening at "), /Invalid or duplicate service: application-identity/);
 });
 
 test("switching components preserves grants and idempotency and binds approvals to their original tool module", { timeout: 65_000 }, async (t) => {

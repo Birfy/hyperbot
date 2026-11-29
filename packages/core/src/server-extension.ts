@@ -1,7 +1,7 @@
 import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
-import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ResultPublisher, ScopedToolProvider, ToolProvider } from "./index.js";
+import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ScopedToolProvider, ToolProvider } from "./index.js";
 
 export interface ApplicationSubject { userId: string; appId: string | null }
 
@@ -146,10 +146,6 @@ export interface ServerExtensionV1 {
   readonly id: string;
   readonly version: string;
   readonly plugins?: readonly HyperbotPlugin[];
-  readonly identity?: IdentityProvider;
-  readonly authorization?: AuthorizationPolicy;
-  readonly messageRouter?: MessageRouter;
-  readonly handoffPolicy?: HandoffPolicy;
   readonly contextCompressor?: ContextCompressor | ContextCompressorFactory;
   readonly memoryRetriever?: MemoryRetriever;
   readonly memoryCapture?: MemoryCapture;
@@ -163,5 +159,4 @@ export interface ServerExtensionV1 {
   readonly toolProviders?: readonly ToolProvider[];
   readonly scopedToolProviders?: readonly ScopedToolProvider[];
   readonly connectorTransport?: VersionedConnectorTransport;
-  readonly resultPublisher?: ResultPublisher;
 }

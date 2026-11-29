@@ -13,6 +13,7 @@ type Dispose = () => void | Promise<void>;
 
 export interface PluginContext {
   require<T>(service: PluginService<T>): T;
+  get<T>(service: PluginService<T>): T | undefined;
   provide<T>(service: PluginService<T>, value: NoInfer<T>): void;
   onDispose(dispose: Dispose): void;
 }
@@ -22,6 +23,7 @@ export interface HyperbotPlugin {
   readonly version: string;
   readonly provides?: readonly PluginService<unknown>[];
   readonly requires?: readonly PluginService<unknown>[];
+  readonly optional?: readonly PluginService<unknown>[];
   activate(context: PluginContext): void | Promise<void>;
 }
 
@@ -56,6 +58,10 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
       if (!owner) throw new Error(`Plugin ${plugin.id} requires missing service ${service.id}`);
       visit(owner);
     }
+    for (const service of plugin.optional ?? []) {
+      const owner = owners.get(service.id);
+      if (owner) visit(owner);
+    }
     visiting.delete(plugin);
     ordered.add(plugin);
   }
@@ -83,6 +89,7 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
   try {
     for (const plugin of ordered) {
       const imports = new Set(plugin.requires?.map(({ id }) => id));
+      const optional = new Set(plugin.optional?.map(({ id }) => id));
       const exports = new Set(plugin.provides?.map(({ id }) => id));
       let activating = true;
       cleanup.push(() => { for (const id of exports) services.delete(id); });
@@ -91,6 +98,12 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
           require(service) {
             if (!imports.has(service.id)) throw new Error(`Plugin ${plugin.id} did not declare ${service.id} as a dependency`);
             return require(service);
+          },
+          get(service) {
+            if (!imports.has(service.id) && !optional.has(service.id)) {
+              throw new Error(`Plugin ${plugin.id} did not declare ${service.id} as a dependency`);
+            }
+            return services.has(service.id) ? require(service) : undefined;
           },
           provide(service, value) {
             if (!activating || !exports.has(service.id) || services.has(service.id) || value === undefined) {

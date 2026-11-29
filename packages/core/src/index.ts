@@ -2,7 +2,8 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
-import type { ConnectorTransport, ModelCatalog, SchedulePoller, ScheduleSource, WebhookIngress } from "./server-extension.js";
+import type { AuthorizationPolicy, ConnectorTransport, HandoffPolicy, IdentityProvider, MessageRouter,
+  ModelCatalog, SchedulePoller, ScheduleSource, WebhookIngress } from "./server-extension.js";
 import { pluginService } from "@hyperbot/runtime";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
@@ -48,6 +49,17 @@ export const agentServices = Object.freeze({
 export const platformServices = Object.freeze({
   computerBackend: pluginService<Readonly<{ backend: ComputerBackend; revision?: string }> | null>("computer-backend"),
   connectorTransport: pluginService<ConnectorTransport | null>("connector-transport"),
+});
+
+export const accessServices = Object.freeze({
+  identity: pluginService<IdentityProvider>("application-identity"),
+  authorization: pluginService<AuthorizationPolicy>("application-authorization"),
+});
+
+export const groupServices = Object.freeze({
+  router: pluginService<MessageRouter>("group-router"),
+  handoff: pluginService<HandoffPolicy>("group-handoff-policy"),
+  publisher: pluginService<ResultPublisher>("group-result-publisher"),
 });
 
 export const automationServices = Object.freeze({
