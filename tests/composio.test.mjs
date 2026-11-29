@@ -40,9 +40,15 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const links = [];
   const operations = [];
   const disabled = [];
+  const cancelled = new Set();
   const definitionsByRun = new Map();
+  const eventStarted = Promise.withResolvers();
+  const releaseEvent = Promise.withResolvers();
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
   const sdkVerifier = new ComposioSdkTransport("test-project-key");
   let activeOnComposio = true;
+  let canDisableOnComposio = true;
   const transport = {
     async link(userId, authConfigId, callbackUrl) {
       const remoteId = `ca_example_${links.length + 1}`;
@@ -53,7 +59,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       return activeOnComposio && links.some((item) => item.userId === account.userId && item.authConfigId === account.authConfigId
         && item.remoteId === account.remoteId && account.toolkit === "github");
     },
-    async disableAccount(remoteId) { disabled.push(remoteId); },
+    async disableAccount(remoteId) {
+      disabled.push(remoteId);
+      if (!canDisableOnComposio) throw new Error("Fixture provider is unavailable");
+    },
     async loadTool(slug) {
       return { toolkit: "github", description: slug, parameters: {
         type: "object", properties: { owner: { type: "string" }, repo: { type: "string" } },
@@ -64,6 +73,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       assert.equal(signal.aborted, false);
       assert.equal(stillAuthorized(), true);
       operations.push({ tool, remoteId: account.remoteId, userId: account.userId, input });
+      if (tool === write) {
+        writeStarted.resolve({ signal, stillAuthorized });
+        await releaseWrite.promise;
+      }
       return { handled: tool };
     },
     async createTrigger(account, slug, params, allowed) {
@@ -83,6 +96,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const runtime = {
     async execute(request) {
       definitionsByRun.set(request.runId, (request.tools ?? []).map(({ name }) => name));
+      if (request.input.includes("Hold this accepted event")) {
+        eventStarted.resolve(request.runId);
+        await releaseEvent.promise;
+      }
       const slug = request.input.startsWith("read") ? read : request.input.startsWith("write") ? write : undefined;
       if (!slug || !request.tools?.some(({ name }) => name === slug)) {
         return { protocol: 1, runId: request.runId, output: "tool not exposed" };
@@ -95,10 +112,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     async resume(id, _continuation, replies) {
       return { protocol: 1, runId: id, output: replies[0].ok ? "tool completed" : replies[0].content };
     },
+    async cancel(runId) { cancelled.add(runId); },
   };
   const app = createApi({ store, token: ownerToken, memories: store, runtime, connector,
     compressor: new RecentTurns(), retriever: new KeywordMemories() });
-  t.after(() => app.close());
+  t.after(() => { releaseEvent.resolve(); releaseWrite.resolve(); return app.close(); });
   const base = await app.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(base, ownerToken);
   const bob = await owner.createUser("Bob");
@@ -167,8 +185,10 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const obsolete = (await owner.listConnectionGrants(first.id)).find(({ tool }) => tool === write);
   await owner.removeConnectionGrant(first.id, obsolete.id);
   await owner.grantConnection(second.id, { tool: write, botId: bot.id, groupId: group.id, fixedArguments });
-  await owner.resolveAction(pending.id, { decision: "approve" });
-  assert.match((await owner.waitForRun(runId, undefined, wait)).output, /permission was removed/);
+  await assert.rejects(owner.resolveAction(pending.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await owner.listActions(runId), []);
+  const revokedGrant = await owner.waitForRun(runId, undefined, wait);
+  assert.deepEqual([revokedGrant.state, revokedGrant.error], ["failed", "execution_authorization_revoked"]);
   assert.equal(operations.length, 1);
 
   const rule = await owner.createConnectorTrigger({
@@ -238,12 +258,48 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await deliver()).status, 200);
   assert.deepEqual((await owner.listRuns(conversation.id)).map(({ id }) => id), [privateRun.id]);
 
-  await owner.revokeConnection(first.id);
+  const inFlight = await event("msg_in_flight", {}, { message: "Hold this accepted event" });
+  assert.equal(inFlight.status, 202);
+  const { runId: activeId } = await inFlight.json();
+  assert.equal(await eventStarted.promise, activeId);
+  const waiting = await event("msg_queued", {}, { message: "Queued event" });
+  assert.equal(waiting.status, 202);
+  const { runId: queuedId } = await waiting.json();
+  assert.equal((await owner.getRun(queuedId)).state, "queued");
+  canDisableOnComposio = false;
+  await assert.rejects(owner.revokeConnection(first.id), { status: 502, code: "connection_revoked_locally" });
+  canDisableOnComposio = true;
+  for (const id of [activeId, queuedId]) {
+    const stopped = await owner.getRun(id);
+    assert.deepEqual([stopped.state, stopped.error, stopped.output], ["failed", "execution_authorization_revoked", null]);
+  }
+  assert(cancelled.has(activeId));
+  assert(!definitionsByRun.has(queuedId));
+  releaseEvent.resolve();
   assert.equal((await owner.listConnections())[0].status, "revoked");
   assert.equal((await callback(0)).status, 400);
   assert.equal((await event("msg_after_revocation")).status, 204);
   await owner.disableConnectorTrigger(privateRule.id);
   assert.deepEqual(disabled, ["ti_repo", links[0].remoteId, "ti_repo"]);
+  const secondJob = await owner.postGroupMessage(group.id, { input: "write before revocation", mentionedBotIds: [bot.id] }, randomUUID());
+  const writing = secondJob.runs[0].id;
+  let confirmation;
+  const deliveryDeadline = AbortSignal.timeout(5_000);
+  while (!confirmation) {
+    [confirmation] = await owner.listActions(writing);
+    if (!confirmation) await sleep(30, undefined, { signal: deliveryDeadline });
+  }
+  await owner.resolveAction(confirmation.id, { decision: "approve" });
+  const submitted = await writeStarted.promise;
+  await owner.revokeConnection(second.id);
+  assert.equal(submitted.signal.aborted, true);
+  assert.equal(submitted.stillAuthorized(), false);
+  assert.deepEqual((await owner.runSummary(writing)).failureStage, "tool");
+  assert(store.tools.hasUnknownCalls(writing));
+  releaseWrite.resolve();
+  const stoppedWrite = await owner.getRun(writing);
+  assert.deepEqual([stoppedWrite.state, stoppedWrite.error, stoppedWrite.output], ["interrupted", "tool_outcome_unknown", null]);
+  assert.equal(operations.filter(({ tool }) => tool === write).length, 1);
 
   const callbackApp = await owner.createApplication("OAuth app", ["connections"]);
   const exchange = await owner.createAppCredential(callbackApp.id, (await owner.currentUser()).id);

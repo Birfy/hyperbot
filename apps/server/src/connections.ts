@@ -82,14 +82,13 @@ export class ConnectionStore {
   }
 
   revoke(id: string): void {
-    this.db.transaction(() => {
-      this.db.prepare("UPDATE connector_accounts SET status = 'revoked' WHERE id = ?").run(id);
-      this.db.prepare("UPDATE connector_grants SET enabled = 0 WHERE connection_id = ?").run(id);
-      this.db.prepare(`
-        UPDATE connector_links SET expires_at = 0 WHERE remote_account_id =
-          (SELECT remote_account_id FROM connector_accounts WHERE id = ?)
-      `).run(id);
-    });
+    // The Store commits these changes together with affected runs and pending actions.
+    this.db.prepare("UPDATE connector_accounts SET status = 'revoked' WHERE id = ?").run(id);
+    this.db.prepare("UPDATE connector_grants SET enabled = 0 WHERE connection_id = ?").run(id);
+    this.db.prepare(`
+      UPDATE connector_links SET expires_at = 0 WHERE remote_account_id =
+        (SELECT remote_account_id FROM connector_accounts WHERE id = ?)
+    `).run(id);
   }
 
   registerGrant(connectionId: string, botId: string, groupId: string | null, definition: ToolDefinition,

@@ -4,12 +4,14 @@ import { isObject, type ComposioProvider } from "./composio.js";
 import { field, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { Store } from "./store.js";
+import type { ToolPause } from "./tool-store.js";
 
 declare module "fastify" {
   interface FastifyContextConfig { connectorCallback?: boolean }
 }
 
-export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ComposioProvider) {
+export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ComposioProvider,
+                                      stop: (runId: string, pause?: ToolPause) => void) {
   const { connections } = store;
   const canAccess = (request: FastifyRequest) => request.principal.scopes.includes("connections");
   function owned(request: FastifyRequest, id: string) {
@@ -81,7 +83,7 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
   app.delete<{ Params: { id: string } }>("/v1/connections/:id", async (request, reply) => {
     const account = owned(request, request.params.id);
     if (!account) return issue(reply, 404, "connection_not_found");
-    connections.revoke(account.id);
+    for (const { runId, pause } of store.revokeConnection(account.id)) stop(runId, pause);
     try {
       await connector.transport.disableAccount(account.remoteId);
       return reply.code(204).send();
@@ -123,9 +125,10 @@ export function registerConnectionApi(app: FastifyInstance, store: Store, connec
   app.delete<{ Params: { id: string; grantId: string } }>("/v1/connections/:id/grants/:grantId", async (request, reply) => {
     const { id, grantId } = request.params;
     const grant = owned(request, id) && connections.grants(id).find((item) => item.id === grantId);
-    if (!grant || !canGrant(request, grant.botId, grant.groupId) || !connections.removeGrant(id, grantId)) {
-      return issue(reply, 404, "connection_grant_not_found");
-    }
+    if (!grant || !canGrant(request, grant.botId, grant.groupId)) return issue(reply, 404, "connection_grant_not_found");
+    const runs = store.removeConnectionGrant(id, grantId);
+    if (!runs) return issue(reply, 404, "connection_grant_not_found");
+    for (const { runId, pause } of runs) stop(runId, pause);
     return reply.code(204).send();
   });
 }

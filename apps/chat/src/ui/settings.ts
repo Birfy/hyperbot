@@ -1,5 +1,5 @@
 import type { AppConnection, Bot, BotTool, ConnectionGrant, ConnectionLink, ConnectorToolkit, Group, Memory } from "@hyperbot/contracts";
-import { $, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
+import { $, ChatError, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
 
 export function botAvatarUrl(bot?: Pick<Bot, "id" | "hasAvatar" | "profileVersion">) {
   return bot?.hasAvatar ? `/api/bots/${segment(bot.id)}/avatar?v=${bot.profileVersion ?? 1}` : undefined;
@@ -150,7 +150,18 @@ export async function connections(bots: Bot[], groups: Group[], link?: Connectio
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-disconnect], button[data-revoke]")) button.onclick = () => {
     const [account, grant] = (button.dataset.revoke ?? button.dataset.disconnect ?? "").split("/");
     const path = `/api/connections/${segment(account)}${grant ? `/grants/${segment(grant)}` : ""}`;
-    void api(path, undefined, "DELETE").then(() => connections(bots, groups)).catch(notice);
+    button.disabled = true;
+    void (async () => {
+      let remoteRevocationUnconfirmed = false;
+      try {
+        await api(path, undefined, "DELETE");
+      } catch (error) {
+        if (grant || !(error instanceof ChatError) || error.code !== "connection_revoked_locally") throw error;
+        remoteRevocationUnconfirmed = true;
+      }
+      await connections(bots, groups);
+      if (remoteRevocationUnconfirmed) notice("本地访问已撤销，Composio 尚未确认远端撤销。");
+    })().catch(notice).finally(() => { button.disabled = false; });
   };
   for (const grant of dialog.querySelectorAll<HTMLFormElement>("form[data-grant]")) grant.onsubmit = (event) => {
     event.preventDefault();

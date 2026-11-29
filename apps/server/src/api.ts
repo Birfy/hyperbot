@@ -205,7 +205,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     }
   });
   if (connector) {
-    registerConnectionApi(app, store, connector);
+    registerConnectionApi(app, store, connector, (id, pause) => queue.cancel(id, pause));
   } else {
     registerUnavailable(app, "app-connections", "/v1/connectors", "/v1/connections");
     app.get("/v1/connections/callback", { config: { connectorCallback: true } }, async (_request, reply) => featureUnavailable(reply, "app-connections"));

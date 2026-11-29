@@ -954,6 +954,33 @@ export class Store implements MemoryStore {
     });
   }
 
+  revokeConnection(connectionId: string): { runId: string; pause?: ToolPause }[] {
+    return this.db.transaction(() => {
+      this.connections.revoke(connectionId);
+      return this.stopConnectorRuns(connectionId, null);
+    });
+  }
+
+  removeConnectionGrant(connectionId: string, grantId: string): { runId: string; pause?: ToolPause }[] | undefined {
+    return this.db.transaction(() => {
+      if (!this.connections.removeGrant(connectionId, grantId)) return undefined;
+      return this.stopConnectorRuns(connectionId, grantId);
+    });
+  }
+
+  private stopConnectorRuns(connectionId: string, grantId: string | null) {
+    const jobs = this.db.all<Run>(`SELECT ${runColumns} FROM runs
+      WHERE state IN ('queued', 'running') AND NOT ${hasHandoffChild} AND (
+        (? IS NULL AND origin_connection_id = ?) OR EXISTS (
+          SELECT 1 FROM tool_calls call JOIN connector_grants grant ON grant.id = call.binding
+          WHERE call.run_id = runs.id AND call.attempt = runs.execution_attempt
+            AND call.status IN ('pending', 'ready', 'executing')
+            AND grant.connection_id = ? AND (? IS NULL OR grant.id = ?)
+        )
+      ) ORDER BY rowid`, grantId, connectionId, connectionId, grantId, grantId);
+    return this.settleRevokedRuns(jobs);
+  }
+
   private settleRevokedRuns(jobs: Run[]) {
     return jobs.map((run) => {
       const pause = this.tools.pause(run.id);

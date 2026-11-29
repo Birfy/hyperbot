@@ -122,6 +122,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
       return "ti_browser_github";
     },
     async disableTrigger(id) { disabledTriggers.push(id); },
+    async disableAccount() { throw new Error("remote disconnect unavailable"); },
     verifyEvent(raw, headers, key) { return verifier.verifyEvent(raw, headers, key); },
   }, readConnectorPolicy(JSON.stringify({ github: { authConfigId: "ac_browser", tools: {}, triggers: [triggerSlug] } })),
   new URL("https://hyperbot.example"), signingKey);
@@ -262,6 +263,15 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await triggerRow.getByRole("button", { name: "停用" }).click();
   await triggerRow.getByText(/· 停用$/).waitFor();
   assert.deepEqual(disabledTriggers, ["ti_browser_github"]);
+
+  await automations.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "已连接应用" }).click();
+  const connections = page.getByRole("dialog", { name: "已连接应用" });
+  await connections.getByRole("button", { name: "撤销账号" }).click();
+  await connections.getByText("还没有已授权账号。", { exact: true }).waitFor();
+  await connections.getByText("本地访问已撤销，Composio 尚未确认远端撤销。", { exact: true }).waitFor();
+  assert.equal((await sdk.listConnections())[0].status, "revoked");
+  await connections.getByRole("button", { name: "关闭" }).click();
 
   const shared = await admin.createBot("Shared Scout", "Available in the recipient's app.");
   await admin.shareBot(shared.id, app.id, user.id);
