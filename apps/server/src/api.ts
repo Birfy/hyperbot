@@ -88,7 +88,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   store.observeRuns((diagnostic) => {
     if (diagnostic.event === "run.issue") {
-      const level = diagnostic.code === "context_compressor_fallback" ? "warn" : "error";
+      const level = diagnostic.code === "context_compressor_fallback" || diagnostic.code === "memory_retriever_fallback" ? "warn" : "error";
       app.log[level](diagnostic, "Run issue");
     } else if (diagnostic.error) {
       app.log.warn(diagnostic, "Run state or delivery requires attention");

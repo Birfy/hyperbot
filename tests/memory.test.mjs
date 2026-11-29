@@ -175,8 +175,9 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   }, "Hyperbot worker listening at ");
   let app;
   t.after(async () => { await app?.close(); await rm(folder, { recursive: true, force: true }); });
-  async function open(persistentAgent, retriever = new KeywordMemories()) {
+  async function open(persistentAgent, retriever = new KeywordMemories(), memoryLookupUnavailable = false) {
     const store = new Store(database);
+    if (memoryLookupUnavailable) store.findMemories = () => { throw new Error("Fixture memory lookup is unavailable"); };
     app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
       compressor: new RecentTurns(), memories: store, retriever, persistentAgent });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -274,4 +275,31 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   await admin.deleteMemory(bot.id, otherCopy.id);
   await admin.resolveAction(selectedAction.id, { decision: "answer", text: "Continue" });
   assert.equal((await admin.waitForRun(selected.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
+
+  await app.close();
+  const brokenRetriever = {
+    retrieve(_input, candidates) {
+      candidates[0].text = "A plugin attempted to change the original note.";
+      throw new Error("Fixture ranking is unavailable");
+    },
+  };
+  ({ base, admin } = await open(true, brokenRetriever));
+  reader = new HyperbotClient(base, credential);
+  const permitted = await admin.addMemory(bot.id, "Approved public wording", { visibility: "shared", pinned: true });
+  const { runs: [fallback] } = await reader.postGroupMessage(room.id, {
+    input: "Pause with recalled memory after ranking outage", mentionedBotIds: [bot.id],
+  }, randomUUID());
+  const fallbackAction = await actionFor(reader, fallback);
+  assert.deepEqual(requests.at(-1), [permitted.text]);
+  const beforeLookupFailure = requests.length;
+  await app.close();
+  ({ base, admin } = await open(true, brokenRetriever, true));
+  reader = new HyperbotClient(base, credential);
+  const unavailable = await reader.getRun(fallback.id);
+  assert.deepEqual([unavailable.state, unavailable.error], ["interrupted", "memory_context_unavailable"]);
+  await assert.rejects(reader.resolveAction(fallbackAction.id, { decision: "answer", text: "Continue" }), { status: 409 });
+  assert.equal(requests.length, beforeLookupFailure);
+  const independent = await admin.createBot("Unaffected Bot", "Complete independent tasks.");
+  const next = await admin.createRun(independent.id, "Continue the conversation", randomUUID());
+  assert.equal((await admin.waitForRun(next.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
 });
