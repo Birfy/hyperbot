@@ -240,6 +240,7 @@ test("a run event feed replays scoped events and preserves group and application
   await owner.addGroupMember(room.id, "user", member.id);
   for (const group of [room, otherRoom]) await owner.addGroupMember(group.id, "bot", bot.id);
   assert((await reader.capabilities()).features.includes("run-event-feed"));
+  assert((await reader.capabilities()).features.includes("conversation-run-events"));
 
   const direct = await owner.sendMessage(privateChat.id, "Private task", randomUUID());
   await owner.waitForRun(direct.id, undefined, AbortSignal.timeout(5_000));
@@ -277,6 +278,33 @@ test("a run event feed replays scoped events and preserves group and application
   assert.equal(snapshot.eventCursor, firstEvents.at(-1).id);
   const replay = await throughRun(reader, { conversationId: room.id }, second, snapshot.eventCursor);
   assert.deepEqual(replay, groupEvents.filter(({ runId }) => runId === second.id));
+  const secondEvents = groupEvents.filter(({ runId }) => runId === second.id);
+  assert(secondEvents.length > 100);
+  assert.deepEqual(await Array.fromAsync(reader.events(second.id, 0, AbortSignal.timeout(5_000))), secondEvents);
+  const page = store.runEventPage(second.id, 0);
+  assert.equal(page.more, true);
+  assert.deepEqual(page.events, secondEvents.slice(0, 100));
+  assert.deepEqual(await Array.fromAsync(reader.events(second.id, page.events.at(-1).id, AbortSignal.timeout(5_000))), secondEvents.slice(100));
+  let clock = Date.now();
+  const realPage = store.runEventPage.bind(store);
+  const frozenTime = t.mock.method(Date, "now", () => clock);
+  const delayedPage = t.mock.method(store, "runEventPage", (...args) => {
+    const window = realPage(...args);
+    clock += 26_000;
+    return window;
+  });
+  try {
+    assert.deepEqual(await Array.fromAsync(reader.events(second.id, 0, AbortSignal.timeout(5_000))), secondEvents);
+  } finally {
+    delayedPage.mock.restore();
+    frozenTime.mock.restore();
+  }
+  const conversationEvents = [];
+  for await (const event of reader.conversationEvents(room.id, snapshot.eventCursor, AbortSignal.timeout(5_000))) {
+    conversationEvents.push(event);
+    if (event.id === secondEvents.at(-1).id) break;
+  }
+  assert.deepEqual(conversationEvents, secondEvents);
   await assert.rejects(reader.runEvents({ runId: direct.id }).next(), { status: 404, code: "run_not_found" });
   await assert.rejects(reader.runEvents({ conversationId: otherRoom.id }).next(), { status: 404, code: "conversation_not_found" });
   await assert.rejects(reader.runEvents({ runId: "invalid/id" }).next(), { status: 400, code: "invalid_event_filter" });
@@ -285,10 +313,15 @@ test("a run event feed replays scoped events and preserves group and application
   const cursor = replay.at(-1).id;
   const live = reader.runEvents({}, cursor, AbortSignal.timeout(5_000));
   const scoped = reader.runEvents({ conversationId: room.id }, cursor, AbortSignal.timeout(5_000));
+  const conversation = reader.conversationEvents(room.id, cursor, AbortSignal.timeout(5_000));
   try {
     const next = live.next();
     const closes = scoped.next().then(({ done }) => done, (error) => {
       assert.equal(error.status, 404);
+      return true;
+    });
+    const conversationCloses = conversation.next().then(({ done }) => done, (error) => {
+      assert.deepEqual([error.status, error.code], [404, "conversation_not_found"]);
       return true;
     });
     await owner.removeGroupMember(room.id, "user", member.id);
@@ -298,10 +331,12 @@ test("a run event feed replays scoped events and preserves group and application
     assert.equal((await next).value.runId, visible.id);
     // A filtered connection either closes after revocation or is refused if revocation wins the request race.
     assert.equal(await closes, true);
+    assert.equal(await conversationCloses, true);
     await assert.rejects(reader.runEvents({ conversationId: room.id }, cursor).next(),
       { status: 404, code: "conversation_not_found" });
   } finally {
     await live.return();
     await scoped.return();
+    await conversation.return();
   }
 });

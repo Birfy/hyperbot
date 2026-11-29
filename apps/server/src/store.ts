@@ -1682,12 +1682,17 @@ export class Store implements MemoryStore {
     if (conversationId) this.db.eventChanged(`conversation:${conversationId}`);
   }
 
-  eventsAfter(runId: string, cursor: number, deliveryPrincipal?: Principal): RunEvent[] {
-    return this.readRunEvents("run_id = ?", runId, cursor, !!deliveryPrincipal && this.deliveryOwner(runId, deliveryPrincipal));
+  eventsAfter(runId: string, cursor: number, deliveryPrincipal?: Principal, limit = -1): RunEvent[] {
+    return this.readRunEvents("run_id = ?", runId, cursor, !!deliveryPrincipal && this.deliveryOwner(runId, deliveryPrincipal), limit);
+  }
+
+  runEventPage(runId: string, cursor: number, deliveryPrincipal?: Principal) {
+    const entries = this.eventsAfter(runId, cursor, deliveryPrincipal, eventPageSize + 1);
+    return { events: entries.slice(0, eventPageSize), more: entries.length > eventPageSize };
   }
 
   conversationEventsAfter(conversationId: string, cursor: number): RunEvent[] {
-    return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor);
+    return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor, false, eventPageSize);
   }
 
   private runFeedVisibility(principal: Principal) {
@@ -1722,11 +1727,11 @@ export class Store implements MemoryStore {
       runId, ...visibility(principal), Number(this.features.enabled("group-chat")), Number(delivery), principal.userId);
   }
 
-  private readRunEvents(scope: string, id: string, cursor: number, includeDeliveries = false): RunEvent[] {
+  private readRunEvents(scope: string, id: string, cursor: number, includeDeliveries: boolean, limit: number): RunEvent[] {
     return this.db.all<RunEventRow>(`
       SELECT ${eventColumns} FROM events
-      WHERE ${scope} AND events.id > ? AND (? OR kind <> 'run.delivery_changed') ORDER BY events.id
-    `, id, cursor, Number(includeDeliveries)).map(publicRunEvent);
+      WHERE ${scope} AND events.id > ? AND (? OR kind <> 'run.delivery_changed') ORDER BY events.id LIMIT ?
+    `, id, cursor, Number(includeDeliveries), limit).map(publicRunEvent);
   }
 
   private interruptTools(runId: string): void {

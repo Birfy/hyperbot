@@ -263,7 +263,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares", "artifact-preview"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
-        ? ["conversation-messages", "message-quotes"] : []),
+        ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "bot-shares", "run-input-artifacts",
@@ -349,7 +349,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   });
   app.get<{ Params: { id: string } }>("/v1/conversations/:id/events", async (request, reply) => {
     const { id } = request.params;
-    const canRead = (principal?: Principal) => usableConversation(id, principal);
+    const canRead = (principal?: Principal) => readableConversation(id, principal);
     if (!canRead(request.principal)) return issue(reply, 404, "conversation_not_found");
     return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `conversation:${id}` },
       () => !!canRead(authorize(request)), (cursor) => ({ events: store.conversationEventsAfter(id, cursor) }));
@@ -502,8 +502,9 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       return !!principal && !!store.visibleRun(id, principal);
     }, (cursor) => {
       const terminal = isTerminal(store.getRun(id)!.state);
-      return { events: store.eventsAfter(id, cursor, follow ? authorize(request) : undefined),
-        done: terminal && !follow, idlePollMs: terminal ? 1000 : undefined };
+      const { events, more } = store.runEventPage(id, cursor, follow ? authorize(request) : undefined);
+      const finiteReplay = terminal && !follow;
+      return { events, done: finiteReplay && !more, drain: finiteReplay && more, idlePollMs: terminal ? 1000 : undefined };
     });
   });
 
