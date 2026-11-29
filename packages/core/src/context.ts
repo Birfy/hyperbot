@@ -16,6 +16,7 @@ export type SummarizeContext = (input: Readonly<{
 
 export interface ContextCompressor extends ContextStrategy {
   readonly reuseSummary?: true;
+  readonly tokenBudget?: number;
   compact(history: readonly ContextSource[], tokenBudget: number, signal?: AbortSignal,
           previous?: ContextSummary, model?: BotModel, usageHost?: ModelBudgetGrant): readonly ContextFragment[] | Promise<readonly ContextFragment[]>;
 }
@@ -61,6 +62,8 @@ export class RecentTurns implements ContextCompressor {
   readonly id = "recent-turns";
   readonly version = "1";
 
+  constructor(readonly tokenBudget?: number) {}
+
   compact(history: readonly ContextSource[], tokenBudget: number): ContextFragment[] {
     let selected: ContextFragment[] = [];
     for (const source of history.slice(-maximumFragments).reverse()) {
@@ -77,7 +80,8 @@ export class RollingSummary implements ContextCompressor {
   readonly reuseSummary = true as const;
   private readonly recent = new RecentTurns();
 
-  constructor(private summarize: SummarizeContext, readonly id = "rolling-summary", readonly version = "1") {}
+  constructor(private summarize: SummarizeContext, readonly id = "rolling-summary", readonly version = "1",
+              readonly tokenBudget?: number) {}
 
   async compact(history: readonly ContextSource[], budget: number, signal?: AbortSignal,
                 previous?: ContextSummary, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<ContextFragment[]> {

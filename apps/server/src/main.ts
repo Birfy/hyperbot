@@ -126,7 +126,6 @@ try {
     scheduleRunner: host.get(automationServices.scheduleRunner),
     maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
     shutdownDrainMs: watchParent ? 25_000 : undefined,
-    contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),
     logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },
   });
 } catch (error) {

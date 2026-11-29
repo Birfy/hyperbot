@@ -121,7 +121,7 @@ test("the execution plugin recovers an undispatched run and drains its queue wit
       executed.push(runId);
       return { protocol: 1, runId, output: "Finished." };
     },
-  }, new ContextBuilder(new RecentTurns(), 4_000), undefined, new KeywordMemories(),
+  }, new ContextBuilder(new RecentTurns(4_000)), undefined, new KeywordMemories(),
   (error) => assert.fail(String(error)), new ToolRegistry([]), host.require(persistenceServices.artifacts));
   queue.start();
   queue.start();

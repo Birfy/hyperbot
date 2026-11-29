@@ -186,8 +186,9 @@ export default {
         id: "short-agent-core-history",
         version: "1",
         reuseSummary: true,
-        compact(history, budget, signal, previous, model) {
-          return native.compact(history, Math.min(3_000, budget), signal, previous, model);
+        tokenBudget: 3_000,
+        compact(history, budget, signal, previous, model, usageHost) {
+          return native.compact(history, budget, signal, previous, model, usageHost);
         },
       });
     },

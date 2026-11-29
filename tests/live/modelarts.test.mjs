@@ -169,7 +169,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
       id: "agent-context", version: "1", requires: [agentServices.runtime], provides: [agentServices.context],
       activate(host) {
         const worker = host.require(agentServices.runtime);
-        host.provide(agentServices.context, new RollingSummary(worker.compactContext.bind(worker), "custom-agent-core-context", "1"));
+        host.provide(agentServices.context, new RollingSummary(worker.compactContext.bind(worker), "custom-agent-core-context", "1", 4_000));
       },
     }] };`);
   const answer = `BOX-${randomInt(100000, 999999)}`;
@@ -217,7 +217,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
-    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000", HYPERBOT_PROFILE: await writeProfile(folder, [extension], [], "minimal"),
+    HYPERBOT_PROFILE: await writeProfile(folder, [extension], [], "minimal"),
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
   assert(!(await client.capabilities()).features.includes("app-connections"));
@@ -229,6 +229,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
   assert(compactionCalls.some(({ selectedModel, forwarded }) => selectedModel && forwarded),
     `Agent Core's native compactor must call the selected Huawei model (${JSON.stringify(compactionCalls)})`);
   assert.equal(context.strategy.id, "custom-agent-core-context");
+  assert.equal(context.tokenBudget, 4_000);
   assert(context.fragments[0].sourceIds.includes(oldRunId));
   assert(context.modelHistory.historySummaries[0].includes(answer));
   assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));

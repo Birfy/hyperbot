@@ -56,7 +56,6 @@ interface Options extends RunToolOptions {
   identity?: IdentityProvider;
   webhookIngress?: WebhookIngress;
   maxActiveRuns?: number;
-  contextTokenBudget?: number;
   artifacts?: ArtifactStore;
   modelCatalog?: ModelCatalog;
   connector?: ConnectorGateway;
@@ -67,7 +66,7 @@ interface Options extends RunToolOptions {
 export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, agentStateChannel, runtime, compressor, memories, retriever,
   memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, token, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
   shutdownDrainMs = 5_000,
-  maxActiveRuns, contextTokenBudget = 12_000, connector: installedConnector, computers: installedComputers,
+  maxActiveRuns, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), modelCatalog, identity = nativeIdentity, webhookIngress,
   logger = { level: "warn" }, ...toolOptions }: Options) {
   const features = store.features;
@@ -108,7 +107,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       app.log.warn(diagnostic, "Run state or delivery requires attention");
     } else app.log.info(diagnostic, "Run activity");
   });
-  const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
+  const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled),
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
     else app.log.error({ event: "queue.error", code }, "Job queue failed");

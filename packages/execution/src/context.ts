@@ -15,13 +15,15 @@ export function isContextStrategy(value: unknown): value is ContextStrategy {
 
 export class ContextBuilder {
   private readonly strategy: ContextStrategy;
+  private readonly tokenBudget: number;
 
-  constructor(private compressor: ContextCompressor, private tokenBudget: number) {
+  constructor(private compressor: ContextCompressor, enabled = true) {
     if (!isContextStrategy(compressor) || typeof compressor.compact !== "function") {
       throw new Error("Context compressor requires a stable ID, version and compact implementation");
     }
-    if (!Number.isSafeInteger(tokenBudget) || tokenBudget < 0 || tokenBudget > 32_000) {
-      throw new Error("HYPERBOT_CONTEXT_TOKEN_BUDGET must be an integer from 0 to 32000");
+    this.tokenBudget = enabled ? compressor.tokenBudget ?? 12_000 : 0;
+    if (!Number.isSafeInteger(this.tokenBudget) || this.tokenBudget < 0 || this.tokenBudget > 32_000) {
+      throw new Error("Context token budget must be an integer from 0 to 32000");
     }
     this.strategy = { id: compressor.id, version: compressor.version };
   }

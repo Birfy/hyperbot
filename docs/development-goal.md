@@ -38,3 +38,5 @@ The execution queue owns wakeups, stale-run recovery, continuation compatibility
 The Agent Core state channel is a separate execution plugin. An embedding can execute native tasks and resume persisted approvals with the public API omitted.
 
 The Computer manager initializes, reconnects, and maintains per-Bot desktops through the profile lifecycle. The public API consumes the manager as a service, and embedded Agent Core tasks can use the same desktop tools without it.
+
+The context plugin selects the history budget alongside its versioned policy. The run records the budget and applies it to Agent Core compaction and fallback history.

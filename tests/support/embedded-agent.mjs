@@ -18,7 +18,7 @@ export async function openEmbeddedAgent(path, runtime, plugins = []) {
     const computers = host.get(computerServices.manager) ?? undefined;
     const { registry, desktopTools, desktopBinding } = createRunTools({ store, memories, artifacts, computers }, {});
     const issues = [];
-    const queue = host.require(executionServices.queue)(store, runtime, new ContextBuilder(new RecentTurns(), 4_000),
+    const queue = host.require(executionServices.queue)(store, runtime, new ContextBuilder(new RecentTurns(4_000)),
       memories, new KeywordMemories(), (error, _runId, code) => issues.push(code ?? error),
       registry, artifacts, 1, channel.bridge, desktopTools);
     await channel.start();

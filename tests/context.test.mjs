@@ -44,16 +44,16 @@ test("context strategies enforce the history budget, persist provenance, and pro
   }, "Hyperbot worker listening at ");
 
   let app;
-  async function open(compressor, contextTokenBudget) {
+  async function open(compressor) {
     const store = new Store(join(directory, "context.sqlite"));
-    app = createApi({ store, token, compressor, contextTokenBudget, memories: store, retriever: new KeywordMemories(),
+    app = createApi({ store, token, compressor, memories: store, retriever: new KeywordMemories(),
       runtime: new WorkerRuntime(new URL(worker.address), workerToken) });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
     return { base, client: new HyperbotClient(base, token) };
   }
   t.after(async () => { await app?.close(); });
-  const recentTurns = new RecentTurns();
-  let { base, client } = await open(recentTurns, 220);
+  const recentTurns = new RecentTurns(220);
+  let { base, client } = await open(recentTurns);
   const bot = await client.createBot("Guide", "Always use the current instruction with the Bot's charter.");
   const conversation = await client.createConversation(bot.id);
   const send = (input) => client.sendMessage(conversation.id, input, randomUUID());
@@ -86,7 +86,7 @@ test("context strategies enforce the history budget, persist provenance, and pro
   let groupMode = "gate";
   t.after(() => groupGate.resolve());
   const summary = "We discussed the format and current task earlier.";
-  const summaryCompressor = { id: "summary-plus-recent", version: "2",
+  const summaryCompressor = { id: "summary-plus-recent", version: "2", tokenBudget: 900,
     async compact(history, budget) {
       if (history[0].kind === "group_message") {
         if (groupMode === "reject") return [{ kind: "source", sourceId: older.id }];
@@ -101,11 +101,12 @@ test("context strategies enforce the history budget, persist provenance, and pro
         { kind: "source", sourceId: raw.id }];
     } };
   await app.close();
-  ({ base, client } = await open(summaryCompressor, 900));
+  ({ base, client } = await open(summaryCompressor));
   const second = await send(protectedRequest);
   await finish(second.id);
   const changed = await client.runContext(second.id);
   assert.deepEqual(changed.strategy, { id: "summary-plus-recent", version: "2" });
+  assert.equal(changed.tokenBudget, 900);
   assert.deepEqual(changed.fragments, [{ kind: "summary", sourceIds: [older.id, newest.id], text: summary },
     { kind: "source", sourceId: first.id }]);
   assert.equal(changed.estimatedTokens, estimateContextTokens(changed.modelHistory));
@@ -157,7 +158,9 @@ test("context strategies enforce the history budget, persist provenance, and pro
   assert.equal(calls.at(-1).context.history_summaries, undefined);
 
   await app.close();
-  ({ client } = await open({ id: "off-test", version: "1", compact() { throw new Error("Must not run when budget is zero"); } }, 0));
+  ({ client } = await open({ id: "off-test", version: "1", tokenBudget: 0,
+    compact() { throw new Error("Must not run when budget is zero"); },
+  }));
   await client.setBotTool(bot.id, "ask_user", true);
   const approvalRun = await send("Ask me for the deliverable format first");
   let action;
@@ -247,7 +250,7 @@ test("rolling summaries carry validated private sources beyond the raw window an
       compressor: new RollingSummary(({ previous, sources }) => {
         received.push({ previous, sources });
         return previous?.text ?? sources[0].value.input;
-      }), contextTokenBudget: 850,
+      }, "rolling-summary", "1", 850),
       runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "Acknowledged." }; } },
     });
     client = new HyperbotClient(await api.listen({ port: 0, host: "127.0.0.1" }), token);
