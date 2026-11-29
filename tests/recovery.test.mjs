@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { createApi } from "../packages/http/dist/api.js";
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
@@ -101,20 +102,22 @@ async function verifyUndispatchedRecovery(t, stopSignal) {
     import { writeFileSync } from "node:fs";
     export default {
       apiVersion: 1, id: "crash-fixture", version: "1",
-      contextCompressor: {
-        id: "wait-for-crash", version: "1",
-        compact() {
-          writeFileSync(${JSON.stringify(started)}, "");
-          return new Promise(() => {});
-        },
-      },
+      plugins: [{ id: "agent-context", version: "1", provides: [{ id: "context-compressor" }],
+        activate(host) { host.provide({ id: "context-compressor" }, {
+          id: "wait-for-crash", version: "1",
+          compact() {
+            writeFileSync(${JSON.stringify(started)}, "");
+            return new Promise(() => {});
+          },
+        }); },
+      }],
     };
   `);
-  const launch = (extensionPath = "") => start(t, process.execPath, "apps/server/dist/main.js", {
+  const launch = async (extensionPath = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
-    HYPERBOT_SERVER_EXTENSION: extensionPath, HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_COMPOSIO_API_KEY: "",
-    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_PROFILE: await writeProfile(folder, [extensionPath].filter(Boolean)), HYPERBOT_COMPOSIO_API_KEY: "",
+    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_PERSISTENT_AGENT: "1",
   }, "Hyperbot API listening at ");
   const initial = await launch(extension);
   const before = new HyperbotClient(initial.address, ownerToken);
@@ -158,8 +161,8 @@ test("graceful host shutdown stops the current Worker execution and retains queu
   const launch = () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_DB: join(directory, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
-    HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_COMPOSIO_API_KEY: "",
-    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_PERSISTENT_AGENT: "1",
+    HYPERBOT_COMPOSIO_API_KEY: "",
+    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_PERSISTENT_AGENT: "1",
   }, "Hyperbot API listening at ");
   const initial = await launch();
   const before = new HyperbotClient(initial.address, ownerToken);

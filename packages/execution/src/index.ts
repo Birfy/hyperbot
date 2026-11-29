@@ -12,3 +12,5 @@ export const executionPlugin: HyperbotPlugin = {
   provides: [executionServices.queue],
   activate(host) { host.provide(executionServices.queue, createQueue); },
 };
+
+export { toolsFromPlugins } from "./tool-plugins.js";

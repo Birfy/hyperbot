@@ -8,6 +8,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 const presets = {
   application: [],
+  personal: ["group-chat"],
   minimal: ["group-chat", "schedules", "webhooks", "app-connections", "desktop-cua"],
 } as const satisfies Record<string, readonly OptionalFeature[]>;
 type Preset = keyof typeof presets;
@@ -42,8 +43,8 @@ export async function loadProfile(env: NodeJS.ProcessEnv = process.env) {
       }
       disabled = profile.disableFeatures;
     }
-  } else throw new Error("HYPERBOT_PROFILE must be application, minimal, or a local JSON profile");
+  } else throw new Error("HYPERBOT_PROFILE must be application, personal, minimal, or a local JSON profile");
 
-  const features = new FeatureSwitches([...presets[preset], ...disabled, env.HYPERBOT_DISABLED_FEATURES ?? ""].join(","));
+  const features = new FeatureSwitches([...presets[preset], ...disabled].join(","));
   return { features, extensions };
 }

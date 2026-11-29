@@ -4,10 +4,11 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { revertBotSessions } from "./support/legacy-db.mjs";
 import { modelReply, startModelStream } from "./support/openai.mjs";
@@ -564,9 +565,9 @@ test("native approval and attachment access are rechecked after a cold Worker an
       response.end();
     } catch { response.destroy(); }
   }), releaseResume.resolve);
-  const startHost = (disabled = "") => start(t, process.execPath, "apps/server/dist/main.js", {
+  const startHost = async (disabled = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_DISABLED_FEATURES: disabled,
+    HYPERBOT_DB: dbPath, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(dirname(dbPath), [], disabled ? disabled.split(",") : []),
   }, "Hyperbot API listening at ");
 
   let host = await startHost();

@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { localAdmin } from "../packages/persistence/dist/access.js";
 import { restoreMarkerName } from "../packages/persistence/dist/data-directory.js";
 import { Store } from "../packages/persistence/dist/store.js";
@@ -62,17 +63,17 @@ test("move a live data set from native storage to extensions and restore it back
     const deletedHistory = store.memoryHistory(bot.id, removed.id);
     store.close();
 
-    const cli = (database, command, bundle, adapter = "", extra = {}) => runFile(process.execPath,
+    const cli = async (database, command, bundle, adapter = "", extra = {}) => runFile(process.execPath,
       ["apps/server/dist/backup-cli.js", command, bundle], {
-        env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: "",
-          HYPERBOT_SERVER_EXTENSIONS: adapter ? JSON.stringify([adapter]) : "", ...extra },
+        env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "",
+          HYPERBOT_PROFILE: await writeProfile(root, [adapter].filter(Boolean)), ...extra },
         timeout: 9_000,
       });
     const workerEnv = {};
-    const launch = (database, adapter = "", extra = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
+    const launch = async (database, adapter = "", extra = {}) => start(t, process.execPath, "apps/server/dist/main.js", {
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
-      HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_SERVER_EXTENSION: "",
-      HYPERBOT_SERVER_EXTENSIONS: adapter ? JSON.stringify([adapter]) : "",
+      HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "",
+      HYPERBOT_PROFILE: await writeProfile(root, [adapter].filter(Boolean)),
       HYPERBOT_PERSISTENT_AGENT: "1", ...workerEnv, ...extra,
     }, "Hyperbot API listening at ");
 
@@ -211,7 +212,7 @@ test("move a live data set from native storage to extensions and restore it back
       assert.equal(await (await client.downloadArtifact(created.id)).text(), "# New from the extension");
       await stop(host.child);
       if (mode === "memory") {
-        host = await launch(alternate, "", { HYPERBOT_DISABLED_FEATURES: "bot-memory" });
+        host = await launch(alternate, "", { HYPERBOT_PROFILE: await writeProfile(root, [], ["bot-memory"]) });
         const withoutMemory = new HyperbotClient(host.address, token);
         await assert.rejects(withoutMemory.listMemories(bot.id), { status: 503, code: "capability_unavailable" });
         assert.equal(await (await withoutMemory.downloadArtifact(created.id)).text(), "# New from the extension");

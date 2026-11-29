@@ -1,7 +1,6 @@
 import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
-import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
-import type { ArtifactStore, ComputerBackend, MemoryCapture, MemoryRetriever, MemoryStore, ScopedToolProvider, ToolProvider } from "./index.js";
+import type { ArtifactStore, MemoryStore } from "./index.js";
 
 export interface ApplicationSubject { userId: string; appId: string | null }
 
@@ -34,11 +33,6 @@ export interface SchedulePoller {
   /** Select candidate IDs. Return no credentials or run parameters. The host rechecks each rule at dispatch. */
   due(now: number, signal: AbortSignal): readonly { id: string }[] | Promise<readonly { id: string }[]>;
 }
-
-export type ContextCompressorFactory = (engine: Readonly<{
-  defaultCompressor: ContextCompressor;
-  summarize: SummarizeContext;
-}>) => ContextCompressor;
 
 export interface AttachmentTextReader extends ContextStrategy {
   supports(file: Readonly<ArtifactReference>): boolean;
@@ -95,11 +89,6 @@ export interface ConnectorTransport {
     Promise<VerifiedTriggerEvent | undefined>;
 }
 
-export interface VersionedConnectorTransport extends ConnectorTransport {
-  readonly id: string;
-  readonly version: string;
-}
-
 export type StoredMemory = Pick<Memory, "id" | "botId" | "text" | "tags" | "visibility" | "pinned" | "version"> & {
   deletedAt: string | null;
   revisions: readonly MemoryRevision[];
@@ -145,18 +134,5 @@ export interface ServerExtensionV1 {
   readonly apiVersion: 1;
   readonly id: string;
   readonly version: string;
-  readonly plugins?: readonly HyperbotPlugin[];
-  readonly contextCompressor?: ContextCompressor | ContextCompressorFactory;
-  readonly memoryRetriever?: MemoryRetriever;
-  readonly memoryCapture?: MemoryCapture;
-  readonly memoryStore?: StorageAdapter<PortableMemoryStore>;
-  readonly artifactStore?: StorageAdapter<PortableArtifactStore>;
-  readonly attachmentTextReader?: AttachmentTextReader;
-  readonly modelCatalog?: (native: ModelCatalog) => ModelCatalog;
-  readonly computerBackend?: ComputerBackend;
-  readonly desktopArchives?: DesktopArchives;
-  readonly localTools?: ToolProvider;
-  readonly toolProviders?: readonly ToolProvider[];
-  readonly scopedToolProviders?: readonly ScopedToolProvider[];
-  readonly connectorTransport?: VersionedConnectorTransport;
+  readonly plugins: readonly HyperbotPlugin[];
 }

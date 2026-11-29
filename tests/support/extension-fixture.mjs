@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { accessServices, groupServices } from "../../packages/core/dist/index.js";
+import { accessServices, agentServices, groupServices } from "../../packages/core/dist/index.js";
 
 function servicePlugin(id, service, provider) {
   return { id, version: "2", provides: [service], activate(host) { host.provide(service, provider); } };
@@ -10,15 +10,16 @@ export default {
   apiVersion: 1,
   id: "integration-fixture",
   version: "2",
-  contextCompressor: {
-    id: "custom-summary",
-    version: "2",
-    compact: (history) => [{ kind: "summary", sourceIds: [history.at(-1).id], text: "History selected by the extension." }],
-  },
-  memoryRetriever: {
-    retrieve: (_input, candidates) => candidates.filter(({ tags }) => tags.includes("extension-fixture")).map(({ text }) => text),
-  },
   plugins: [
+    servicePlugin("agent-context", agentServices.context, {
+      id: "custom-summary",
+      version: "2",
+      compact: (history) => [{ kind: "summary", sourceIds: [history.at(-1).id], text: "History selected by the extension." }],
+    }),
+    servicePlugin("bot-memory-recall", agentServices.memoryRecall, {
+      implementation: { id: "integration-fixture", version: "2" },
+      retrieve: (_input, candidates) => candidates.filter(({ tags }) => tags.includes("extension-fixture")).map(({ text }) => text),
+    }),
     servicePlugin("test-identity", accessServices.identity, {
       resolve({ authorization }) {
         if (authorization === "Bearer extended-owner") return process.env.HYPERBOT_TEST_OWNER_CREDENTIAL;

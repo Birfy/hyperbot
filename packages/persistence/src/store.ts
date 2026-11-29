@@ -13,19 +13,18 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels } from "./database.js";
-import { ActionInbox } from "./action-inbox.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
-import { AgentState, AgentStateConflict, InvalidAgentState } from "./agent-state.js";
+import { AgentStateConflict, InvalidAgentState } from "./agent-state.js";
 import { ConnectionStore } from "./connections.js";
 import { eligibleStatements } from "./memory-eligibility.js";
 import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "@hyperbot/core";
 import { GroupStore } from "./groups.js";
-import { ConversationStore } from "./conversations.js";
+import { sqliteStateFactories, type StateFactories } from "./state-plugins.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
 import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
@@ -169,51 +168,56 @@ export class Store implements MemoryStore {
   private memoryCaptureImplementation?: string;
   private readonly db: Sqlite;
   private readonly memories: SqliteMemories;
-  private readonly agentState: AgentState;
+  private readonly agentState: ReturnType<StateFactories["agentSession"]>;
   private readonly deliveries: ResultDeliveries;
   readonly access: AccessStore;
   readonly workspaces: WorkspaceStore;
-  readonly conversations: ConversationStore;
+  readonly conversations: ReturnType<StateFactories["conversation"]>;
   readonly groups: GroupStore;
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
   readonly tools: ToolStore;
-  readonly actions: ActionInbox;
+  readonly actions: ReturnType<StateFactories["approvals"]>;
   readonly connections: ConnectionStore;
   readonly connectorTriggers: ConnectorTriggerStore;
 
   constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher(),
-              private policies: StorePolicies = {}) {
+              private policies: StorePolicies = {}, factories = sqliteStateFactories) {
     this.db = new Sqlite(path);
-    this.deliveries = new ResultDeliveries(this.db, publisher);
-    this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
-    const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
-      migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
-      migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
-      migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
-      migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
-      migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
-      migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
-      migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
-      migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
-      migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
-      migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-      migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels];
-    if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
-    for (const migrate of migrations.slice(version)) migrate(this.db);
-    this.memories = new SqliteMemories(this.db);
-    this.agentState = new AgentState(this.db);
-    this.access = new AccessStore(this.db, policies.authorization);
-    this.workspaces = new WorkspaceStore(this.db, this.access);
-    this.conversations = new ConversationStore(this.db);
-    this.groups = new GroupStore(this.db, this.conversations);
-    this.webhooks = new WebhookStore(this.db);
-    this.schedules = new ScheduleStore(this.db);
-    this.tools = new ToolStore(this.db);
-    this.actions = new ActionInbox(this.db);
-    this.connections = new ConnectionStore(this.db);
-    this.connectorTriggers = new ConnectorTriggerStore(this.db);
+    try {
+      this.deliveries = new ResultDeliveries(this.db, publisher);
+      this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+      const version = this.db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
+      const migrations = [migrateV1, migrateGroups, migrateWebhooks, migrateSchedules, migrateTools, migrateConnections,
+        migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput, migrateMemorySettings,
+        migrateArtifactInputs, migrateContextSnapshots, migrateAgentState, migrateAgentPauses, migrateAgentGroupContext,
+        migrateScheduleCapabilityResult, migrateGroupResultDeliveries, migrateAutomationConversations, migrateBinaryArtifacts, migrateBotProfiles,
+        migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
+        migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
+        migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
+        migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
+        migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
+        migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
+        migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
+        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels];
+      if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
+      for (const migrate of migrations.slice(version)) migrate(this.db);
+      this.memories = new SqliteMemories(this.db);
+      this.agentState = factories.agentSession(this.db);
+      this.access = new AccessStore(this.db, policies.authorization);
+      this.workspaces = new WorkspaceStore(this.db, this.access);
+      this.conversations = factories.conversation(this.db);
+      this.groups = new GroupStore(this.db, this.conversations);
+      this.webhooks = new WebhookStore(this.db);
+      this.schedules = new ScheduleStore(this.db);
+      this.tools = new ToolStore(this.db);
+      this.actions = factories.approvals(this.db);
+      this.connections = new ConnectionStore(this.db);
+      this.connectorTriggers = new ConnectorTriggerStore(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   get eventUpdates() { return this.db.eventUpdates; }

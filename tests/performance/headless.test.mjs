@@ -172,7 +172,7 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
   const api = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(directory, "hyperbot.sqlite"),
-    HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_MAX_ACTIVE_RUNS: "2", HYPERBOT_DISABLED_FEATURES: "",
+    HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_MAX_ACTIVE_RUNS: "2",
     HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
   }, "Hyperbot API listening at ");
   try {

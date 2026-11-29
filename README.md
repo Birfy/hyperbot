@@ -62,18 +62,18 @@ The TypeScript server owns the public API, Bot and group membership, conversatio
 
 ## Plugins
 
-Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Capability implementations belong in separately buildable `@hyperbot/*` packages. Choose `minimal`, `application`, or a local JSON profile with `HYPERBOT_PROFILE`. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
+Hyperbot's architecture goal is **everything is a plugin**. `@hyperbot/runtime` starts declared dependencies, makes services available to their consumers, and unwinds registrations on shutdown or failed activation. Capability implementations belong in separately buildable `@hyperbot/*` packages. Choose `personal`, `minimal`, `application`, or a local JSON profile with `HYPERBOT_PROFILE`. The [development goal](docs/development-goal.md) tracks the remaining migrations and acceptance checks.
 
 | Capability | Built-in behavior and extension points |
 | --- | --- |
 | Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. |
-| Context | `contextCompressor` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
-| Models | `modelCatalog` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
-| Bot memory | `memoryStore`, `memoryRetriever`, and `memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
-| Tools | `localTools` replaces the bundled set. `toolProviders` adds tools enabled per Bot. `scopedToolProviders` adds tools for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
-| Files and images | `artifactStore` replaces byte storage. `attachmentTextReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
-| Bot computers | `computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `desktopArchives` handles offline profiles. The bundled backend uses Docker. |
-| Connected apps | `connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
+| Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
+| Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
+| Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |
+| Tools | `toolServices.local` replaces the bundled set. Contribute to `toolServices.registered` for per-Bot tools or `toolServices.scoped` for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
+| Files and images | `storageServices.artifactAdapter` replaces byte storage. `toolServices.attachmentReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
+| Bot computers | `platformServices.computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `platformServices.desktopArchives` handles offline profiles. The bundled backend uses Docker. |
+| Connected apps | `platformServices.connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
 | Schedules, webhooks, and delivery | `automationServices.schedulePoller` selects due candidates, `automationServices.webhookIngress` verifies signed input, and `groupServices.publisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
 | Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
@@ -82,26 +82,33 @@ Deployment operators install trusted modules through the [server extension contr
 
 ### Add a tool
 
-Save this example as `release-tools.mjs` in your checkout:
+Save this example as `release-tools.mjs` in a package that depends on `@hyperbot/core`.
 
 ```js
+import { toolServices } from "@hyperbot/core";
+
 export default {
   apiVersion: 1,
   id: "release-tools",
   version: "1",
-  toolProviders: [{
-    definitions() {
-      return [{
-        name: "release_channel",
-        version: "1",
-        description: "Read the release channel.",
-        effect: "read",
-        parameters: { type: "object", properties: {}, additionalProperties: false },
-      }];
-    },
-    async execute(_name, _input, { signal }) {
-      signal.throwIfAborted();
-      return { content: "internal" };
+  plugins: [{
+    id: "release-channel",
+    version: "1",
+    contributes: [toolServices.registered],
+    activate(host) {
+      host.contribute(toolServices.registered, {
+        definitions: () => [{
+          name: "release_channel",
+          version: "1",
+          description: "Return the configured release channel.",
+          effect: "read",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+        }],
+        async execute(_name, _parameters, context) {
+          context.signal.throwIfAborted();
+          return { content: "internal" };
+        },
+      });
     },
   }],
 };
@@ -109,8 +116,13 @@ export default {
 
 Load the module when starting the base:
 
-```sh
-HYPERBOT_SERVER_EXTENSIONS='["./release-tools.mjs"]' pnpm bot:serve
+Create a `profile.json` next to the module and launch it with `HYPERBOT_PROFILE=./profile.json pnpm bot:serve`.
+
+```json
+{
+  "base": "personal",
+  "extensions": ["./release-tools.mjs"]
+}
 ```
 
 Enable the tool in the Bot's settings or call `client.setBotTool(botId, "release_channel", true)` from an authorized SDK client. Ask the Bot which release channel it uses. Multiple tool providers can coexist with distinct names. Policies and storage adapters have one provider per port. Install only modules you trust to run in the server process. See [server extensions](docs/extensions.md) for versioning, access scopes, and storage migration.
@@ -120,24 +132,33 @@ Enable the tool in the Bot's settings or call `client.setBotTool(botId, "release
 An extension can set a smaller history budget and delegate compaction to the installed worker using the same model configuration as the Bot.
 
 ```js
+import { agentServices } from "@hyperbot/core";
+
 export default {
   apiVersion: 1,
   id: "short-history",
   version: "1",
-  contextCompressor({ defaultCompressor }) {
-    return {
-      id: "short-agent-core-history",
-      version: "1",
-      reuseSummary: true,
-      compact(history, budget, signal, previous, model) {
-        return defaultCompressor.compact(history, Math.min(3_000, budget), signal, previous, model);
-      },
-    };
-  },
+  plugins: [{
+    id: "agent-context",
+    version: "1",
+    requires: [agentServices.nativeContext],
+    provides: [agentServices.context],
+    activate(host) {
+      const native = host.require(agentServices.nativeContext);
+      host.provide(agentServices.context, {
+        id: "short-agent-core-history",
+        version: "1",
+        reuseSummary: true,
+        compact(history, budget, signal, previous, model) {
+          return native.compact(history, Math.min(3_000, budget), signal, previous, model);
+        },
+      });
+    },
+  }],
 };
 ```
 
-Save it as `short-history.mjs` and list it alongside the tool plugin in `HYPERBOT_SERVER_EXTENSIONS`. New runs use the policy automatically. The deployment's existing model credentials are shared by the Worker and its Agent Core capabilities.
+Save it as `short-history.mjs` and list it alongside the tool plugin in the profile’s `extensions` array. New runs use the policy automatically. The deployment's existing model credentials are shared by the Worker and its Agent Core capabilities.
 
 ## Documentation
 

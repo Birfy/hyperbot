@@ -2,15 +2,15 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
-import type { AuthorizationPolicy, ConnectorTransport, HandoffPolicy, IdentityProvider, MessageRouter,
-  ModelCatalog, SchedulePoller, ScheduleSource, WebhookIngress } from "./server-extension.js";
-import { pluginService } from "@hyperbot/runtime";
+import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
+  ModelCatalog, PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, StorageAdapter, WebhookIngress } from "./server-extension.js";
+import { pluginCollection, pluginService } from "@hyperbot/runtime";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
-export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport, ContextCompressorFactory,
+export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport,
   DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter, ModelCatalog,
   PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
-  VerifiedTriggerEvent, VersionedConnectorTransport, WebhookIngress } from "./server-extension.js";
+  VerifiedTriggerEvent, WebhookIngress } from "./server-extension.js";
 
 export interface ExecutionTarget {
   executionId: string;
@@ -40,6 +40,8 @@ export interface AgentCoreRuntime extends AgentRuntime {
 
 export const agentServices = Object.freeze({
   runtime: pluginService<AgentCoreRuntime>("agent-runtime"),
+  nativeContext: pluginService<ContextCompressor>("native-context-compressor"),
+  nativeModels: pluginService<ModelCatalog>("native-model-catalog"),
   context: pluginService<ContextCompressor>("context-compressor"),
   models: pluginService<ModelCatalog>("model-catalog"),
   memoryRecall: pluginService<MemoryRetriever>("memory-recall"),
@@ -48,7 +50,13 @@ export const agentServices = Object.freeze({
 
 export const platformServices = Object.freeze({
   computerBackend: pluginService<Readonly<{ backend: ComputerBackend; revision?: string }> | null>("computer-backend"),
+  desktopArchives: pluginService<DesktopArchives>("desktop-archives"),
   connectorTransport: pluginService<ConnectorTransport | null>("connector-transport"),
+});
+
+export const storageServices = Object.freeze({
+  memoryAdapter: pluginService<StorageAdapter<PortableMemoryStore>>("memory-storage-adapter"),
+  artifactAdapter: pluginService<StorageAdapter<PortableArtifactStore>>("artifact-storage-adapter"),
 });
 
 export const accessServices = Object.freeze({
@@ -67,6 +75,13 @@ export const automationServices = Object.freeze({
   schedulePoller: pluginService<SchedulePoller>("schedule-poller"),
   nativeWebhookIngress: pluginService<WebhookIngress>("native-webhook-ingress"),
   webhookIngress: pluginService<WebhookIngress>("webhook-ingress"),
+});
+
+export const toolServices = Object.freeze({
+  local: pluginService<ToolProvider>("local-tools"),
+  registered: pluginCollection<ToolProvider>("registered-tools"),
+  scoped: pluginCollection<ScopedToolProvider>("scoped-tools"),
+  attachmentReader: pluginService<AttachmentTextReader>("attachment-text-reader"),
 });
 
 export interface ToolScope {

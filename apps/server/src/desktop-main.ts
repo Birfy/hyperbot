@@ -39,14 +39,14 @@ const socket = desktopSocketPath(process.env.HYPERBOT_DESKTOP_SOCKET ?? "");
 const token = desktopToken(process.env.HYPERBOT_DESKTOP_TOKEN);
 const { features, extensions } = await loadProfile();
 if (!features.enabled("desktop-cua")) throw new Error("Desktop CUA is disabled by the Hyperbot profile");
-const { components: extension, computerBackendRevision, plugins } = await loadServerExtensions(process.env, extensions);
-const builtin = computerBackendPlugin(process.env, extension, computerBackendRevision);
+const { plugins } = await loadServerExtensions(extensions);
+const builtin = computerBackendPlugin(process.env);
 const composition = new Map([[builtin.id, builtin], ...plugins]);
 const host = await activatePlugins([...composition.values()], [platformServices.computerBackend], "required");
 let app: ReturnType<typeof createDesktopHost> | undefined;
 try {
   const binding = host.require(platformServices.computerBackend);
-  if (!binding) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computerBackend extension");
+  if (!binding) throw new Error("The desktop host requires HYPERBOT_DESKTOP_IMAGE or a computer backend plugin");
   app = createDesktopHost(binding.backend, token, Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), desktopProviderRevision(host, plugins));
   app.addHook("onClose", () => host.close());
   await mkdir(dirname(socket), { recursive: true, mode: 0o700 });

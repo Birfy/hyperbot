@@ -1,4 +1,7 @@
 import { createBackup, restoreBackup, verifyBackup } from "@hyperbot/persistence/backup";
+import { storageSelection } from "@hyperbot/persistence";
+import { platformServices, storageServices } from "@hyperbot/core";
+import { activatePlugins } from "@hyperbot/runtime";
 import { DockerDesktopArchives } from "@hyperbot/computer/archives";
 import { loadServerExtensions } from "./server-extension.js";
 import { loadProfile } from "./profile.js";
@@ -13,13 +16,26 @@ try {
   const database = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
   if (database === ":memory:" && command !== "verify") throw new Error("Backup requires a database file");
   const image = process.env.HYPERBOT_DESKTOP_IMAGE;
-  const extension = command === "verify" ? undefined
-    : (await loadServerExtensions(process.env, (await loadProfile()).extensions)).components;
-  const desktops = extension?.desktopArchives
-    ?? (command !== "verify" && image ? new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND) : undefined);
-  const summary = command === "create" ? await createBackup(database, directory, desktops, extension)
-    : command === "restore" ? await restoreBackup(directory, database, desktops, extension) : await verifyBackup(directory);
-  console.log(JSON.stringify({ command, ...summary }));
+  if (command === "verify") {
+    console.log(JSON.stringify({ command, ...await verifyBackup(directory) }));
+  } else {
+    const { plugins } = await loadServerExtensions((await loadProfile()).extensions);
+    const installed = [...plugins.values()];
+    const provided = new Set(installed.flatMap((plugin) => plugin.provides?.map(({ id }) => id) ?? []));
+    const services = [platformServices.desktopArchives, ...Object.values(storageServices)]
+      .filter(({ id }) => provided.has(id));
+    const host = await activatePlugins(installed, services, "required");
+    try {
+      const desktops = host.get(platformServices.desktopArchives)
+        ?? (image ? new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND) : undefined);
+      const storage = storageSelection(host);
+      const summary = command === "create" ? await createBackup(database, directory, desktops, storage)
+        : await restoreBackup(directory, database, desktops, storage);
+      console.log(JSON.stringify({ command, ...summary }));
+    } finally {
+      await host.close();
+    }
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Backup command failed");
   process.exitCode = 1;

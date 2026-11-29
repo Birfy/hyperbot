@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { fileURLToPath } from "node:url";
 import { createDesktopHost } from "../packages/computer/dist/desktop-host.js";
 import { RemoteComputerBackend } from "../packages/computer/dist/remote-computer.js";
@@ -185,10 +186,9 @@ test("the desktop host preserves a non-socket path and prevents a second listene
     if (host) await stop(host.child);
     await rm(dir, { recursive: true, force: true });
   });
-  const launch = () => start(t, process.execPath, "apps/server/dist/desktop-main.js", {
+  const launch = async () => start(t, process.execPath, "apps/server/dist/desktop-main.js", {
     HYPERBOT_DESKTOP_SOCKET: socket, HYPERBOT_DESKTOP_TOKEN: token, HYPERBOT_DESKTOP_IMAGE: "",
-    HYPERBOT_SERVER_EXTENSION: "",
-    HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([fileURLToPath(new URL("./support/desktop-extension.mjs", import.meta.url))]),
+    HYPERBOT_PROFILE: await writeProfile(dir, [fileURLToPath(new URL("./support/desktop-extension.mjs", import.meta.url))]),
     HYPERBOT_DOCKER_COMMAND: "/no/docker",
   }, "Hyperbot desktop host listening at ", { expectedAddress: socket });
   await writeFile(socket, "existing file");

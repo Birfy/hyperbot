@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { writeProfile } from "../support/profiles.mjs";
 import { promisify } from "node:util";
 import { seedLegacyDatabase } from "../support/legacy-db.mjs";
 import { modelReply } from "../support/openai.mjs";
@@ -97,7 +98,7 @@ test("previous and installed SDKs and independently built extensions work with t
   const toolName = "read_release_status";
   const extensionReply = "The packaged extension is active.";
   await writeFile(join(extensionDirectory, "extension.mts"), `
-    import { agentServices, automationServices, KeywordMemories, type ServerExtensionV1 } from "@hyperbot/core";
+    import { agentServices, automationServices, KeywordMemories, toolServices, type ServerExtensionV1 } from "@hyperbot/core";
     import { nativeWebhookIngress } from "@hyperbot/automation";
     import type { HyperbotPlugin } from "@hyperbot/runtime";
     class ReleaseMemories extends KeywordMemories {
@@ -107,16 +108,16 @@ test("previous and installed SDKs and independently built extensions work with t
       activate(host) { host.provide(agentServices.memoryRecall, new ReleaseMemories()); } }, {
       id: "automation-webhook", version: "2", provides: [automationServices.webhookIngress],
       activate(host) { host.provide(automationServices.webhookIngress, nativeWebhookIngress); },
-    }] satisfies HyperbotPlugin[];
-    export default {
-      apiVersion: 1, id: "release-check", version: "1", plugins,
-      toolProviders: [{
+    }, {
+      id: "release-tool", version: "1", contributes: [toolServices.registered],
+      activate(host) { host.contribute(toolServices.registered, {
         definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
           description: "Read the status of the installed candidate extension.",
           parameters: { type: "object", properties: {}, additionalProperties: false } }],
         async execute() { return { content: ${JSON.stringify(extensionReply)} }; },
-      }],
-    } satisfies ServerExtensionV1;
+      }); },
+    }] satisfies HyperbotPlugin[];
+    export default { apiVersion: 1, id: "release-check", version: "1", plugins } satisfies ServerExtensionV1;
   `);
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
     cwd: extensionDirectory, timeout: 10_000,
@@ -154,9 +155,9 @@ test("previous and installed SDKs and independently built extensions work with t
   const options = { cwd: directory };
   const hostEnv = {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PORT: "0",
-    HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
+    HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
     HYPERBOT_DESKTOP_IMAGE: "", HYPERBOT_PERSISTENT_AGENT: undefined,
-    HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "",
+    HYPERBOT_PROFILE: "application",
   };
   await runCommand(process.execPath, [serverFile, "--migrate-only"], {
     ...options, env: { ...process.env, ...hostEnv, HYPERBOT_DB: db, HYPERBOT_WORKER_URL: "http://127.0.0.1:8702" },
@@ -172,8 +173,8 @@ test("previous and installed SDKs and independently built extensions work with t
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
-  const startHost = (database = db, extension = "") => start(t, process.execPath, serverFile, {
-    ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_SERVER_EXTENSION: extension,
+  const startHost = async (database = db, extension = "") => start(t, process.execPath, serverFile, {
+    ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PROFILE: await writeProfile(directory, [extension].filter(Boolean)),
   }, "Hyperbot API listening at ", options);
   host = await startHost();
   let client = new HyperbotClient(host.address, token);

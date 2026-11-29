@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { openPersonalBot } from "../examples/personal-profile.mjs";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
@@ -50,14 +51,18 @@ test("Bot profile edits keep the computer and freeze instructions and models for
   const database = join(folder, "hyperbot.sqlite");
   const extension = join(folder, "catalog.mjs");
   await writeFile(extension, `export default { apiVersion: 1, id: "fixture-catalog", version: "1",
-    modelCatalog(native) { return { async list(signal) {
-      const result = await native.list(signal);
-      return { ...result, models: result.models.filter(({ id }) => id !== "excluded-model") };
-    } }; },
+    plugins: [{ id: "agent-models", version: "1", requires: [{ id: "native-model-catalog" }], provides: [{ id: "model-catalog" }],
+      activate(host) {
+        const native = host.require({ id: "native-model-catalog" });
+        host.provide({ id: "model-catalog" }, { async list(signal) {
+          const result = await native.list(signal);
+          return { ...result, models: result.models.filter(({ id }) => id !== "excluded-model") };
+        } });
+      } }],
   };`);
-  const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+  const openHost = async () => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
-    HYPERBOT_DB: database, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_SERVER_EXTENSION: extension,
+    HYPERBOT_DB: database, HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let client = new HyperbotClient(host.address, token);

@@ -1,13 +1,21 @@
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
-import type { PortableArtifactStore, PortableMemoryStore, ServerExtensionV1, StorageAdapter } from "@hyperbot/core";
+import { storageServices, type PortableArtifactStore, type PortableMemoryStore, type StorageAdapter } from "@hyperbot/core";
+import type { PluginContext } from "@hyperbot/runtime";
 import { Sqlite } from "./database.js";
 
 const slots = ["memoryStore", "artifactStore"] as const;
 type Slot = typeof slots[number];
 type Binding = { slot: Slot; id: string; version: string };
-export type StorageSelection = Pick<ServerExtensionV1, Slot>;
+export interface StorageSelection {
+  memoryStore?: StorageAdapter<PortableMemoryStore>;
+  artifactStore?: StorageAdapter<PortableArtifactStore>;
+}
+
+export function storageSelection(host: Pick<PluginContext, "get">): StorageSelection {
+  return { memoryStore: host.get(storageServices.memoryAdapter), artifactStore: host.get(storageServices.artifactAdapter) };
+}
 
 export interface OpenStorage {
   memories?: PortableMemoryStore;
@@ -18,7 +26,12 @@ export interface OpenStorage {
 export function configuredStorage(selection?: StorageSelection): Binding[] {
   return slots.flatMap((slot) => {
     const descriptor = selection?.[slot];
-    return descriptor ? [{ slot, id: descriptor.id, version: descriptor.version }] : [];
+    if (!descriptor) return [];
+    if (typeof descriptor.open !== "function" || ![descriptor.id, descriptor.version].every(
+      (value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value))) {
+      throw new Error(`Storage adapter ${slot} requires a stable ID, version and open method`);
+    }
+    return [{ slot, id: descriptor.id, version: descriptor.version }];
   });
 }
 

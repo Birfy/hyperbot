@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
@@ -20,7 +21,8 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
   t.after(() => rm(folder, { recursive: true, force: true }));
   await writeFile(extension, `
     import { appendFile } from "node:fs/promises";
-    export default { apiVersion: 1, id: "fixture-reader", version: "1", attachmentTextReader: {
+    const reader = { id: "attachment-text-reader" };
+    const provider = {
       id: "sample-document", version: "1", supports: ({ name }) => name.endsWith(".sample"),
       async read(file, bytes, offset, signal) {
         signal.throwIfAborted();
@@ -28,7 +30,10 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
         await appendFile(${JSON.stringify(reads)}, file.id + ":" + offset + "\\n");
         return { text: words[offset ? 1 : 0], nextOffset: offset ? null : words[0].length };
       },
-    } };
+    };
+    export default { apiVersion: 1, id: "fixture-reader", version: "1", plugins: [{
+      id: "fixture-attachment-reader", version: "1", provides: [reader], activate(host) { host.provide(reader, provider); },
+    }] };
   `);
   let image, note, file, detached;
   const model = createServer(async (request, response) => {
@@ -54,7 +59,7 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
   const token = "hyperbot-upload-owner-fixture";
   const { address: base } = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
-    HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_SERVER_EXTENSION: extension,
+    HYPERBOT_DB: ":memory:", HYPERBOT_PORT: "0", HYPERBOT_PERSISTENT_AGENT: "1", HYPERBOT_PROFILE: await writeProfile(folder, [extension]),
   }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(base, token);
   const bot = await admin.createBot("Reader", "Read attachments.");

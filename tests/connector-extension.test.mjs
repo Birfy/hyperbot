@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
@@ -23,13 +23,6 @@ test("durable connector work keeps its original transport and authorization bind
   const calls = join(folder, "calls.ndjson");
   const database = join(folder, "connector.sqlite");
   const profile = join(folder, "profile.json");
-  const plugin = join(folder, "connector.mjs");
-  await writeFile(plugin, `import fixture from ${JSON.stringify(pathToFileURL(connectorPath).href)};
-const { id: transportId, version, ...transport } = fixture.connectorTransport;
-export default { apiVersion: 1, id: fixture.id, version: "1", plugins: [{
-  id: "connector-composio", version, provides: [{ id: "connector-transport" }],
-  activate(host) { host.provide({ id: "connector-transport" }, transport); },
-}] };`);
   const token = "connector-extension-api-token";
   const workerToken = "connector-extension-worker-token";
   const modelName = "connector-extension-fixture";
@@ -57,14 +50,14 @@ export default { apiVersion: 1, id: fixture.id, version: "1", plugins: [{
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
   }, "Hyperbot worker listening at ");
   const launch = async (version, paths) => {
-    await writeFile(profile, JSON.stringify({ base: "application", extensions: paths.map((path) => path === connectorPath ? "./connector.mjs" : path) }));
+    await writeFile(profile, JSON.stringify({ base: "application", extensions: paths }));
     return start(t, process.execPath, "apps/server/dist/main.js", {
       HYPERBOT_DB: database, HYPERBOT_PORT: "0", HYPERBOT_WORKER_URL: worker.address,
       HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_PERSISTENT_AGENT: "1",
       HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_PUBLIC_URL: "https://hyperbot.example",
       HYPERBOT_COMPOSIO_TOOLKITS: JSON.stringify({ github: { authConfigId: "ac_fixture", tools: { [tool]: "write" } } }),
       HYPERBOT_TEST_CONNECTOR_VERSION: version, HYPERBOT_TEST_CONNECTOR_CALLS: calls,
-      HYPERBOT_PROFILE: profile, HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "[]",
+      HYPERBOT_PROFILE: profile,
     }, "Hyperbot API listening at ");
   };
   const readCalls = async () => (await readFile(calls, "utf8")).trim().split("\n").map((line) => JSON.parse(line));

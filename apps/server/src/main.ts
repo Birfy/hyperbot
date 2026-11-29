@@ -1,8 +1,8 @@
-import { persistenceServices, sqlitePlugin } from "@hyperbot/persistence";
+import { persistenceServices, sqlitePlugin, sqliteScheduleCandidates, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins } from "@hyperbot/runtime";
-import { accessServices, agentServices, automationServices, groupServices, platformServices } from "@hyperbot/core";
+import { accessServices, agentServices, automationServices, groupServices, platformServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
-import { executionPlugin } from "@hyperbot/execution";
+import { executionPlugin, toolsFromPlugins } from "@hyperbot/execution";
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
 import { loadServerExtensions } from "./server-extension.js";
 import { platformPlugins } from "./platform-plugins.js";
@@ -27,38 +27,36 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 }
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const { features, extensions } = await loadProfile();
-const { components: extension, modules, computerBackendRevision, toolProviderBindings, plugins } =
-  await loadServerExtensions(process.env, extensions);
+const { modules, plugins } = await loadServerExtensions(extensions);
 const migrateOnly = process.argv.includes("--migrate-only");
 const watchParent = process.env.HYPERBOT_STOP_WITH_PARENT === "1";
-const builtins = [sqlitePlugin(configuredPath, features, extension)];
+const builtins = [...sqliteStatePlugins, sqlitePlugin(configuredPath, features)];
 if (!migrateOnly) {
-  builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken), extension, true),
-    ...platformPlugins(process.env, features, extension, computerBackendRevision, [apiToken, workerToken]));
+  builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
+    ...platformPlugins(process.env, features, [apiToken, workerToken]));
   const schedules = features.enabled("schedules");
   const webhooks = features.enabled("webhooks");
   if (schedules || webhooks) {
     const { automationPlugins } = await import("@hyperbot/automation");
     builtins.push(...automationPlugins({ schedules, webhooks }));
   }
-  if (schedules) builtins.push({ id: "schedule-candidates", version: "1", provides: [automationServices.scheduleCandidates],
-    requires: [persistenceServices.store], activate(host) {
-      const state = host.require(persistenceServices.store);
-      host.provide(automationServices.scheduleCandidates, { due: (now) => state.schedules.due(now).map(({ id }) => ({ id })) });
-    },
-  });
+  if (schedules) builtins.push(sqliteScheduleCandidates);
 }
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
+  ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),
+  ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id] : []),
   ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
   ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id] : []),
-  ...(!features.enabled("desktop-cua") ? [platformServices.computerBackend.id] : []),
+  ...(!features.enabled("desktop-cua") || process.env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
   ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
   ...(!features.enabled("schedules") ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id] : []),
   ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
 ]);
 for (const plugin of plugins.values()) {
   if (plugin.provides?.some(({ id }) => disabledServices.has(id))) continue;
+  if (!features.enabled("local-tools") && plugin.contributes?.some(({ id }) =>
+    id === toolServices.registered.id || id === toolServices.scoped.id)) continue;
   composition.set(plugin.id, plugin);
 }
 const storage = Object.values(persistenceServices);
@@ -86,9 +84,7 @@ try {
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
-    attachmentTextReader: extension.attachmentTextReader,
-    localTools: extension?.localTools, toolProviders: extension?.toolProviders, scopedToolProviders: extension?.scopedToolProviders,
-    toolProviderBindings,
+    ...toolsFromPlugins(host),
     scheduleSource: host.get(automationServices.schedulePoller),
     maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
     shutdownDrainMs: watchParent ? 25_000 : undefined,

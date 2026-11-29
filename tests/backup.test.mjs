@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { writeProfile } from "./support/profiles.mjs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { localAdmin } from "../packages/persistence/dist/access.js";
@@ -165,11 +166,12 @@ test("CLI migrates two independent computer profiles between selectable archive 
   for (const { id, data } of computers) await writeFile(join(sourceProfiles, `${id}.json`), JSON.stringify(data));
 
   const extension = fileURLToPath(new URL("./support/desktop-archive-extension.mjs", import.meta.url));
-  const baseEnv = { HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_DESKTOP_IMAGE: "unused-profile:image", HYPERBOT_DESKTOP_SOCKET: "",
+  const profile = await writeProfile(root, [extension]);
+  const baseEnv = { HYPERBOT_DESKTOP_IMAGE: "unused-profile:image", HYPERBOT_DESKTOP_SOCKET: "",
     HYPERBOT_DOCKER_COMMAND: join(root, "no-docker"), HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "" };
-  const sourceEnv = { ...baseEnv, HYPERBOT_DB: original, HYPERBOT_SERVER_EXTENSION: extension,
+  const sourceEnv = { ...baseEnv, HYPERBOT_DB: original, HYPERBOT_PROFILE: profile,
     HYPERBOT_TEST_PROFILE_DIRECTORY: sourceProfiles, HYPERBOT_TEST_PROFILE_ADAPTER: "source-profile-store" };
-  const targetEnv = { ...baseEnv, HYPERBOT_DB: target, HYPERBOT_SERVER_EXTENSION: extension,
+  const targetEnv = { ...baseEnv, HYPERBOT_DB: target, HYPERBOT_PROFILE: profile,
     HYPERBOT_TEST_PROFILE_DIRECTORY: targetProfiles, HYPERBOT_TEST_PROFILE_ADAPTER: "target-profile-store" };
   const cli = (command, env) => runFile(process.execPath, ["apps/server/dist/backup-cli.js", command, bundle], {
     env: { ...process.env, ...env }, timeout: 8_000,
@@ -179,10 +181,10 @@ test("CLI migrates two independent computer profiles between selectable archive 
   assert.equal(manifest.version, 2);
   assert.equal(manifest.desktopFormat, "fixture-desktop-json-v1");
   assert.deepEqual(manifest.desktops.map(({ id }) => id), computers.map(({ id }) => id).sort());
-  assert.deepEqual(JSON.parse((await cli("verify", { ...baseEnv, HYPERBOT_SERVER_EXTENSION: join(root, "no-extension") })).stdout),
+  assert.deepEqual(JSON.parse((await cli("verify", { ...baseEnv, HYPERBOT_PROFILE: join(root, "missing-profile.json") })).stdout),
     { command: "verify", artifacts: 0, desktopProfiles: 2 });
 
-  await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_SERVER_EXTENSION: "" }),
+  await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_PROFILE: "application" }),
     { stderr: /cannot restore fixture-desktop-json-v1/ });
   const [done, pending] = manifest.desktops;
   await assert.rejects(cli("restore", { ...targetEnv, HYPERBOT_TEST_PROFILE_FAIL: pending.id }),

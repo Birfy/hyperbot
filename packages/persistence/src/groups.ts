@@ -18,7 +18,7 @@ export function conversationMessage({ groupId, ...message }: GroupMessage): Mess
 }
 
 export class GroupStore {
-  constructor(private db: Sqlite, private conversations: ConversationStore) {}
+  constructor(private db: Sqlite, private conversations: Pick<ConversationStore, keyof ConversationStore>) {}
 
   create(name: string, ownerId: string): Group {
     return this.conversations.createGroup(name, ownerId);

@@ -94,10 +94,17 @@ function artifactAdapter(directory) {
   };
 }
 
-export default {
-  apiVersion: 1, id: "portable-storage-fixture", version: "1",
-  memoryStore: process.env.HYPERBOT_TEST_STORAGE_MODE === "artifacts" ? undefined
-    : { id: "json-memory", version: process.env.HYPERBOT_TEST_STORAGE_VERSION ?? "1", open: memoryAdapter },
-  artifactStore: process.env.HYPERBOT_TEST_STORAGE_MODE === "memory" ? undefined
-    : { id: "encoded-artifacts", version: "1", open: artifactAdapter },
-};
+const memory = { id: "memory-storage-adapter" };
+const artifacts = { id: "artifact-storage-adapter" };
+const plugins = [];
+if (process.env.HYPERBOT_TEST_STORAGE_MODE !== "artifacts") plugins.push({
+  id: "fixture-memory-store", version: "1", provides: [memory], activate(host) {
+    host.provide(memory, { id: "json-memory", version: process.env.HYPERBOT_TEST_STORAGE_VERSION ?? "1", open: memoryAdapter });
+  },
+});
+if (process.env.HYPERBOT_TEST_STORAGE_MODE !== "memory") plugins.push({
+  id: "fixture-artifact-store", version: "1", provides: [artifacts], activate(host) {
+    host.provide(artifacts, { id: "encoded-artifacts", version: "1", open: artifactAdapter });
+  },
+});
+export default { apiVersion: 1, id: "portable-storage-fixture", version: "1", plugins };

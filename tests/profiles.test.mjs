@@ -45,8 +45,8 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
   const boot = (options) => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: "profile-fixture-worker-credential",
     HYPERBOT_WORKER_URL: `http://127.0.0.1:${worker.address().port}`, HYPERBOT_DB: join(folder, "state.db"),
-    HYPERBOT_PERSISTENT_AGENT: "0", HYPERBOT_SERVER_EXTENSION: "", HYPERBOT_SERVER_EXTENSIONS: "[]",
-    HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_DESKTOP_SOCKET: "", HYPERBOT_COMPOSIO_API_KEY: "",
+    HYPERBOT_PERSISTENT_AGENT: "0",
+    HYPERBOT_DESKTOP_SOCKET: "", HYPERBOT_COMPOSIO_API_KEY: "",
     HYPERBOT_COMPOSIO_TOOLKITS: "", ...options,
   }, "Hyperbot API listening at ");
   const unavailable = { status: 503, code: "capability_unavailable" };
