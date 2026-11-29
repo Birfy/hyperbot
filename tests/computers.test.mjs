@@ -14,7 +14,7 @@ import { DesktopTransportUnavailable } from "../packages/computer/dist/desktop-w
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
-import { persistenceServices, sqlitePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
+import { persistenceServices, runtimePersistencePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
 import { KeywordMemories, platformServices, RecentTurns } from "../packages/core/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
@@ -55,7 +55,7 @@ test("the Computer plugin manages isolated desktops and recovers an unavailable 
     return running();
   };
   const host = await activatePlugins([
-    ...sqliteStatePlugins, sqlitePlugin(":memory:", new FeatureSwitches()),
+    ...sqliteStatePlugins, runtimePersistencePlugin(":memory:", new FeatureSwitches()),
     computerManagerPlugin({ external: new Set(), idleMs: 500 }),
     { id: "standalone-desktop", version: "1", provides: [platformServices.computerBackend], activate(context) {
       context.provide(platformServices.computerBackend, { backend });

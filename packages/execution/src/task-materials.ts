@@ -1,6 +1,6 @@
 import { isArtifactImage, type ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, AttachmentTextReader, BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { maxComputerFrameBytes } from "@hyperbot/computer";
 
@@ -15,7 +15,7 @@ const readArtifact = {
 } satisfies ToolDefinition;
 
 export class HandoffTools implements ScopedToolProvider {
-  constructor(private store: Store) {}
+  constructor(private store: RuntimeStore) {}
 
   definitions(scope: ToolScope): BoundTool[] {
     const target = scope.groupId ? this.store.handoffTarget(scope.runId) : undefined;
@@ -44,7 +44,7 @@ export class HandoffTools implements ScopedToolProvider {
 }
 
 export class AttachmentTools implements ScopedToolProvider {
-  constructor(private store: Store, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
+  constructor(private store: RuntimeStore, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
 
   definitions(scope: ToolScope): BoundTool[] {
     if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];

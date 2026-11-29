@@ -1,5 +1,5 @@
 import type { UsageDimension, UsageQuery } from "@hyperbot/contracts";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { FastifyInstance } from "fastify";
 import { issue, validExpectedAttempt } from "./http.js";
 
@@ -12,7 +12,7 @@ function utcDay(value: string): number {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time : NaN;
 }
 
-export function registerUsageApi(app: FastifyInstance, store: Store): void {
+export function registerUsageApi(app: FastifyInstance, store: RuntimeStore): void {
   app.get<{ Querystring: UsageQuery }>("/v1/usage", async ({ principal, query }, reply) => {
     if (!principal.scopes.includes("bots") && !principal.scopes.includes("groups")) return issue(reply, 403, "scope_required");
     const { botId, groupBy } = query;

@@ -44,3 +44,5 @@ The context plugin selects the history budget alongside its versioned policy. Th
 The `@hyperbot/events` package makes notifications independently replaceable. SQLite publishes topics after commit. Subscribers keep their authorized durable cursors and continue polling if the notification transport fails.
 
 `@hyperbot/platform` assembles the built-in profile for both embedders and the public API launcher. The same execution session starts and drains the queue, schedules, automatic memory capture, and private Worker channel in each host.
+
+The profile resolves a runtime store factory before migration or activation. Execution and transport consumers use the public state operations. The bundled SQLite factory keeps its schema and transaction-bound state providers, and a replacement can open its own backend.

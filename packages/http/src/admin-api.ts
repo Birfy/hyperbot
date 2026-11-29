@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { parseApplicationOrigin, type AppScope } from "@hyperbot/contracts";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 import { field, issue, value } from "./http.js";
 import { localWorkspaceId } from "@hyperbot/persistence/access";
@@ -14,7 +14,7 @@ function parseOrigins(input: unknown): string[] | undefined {
   return origins.every((origin) => origin !== undefined) ? [...new Set(origins)] : undefined;
 }
 
-export function registerAdminApi(app: FastifyInstance, store: Store, stop: (runId: string, pause?: ToolPause) => void) {
+export function registerAdminApi(app: FastifyInstance, store: RuntimeStore, stop: (runId: string, pause?: ToolPause) => void) {
   const { access, workspaces } = store;
   app.register(async (admin) => {
     admin.addHook("onRequest", async ({ principal }, reply) => {

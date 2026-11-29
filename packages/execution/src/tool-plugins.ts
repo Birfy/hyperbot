@@ -2,7 +2,7 @@ import { toolServices, type ArtifactStore, type AttachmentTextReader, type Memor
 import { pluginService, type activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence";
 import type { FeatureSwitches } from "@hyperbot/persistence/features";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ComputerService } from "./computers.js";
 import { DesktopTools, type DesktopToolProvider } from "./computer-tools.js";
 import { MemoryTools } from "./memory-tools.js";
@@ -25,11 +25,11 @@ function validateAttachmentReader(reader?: AttachmentTextReader) {
   return reader;
 }
 
-export type DesktopToolFactory = (store: Store, computers: ComputerService, artifacts: ArtifactStore) => DesktopToolProvider;
+export type DesktopToolFactory = (store: RuntimeStore, computers: ComputerService, artifacts: ArtifactStore) => DesktopToolProvider;
 export const executionToolServices = Object.freeze({ desktop: pluginService<DesktopToolFactory>("desktop-tools") });
 
 const createDesktopTools: DesktopToolFactory = (store, computers, artifacts) => builtIn(new DesktopTools(store, computers, artifacts));
-const createMemoryTools = (store: Store, memories: MemoryStore) => new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId));
+const createMemoryTools = (store: RuntimeStore, memories: MemoryStore) => new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId));
 
 export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] {
   const { local, memory, handoff, attachments, attachmentReader } = toolServices;
@@ -134,7 +134,7 @@ export function toolsFromPlugins(host: Awaited<ReturnType<typeof activatePlugins
 }
 
 export function createRunTools({ store, memories, artifacts, computers, connector }: {
-  store: Store; memories: MemoryStore; artifacts: ArtifactStore; computers?: ComputerService; connector?: ScopedToolProvider;
+  store: RuntimeStore; memories: MemoryStore; artifacts: ArtifactStore; computers?: ComputerService; connector?: ScopedToolProvider;
 }, { profileToolProviders, localTools, toolProviders = [], scopedToolProviders = [], toolProviderBindings,
   attachmentTextReader, connectorToolBinding, desktopManagerBinding, tools }: RunToolOptions) {
   if (tools) return { registry: tools, desktopTools: undefined, desktopBinding: null };

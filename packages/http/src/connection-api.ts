@@ -3,14 +3,14 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import { field, isObject, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 
 declare module "fastify" {
   interface FastifyContextConfig { connectorCallback?: boolean }
 }
 
-export function registerConnectionApi(app: FastifyInstance, store: Store, connector: ConnectorGateway,
+export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore, connector: ConnectorGateway,
                                       stop: (runId: string, pause?: ToolPause) => void) {
   const { connections } = store;
   const remoteRevocations = new Map<string, Promise<void>>();

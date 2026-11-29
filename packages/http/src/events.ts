@@ -4,7 +4,7 @@ import { issue } from "./http.js";
 import type { EventTopic, EventUpdates } from "@hyperbot/events";
 
 type EventPage<T> = { events: T[]; scanned?: number; done?: boolean; drain?: boolean; idlePollMs?: number };
-type EventSource = { updates: EventUpdates; topic: EventTopic };
+type EventSource = { updates: Pick<EventUpdates, "wait">; topic: EventTopic };
 
 export function serveEvents<T extends { id: number }>(
   reply: FastifyReply, header: string | string[] | undefined, source: EventSource,

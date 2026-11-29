@@ -7,7 +7,7 @@ import { agentStateChannelPlugin, builtinToolPlugins, createExecutionSession, ex
   executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins,
   type ExecutionReports, type ExecutionSessionOptions } from "@hyperbot/execution";
 import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
-import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates,
+import { persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
   sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
 import { platformPlugins } from "./platform-plugins.js";
@@ -40,7 +40,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (plugins.has(plugin.id)) throw new Error(`Duplicate profile plugin: ${plugin.id}`);
     plugins.set(plugin.id, plugin);
   }
-  const builtins = [...sqliteStatePlugins, sqlitePlugin(database, features)];
+  const builtins = [...sqliteStatePlugins, runtimePersistencePlugin(database, features)];
   const replaceable = run ? builtinToolPlugins(features) : [];
   const external = new Set(plugins.keys());
   const connectorGatewayId = "connector-gateway";
@@ -72,6 +72,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (schedules) builtins.push(sqliteScheduleCandidates, sqliteConversationSchedules);
     builtins.push(...replaceable);
   }
+  replaceable.push(sqliteRuntimeStorePlugin);
   const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
   const disabledServices = new Set([
     ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),

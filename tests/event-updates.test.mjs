@@ -14,7 +14,7 @@ import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { EventUpdates, eventServices } from "../packages/events/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
-import { persistenceServices, sqlitePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
+import { persistenceServices, runtimePersistencePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
 
 test("SDK wait resumes from the last delivered event after a transient disconnect", { timeout: 8_000 }, async (t) => {
@@ -151,7 +151,7 @@ test("run, conversation and group streams wake on local commits and replay commi
   const path = join(directory, "test.sqlite");
   const bus = new EventEmitter();
   const host = await activatePlugins([
-    sqlitePlugin(path, new FeatureSwitches()), ...sqliteStatePlugins,
+    runtimePersistencePlugin(path, new FeatureSwitches()), ...sqliteStatePlugins,
     { id: "fixture-event-transport", version: "1", provides: [eventServices.transport], activate(context) {
       context.provide(eventServices.transport, {
         subscribe(topic, wake) { bus.on(topic, wake); return () => bus.off(topic, wake); },

@@ -24,6 +24,7 @@ import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
 import { platformServices } from "../../packages/core/dist/index.js";
 import { openHyperbot } from "../../packages/platform/dist/index.js";
+import { runtimeStorageFixture } from "../support/runtime-storage.mjs";
 import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
@@ -57,10 +58,11 @@ test("Huawei Cloud reads a Bot's Computer through the private channel without st
   const issues = [];
   embedded = await openHyperbot({
     database: join(folder, "state.sqlite"), worker: { url: worker.address, token },
-    plugins: [{ id: "embedded-desktop-fixture", version: "1", provides: [platformServices.computerBackend], activate(host) {
+    plugins: [runtimeStorageFixture(), { id: "embedded-desktop-fixture", version: "1", provides: [platformServices.computerBackend], activate(host) {
       host.provide(platformServices.computerBackend, { backend: desktop });
     } }],
   }, { queueError: (error) => issues.push(error) });
+  assert.equal(Object.getPrototypeOf(embedded.store), null);
   const bot = embedded.store.createBot("Embedded acceptance Bot", "Read the reference code from your own Computer. Follow the requested output format.");
   const other = embedded.store.createBot("Other Bot", "Use your own Computer.");
   embedded.store.setBotTool(bot.id, "computer_read_window", true);

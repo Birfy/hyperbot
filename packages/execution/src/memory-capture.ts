@@ -1,7 +1,7 @@
 import { agentServices, type MemoryCapture, type MemoryStore, type ModelBudgetGrant } from "@hyperbot/core";
 import { pluginService, withDeadline, type BackgroundRunner, type HyperbotPlugin } from "@hyperbot/runtime";
 import { isContextStrategy } from "./context.js";
-import type { MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
+import type { MemoryCaptureJob, RuntimeStore } from "@hyperbot/persistence";
 import { eligibleStatements } from "@hyperbot/persistence/memory-eligibility";
 import { persistenceServices } from "@hyperbot/persistence";
 import { agentStateChannelService } from "./agent-channel.js";
@@ -30,7 +30,7 @@ export const memoryCaptureRunnerPlugin: HyperbotPlugin = {
   },
 };
 
-export function createMemoryCaptureRunner(store: Store, memories: MemoryStore, capture: MemoryCapture): MemoryCaptureRunner {
+export function createMemoryCaptureRunner(store: RuntimeStore, memories: MemoryStore, capture: MemoryCapture): MemoryCaptureRunner {
   return (options) => new MemoryCaptureQueue(store, memories, capture, options);
 }
 
@@ -38,7 +38,7 @@ class MemoryCaptureQueue implements BackgroundRunner {
   private active?: Promise<void>;
   private readonly shutdown = new AbortController();
 
-  constructor(private store: Store, private memories: MemoryStore, private capture: MemoryCapture,
+  constructor(private store: RuntimeStore, private memories: MemoryStore, private capture: MemoryCapture,
               private options: Parameters<MemoryCaptureRunner>[0]) {
     if (!isContextStrategy(capture) || typeof capture.extract !== "function" || !memories.captureMemories) {
       throw new Error("Memory capture requires a versioned extractor and an idempotent memory adapter");

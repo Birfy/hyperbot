@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +13,12 @@ import { ContextBuilder } from "../packages/execution/dist/context.js";
 import { ToolRegistry } from "../packages/execution/dist/tools.js";
 import { localAdmin } from "../packages/persistence/dist/access.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
-import { persistenceServices, sqlitePlugin, sqliteScheduleCandidates, sqliteScheduleDispatch, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
+import { openSqliteRuntimeStorage, persistenceServices, runtimePersistencePlugin, sqliteScheduleCandidates,
+  sqliteScheduleDispatch, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
-import { openEmbeddedAgent } from "./support/embedded-agent.mjs";
+import { openHyperbot, migrateHyperbotProfile } from "../packages/platform/dist/index.js";
+import { runtimeStorageFixture } from "./support/runtime-storage.mjs";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
@@ -38,7 +40,7 @@ test("runtime schedule and memory runners operate without HTTP and recover autho
 
   async function open(paused) {
     host = await activatePlugins([
-      ...sqliteStatePlugins, sqlitePlugin(path, new FeatureSwitches()), sqliteScheduleCandidates, sqliteScheduleDispatch,
+      ...sqliteStatePlugins, runtimePersistencePlugin(path, new FeatureSwitches()), sqliteScheduleCandidates, sqliteScheduleDispatch,
       ...automationPlugins({ schedules: true }), scheduleRunnerPlugin, memoryCaptureRunnerPlugin,
       { id: "standalone-test-extractor", version: "1", provides: [agentServices.memoryCapture], activate(context) {
         context.provide(agentServices.memoryCapture, { id: "standalone-fixture", version: "1",
@@ -99,7 +101,7 @@ test("the execution plugin recovers an undispatched run and drains its queue wit
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-execution-queue-"));
   const path = join(directory, "runs.sqlite");
   const open = () => activatePlugins([
-    ...sqliteStatePlugins, sqlitePlugin(path, new FeatureSwitches()), executionPlugin,
+    ...sqliteStatePlugins, runtimePersistencePlugin(path, new FeatureSwitches()), executionPlugin,
   ], [executionServices.queue], "required");
   let host = await open();
   t.after(async () => {
@@ -132,7 +134,23 @@ test("the execution plugin recovers an undispatched run and drains its queue wit
   assert.deepEqual(executed, [run.id]);
 });
 
-test("embedded PersistentAgent resumes a paused tool with a new private state channel", { timeout: 45_000 }, async (t) => {
+test("profile storage replacement owns migration without initializing the configured path as SQLite", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-storage-provider-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const database = join(directory, "runtime.sqlite");
+  const paths = [];
+  await assert.rejects(migrateHyperbotProfile({ database, plugins: [runtimeStorageFixture(async () => {
+    throw new Error("Provider startup failed");
+  })] }), /Provider startup failed/);
+  await migrateHyperbotProfile({ database, plugins: [runtimeStorageFixture((options) => {
+    paths.push(options.path);
+    return openSqliteRuntimeStorage({ ...options, path: ":memory:" });
+  })] });
+  assert.deepEqual(paths, [database]);
+  await assert.rejects(access(database), { code: "ENOENT" });
+});
+
+test("embedded PersistentAgent resumes a paused tool after replacing the runtime store", { timeout: 45_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-channel-"));
   const database = join(directory, "runs.sqlite");
   const model = createServer(async (request, response) => {
@@ -148,6 +166,7 @@ test("embedded PersistentAgent resumes a paused tool with a new private state ch
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   let embedded, worker, callback, resumedCallback;
+  const issues = [];
   t.after(async () => {
     await embedded?.close();
     if (worker) await stop(worker.child);
@@ -155,7 +174,7 @@ test("embedded PersistentAgent resumes a paused tool with a new private state ch
     await rm(directory, { recursive: true, force: true });
   });
   const workerToken = randomUUID();
-  async function open() {
+  async function open(storagePlugins = []) {
     worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
       HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: "embedded-fixture",
       HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
@@ -171,7 +190,10 @@ test("embedded PersistentAgent resumes a paused tool with a new private state ch
       resumedCallback = target.nativeResume.agentHost;
       return resume(runId, continuation, replies, target);
     };
-    embedded = await openEmbeddedAgent(database, runtime);
+    embedded = await openHyperbot({ database, profile: "minimal", worker: { url: worker.address, token: workerToken }, plugins: [
+      { id: "agent-core", version: "1", provides: [agentServices.runtime], activate(host) { host.provide(agentServices.runtime, runtime); } },
+      ...storagePlugins,
+    ] }, { queueError: (error) => issues.push(error) });
   }
   await open();
   const bot = embedded.store.createBot("Embedded native Bot", "Ask for the format, then confirm it.");
@@ -189,7 +211,8 @@ test("embedded PersistentAgent resumes a paused tool with a new private state ch
   })).status, 413);
   await embedded.close();
   await stop(worker.child);
-  await open();
+  await open([runtimeStorageFixture()]);
+  assert.equal(Object.getPrototypeOf(embedded.store), null);
   const [action] = embedded.store.actions.pending(localAdmin.userId, Date.now(), (id) => embedded.store.canExecute(id), run.id);
   assert.equal(action.status, "pending");
   embedded.store.resolveAction(action, { decision: "answer", text: "Markdown" }, { id: localAdmin.userId });
@@ -201,5 +224,5 @@ test("embedded PersistentAgent resumes a paused tool with a new private state ch
   assert.equal((await fetch(resumedCallback.url, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${callback.token}` }, body: "{}",
   })).status, 401);
-  assert.deepEqual(embedded.issues, []);
+  assert.deepEqual(issues, []);
 });

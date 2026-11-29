@@ -6,7 +6,7 @@ import { withDeadline } from "@hyperbot/runtime";
 import { isWorkerMessage } from "@hyperbot/agent-core";
 import { validComputerFrame } from "@hyperbot/computer";
 import { field, issue, requestKey, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 import type { ToolRegistry } from "@hyperbot/execution/tools";
 
@@ -58,7 +58,7 @@ async function availableModels(catalog?: ModelCatalog): Promise<BotModelCatalog 
   }
 }
 
-export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRegistry, stop: (id: string, pause?: ToolPause) => void,
+export function registerBotApi(app: FastifyInstance, store: RuntimeStore, tools: ToolRegistry, stop: (id: string, pause?: ToolPause) => void,
                                modelCatalog?: ModelCatalog) {
   type BotParams = { Params: { id: string } };
 

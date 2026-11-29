@@ -1,19 +1,19 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { field, issue, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 
 declare module "fastify" {
   interface FastifyContextConfig { workspaceInvitationAcceptance?: boolean }
 }
 
-function administrativeWorkspace(store: Store, { principal }: FastifyRequest) {
+function administrativeWorkspace(store: RuntimeStore, { principal }: FastifyRequest) {
   if (!principal.scopes.includes("workspace")) return undefined;
   const workspace = store.workspaces.profile(principal.userId);
   return workspace?.role === "admin" && store.access.isHuman(principal.userId) ? workspace : undefined;
 }
 
-export function issueInvitation(store: Store, workspaceId: string, issuer: string, body: unknown, reply: FastifyReply) {
+export function issueInvitation(store: RuntimeStore, workspaceId: string, issuer: string, body: unknown, reply: FastifyReply) {
   const name = field(body, "name", 100);
   const applicationId = field(body, "applicationId", 64);
   const role = value(body, "role") ?? "member";
@@ -22,7 +22,7 @@ export function issueInvitation(store: Store, workspaceId: string, issuer: strin
   return invitation ? reply.code(201).send(invitation) : issue(reply, 404, "workspace_application_not_found");
 }
 
-export function registerWorkspaceApi(app: FastifyInstance, store: Store, stop: (id: string, pause?: ToolPause) => void) {
+export function registerWorkspaceApi(app: FastifyInstance, store: RuntimeStore, stop: (id: string, pause?: ToolPause) => void) {
   app.get("/v1/workspace", async ({ principal }, reply) =>
     store.workspaces.profile(principal.userId) ?? issue(reply, 404, "workspace_not_found"));
 

@@ -15,8 +15,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
   migrateOneTimeFollowUps } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
-import type { EventTransport } from "@hyperbot/events";
-import { maxRollingSummarySources, type ArtifactStore, type ContextSummary, type ModelUsagePolicy } from "@hyperbot/core";
+import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
+import type { RuntimeStorePolicies } from "./runtime-store.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
 import { AgentStateConflict, InvalidAgentState } from "./agent-state.js";
@@ -41,7 +41,7 @@ import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResol
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type ModelCallPurpose, type RunFailureStage, type RunOutputChange, type UsageDimension, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
-import { conversationScheduleTool, materializeContext, type ApplicationSubject, type AuthorizationPolicy, type HandoffPolicy, type MemoryStore, type MessageRouter, type ResultPublisher,
+import { conversationScheduleTool, materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
 
@@ -147,13 +147,6 @@ export type MemoryCaptureJob = { runId: string; lease: string; attempts: number 
 type GroupSubmission =
   | { dispatch: GroupDispatch; created: boolean }
   | { error: "idempotency_conflict" | "bot_not_in_group" | MessageReferenceError | "group_routing_unavailable" | "handoff_policy_denied" };
-type StorePolicies = {
-  authorization?: AuthorizationPolicy;
-  messageRouter?: MessageRouter;
-  handoffPolicy?: HandoffPolicy;
-  usagePolicy?: ModelUsagePolicy;
-  eventTransport?: EventTransport;
-};
 type AutomationTarget = Pick<ScheduleRecord, "userId" | "appId" | "botId" | "conversationId" | "groupId" | "handoffBotId" | "name">;
 type AutomationRoute = Partial<Pick<AutomationTarget, "conversationId" | "groupId" | "handoffBotId">>;
 
@@ -190,7 +183,7 @@ export class Store implements MemoryStore {
   readonly connectorTriggers: ConnectorTriggerStore;
 
   constructor(path: string, readonly features = new FeatureSwitches(), publisher: ResultPublisher = new NativeGroupPublisher(),
-              private policies: StorePolicies = {}, factories = sqliteStateFactories) {
+              private policies: RuntimeStorePolicies = {}, factories = sqliteStateFactories) {
     this.db = new Sqlite(path, undefined, policies.eventTransport);
     try {
       this.deliveries = new ResultDeliveries(this.db, publisher);

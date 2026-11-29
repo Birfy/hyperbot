@@ -345,6 +345,7 @@ test("previous and installed SDKs and independently built extensions work with t
   await writeFile(applicationFile, `
     import { registerHooks } from "node:module";
     import { setTimeout as sleep } from "node:timers/promises";
+    import { openSqliteRuntimeStorage, persistenceServices } from ${JSON.stringify(pathToFileURL(requirePlatform.resolve("@hyperbot/persistence")).href)};
     registerHooks({ resolve(specifier, context, next) {
       if (specifier === "@hyperbot/http") throw new Error("The embedded platform loaded the public API");
       return next(specifier, context);
@@ -353,8 +354,18 @@ test("previous and installed SDKs and independently built extensions work with t
     const application = await openHyperbot({
       database: process.env.HYPERBOT_DB, profile: process.env.HYPERBOT_PROFILE,
       worker: { url: process.env.HYPERBOT_WORKER_URL, token: process.env.HYPERBOT_WORKER_TOKEN },
+      plugins: [{ id: "release-runtime-store", version: "1", provides: [persistenceServices.storeFactory], activate(host) {
+        host.provide(persistenceServices.storeFactory, (options) => {
+          const storage = openSqliteRuntimeStorage(options);
+          return { ...storage, store: new Proxy(Object.create(null), { get(_target, key) {
+            const value = Reflect.get(storage.store, key);
+            return typeof value === "function" ? value.bind(storage.store) : value;
+          } }) };
+        });
+      } }],
     });
     try {
+      if (Object.getPrototypeOf(application.store) !== null) throw new Error("The packaged runtime ignored the storage provider");
       const { run } = application.store.enqueue("legacy-bot", "legacy-private", "Read the embedded release status.", "embedded-release");
       application.queue.wake();
       const signal = AbortSignal.timeout(10_000);

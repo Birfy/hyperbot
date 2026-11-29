@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { ModelBudgetGrant, SteeringPolicy, ToolScope } from "@hyperbot/core";
 import type { AgentHostGrant, WorkerToolCall } from "@hyperbot/contracts";
 import type { PreparedCall } from "@hyperbot/persistence/tool-store";
-import type { ClaimedRun, MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
+import type { ClaimedRun, MemoryCaptureJob, RuntimeStore } from "@hyperbot/persistence";
 
 export const agentStateEndpoint = "/internal/v1/agent-state";
 export type AgentStatePort = Pick<AgentStateBridge, "ready" | "open" | "openBudget">;
@@ -23,7 +23,7 @@ export class AgentStateBridge {
 
   private readonly budgets = new Map<string, { claim: ClaimedRun } | { job: MemoryCaptureJob }>();
 
-  constructor(private store: Store, private address: () => AddressInfo | string | null, private steeringPolicy?: SteeringPolicy) {}
+  constructor(private store: RuntimeStore, private address: () => AddressInfo | string | null, private steeringPolicy?: SteeringPolicy) {}
 
   ready(): boolean { return this.address() !== null; }
 

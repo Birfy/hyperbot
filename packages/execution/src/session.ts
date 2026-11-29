@@ -3,7 +3,7 @@ import type { AgentRuntime, ArtifactStore, ContextCompressor, MemoryCapture, Mem
 import type { RunFailureStage } from "@hyperbot/contracts";
 import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { failureStage } from "@hyperbot/persistence/run-diagnostics";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { BackgroundRunner } from "@hyperbot/runtime";
 import { createAgentStateChannel, type AgentStateChannelFactory } from "./agent-channel.js";
 import type { ComputerService } from "./computers.js";
@@ -21,7 +21,7 @@ export interface ExecutionSessionOptions extends RunToolOptions {
   agentStateChannel?: AgentStateChannelFactory;
   resolveRunHooks?: ResolveRunHooks;
   steeringPolicy?: SteeringPolicy;
-  store: Store;
+  store: RuntimeStore;
   runtime: AgentRuntime;
   compressor: ContextCompressor;
   memories: MemoryStore;

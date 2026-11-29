@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
 import { field, issue, requestKey, value } from "./http.js";
 import { validWallClock } from "@hyperbot/persistence/schedules";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
 
@@ -10,7 +10,7 @@ function isCadence(input: unknown): input is ScheduleCadence {
   return input === "once" || input === "daily" || input === "weekly" || input === "weekdays";
 }
 
-export function registerScheduleApi(app: FastifyInstance, store: Store, wake: () => void, clock: () => number) {
+export function registerScheduleApi(app: FastifyInstance, store: RuntimeStore, wake: () => void, clock: () => number) {
   const { schedules } = store;
 
   function owned(id: string, { principal }: FastifyRequest) {

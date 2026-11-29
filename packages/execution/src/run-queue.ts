@@ -6,7 +6,7 @@ import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hy
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
-import type { ClaimedRun, NativeAgentSnapshot, Store } from "@hyperbot/persistence/store";
+import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer";
@@ -74,7 +74,7 @@ export class Queue {
   private readonly memoryStrategy?: ContextStrategy;
 
   constructor(
-    private store: Store,
+    private store: RuntimeStore,
     private runtime: AgentRuntime,
     private contexts: ContextBuilder,
     private memories: MemoryStore | undefined,

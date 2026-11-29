@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type { Run } from "@hyperbot/contracts";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 
-export function registerSteeringApi(app: FastifyInstance, store: Store, canSteer: (run: Run) => boolean): void {
+export function registerSteeringApi(app: FastifyInstance, store: RuntimeStore, canSteer: (run: Run) => boolean): void {
   app.get<{ Params: { id: string }; Querystring: { attempt?: string } }>("/v1/runs/:id/steering", async ({ params, principal, query }, reply) => {
     const attempt = query.attempt === undefined ? undefined : /^\d+$/.test(query.attempt) ? Number(query.attempt) : NaN;
     if (!validExpectedAttempt(attempt)) return issue(reply, 400, "invalid_run_attempt");

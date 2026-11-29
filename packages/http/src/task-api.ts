@@ -3,7 +3,7 @@ import { isArtifactImage, maxUploadBytes } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Artifact, ArtifactPreview } from "@hyperbot/contracts";
 import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 import type { ToolRegistry } from "@hyperbot/execution/tools";
 import { featureUnavailable } from "./features.js";
@@ -23,7 +23,7 @@ function getResolution(action: ActionRequest, body: unknown): ActionResolution |
   return undefined;
 }
 
-export function registerTaskApi(app: FastifyInstance, store: Store, registry: ToolRegistry,
+export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, registry: ToolRegistry,
                                 artifacts: ArtifactStore, wake: () => void,
                                 authorize: (request: FastifyRequest) => Principal | undefined,
                                 stop: (id: string, pause?: ToolPause) => void) {

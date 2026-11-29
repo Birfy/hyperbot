@@ -4,7 +4,7 @@ import { ComputerBackendChanged, ComputerError, type ComputerService } from "./c
 import { computerInputSchema, parseComputerInput } from "@hyperbot/computer";
 import { browserInput, browserRead, parseBrowserCommand } from "@hyperbot/computer";
 import { DesktopTransportUnavailable, safeDesktopAppName } from "@hyperbot/computer";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 
 const definitions = [
@@ -63,7 +63,7 @@ function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
 }
 
 export class DesktopTools implements ToolProvider {
-  constructor(private store: Store, private computers: ComputerService, private artifacts: ArtifactStore) {}
+  constructor(private store: RuntimeStore, private computers: ComputerService, private artifacts: ArtifactStore) {}
 
   bindRun(runId: string): void { this.computers.bindRun(runId); }
 

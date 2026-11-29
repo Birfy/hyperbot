@@ -131,7 +131,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Connected apps | `connectorServices.gateway` selects the connected-app gateway. `platformServices.connectorTransport` selects the provider for account linking, tool execution, and events. The bundled transport uses Composio. |
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
 | Schedules, webhooks, and delivery | `automationServices.scheduleRunner` manages polling, `schedulePoller` selects candidates, and `scheduleDispatch` admits due work transactionally. Webhook verification and group delivery have their own provider ports. |
-| Conversations, sessions, and approvals | `stateServices` supplies transaction-bound providers for message storage, Agent sessions, and approval receipts. |
+| Runtime storage | `persistenceServices.storeFactory` opens the run store through the public `RuntimeStore` interface. The bundled SQLite provider composes its conversation, Agent session, and approval records through `stateServices`. |
 | Event notifications | `eventServices.transport` supplies wakeups for committed topics. Event replay and access checks use the durable log. |
 | Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
 

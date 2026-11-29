@@ -4,7 +4,7 @@ import type { Principal } from "@hyperbot/persistence/access";
 import { serveEvents } from "./events.js";
 import { sendBotAvatar } from "./bot-api.js";
 import { field, issue, requestKey, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 import { featureUnavailable } from "./features.js";
 import { conversationMessage } from "@hyperbot/persistence/groups";
@@ -31,7 +31,7 @@ function isKind(kind: string): kind is MemberKind {
   return kind === "user" || kind === "bot";
 }
 
-export function registerGroupApi(app: FastifyInstance, store: Store, wake: () => void,
+export function registerGroupApi(app: FastifyInstance, store: RuntimeStore, wake: () => void,
                                  authorize: (request: FastifyRequest) => Principal | undefined,
                                  stop: (id: string, pause?: ToolPause) => void) {
   const { groups } = store;
@@ -128,7 +128,7 @@ export function registerGroupApi(app: FastifyInstance, store: Store, wake: () =>
   });
 }
 
-export function submitGroupMessage(store: Store, wake: () => void, id: string,
+export function submitGroupMessage(store: RuntimeStore, wake: () => void, id: string,
                                    request: FastifyRequest, reply: FastifyReply, canonical = false) {
   const key = request.headers["idempotency-key"];
   if (!requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");

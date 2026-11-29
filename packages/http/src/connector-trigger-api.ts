@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ConnectorGateway, VerifiedTriggerEvent } from "@hyperbot/composio/gateway";
 import { field, isObject, issue, requestKey, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
 import { payloadDigest, WebhookVerificationAborted, withWebhookVerification } from "@hyperbot/persistence/webhooks";
@@ -11,7 +11,7 @@ function requestDigest(input: unknown): string {
     ? Object.fromEntries(Object.keys(entry).sort().map((field) => [field, entry[field]])) : entry)));
 }
 
-export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, connector: ConnectorGateway,
+export function registerConnectorTriggerApi(app: FastifyInstance, store: RuntimeStore, connector: ConnectorGateway,
                                              wake: () => void, stopping: AbortSignal) {
   const secret = connector.webhookSecret;
   if (!secret) return;

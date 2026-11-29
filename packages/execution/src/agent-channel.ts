@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { SteeringPolicy } from "@hyperbot/core";
 import { persistenceServices } from "@hyperbot/persistence";
 import { AgentStateConflict, InvalidAgentState } from "@hyperbot/persistence/agent-state";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { AgentStateBridge, agentStateEndpoint, type AgentStatePort } from "./agent-state.js";
 
@@ -30,7 +30,7 @@ export const agentStateChannelPlugin: HyperbotPlugin = {
   },
 };
 
-export function createAgentStateChannel(store: Store, steering?: SteeringPolicy): AgentStateChannel {
+export function createAgentStateChannel(store: RuntimeStore, steering?: SteeringPolicy): AgentStateChannel {
   const bridge = new AgentStateBridge(store, () => server.address(), steering);
   const server = createServer({
     headersTimeout: 5_000, requestTimeout: 10_000, connectionsCheckingInterval: 1_000,

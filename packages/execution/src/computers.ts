@@ -4,7 +4,7 @@ import { platformServices, type ComputerBackend, type DesktopBrowserCommand, typ
 import { persistenceServices } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin, type PluginContext } from "@hyperbot/runtime";
 import type { Principal } from "@hyperbot/persistence/access";
-import type { ComputerHandbackAction, Store } from "@hyperbot/persistence/store";
+import type { ComputerHandbackAction, RuntimeStore } from "@hyperbot/persistence";
 import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "@hyperbot/computer";
 
 type Identity = { id: string; botId: string };
@@ -71,7 +71,7 @@ export class ComputerManager {
   private connectionEpoch = 0;
   private readonly shutdown = new AbortController();
 
-  constructor(private store: Store, private backend: ComputerBackend, private maxActive = 2,
+  constructor(private store: RuntimeStore, private backend: ComputerBackend, private maxActive = 2,
               private idleMs = 10 * 60_000, private clock: () => number = Date.now, private providerRevision = "embedded") {
     if (!Number.isSafeInteger(maxActive) || maxActive < 1 || maxActive > 20
       || !Number.isSafeInteger(idleMs) || idleMs < 500) throw new Error("Invalid desktop capacity or idle timeout");

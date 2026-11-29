@@ -13,7 +13,7 @@ import { loadServerExtension, loadServerExtensions } from "../packages/platform/
 import { agentPlugins } from "../packages/agent-core/dist/index.js";
 import { createApi } from "../packages/http/dist/api.js";
 import { toolsFromPlugins } from "../packages/execution/dist/index.js";
-import { persistenceServices, sqlitePlugin, sqliteStateFactories, sqliteStatePlugins, stateServices } from "../packages/persistence/dist/index.js";
+import { persistenceServices, runtimePersistencePlugin, sqliteStateFactories, sqliteStatePlugins, stateServices } from "../packages/persistence/dist/index.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
 import { localAdmin } from "../packages/persistence/dist/access.js";
 import { Store } from "../packages/persistence/dist/store.js";
@@ -94,7 +94,7 @@ test("a profile can replace conversation storage while retaining the SQLite tran
   const calls = [];
   const plugins = new Map(sqliteStatePlugins.map((plugin) => [plugin.id, plugin]));
   plugins.set(custom.id, custom);
-  const host = await activatePlugins([sqlitePlugin(":memory:", new FeatureSwitches()), ...plugins.values()], [persistenceServices.store]);
+  const host = await activatePlugins([runtimePersistencePlugin(":memory:", new FeatureSwitches()), ...plugins.values()], [persistenceServices.store]);
   t.after(() => host.close());
   const store = host.require(persistenceServices.store);
   const bot = store.createBot("State fixture", "Reply briefly.");

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { WebhookIngress } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
 import { isWebhookEventId } from "@hyperbot/automation";
@@ -13,7 +13,7 @@ declare module "fastify" {
 
 const payloadFieldPattern = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
 
-export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () => void, verifier: WebhookIngress,
+export function registerWebhookApi(app: FastifyInstance, store: RuntimeStore, wake: () => void, verifier: WebhookIngress,
                                    stopping: AbortSignal) {
   const { webhooks } = store;
   app.get<{ Querystring: { includeLatest?: string } }>("/v1/webhooks", async ({ principal, query }, reply) => {

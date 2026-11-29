@@ -2,7 +2,7 @@ import type { BotModel, ContextFragment, ContextSource, ContextStrategy } from "
 import { estimateContextTokens, materializeContext, RecentTurns, type ContextCompressor, type ContextSummary, type ModelBudgetGrant } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 
-import type { ContextSnapshot } from "@hyperbot/persistence/store";
+import type { ContextSnapshot } from "@hyperbot/persistence";
 
 const fallback = new RecentTurns();
 const strategyPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { MemorySettings, MemorySource } from "@hyperbot/contracts";
 import type { MemoryStore } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 
 function settings(body: unknown): MemorySettings | undefined {
   const visibility = value(body, "visibility");
@@ -19,7 +19,7 @@ function settings(body: unknown): MemorySettings | undefined {
   };
 }
 
-export function registerMemoryApi(app: FastifyInstance, store: Store, memories: MemoryStore, captureAvailable = false): void {
+export function registerMemoryApi(app: FastifyInstance, store: RuntimeStore, memories: MemoryStore, captureAvailable = false): void {
   type BotParams = { id: string };
   type EntryParams = BotParams & { memoryId: string };
   const owner = ({ principal }: FastifyRequest, botId: string) =>

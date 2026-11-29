@@ -5,7 +5,7 @@ import { platformServices, type BoundTool, type ConnectorTransport, type ScopedT
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence";
 import type { AccountRecord, GrantRecord } from "@hyperbot/persistence/connections";
-import type { Store } from "@hyperbot/persistence/store";
+import type { RuntimeStore } from "@hyperbot/persistence";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -76,7 +76,7 @@ export function readConnectorPolicy(input: string): ConnectorPolicy {
 export class ComposioProvider implements ScopedToolProvider {
   private readonly transportIdentity: readonly string[] | undefined;
 
-  constructor(private store: Store, readonly transport: ConnectorTransport, readonly policy: ConnectorPolicy,
+  constructor(private store: RuntimeStore, readonly transport: ConnectorTransport, readonly policy: ConnectorPolicy,
               readonly publicUrl: URL, readonly webhookSecret?: string, pluginIdentity?: readonly string[]) {
     const identity = [...pluginIdentity ?? []];
     if ("id" in transport && typeof transport.id === "string" && "version" in transport && typeof transport.version === "string") {
