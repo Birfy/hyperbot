@@ -639,6 +639,13 @@ HYPERBOT_LIVE_GROUP_ACCEPTANCE=1 node --test --test-name-pattern='^Huawei Cloud 
 HYPERBOT_LIVE_GROUP_MODEL=1 node --test --test-name-pattern='^Huawei Cloud and a signed fixture event' tests/live/desktops.test.mjs
 ```
 
+要在同一条晨报链里使用真实华为云、真实 Composio 仓库读取和两台 Linux 桌面，同时保留签名测试事件作为入口，可启用只读联测。该模式使用已授权的 Composio 测试账号，GitHub 测试仓库只读，Composio 订阅在本地模拟。其报告独立保存在 `test-results/performance/model-connector-read-group.json` 和 `test-results/diagnostics/model-connector-read-group.json`。
+
+```sh
+HYPERBOT_LIVE_GROUP_ACCEPTANCE=0 HYPERBOT_LIVE_GROUP_CONNECTOR_READ=1 \
+  node --env-file=.env.composio --test --test-name-pattern='^Huawei Cloud and read-only Composio' tests/live/desktops.test.mjs
+```
+
 ### 性能基线
 
 ```sh

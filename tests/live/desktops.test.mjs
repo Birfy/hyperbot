@@ -35,8 +35,10 @@ const accessToken = "docker-desktop-test-owner-token";
 const runFile = promisify(execFile);
 const fixtureUrl = "http://127.0.0.1:8765";
 const liveBriefing = process.env.HYPERBOT_LIVE_GROUP_ACCEPTANCE === "1";
-const liveModel = liveBriefing || process.env.HYPERBOT_LIVE_GROUP_MODEL === "1";
-const groupReportName = liveBriefing ? "live-group" : "model-group";
+const liveConnectorRead = process.env.HYPERBOT_LIVE_GROUP_CONNECTOR_READ === "1";
+if (liveBriefing && liveConnectorRead) throw new Error("Select either the GitHub commit test or the read-only group test");
+const liveModel = liveBriefing || liveConnectorRead || process.env.HYPERBOT_LIVE_GROUP_MODEL === "1";
+const groupReportName = liveBriefing ? "live-group" : liveConnectorRead ? "model-connector-read-group" : "model-group";
 if (liveModel && existsSync(".env")) process.loadEnvFile();
 const githubEnvironment = { HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN,
   GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY };
@@ -427,19 +429,20 @@ test("two real Linux desktops isolate files and login through host restart, slee
 });
 
 test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
+  : liveConnectorRead ? "Huawei Cloud and read-only Composio deliver a reviewed briefing from a signed fixture event through two desktops"
   : liveModel ? "Huawei Cloud and a signed fixture event deliver a reviewed briefing through two desktops"
     : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
   { timeout: liveModel ? 900_000 : 150_000 }, async (t) => {
   const startedAt = performance.now();
   const cloud = liveModel ? modelArtsSettings() : undefined;
-  const connection = liveBriefing ? composioSettings() : undefined;
+  const connection = liveBriefing || liveConnectorRead ? composioSettings() : undefined;
   const repository = connection?.repository ?? { owner: "fixture-owner", repo: "morning-report" };
-  const pushToken = connection && githubAcceptanceToken(repository, githubEnvironment);
+  const pushToken = liveBriefing ? githubAcceptanceToken(repository, githubEnvironment) : undefined;
   const readRepo = "GITHUB_GET_A_REPOSITORY";
   const trigger = "GITHUB_COMMIT_EVENT";
   const authConfigId = connection?.authConfigId ?? "ac_desktop_fixture";
   const connectedAccountId = connection?.remoteId ?? "ca_desktop_fixture";
-  const remoteTriggerId = connection ? await activeGithubTrigger(connection, process.env.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID?.trim())
+  const remoteTriggerId = liveBriefing ? await activeGithubTrigger(connection, process.env.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID?.trim())
     : "ti_desktop_fixture";
   const signingSecret = randomBytes(32).toString("hex");
   const repositoryReads = [];
@@ -684,7 +687,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     ...target("download", "report.bin", true), name: "Commit report",
     connectionId: account.id, trigger, triggerConfig: repository, payloadFields: ["message"],
   };
-  if (connection) {
+  if (liveBriefing) {
     assert.ok(store.canConfigureAutomation(principal, scout.id, triggerSpec));
     assert.ok(store.connectorTriggers.save(triggerSpec, principal, remoteTriggerId));
   } else await owner.createConnectorTrigger(triggerSpec);
@@ -695,7 +698,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
     name: "通用晨报 Webhook", authentication: "bearer", payloadFields: ["message"] });
   const triggerStartedAt = performance.now();
-  const triggerReceipt = connection ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
+  const triggerReceipt = liveBriefing ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
     signal: AbortSignal.any([t.signal, AbortSignal.timeout(240_000)]),
   }) : {
     id: "fixture-commit-1", type: "composio.trigger.message", timestamp: new Date().toISOString(), data: { message: "Report available" },
@@ -719,7 +722,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   assert.equal(accepted.status, 202);
   const parent = await owner.getRun((await accepted.json()).runId);
   assert.equal(parent.triggerSource, "composio");
-  if (connection) assert.ok(parent.input.includes(triggerReceipt.data.message), "The run did not receive the GitHub commit message");
+  assert.ok(parent.input.includes(triggerReceipt.data.message), "The run did not receive the accepted event message");
   const stageTimeout = cloud ? 100_000 : 16_000;
   function toolResponse(body, name, predicate = () => true) {
     const callIds = new Set(body.messages.flatMap(({ tool_calls = [] }) => tool_calls).filter(({ function: call }) => call.name === name)
@@ -805,13 +808,26 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
       await expectComposioDuplicate();
       await eventually("Reviewer desktop did not show the login fixture", async () =>
         (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n").includes("/review [empty]"));
-      const loginFrame = await screenshot(await owner.computerFrame(reviewer.id));
+      async function reviewFrame() {
+        try { return await screenshot(await owner.computerFrame(reviewer.id)); }
+        catch (error) {
+          if (error.status !== 503 || error.code !== "computer_frame_unavailable") throw error;
+          return undefined;
+        }
+      }
+      let loginFrame;
+      await eventually("The login frame was unavailable", async () => {
+        loginFrame = await reviewFrame();
+        return !!loginFrame;
+      });
       await owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "text", text: "fixture-review-code" });
       await owner.sendComputerInput(reviewer.id, ownerLease.token, { type: "key", keys: ["Enter"] });
       await eventually("Human input did not finish the login on the reviewer's browser", async () =>
         (await docker("exec", second, "cat", "/home/desktop/browser-observed")).split("\n").includes("/review fixture_review=granted"));
-      await eventually("Authenticated page was not visible", async () =>
-        !(await screenshot(await owner.computerFrame(reviewer.id))).equals(loginFrame));
+      await eventually("Authenticated page was not visible", async () => {
+        const frame = await reviewFrame();
+        return !!frame && !frame.equals(loginFrame);
+      });
       assert.equal(requests.length, before);
       assert.equal((await owner.getRun(reviewId)).state, "waiting_user");
       await owner.returnComputer(reviewer.id, ownerLease.token);
@@ -961,7 +977,8 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     assert(forwardedCompletions > 0 && repositoryReads.length >= 3 && repositoryReads.every((name) => name === repository.repo));
     await writePerformanceReport(`test-results/performance/${groupReportName}.json`, {
       model: cloud.model, endpointType: cloud.endpointType,
-      triggerSource: connection ? "composio-realtime-github-commit" : "signed-fixture-event",
+      triggerSource: liveBriefing ? "composio-realtime-github-commit" : "signed-fixture-event",
+      repositorySource: connection ? "composio-read-only" : "fixture",
       webhook: "locally-signed-v3", triggerReceivedMs,
       providerCompletions: forwardedCompletions, connectorReads: repositoryReads.length,
       rootRuns: [parent.id, occurrence.runId, genericRunId],
