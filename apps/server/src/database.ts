@@ -780,3 +780,14 @@ export function migrateRunAttemptExecutions(db: Sqlite): void {
     PRAGMA user_version = 38;
   `));
 }
+
+export function migrateConversationCreationRequests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_creation_requests (
+      owner_id TEXT NOT NULL, bot_id TEXT NOT NULL, application_scope TEXT NOT NULL,
+      request_key TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      PRIMARY KEY (owner_id, bot_id, application_scope, request_key)
+    ) STRICT;
+    PRAGMA user_version = 39;
+  `));
+}

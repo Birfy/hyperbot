@@ -18,7 +18,11 @@ export function createTaskApp(options: LocalAppOptions): LocalApp {
   app.post<{ Body: { name: string; instructions: string } }>("/api/bots", ({ body, localClient: client }) =>
     client.createBot(body.name, body.instructions));
   app.get<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.listConversations(params.id));
-  app.post<Id>("/api/bots/:id/conversations", ({ params, localClient: client }) => client.createConversation(params.id));
+  app.post<Id & { Body: Partial<Key> }>("/api/bots/:id/conversations", ({ body, params, localClient: client }, reply) => {
+    const key = body?.key;
+    if (key !== undefined && !validKey(key)) return reply.code(400).send({ error: "invalid_request" });
+    return client.createConversation(params.id, key);
+  });
   app.get<{ Querystring: { before?: string; state?: RunState } }>("/api/runs", ({ query, localClient: client }) =>
     client.runs({ before: query.before, state: query.state, limit: 30 }));
   app.post<{ Body: Key & RunOptions & { botId: string; input: string } }>("/api/runs", ({ body, localClient: client }, reply) => {

@@ -256,6 +256,15 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByText("独立任务已完成。", { exact: true }).waitFor();
   const retryInput = "发送回执丢失后重试";
   const conversationsBefore = (await sdk.listConversations(bot.id)).length;
+  let createdConversation;
+  const conversationPath = `**/api/bots/${bot.id}/conversations`;
+  await page.route(conversationPath, async (route) => {
+    if (route.request().method() !== "POST" || createdConversation) return route.continue();
+    const accepted = await route.fetch();
+    assert.equal(accepted.ok(), true);
+    createdConversation = await accepted.json();
+    await route.abort();
+  });
   let acceptedRun;
   const runPath = "**/api/runs";
   await page.route(runPath, async (route) => {
@@ -274,13 +283,20 @@ test("task workbench and chat continue the same authorized Agent Core run across
   }
   await sendWithoutOpeningResult();
   await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
-  assert(acceptedRun?.conversationId);
+  assert(createdConversation?.id);
+  assert.equal(acceptedRun, undefined);
+  assert.equal((await sdk.listConversations(bot.id)).length, conversationsBefore + 1);
+  await page.reload();
+  await sendWithoutOpeningResult();
+  await page.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  assert.equal(acceptedRun?.conversationId, createdConversation.id);
   await page.reload();
   await sendWithoutOpeningResult();
   await page.getByRole("heading", { name: retryInput, exact: true }).waitFor();
   assert(page.url().endsWith(`#run/${acceptedRun.id}`));
   assert.equal((await sdk.listConversations(bot.id)).length, conversationsBefore + 1);
   await page.unroute(runPath);
+  await page.unroute(conversationPath);
   await page.getByLabel("任务状态").selectOption("waiting_user");
   const queue = page.locator("#task-list");
   await queue.getByRole("button", { name: /留在待办/ }).click();

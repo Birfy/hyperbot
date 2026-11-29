@@ -418,8 +418,8 @@ export class HyperbotClient {
     await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
   }
 
-  createConversation(botId: string): Promise<Conversation> {
-    return this.request("/v1/conversations", { botId });
+  createConversation(botId: string, key?: string): Promise<Conversation> {
+    return this.request("/v1/conversations", { botId }, key);
   }
 
   listConversations(botId: string): Promise<Conversation[]> {
@@ -597,7 +597,7 @@ export class HyperbotClient {
   private async request<T>(path: string, data?: object, key?: string, signal?: AbortSignal): Promise<T> {
     const headers = new Headers();
     if (data) headers.set("content-type", "application/json");
-    if (key) headers.set("idempotency-key", key);
+    if (key !== undefined) headers.set("idempotency-key", key);
     const response = await this.fetch(path, {
       method: data ? "POST" : "GET", headers, body: data ? JSON.stringify(data) : undefined, signal,
     });

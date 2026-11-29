@@ -77,6 +77,35 @@ test("schema v1 upgrades in place and migrated private submissions stay idempote
   assert.deepEqual(store.conversations.messages("legacy-private"), messages);
 });
 
+test("private conversation creation keys survive concurrent requests and restart", async (t) => {
+  const path = await tempDb(t);
+  const token = "idempotent-conversation-owner-fixture";
+
+  async function start() {
+    const store = new Store(path);
+    const app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      runtime: { async execute() { assert.fail("Creating a conversation should not execute a run"); } } });
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    return { app, client: new HyperbotClient(address, token) };
+  }
+
+  let service = await start();
+  t.after(() => service.app.close());
+  const bot = await service.client.createBot("Writer", "Reply");
+  const anotherBot = await service.client.createBot("Reader", "Reply");
+  const key = "create-task-conversation";
+  const created = await Promise.all(Array.from({ length: 3 }, () => service.client.createConversation(bot.id, key)));
+  assert.deepEqual(created, [created[0], created[0], created[0]]);
+  assert.notEqual((await service.client.createConversation(anotherBot.id, key)).id, created[0].id);
+  assert.notEqual((await service.client.createConversation(bot.id)).id, created[0].id);
+  await assert.rejects(service.client.createConversation(bot.id, ""), { status: 400, code: "invalid_idempotency_key" });
+  await service.app.close();
+
+  service = await start();
+  assert.deepEqual(await service.client.createConversation(bot.id, key), created[0]);
+  assert.equal((await service.client.listConversations(bot.id)).length, 2);
+});
+
 test("the same conversation API sends private and group messages, scopes keys and replays authorized history", async (t) => {
   const store = new Store(":memory:");
   const token = "unified-conversation-owner-fixture";

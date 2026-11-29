@@ -373,7 +373,7 @@ function newTask(botId = "", initialFile?: Artifact) {
       const pending = await pendingTasks.prepare([activeWorkspace.user.id, bot, input, target, artifactIds]);
       if (workspace !== activeWorkspace || !form.isConnected || !dialog.open) return;
       if (target === "new" && !pending.conversationId) {
-        pending.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, {})).id;
+        pending.conversationId = (await api<Conversation>(`/api/bots/${segment(bot)}/conversations`, { key: pending.key })).id;
         if (workspace !== activeWorkspace || !form.isConnected || !dialog.open) return;
         pendingTasks.save(pending);
       }

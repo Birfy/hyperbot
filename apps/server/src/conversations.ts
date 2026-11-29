@@ -28,14 +28,24 @@ function decode({ attachments, mentionedBotIds, authorIsService, quote, ...row }
 export class ConversationStore {
   constructor(private db: Sqlite) {}
 
-  createPrivate(botId: string, ownerId: string, applicationId: string | null): Conversation {
+  createPrivate(botId: string, ownerId: string, applicationId: string | null, key?: string): Conversation {
     return this.db.transaction(() => {
+      const scope = applicationId ?? "";
+      if (key !== undefined) {
+        const existing = this.db.get<{ id: string }>(`SELECT conversation_id AS id FROM conversation_creation_requests
+          WHERE owner_id = ? AND bot_id = ? AND application_scope = ? AND request_key = ?`, ownerId, botId, scope, key);
+        if (existing) return { id: existing.id, botId };
+      }
       const id = randomUUID();
       this.db.prepare(`INSERT INTO conversations (id, kind, bot_id, owner_id, application_id, workspace_id)
         VALUES (?, 'private', ?, ?, ?, (SELECT workspace_id FROM users WHERE id = ?))`)
         .run(id, botId, ownerId, applicationId, ownerId);
       this.addMember(id, "user", ownerId, "owner");
       this.addMember(id, "bot", botId);
+      if (key !== undefined) {
+        this.db.prepare(`INSERT INTO conversation_creation_requests (owner_id, bot_id, application_scope, request_key, conversation_id)
+          VALUES (?, ?, ?, ?, ?)`).run(ownerId, botId, scope, key, id);
+      }
       return { id, botId };
     });
   }
