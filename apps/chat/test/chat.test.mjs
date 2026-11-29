@@ -628,6 +628,20 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const desktop = page.getByRole("dialog", { name: "Atlas的电脑" });
   await desktop.getByRole("button", { name: "接管电脑", exact: true }).click();
   await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
+  const framePath = "**/api/bots/*/computer/frame?*";
+  await page.route(framePath, (route) =>
+    route.fulfill({ status: 503, json: { error: "computer_frame_unavailable" } }));
+  await desktop.getByText("当前无法查看桌面画面。", { exact: true }).waitFor();
+  assert.equal(await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).count(), 0);
+  assert.equal(await desktop.getByRole("textbox", { name: "输入到电脑" }).count(), 0);
+  assert.equal(await desktop.getByRole("button", { name: "归还电脑" }).isEnabled(), true);
+  assert.equal(inputs.length, 0);
+
+  await context.setOffline(true);
+  await desktop.getByText("连接已断开", { exact: true }).waitFor();
+  await page.unroute(framePath);
+  await context.setOffline(false);
+  await desktop.getByRole("img", { name: "Bot 电脑实时画面" }).waitFor();
   await desktop.getByRole("textbox", { name: "输入到电脑" }).fill("浏览器验收");
   await desktop.getByRole("button", { name: "输入", exact: true }).click();
   const deadline = AbortSignal.timeout(10_000);

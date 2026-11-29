@@ -46,6 +46,7 @@ export function openDesktop(target: Target, returned: () => void) {
   const controller = new AbortController();
   let computer: BotComputer | undefined;
   let objectUrl: string | undefined;
+  let frameLease: ActiveLease | undefined;
   let reading = false;
   let lastWheel = 0;
   let busy = false;
@@ -64,7 +65,12 @@ export function openDesktop(target: Target, returned: () => void) {
     if (leases.get(target.botId) === lease) leases.delete(target.botId);
   }
 
+  function frameInputLease(lease = localLease()) {
+    if (navigator.onLine && lease && lease === frameLease && !screen.hidden) return lease;
+  }
+
   function hideFrame(message: string) {
+    frameLease = undefined;
     screen.hidden = true;
     screen.removeAttribute("src");
     empty.textContent = message;
@@ -77,31 +83,35 @@ export function openDesktop(target: Target, returned: () => void) {
     const held = heldLease();
     const active = localLease(held);
     const heldForAnotherTask = !!held && !active;
-    const label = computer ? statusLabels[computer.state] : "读取状态";
+    const online = navigator.onLine;
+    const label = !online ? "连接已断开" : computer ? statusLabels[computer.state] : "读取状态";
     if (state.textContent !== label) state.textContent = label;
-    const canWake = computer && ["sleeping", "fault"].includes(computer.state);
-    wake.hidden = sleep.hidden = !!computer?.requiresLeaseForFrame;
-    wake.disabled = busy || !canWake;
-    sleep.disabled = busy || computer?.state !== "ready";
-    take.hidden = !!active;
-    take.disabled = busy || heldForAnotherTask || !computer || computer.state === "disabled" || computer.state === "starting";
-    release.hidden = !active;
-    release.disabled = busy;
-    paste.hidden = !active;
-    openUrl.hidden = !active;
-    screen.classList.toggle("interactive", !!active);
-    const inputStatus = active ? "你正在操作。点击画面可输入鼠标和键盘操作。"
-      : heldForAnotherTask ? "电脑在另一处接管中。请回到发起接管的任务或 Bot 页面继续操作。" : "";
-    if (owner.textContent !== inputStatus) owner.textContent = inputStatus;
-    if (computer?.requiresLeaseForFrame && !active) {
+    if (!online) {
+      hideFrame("网络恢复后会重新读取桌面。");
+    } else if (computer?.requiresLeaseForFrame && !active) {
       hideFrame("接管后可查看桌面画面。");
     } else if (computer && ["disabled", "sleeping", "starting", "fault"].includes(computer.state)) {
       hideFrame(statusLabels[computer.state]);
     }
+    const interactive = !!frameInputLease(active);
+    const canWake = computer && ["sleeping", "fault"].includes(computer.state);
+    wake.hidden = sleep.hidden = !!computer?.requiresLeaseForFrame;
+    wake.disabled = busy || !online || !canWake;
+    sleep.disabled = busy || !online || computer?.state !== "ready";
+    take.hidden = !!active;
+    take.disabled = busy || !online || heldForAnotherTask || !computer || computer.state === "disabled" || computer.state === "starting";
+    release.hidden = !active;
+    release.disabled = busy || !online;
+    paste.hidden = openUrl.hidden = !interactive;
+    screen.classList.toggle("interactive", interactive);
+    const inputStatus = interactive ? "你正在操作。点击画面可输入鼠标和键盘操作。"
+      : active ? "画面恢复后可以继续操作。"
+      : heldForAnotherTask ? "电脑在另一处接管中。请回到发起接管的任务或 Bot 页面继续操作。" : "";
+    if (owner.textContent !== inputStatus) owner.textContent = inputStatus;
   }
 
   async function poll() {
-    if (reading || controller.signal.aborted) return;
+    if (reading || controller.signal.aborted || !navigator.onLine) return;
     reading = true;
     const observedLease = heldLease();
     try {
@@ -119,28 +129,30 @@ export function openDesktop(target: Target, returned: () => void) {
         const frame = await request(`${path}/frame${query}`, { signal: controller.signal,
           headers: viewingLease ? { "x-hyperbot-computer-lease": viewingLease.token } : undefined });
         const blob = await frame.blob();
-        if (controller.signal.aborted || (computer.requiresLeaseForFrame && localLease() !== viewingLease)) return;
+        if (controller.signal.aborted || !navigator.onLine || localLease() !== viewingLease) return;
         const next = URL.createObjectURL(blob);
         screen.src = next;
         screen.hidden = false;
         empty.hidden = true;
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         objectUrl = next;
+        frameLease = viewingLease;
+        render();
       }
     } catch (error) {
       if (controller.signal.aborted) return;
       const denied = leaseUnavailable(error);
       if (observedLease && localLease(observedLease) && denied) forget(observedLease);
+      hideFrame("当前无法查看桌面画面。");
       render();
-      if (denied || computer?.requiresLeaseForFrame) hideFrame("当前无法查看桌面画面。");
-      state.textContent = error instanceof Error ? error.message : String(error);
+      if (navigator.onLine) state.textContent = error instanceof Error ? error.message : String(error);
     } finally {
       reading = false;
     }
   }
 
   async function command(action: () => Promise<unknown>) {
-    if (busy) return;
+    if (busy || !navigator.onLine) return;
     busy = true;
     render();
     try { await action(); } catch (error) { if (!controller.signal.aborted) notice(error); }
@@ -148,10 +160,10 @@ export function openDesktop(target: Target, returned: () => void) {
   }
 
   async function input(data: ComputerInput) {
-    const lease = localLease();
-    if (!lease || busy) return false;
+    const lease = frameInputLease();
+    if (!lease || busy || controller.signal.aborted) return false;
     try {
-      await api(`${path}/input`, { token: lease.token, input: data });
+      await request(`${path}/input`, { method: "POST", body: { token: lease.token, input: data }, signal: controller.signal });
       return true;
     } catch (error) {
       if (leaseUnavailable(error)) forget(lease);
@@ -178,14 +190,14 @@ export function openDesktop(target: Target, returned: () => void) {
     returned();
   });
   screen.onclick = (event) => {
-    if (!localLease() || !computer) return;
+    if (!frameInputLease() || !computer) return;
     const { left, top, width, height } = screen.getBoundingClientRect();
     const x = Math.floor((event.clientX - left) * computer.width / width);
     const y = Math.floor((event.clientY - top) * computer.height / height);
     if (x >= 0 && x < computer.width && y >= 0 && y < computer.height) void input({ type: "click", x, y });
   };
   screen.addEventListener("wheel", (event) => {
-    if (!localLease()) return;
+    if (!frameInputLease()) return;
     event.preventDefault();
     if (Date.now() - lastWheel < 150) return;
     lastWheel = Date.now();
@@ -193,7 +205,7 @@ export function openDesktop(target: Target, returned: () => void) {
       direction: event.deltaY < 0 ? "up" : "down" });
   }, { passive: false });
   screen.onkeydown = (event) => {
-    if (!localLease() || event.key === "Tab" || event.key === "Escape") return;
+    if (!frameInputLease() || event.key === "Tab" || event.key === "Escape") return;
     const key = event.key === " " ? "Space" : event.key === "Backspace" ? "BackSpace" : event.key;
     if (!keyNames.has(key) && !/^[a-zA-Z0-9]$/.test(key)) return;
     event.preventDefault();
@@ -214,6 +226,8 @@ export function openDesktop(target: Target, returned: () => void) {
   function close() {
     controller.abort();
     clearInterval(timer);
+    window.removeEventListener("online", poll);
+    window.removeEventListener("offline", render);
     dialog.removeEventListener("close", onDialogClose);
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     if (closePrevious === close) closePrevious = undefined;
@@ -221,6 +235,8 @@ export function openDesktop(target: Target, returned: () => void) {
   function onDialogClose() { if (!dialog.open) close(); }
   closePrevious = close;
   dialog.addEventListener("close", onDialogClose);
+  window.addEventListener("online", poll);
+  window.addEventListener("offline", render);
   render();
   void poll();
 }
