@@ -148,8 +148,9 @@ export type EventFeed = { close(): void };
 type FeedStatus = "connected" | "reconnecting" | "offline" | "unavailable";
 
 export function observeEvents<T extends { id: number }>(path: string, after: number,
-  receive: (event: T) => void, status: (state: FeedStatus) => void): EventFeed {
+  receive: (event: T) => void, status: (state: FeedStatus, reconnected?: boolean) => void): EventFeed {
   let open = true;
+  let connectedBefore = false;
   let cursor = after;
   let current: EventSource | undefined;
 
@@ -160,7 +161,13 @@ export function observeEvents<T extends { id: number }>(path: string, after: num
     url.searchParams.set("cursor", String(cursor));
     const source = new EventSource(url);
     current = source;
-    source.onopen = () => { if (current === source) status("connected"); };
+    source.onopen = () => {
+      if (current !== source) return;
+      // A consumer's HTTP refresh may have failed after it received an event.
+      const reconnected = connectedBefore;
+      connectedBefore = true;
+      status("connected", reconnected);
+    };
     source.onerror = () => { if (current === source) status("reconnecting"); };
     source.addEventListener("unavailable", () => { if (current === source) { close(); status("unavailable"); } });
     source.onmessage = ({ data }) => {

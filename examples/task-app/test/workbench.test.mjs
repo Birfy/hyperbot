@@ -192,12 +192,26 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByRole("button", { name: "允许这一次" }).waitFor();
   await page.screenshot({ path: join(output, "desktop-approval.png") });
   await page.getByRole("button", { name: "允许这一次" }).click();
+  const snapshotPath = `**/api/runs/${attached.id}/summary`;
+  const failedSnapshot = Promise.withResolvers();
   try {
     await Promise.all([page, chatPage].map((tab) => tab.locator("[data-stream-output]").filter({ hasText: /^交接清单$/ }).waitFor()));
+    await page.route(snapshotPath, async (route) => {
+      await route.abort();
+      failedSnapshot.resolve();
+    });
   } finally {
     model.releaseReply();
   }
+  await page.locator("#timeline").getByText("完成", { exact: true }).waitFor();
+  await failedSnapshot.promise;
+  assert.equal(await page.locator('#detail-heading [data-state="succeeded"]').count(), 0);
+  await context.setOffline(true);
+  await page.getByText("连接已断开", { exact: true }).waitFor();
+  await page.unroute(snapshotPath);
+  await context.setOffline(false);
   await page.getByText("交接清单已经交付。", { exact: true }).waitFor();
+  await page.getByText("归档完成", { exact: true }).waitFor();
   await chatPage.getByText("交接清单已经交付。", { exact: true }).waitFor();
   assert.equal(await page.locator("#timeline").getByText("请求用户处理", { exact: true }).count(), 2);
 

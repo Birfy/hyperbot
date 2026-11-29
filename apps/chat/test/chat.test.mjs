@@ -426,6 +426,19 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(waiting.kind, "approval");
   await userClient.resolveAction(waiting.id, { decision: "approve" });
   await userClient.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  const snapshotPath = `**/api/conversations/${conversation.id}/runs`;
+  const failedSnapshot = Promise.withResolvers();
+  await page.route(snapshotPath, async (route) => {
+    await route.abort();
+    failedSnapshot.resolve();
+  });
+  await context.setOffline(false);
+  await failedSnapshot.promise;
+  assert.equal(await page.getByText("简报已交付。", { exact: true }).count(), 0);
+  // The terminal event has already advanced the stream cursor, but its snapshot could not load.
+  await context.setOffline(true);
+  await page.getByText("连接已断开", { exact: true }).waitFor();
+  await page.unroute(snapshotPath);
   const reconnectStarted = performance.now();
   await context.setOffline(false);
   await page.getByText("简报已交付。", { exact: true }).waitFor({ timeout: 35_000 });

@@ -17,7 +17,7 @@ type Thread = Selection & {
   retryableHandoffs: Set<string>;
   references: Map<string, ArtifactReference>;
   quote?: MessageQuote;
-  events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
+  events?: EventFeed; reload?: ReturnType<typeof setTimeout>; privateRefresh: number;
 };
 
 const root = $("#app");
@@ -150,7 +150,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
     messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), pendingReplies: new Map(),
-    refreshingRuns: new Set(), retryableHandoffs: new Set(), references: new Map(),
+    refreshingRuns: new Set(), retryableHandoffs: new Set(), references: new Map(), privateRefresh: 0,
   };
   thread = current;
   root.querySelector(".layout")?.classList.remove("nav-open");
@@ -382,12 +382,13 @@ function loadPage(current: Thread, page: GroupChatPage | ConversationPage, prepe
 
 async function refreshPrivate(current: Thread) {
   if (!current.conversationId) return;
+  const request = ++current.privateRefresh;
   const path = `/api/conversations/${segment(current.conversationId)}`;
   const [runs, messages] = await Promise.all([
     api<Run[]>(`${path}/runs`),
     has("message-quotes") ? api<ConversationPage>(`${path}/chat`) : undefined,
   ]);
-  if (thread !== current) return;
+  if (thread !== current || request !== current.privateRefresh) return;
   const existing = current.runs;
   current.runs = new Map(runs.map((run) => [run.id, mergeRunPreview(run, existing.get(run.id))]));
   for (const [id, run] of existing) if (!current.runs.has(id)) current.runs.set(id, run);
@@ -398,6 +399,18 @@ async function refreshPrivate(current: Thread) {
 }
 
 function subscribe(current: Thread, path: string, cursor = 0) {
+  function reload() {
+    if (current.reload) return;
+    current.reload = setTimeout(() => {
+      current.reload = undefined;
+      if (thread !== current) return;
+      if (current.kind === "bot") void refreshPrivate(current).catch((error: unknown) => {
+        if (!(error instanceof ChatError) || error.code !== "network_offline") notice(error);
+      });
+      else drawLog(current);
+      if (!inboxFeed) void refreshInbox();
+    }, 55);
+  }
   current.events = observeEvents<GroupEvent | RunEvent>(path, cursor, (event) => {
     if (thread !== current) return;
     if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {
@@ -415,20 +428,18 @@ function subscribe(current: Thread, path: string, cursor = 0) {
         return;
       }
     } else if ("groupId" in event) applyGroupEvent(current, event);
-    if (current.reload) return;
-    current.reload = setTimeout(() => {
-      current.reload = undefined;
-      if (thread !== current) return;
-      if (current.kind === "bot") void refreshPrivate(current).catch((error: unknown) => {
-        if (!(error instanceof ChatError) || error.code !== "network_offline") notice(error);
-      });
-      else drawLog(current);
-      if (!inboxFeed) void refreshInbox();
-    }, 55);
-  }, (status) => {
+    reload();
+  }, (status, reconnected) => {
     if (thread !== current) return;
     const captions = { connected: "已连接", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "会话暂时不可用" };
     $("#connection-state").textContent = captions[status];
+    if (reconnected) {
+      reload();
+      if (current.kind === "group") {
+        const recent = [...current.runs.keys()].slice(-8);
+        void refreshArtifacts(current, recent);
+      }
+    }
   });
 }
 
@@ -817,10 +828,12 @@ async function openAction(id: string) {
   if (isDone(run.state)) return;
   let refresh: ReturnType<typeof setTimeout>;
   let revision = 0;
-  const feed = observeEvents<RunEvent>(path + "/events", 0, () => {
+  function scheduleRefresh() {
     clearTimeout(refresh);
     refresh = setTimeout(() => void update(), 100);
-  }, (status) => {
+  }
+  const feed = observeEvents<RunEvent>(path + "/events", 0, scheduleRefresh, (status, reconnected) => {
+    if (reconnected) scheduleRefresh();
     if (status === "unavailable" && detail.isConnected) {
       revision += 1;
       clearTimeout(refresh);

@@ -299,7 +299,10 @@ function subscribe(current: Selection) {
     if (event.type === "run.state_changed" && isDone(event.state)) current.terminalAttempt = event.attempt ?? 0;
     drawTimeline(current);
     reload();
-  }, (state) => status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]));
+  }, (state, reconnected) => {
+    status({ connected: "实时更新", reconnecting: "正在重连…", offline: "连接已断开", unavailable: "任务不可用" }[state]);
+    if (reconnected) reload();
+  });
 }
 
 function newBot(initialFile?: Artifact) {
