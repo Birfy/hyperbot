@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { WebhookIngress } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
@@ -29,7 +29,7 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     return store.automationDeliveries("webhook", params.id, principal);
   });
 
-  app.post("/v1/webhooks", async ({ body, principal }, reply) => {
+  async function create({ body, principal }: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const botId = field(body, "botId", 64);
     const name = field(body, "name", 100);
@@ -52,7 +52,8 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     return reply.code(201).send(webhooks.create({
       name, botId, instruction, authentication, payloadFields: [...new Set(payloadFields)], ...target,
     }, principal));
-  });
+  }
+  app.post("/v1/webhooks", create);
 
   app.delete<{ Params: { id: string } }>("/v1/webhooks/:id", async ({ params, principal }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
@@ -114,4 +115,5 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       return reply.code(result.duplicate ? 200 : 202).send(result);
     });
   });
+  return create;
 }

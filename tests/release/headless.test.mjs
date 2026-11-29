@@ -62,10 +62,14 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert(sdkFile.startsWith(consumerModules));
   assert((await realpath(resolveInstalled("@hyperbot/contracts/worker-protocol-v1.json"))).startsWith(consumerModules));
   await writeFile(join(consumer, "client.mts"), `
-    import type { Run } from "@hyperbot/contracts";
+    import type { Run, Schedule, ScheduleSpec, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
     import { HyperbotClient } from "@hyperbot/sdk";
     export const readRun = (url: string, token: string, id: string): Promise<Run> =>
       new HyperbotClient(url, token).getRun(id);
+    export const createSchedule = (client: HyperbotClient, spec: ScheduleSpec): Promise<Schedule> =>
+      client.createAutomation("schedule", spec);
+    export const createWebhook = (client: HyperbotClient, spec: WebhookSpec): Promise<WebhookRegistration> =>
+      client.createAutomation("webhook", spec);
   `);
   const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
   await runCommand(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", "client.mts"], {
@@ -125,6 +129,12 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   let installed = new InstalledClient(host.address, token);
   const created = await installed.createConversation("legacy-bot", creationKey);
   assert.notEqual(created.id, legacyCreated.id);
+  const year = new Date().getUTCFullYear() + 1;
+  const schedule = await installed.createAutomation("schedule", {
+    name: "Headless schedule", botId: "legacy-bot", conversationId: created.id, instruction: "Summarize the notes.",
+    timeZone: "UTC", cadence: "once", startAtLocal: `${year}-01-15T09:00`,
+  });
+  assert.equal((await client.listSchedules()).find(({ id }) => id === schedule.id)?.conversationId, created.id);
   const computer = await client.botComputer("legacy-bot");
   await client.setBotTool("legacy-bot", "save_text_artifact", true);
   const key = randomUUID();

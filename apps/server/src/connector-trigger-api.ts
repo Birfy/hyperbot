@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { isObject, type ComposioProvider, type VerifiedTriggerEvent } from "./composio.js";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
@@ -14,7 +14,7 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
   const changingTriggers = new Set<string>();
   const reboundAt = new Map<string, number>();
   let bindingRevision = 0;
-  const allowed = ({ principal }: FastifyRequest) => principal.scopes.includes("connections") && principal.scopes.includes("bots");
+  const allowed = ({ principal }: Pick<FastifyRequest, "principal">) => principal.scopes.includes("connections") && principal.scopes.includes("bots");
   const owned = (id: string, { principal }: FastifyRequest) => {
     const rule = connectorTriggers.get(id);
     return rule?.userId === principal.userId && (!rule.groupId || principal.scopes.includes("groups")) ? rule : undefined;
@@ -34,7 +34,7 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     return store.automationDeliveries("composio", id, request.principal);
   });
 
-  app.post("/v1/connector-triggers", async (request, reply) => {
+  async function create(request: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
     const { body, principal } = request;
     const connectionId = field(body, "connectionId", 64);
@@ -82,7 +82,8 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
     } finally {
       changingTriggers.delete(connectionId);
     }
-  });
+  }
+  app.post("/v1/connector-triggers", create);
 
   app.delete<{ Params: { id: string } }>("/v1/connector-triggers/:id", async (request, reply) => {
     if (!allowed(request)) return issue(reply, 403, "scope_required");
@@ -145,4 +146,5 @@ export function registerConnectorTriggerApi(app: FastifyInstance, store: Store, 
       return reply.code(result.duplicate ? 200 : 202).send(result);
     });
   });
+  return create;
 }

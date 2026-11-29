@@ -185,13 +185,15 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
-  if (features.enabled("webhooks")) registerWebhookApi(app, store, () => queue.wake(), webhookIngress, shutdown.signal);
-  else {
+  const createWebhook = features.enabled("webhooks")
+    ? registerWebhookApi(app, store, () => queue.wake(), webhookIngress, shutdown.signal) : undefined;
+  if (!createWebhook) {
     registerUnavailable(app, "webhooks", "/v1/webhooks");
     app.post("/v1/hooks/:id", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "webhooks"));
   }
-  if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, shutdown.signal, schedulePollMs, scheduleSource);
-  else registerUnavailable(app, "schedules", "/v1/schedules");
+  const createSchedule = features.enabled("schedules")
+    ? registerScheduleApi(app, store, () => queue.wake(), clock, shutdown.signal, schedulePollMs, scheduleSource) : undefined;
+  if (!createSchedule) registerUnavailable(app, "schedules", "/v1/schedules");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories);
@@ -216,12 +218,26 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     app.get("/v1/connections/callback", { config: { connectorCallback: true } }, async (_request, reply) => featureUnavailable(reply, "app-connections"));
   }
   const connectorTriggersEnabled = !!connector?.webhookSecret && features.enabled("connector-triggers");
-  if (connector && connectorTriggersEnabled) {
-    registerConnectorTriggerApi(app, store, connector, () => queue.wake(), shutdown.signal);
-  } else {
+  const createConnectorTrigger = connector && connectorTriggersEnabled
+    ? registerConnectorTriggerApi(app, store, connector, () => queue.wake(), shutdown.signal) : undefined;
+  if (!createConnectorTrigger) {
     registerUnavailable(app, "connector-triggers", "/v1/connector-triggers");
     app.post("/v1/hooks/composio", { config: { signedWebhook: true } }, async (_request, reply) => featureUnavailable(reply, "connector-triggers"));
   }
+  const automationCreators = {
+    schedule: { create: createSchedule, feature: "schedules" },
+    webhook: { create: createWebhook, feature: "webhooks" },
+    composio: { create: createConnectorTrigger, feature: "connector-triggers" },
+  } as const;
+  app.post("/v1/automations", async ({ body, principal }, reply) => {
+    if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const source = value(body, "source");
+    if (source !== "schedule" && source !== "webhook" && source !== "composio") {
+      return issue(reply, 400, "invalid_automation_source");
+    }
+    const { create, feature } = automationCreators[source];
+    return create ? create({ body: value(body, "spec"), principal }, reply) : featureUnavailable(reply, feature);
+  });
   app.get("/v1/health", async ({ principal }, reply) =>
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
   app.get("/v1/capabilities", async ({ principal }) => ({
@@ -239,7 +255,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
-        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-private-destination", "automation-run-retry"] : []),
+        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-create", "automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["context-history"] : []),
       ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))

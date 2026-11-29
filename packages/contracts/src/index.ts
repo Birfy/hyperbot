@@ -117,6 +117,16 @@ interface SavedAutomationDestination {
   handoffBotId: string | null;
 }
 export type AutomationSource = "schedule" | "webhook" | "composio";
+export interface AutomationSpecs {
+  schedule: ScheduleSpec;
+  webhook: WebhookSpec;
+  composio: ConnectorTriggerSpec;
+}
+export interface AutomationRegistrations {
+  schedule: Schedule;
+  webhook: WebhookRegistration;
+  composio: ConnectorTrigger;
+}
 export type AutomationLatestResult =
   | { at: string; runId: string; runState: RunState; replyDeliveryStatus?: ResultDelivery["status"] }
   | { at: string; occurrenceStatus: Exclude<ScheduleOccurrence["status"], "enqueued"> };

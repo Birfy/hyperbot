@@ -136,8 +136,13 @@ test("scheduled and signed events return to the selected private conversation th
   await assert.rejects(owner.createWebhook({ ...hookSpec, groupId: randomUUID() }), { status: 400 });
   await assert.rejects(otherUser.listRuns(conversation.id), { status: 404 });
 
-  const schedule = await owner.createSchedule(scheduleSpec);
-  const hook = await owner.createWebhook(hookSpec);
+  assert((await owner.capabilities()).features.includes("automation-create"));
+  await assert.rejects(owner.createAutomation("unsupported", {}), { status: 400, code: "invalid_automation_source" });
+  await assert.rejects(owner.createAutomation("schedule", {}), { status: 400, code: "invalid_schedule" });
+  await assert.rejects(owner.createAutomation("webhook", { ...hookSpec, conversationId: foreign.id }),
+    { status: 404, code: "automation_destination_unavailable" });
+  const schedule = await owner.createAutomation("schedule", scheduleSpec);
+  const hook = await owner.createAutomation("webhook", hookSpec);
   assert.equal((await sameUser.listSchedules())[0].conversationId, conversation.id);
   assert.equal((await sameUser.listWebhooks())[0].conversationId, conversation.id);
   const occurrence = await owner.runScheduleNow(schedule.id, "run-on-demand");

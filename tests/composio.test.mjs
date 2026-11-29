@@ -234,7 +234,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.deepEqual([revokedGrant.state, revokedGrant.error], ["failed", "execution_authorization_revoked"]);
   assert.equal(operations.length, 1);
 
-  const rule = await owner.createConnectorTrigger({
+  const rule = await owner.createAutomation("composio", {
     connectionId: first.id, trigger: commit, triggerConfig: fixedArguments, name: "Commit", botId: bot.id, groupId: group.id,
     instruction: "Review the event", payloadFields: ["message"],
   });
@@ -319,7 +319,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
     assert.equal((await owner.listConnectorTriggers())[0].enabled, false);
     assert.equal((await owner.listConnectorTriggers())[0].remoteDisable, "pending");
     assert.equal((await event("msg_after_disable")).status, 204);
-    await assert.rejects(owner.createConnectorTrigger(privateSpec), { status: 409, code: "connector_trigger_change_in_progress" });
+    await assert.rejects(owner.createAutomation("composio", privateSpec), { status: 409, code: "connector_trigger_change_in_progress" });
   } finally { disabling.release.resolve(); }
   await stoppedWithError;
   pendingTriggerDisable = undefined;

@@ -103,10 +103,12 @@ test("deployment switches isolate optional capabilities and preserve persisted r
   }
   await assert.rejects(client.listGroups(), unavailable("group-chat"));
   await assert.rejects(client.listWebhooks(), unavailable("webhooks"));
+  await assert.rejects(client.createAutomation("webhook", {}), unavailable("webhooks"));
   await assert.rejects(client.listMemories(bot.id), unavailable("bot-memory"));
   await assert.rejects(client.wakeComputer(bot.id), unavailable("desktop-cua"));
   await assert.rejects(client.listConnections(), unavailable("app-connections"));
   await assert.rejects(client.listConnectorTriggers(), unavailable("connector-triggers"));
+  await assert.rejects(client.createAutomation("composio", {}), unavailable("connector-triggers"));
   assert.deepEqual(await client.listBotTools(bot.id), []);
   assert.deepEqual(await client.botComputer(bot.id), computer);
   assert.equal((await fetch(new URL("/v1/groups", reduced.origin))).status, 401);

@@ -401,6 +401,10 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 桌面任务会记录原后端的版本。使用同一版本重启时可以恢复持久检查点。切换后端版本时，仍在等待的桌面任务会以 `computer_backend_changed` 中断，已有文件和电脑 ID 可继续查看。Docker 后端启动时解析镜像 ID，服务端扩展可通过模块版本或 `checkpointRevision()` 声明执行环境变化。升级前已进入桌面流程、但缺少后端版本记录的旧检查点会安全中断。
 
+## 创建自动化规则
+
+SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/automations` 的 `{ source, spec }`。来源可选 `schedule`、`webhook` 或 `composio`。返回值与各来源的专用创建接口一致，Webhook 创建时返回该规则的接收密钥。可通过 `automation-create` 能力查询统一入口，并用各来源的能力标识核对当前部署支持的规则类型。
+
 ## 接入外部 Webhook
 
 应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。创建和轮换时返回该规则的独立密钥。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。

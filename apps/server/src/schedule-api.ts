@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
 import type { ScheduleSource } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
@@ -44,7 +44,7 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     const rules = schedules.list(principal.userId, principal.scopes.includes("groups"));
     return query.includeLatest === "1" ? store.withLatestAutomation("schedule", rules, principal) : rules;
   });
-  app.post("/v1/schedules", async ({ body, principal }, reply) => {
+  async function create({ body, principal }: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
     const name = field(body, "name", 100);
     const botId = field(body, "botId", 64);
@@ -66,7 +66,8 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     const next = nextScheduledAt(spec, clock());
     if (next === null) return issue(reply, 400, "schedule_must_be_in_future");
     return reply.code(201).send(schedules.create(spec, principal, next));
-  });
+  }
+  app.post("/v1/schedules", create);
   app.put<{ Params: { id: string } }>("/v1/schedules/:id/state", async (request, reply) => {
     const { id } = request.params;
     const rule = owned(id, request);
@@ -98,4 +99,5 @@ export function registerScheduleApi(app: FastifyInstance, store: Store, wake: ()
     wake();
     return reply.code(202).send(occurrence);
   });
+  return create;
 }
