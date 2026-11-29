@@ -234,7 +234,7 @@ test("uncertain writes are persisted once and never replayed", async (t) => {
   assert.deepEqual([writes, resumes, discarded], [1, 0, 1]);
 });
 
-test("app revocation and explicit cancellation preserve an in-flight write as an unknown outcome", { timeout: 15_000 }, async (t) => {
+test("tool and app revocation close approvals and preserve in-flight writes as unknown outcomes", { timeout: 15_000 }, async (t) => {
   const store = new Store(":memory:");
   let started = Promise.withResolvers();
   let finished = Promise.withResolvers();
@@ -251,9 +251,9 @@ test("app revocation and explicit cancellation preserve an in-flight write as an
     tools: new ToolRegistry([{
       definitions: () => [{ name: "post_report", version: "1", description: "Post a report", effect: "write",
         parameters: { type: "object", additionalProperties: false } }],
-      async execute() {
+      async execute(_name, _parameters, { signal }) {
         writes++;
-        started.resolve();
+        started.resolve(signal);
         await finished.promise;
         return { content: "Late receipt" };
       },
@@ -268,6 +268,22 @@ test("app revocation and explicit cancellation preserve an in-flight write as an
   const admin = new HyperbotClient(base, ownerToken);
   const bot = await admin.createBot("Publisher", "Post when confirmed");
   await admin.setBotTool(bot.id, "post_report", true);
+  const otherBot = await admin.createBot("Independent publisher", "Post when confirmed");
+  await admin.setBotTool(otherBot.id, "post_report", true);
+  const untouched = await admin.createRun(otherBot.id, "Keep this approval", randomUUID());
+  const untouchedAction = await pending(admin, untouched.id, "approval");
+  const unstarted = await admin.createRun(bot.id, "Revoke before approval", randomUUID());
+  const unstartedAction = await pending(admin, unstarted.id, "approval");
+  await admin.setBotTool(bot.id, "post_report", false);
+  assert.deepEqual(await admin.listActions(unstarted.id), []);
+  assert.equal((await admin.getRun(unstarted.id)).error, "execution_authorization_revoked");
+  const events = await Array.fromAsync(admin.events(unstarted.id));
+  assert(events.some(({ type, actionId }) => type === "action.expired" && actionId === unstartedAction.id));
+  await admin.setBotTool(bot.id, "post_report", true);
+  await assert.rejects(admin.resolveAction(unstartedAction.id, { decision: "approve" }), { status: 409 });
+  assert.equal(writes, 0);
+  assert.deepEqual(await admin.listActions(untouched.id), [untouchedAction]);
+  await admin.cancelRun(untouched.id);
   const registered = await admin.createApplication("Original publisher", ["bots"]);
   const submitter = new HyperbotClient(base, await admin.issueAppCredential(registered.id, (await admin.currentUser()).id));
   const run = await submitter.createRun(bot.id, "Publish the report", randomUUID());
@@ -305,4 +321,20 @@ test("app revocation and explicit cancellation preserve an in-flight write as an
   await assert.rejects(admin.retryAutomation(runId, "unsafe-retry"), { status: 409, code: "automation_retry_unavailable" });
   assert.deepEqual(await admin.getRun(runId), cancelled);
   assert.deepEqual([writes, resumeCount], [2, 0]);
+  started = Promise.withResolvers();
+  finished = Promise.withResolvers();
+
+  const toolRevocation = await admin.createRun(bot.id, "Disable the tool while writing", randomUUID());
+  const toolApproval = await pending(admin, toolRevocation.id, "approval");
+  await admin.resolveAction(toolApproval.id, { decision: "approve" });
+  const toolSignal = await started.promise;
+  await admin.setBotTool(bot.id, "post_report", false);
+  assert.equal(toolSignal.aborted, true);
+  const revoked = await admin.getRun(toolRevocation.id);
+  assert.deepEqual([revoked.state, revoked.error, revoked.output], ["interrupted", "tool_outcome_unknown", null]);
+  assert(store.tools.hasUnknownCalls(toolRevocation.id));
+  finished.resolve();
+  await admin.setBotTool(bot.id, "post_report", true);
+  assert.deepEqual(await admin.getRun(toolRevocation.id), revoked);
+  assert.deepEqual([writes, resumeCount], [3, 0]);
 });

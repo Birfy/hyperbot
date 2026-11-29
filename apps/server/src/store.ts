@@ -993,6 +993,21 @@ export class Store implements MemoryStore {
     });
   }
 
+  setBotTool(botId: string, name: string, enabled: boolean): { runId: string; pause?: ToolPause }[] {
+    return this.db.transaction(() => {
+      this.tools.setEnabled(botId, name, enabled);
+      if (enabled) return [];
+      const jobs = this.db.all<Run>(`
+        SELECT ${runColumns} FROM runs WHERE bot_id = ? AND state = 'running' AND NOT ${hasHandoffChild}
+        AND EXISTS (
+          SELECT 1 FROM tool_calls c WHERE c.run_id = runs.id AND c.attempt = runs.execution_attempt
+            AND c.name = ? AND c.status IN ('pending', 'ready', 'executing')
+        ) ORDER BY rowid
+      `, botId, name);
+      return this.settleRevokedRuns(jobs);
+    });
+  }
+
   revokeConnection(connectionId: string): { runId: string; pause?: ToolPause }[] {
     return this.db.transaction(() => {
       this.connections.revoke(connectionId);

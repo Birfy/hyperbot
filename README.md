@@ -433,7 +433,7 @@ Composio 重投通过签名和当前订阅授权校验后，相同事件 ID 和�
 
 ## 工具与待处理动作
 
-`listBotTools` 返回当前可用工具及启用状态。Bot 所有者用 `setBotTool` 启用 `get_utc_time`、`ask_user` 或 `save_text_artifact`。服务端插件实现 `ToolProvider`，提交带版本的工具说明、JSON Schema 和操作类型。工具授权在调用及审批后执行时重新检查。
+`listBotTools` 返回当前可用工具及启用状态。Bot 所有者用 `setBotTool` 启用 `get_utc_time`、`ask_user` 或 `save_text_artifact`。服务端插件实现 `ToolProvider`，提交带版本的工具说明、JSON Schema 和操作类型。工具授权在调用及审批后执行时重新检查。停用工具会关闭该 Bot 对应的待办，并终止正在等待或执行该工具的任务。重新启用后，旧审批仍保持关闭。已经发出且未确认的写操作会保留为 `tool_outcome_unknown`。
 
 应用通过 `action.required` 事件发现待处理动作。任务发起人用 `listActions` 查看问题或待执行参数，用 `resolveAction` 提交 `approve`、`deny` 或 `answer`。相同的重复响应返回原处理结果。Python Worker 使用 Agent Core 的原生工具中断和继续接口。等待有时限。重启导致继续状态不可用时，任务标记为中断，已记录的工具结果保留，执行结果未知的写操作进入待核对状态。
 

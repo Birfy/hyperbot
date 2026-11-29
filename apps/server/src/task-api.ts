@@ -3,6 +3,7 @@ import type { ActionRequest, ActionResolution, Artifact, ArtifactPreview } from 
 import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, value } from "./http.js";
 import type { Store } from "./store.js";
+import type { ToolPause } from "./tool-store.js";
 import type { ToolRegistry } from "./tools.js";
 import { featureUnavailable } from "./features.js";
 import { serveEvents } from "./events.js";
@@ -22,7 +23,8 @@ function getResolution(action: ActionRequest, body: unknown): ActionResolution |
 
 export function registerTaskApi(app: FastifyInstance, store: Store, registry: ToolRegistry,
                                 artifacts: ArtifactStore, wake: () => void,
-                                authorize: (request: FastifyRequest) => Principal | undefined) {
+                                authorize: (request: FastifyRequest) => Principal | undefined,
+                                stop: (id: string, pause?: ToolPause) => void) {
   const { actions, tools } = store;
   const usable = (principal: Principal, runId: string) =>
     !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
@@ -63,7 +65,7 @@ export function registerTaskApi(app: FastifyInstance, store: Store, registry: To
     if (!registry.has(params.name)) return issue(reply, 404, "tool_not_found");
     const enabled = value(body, "enabled");
     if (typeof enabled !== "boolean") return issue(reply, 400, "invalid_tool_state");
-    tools.setEnabled(params.id, params.name, enabled);
+    for (const { runId, pause } of store.setBotTool(params.id, params.name, enabled)) stop(runId, pause);
     return reply.code(204).send();
   });
 

@@ -191,7 +191,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   }
   if (features.enabled("schedules")) registerScheduleApi(app, store, () => queue.wake(), clock, shutdown.signal, schedulePollMs, scheduleSource);
   else registerUnavailable(app, "schedules", "/v1/schedules");
-  registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize);
+  registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");

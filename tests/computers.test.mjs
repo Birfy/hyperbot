@@ -524,6 +524,17 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   assert.equal((await client.cancelRun(cancelled.id)).state, "cancelled");
   await assert.rejects(client.sendComputerInput(bot.id, closedLease.token, input), { status: 409 });
 
+  const revoked = await client.createRun(bot.id, "Inspect desktop", randomUUID());
+  const revokedAction = await pendingAction(client, revoked.id);
+  const revokedLease = await client.takeOverComputer(bot.id, { actionId: revokedAction.id });
+  await client.setBotTool(bot.id, "computer_request_takeover", false);
+  assert.deepEqual(await client.listActions(revoked.id), []);
+  assert.equal((await client.getRun(revoked.id)).error, "execution_authorization_revoked");
+  await client.setBotTool(bot.id, "computer_request_takeover", true);
+  await assert.rejects(client.sendComputerInput(bot.id, revokedLease.token, input), { status: 409, code: "computer_lease_invalid" });
+  await assert.rejects(client.takeOverComputer(bot.id, { actionId: revokedAction.id }), { status: 404 });
+  assert.deepEqual(backend.inputByDesktop.get(identity.id), [input]);
+
   const operator = await client.createUser("Service operator");
   const relief = await client.createUser("Replacement operator");
   const subject = await client.createServicePrincipal("Service desktop runner", operator.id);
