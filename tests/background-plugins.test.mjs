@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { automationPlugins, scheduleRunnerPlugin } from "../packages/automation/dist/index.js";
-import { agentServices, automationServices } from "../packages/core/dist/index.js";
-import { executionServices, memoryCaptureRunnerPlugin } from "../packages/execution/dist/index.js";
+import { agentServices, automationServices, KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { executionPlugin, executionServices, memoryCaptureRunnerPlugin } from "../packages/execution/dist/index.js";
+import { ContextBuilder } from "../packages/execution/dist/context.js";
+import { ToolRegistry } from "../packages/execution/dist/tools.js";
 import { localAdmin } from "../packages/persistence/dist/access.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
 import { persistenceServices, sqlitePlugin, sqliteScheduleCandidates, sqliteScheduleDispatch, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
@@ -86,4 +88,41 @@ test("runtime schedule and memory runners operate without HTTP and recover autho
   assert.equal(after.store.getRun(scheduledRun).state, "queued");
   assert.equal(after.store.scheduleHistory(scheduled.id, localAdmin).length, 1);
   assert.deepEqual(reports, []);
+});
+
+test("the execution plugin recovers an undispatched run and drains its queue without HTTP", { timeout: 12_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-execution-queue-"));
+  const path = join(directory, "runs.sqlite");
+  const open = () => activatePlugins([
+    ...sqliteStatePlugins, sqlitePlugin(path, new FeatureSwitches()), executionPlugin,
+  ], [executionServices.queue], "required");
+  let host = await open();
+  t.after(async () => {
+    await host.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  let store = host.require(persistenceServices.store);
+  const bot = store.createBot("Queue recovery", "Complete the task.");
+  const { run } = store.enqueue(bot.id, null, "Finish this once.", randomUUID());
+  assert.equal(store.claim().id, run.id);
+  await host.close();
+
+  host = await open();
+  store = host.require(persistenceServices.store);
+  assert.equal(store.getRun(run.id).state, "running");
+  const executed = [];
+  const queue = host.require(executionServices.queue)(store, {
+    async execute({ runId }) {
+      executed.push(runId);
+      return { protocol: 1, runId, output: "Finished." };
+    },
+  }, new ContextBuilder(new RecentTurns(), 4_000), undefined, new KeywordMemories(),
+  (error) => assert.fail(String(error)), new ToolRegistry([]), host.require(persistenceServices.artifacts));
+  queue.start();
+  queue.start();
+  const deadline = AbortSignal.timeout(3_000);
+  while (store.getRun(run.id).state !== "succeeded") await sleep(15, undefined, { signal: deadline });
+  assert.equal(store.getRun(run.id).output, "Finished.");
+  await host.close();
+  assert.deepEqual(executed, [run.id]);
 });

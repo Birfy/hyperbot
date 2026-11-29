@@ -1,4 +1,5 @@
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { persistenceServices } from "@hyperbot/persistence";
 import { Queue } from "./run-queue.js";
 import { memoryCaptureRunnerService } from "./memory-capture.js";
 
@@ -11,7 +12,17 @@ export const executionPlugin: HyperbotPlugin = {
   id: "execution-queue",
   version: "1",
   provides: [executionServices.queue],
-  activate(host) { host.provide(executionServices.queue, createQueue); },
+  requires: [persistenceServices.store],
+  activate(host) {
+    const store = host.require(persistenceServices.store);
+    let queue: ReturnType<QueueFactory> | undefined;
+    host.onDispose(() => queue?.stop(0));
+    host.provide(executionServices.queue, (queueStore, ...options) => {
+      if (queueStore !== store) throw new Error("Execution queue requires the profile's run store");
+      if (queue) throw new Error("The profile already has an execution queue");
+      return queue = createQueue(store, ...options);
+    });
+  },
 };
 
 export { builtinToolPlugins, createRunTools, executionToolServices, toolsFromPlugins, type DesktopToolFactory, type RunToolOptions } from "./tool-plugins.js";

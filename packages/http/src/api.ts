@@ -19,7 +19,6 @@ import { registerMemoryApi } from "./memory-api.js";
 import type { ResolveRunHooks, SteeringPolicy } from "@hyperbot/core";
 import type { ComputerService } from "@hyperbot/execution/computers";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
-import { sameToolContract } from "@hyperbot/execution/tools";
 import { MemoryArtifactStore } from "@hyperbot/persistence/artifacts";
 import { serveEvents } from "./events.js";
 import type { EventTopic } from "@hyperbot/persistence/event-updates";
@@ -117,7 +116,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
   const expected = Buffer.from(`Bearer ${token}`);
   const shutdown = new AbortController();
-  let taskTimer: ReturnType<typeof setInterval> | undefined;
   app.decorateRequest("principal");
   function authenticate({ headers }: FastifyRequest) {
     const header = headers.authorization;
@@ -160,30 +158,6 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   });
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
-    store.interruptStaleRuns(!!agentState, (run, pause, { request: specification, memoryIds }) => {
-      if (specification.steeringRevision && !queue.steeringPolicyMatches(run, specification.steeringRevision)) return "steering_unavailable";
-      if (!queue.runHooksAvailable(run, specification.runHooks)) return "run_hooks_changed";
-      if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
-      if (!store.inputArtifactContextAvailable(run.id, specification.inputArtifacts?.map(({ id }) => id) ?? [])) {
-        return "input_artifact_context_unavailable";
-      }
-      if (!contextEnabled && (specification.history.length || specification.groupHistory?.length || specification.historySummaries?.length)) return false;
-      const scope = store.toolScope(run.id);
-      if (!scope) return false;
-      const desktopRevision = store.desktopRevision(run.id);
-      if (desktopRevision && computers && !computers.compatible(run.id)) return "computer_backend_changed";
-      if (desktopRevision ? !computers : store.hasDesktopToolHistory(run.id)) return false;
-      const enabled = store.tools.enabled(run.botId);
-      const offers = tools.available(scope, enabled);
-      const original = new Map(specification.tools?.map((tool) => [tool.name, tool]));
-      return store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
-        || offers.some(({ definition, binding }) => sameToolContract(original.get(call.name), definition) && definition.version === call.version
-          && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
-        || (desktopRevision && computers && !computers.available && desktopTools?.available(call.name, scope)
-          && enabled.has(call.name) && call.binding === desktopBinding && desktopTools.definitions().some((definition) =>
-            sameToolContract(original.get(call.name), definition) && definition.version === call.version
-            && (call.effect === null || definition.effect === call.effect))));
-    });
     if (features.enabled("schedules")) {
       const factory = scheduleRunner ?? (await import("@hyperbot/automation")).createScheduleRunner(scheduleSource ?? store.schedules,
         (id, now, activeSince) => !!store.processScheduledRun(id, now, activeSince)?.runId);
@@ -191,13 +165,11 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
         report(error) { app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed"); },
       });
     }
+    queue.start(computers, desktopBinding);
     computers?.startMaintenance();
-    queue.wake();
-    taskTimer = setInterval(() => queue.wake(), 5000).unref();
   });
   app.addHook("preClose", async () => {
     shutdown.abort();
-    clearInterval(taskTimer);
     const results = await Promise.allSettled([
       Promise.resolve().then(() => schedules?.stop()),
       Promise.resolve().then(() => capture?.stop()),

@@ -66,7 +66,7 @@ flowchart LR
 | Package | Responsibility |
 | --- | --- |
 | `@hyperbot/agent-core` | Python Agent Core worker and its TypeScript bridge. Jiuwen PersistentAgent executes text, file and desktop tasks with durable tool continuations. Agent Core also provides history compaction and Bot preference extraction. |
-| `@hyperbot/execution` | Run queue, context assembly, tool dispatch, and coordination with the Bot's computer. |
+| `@hyperbot/execution` | Run queue and recovery, context assembly, tool dispatch, and coordination with the Bot's computer. |
 | `@hyperbot/persistence` | SQLite state and migrations, with separately replaceable conversation, approval, session, memory, and artifact providers. |
 | `@hyperbot/http` | HTTP and resumable SSE for applications and incoming triggers. |
 | `@hyperbot/mcp` | Optional Agent Core MCP tools with explicit grants and write approvals. |
@@ -92,7 +92,8 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 
 | Capability | Built-in behavior and extension points |
 | --- | --- |
-| Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. |
+| Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. The server starts without either reference UI. The profile selects the API adapter through `httpServices.api`. |
+| Execution | `executionServices.queue` supplies dispatch, continuation recovery, and draining. A profile can start the queue without an HTTP app. |
 | Context | `agentServices.context` selects and compacts authorized history. A policy factory can reuse the default policy or call the installed Agent Core summarizer. |
 | Models | `agentServices.models` supplies the choices available to Bot owners. The built-in catalog reads the configured provider's model list. Select a model in Bot settings or through the SDK. |
 | Bot memory | `storageServices.memoryAdapter`, `agentServices.memoryRecall`, and `agentServices.memoryCapture` replace storage, recall, and preference extraction independently. Defaults are SQLite, keyword recall, and per-Bot opt-in extraction through Agent Core. |

@@ -22,7 +22,26 @@ registerHooks({ resolve(url, context, next) {
   return next(url, context);
 } });`);
   const profile = join(folder, "application.json");
-  await writeFile(profile, JSON.stringify({ base: "application", extensions: ["./desktop.mjs"], disableFeatures: ["webhooks"] }));
+  await writeFile(profile, JSON.stringify({ base: "application", extensions: ["./desktop.mjs", "./runtime.mjs"], disableFeatures: ["webhooks"] }));
+  const execution = new URL("../packages/execution/dist/index.js", import.meta.url);
+  const http = new URL("../packages/http/dist/index.js", import.meta.url);
+  await writeFile(join(folder, "runtime.mjs"), `import { createQueue, executionServices } from ${JSON.stringify(execution.href)};
+    import { createApi, httpServices } from ${JSON.stringify(http.href)};
+    export default { apiVersion: 1, id: "fixture-runtime", version: "1", plugins: [{
+      id: "fixture-queue", version: "1", provides: [executionServices.queue], activate(host) {
+        host.provide(executionServices.queue, (store, runtime, contexts, memories, retriever, report, tools, artifacts, _limit, ...options) =>
+          createQueue(store, runtime, contexts, memories, retriever, report, tools, artifacts, 4, ...options));
+      },
+    }, {
+      id: "fixture-api", version: "1", requires: [executionServices.queue], provides: [httpServices.api], activate(host) {
+        const queueFactory = host.require(executionServices.queue);
+        host.provide(httpServices.api, (options) => {
+          const app = createApi({ ...options, queueFactory });
+          app.addHook("onRequest", async (_request, reply) => { reply.header("x-profile-fixture", "application"); });
+          return app;
+        });
+      },
+    }] };`);
   await writeFile(join(folder, "desktop.mjs"), `const computerBackend = { id: "computer-backend" };
 export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
   id: "bot-computer", version: "1", provides: [computerBackend], activate(host) {
@@ -69,6 +88,9 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
 
   const application = await boot({ HYPERBOT_PROFILE: profile });
   const full = new HyperbotClient(application.address, token);
+  const health = await fetch(new URL("/v1/health", application.address), { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(health.headers.get("x-profile-fixture"), "application");
+  assert.equal((await health.json()).queue.limit, 4);
   const installed = await full.capabilities();
   assert(installed.features.includes("group-chat"));
   assert(installed.features.includes("desktop-cua"));

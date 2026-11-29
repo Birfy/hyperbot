@@ -12,7 +12,7 @@ import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js"
 import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
-import { ComputerBackendChanged } from "./computers.js";
+import { ComputerBackendChanged, type ComputerService } from "./computers.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
 import { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/agent-core";
@@ -64,6 +64,8 @@ export class Queue {
   private scheduled?: Promise<void>;
   private wakeRequested = false;
   private stopping = false;
+  private wakeTimer?: ReturnType<typeof setInterval>;
+  private draining?: Promise<void>;
   private workerRetry?: ReturnType<typeof setTimeout>;
   private computerRetry?: ReturnType<typeof setTimeout>;
   private readonly offered = new Map<string, PreparedContext>();
@@ -96,6 +98,37 @@ export class Queue {
     }
   }
 
+  start(computers?: Pick<ComputerService, "available" | "compatible">, desktopBinding: string | null = null): void {
+    if (this.stopping || this.wakeTimer) return;
+    this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds }) => {
+      if (request.steeringRevision && !this.steeringPolicyMatches(run, request.steeringRevision)) return "steering_unavailable";
+      if (!this.runHooksAvailable(run, request.runHooks)) return "run_hooks_changed";
+      if (!this.memoryContextAvailable(run, request.memories, memoryIds)) return "memory_context_unavailable";
+      if (!this.store.inputArtifactContextAvailable(run.id, request.inputArtifacts?.map(({ id }) => id) ?? [])) {
+        return "input_artifact_context_unavailable";
+      }
+      if (!this.store.features.enabled("context-history") &&
+        (request.history.length || request.groupHistory?.length || request.historySummaries?.length)) return false;
+      const scope = this.store.toolScope(run.id);
+      if (!scope) return false;
+      const desktopRevision = this.store.desktopRevision(run.id);
+      if (desktopRevision && computers && !computers.compatible(run.id)) return "computer_backend_changed";
+      if (desktopRevision ? !computers : this.store.hasDesktopToolHistory(run.id)) return false;
+      const enabled = this.store.tools.enabled(run.botId);
+      const offers = this.registry.available(scope, enabled);
+      const original = new Map(request.tools?.map((tool) => [tool.name, tool]));
+      return this.store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
+        || offers.some(({ definition, binding }) => sameToolContract(original.get(call.name), definition) && definition.version === call.version
+          && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
+        || (desktopRevision && computers && !computers.available && this.desktopTools?.available(call.name, scope)
+          && enabled.has(call.name) && call.binding === desktopBinding && this.desktopTools.definitions().some((definition) =>
+            sameToolContract(original.get(call.name), definition) && definition.version === call.version
+            && (call.effect === null || definition.effect === call.effect))));
+    });
+    this.wakeTimer = setInterval(() => this.wake(), 5_000).unref();
+    this.wake();
+  }
+
   wake(): void {
     if (this.stopping) return;
     if (this.scheduled) {
@@ -111,8 +144,13 @@ export class Queue {
     });
   }
 
-  async stop(drainMs: number): Promise<void> {
+  stop(drainMs: number): Promise<void> {
+    return this.draining ??= this.drain(drainMs);
+  }
+
+  private async drain(drainMs: number): Promise<void> {
     this.stopping = true;
+    clearInterval(this.wakeTimer);
     clearTimeout(this.workerRetry);
     clearTimeout(this.computerRetry);
     await this.scheduled;

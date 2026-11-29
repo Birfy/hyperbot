@@ -32,3 +32,5 @@ The runtime profile selects independent providers for local tools, Bot memory pr
 Computer management and the connector gateway activate as independent services in the profile. Each resolves its selected backend or transport and retains its provider identity for durable work.
 
 Schedule polling and automatic memory capture have independent background runner services. The HTTP adapter supplies readiness and shutdown signals. The same runners can execute in a runtime profile without starting an HTTP app.
+
+The execution queue owns wakeups, stale-run recovery, continuation compatibility, and draining. The profile disposes of its queue before the run store. An embedding can start the queue without an HTTP app.

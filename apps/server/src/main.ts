@@ -38,8 +38,9 @@ const external = new Set(plugins.keys());
 const connectorGatewayId = "connector-gateway";
 let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
 if (!migrateOnly) {
-  builtins.push(executionPlugin, httpPlugin, ...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
+  builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, workerToken)),
     ...platformPlugins(process.env, features, [apiToken, workerToken]));
+  replaceable.push(executionPlugin, httpPlugin);
   if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
     maxActive: Number(process.env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(process.env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
   if (features.enabled("app-connections") && (process.env.HYPERBOT_COMPOSIO_TOOLKITS || process.env.HYPERBOT_COMPOSIO_API_KEY
