@@ -51,6 +51,8 @@ export interface VerifiedTriggerEvent {
   accountId: string;
   userId: string;
   authConfigId: string;
+  /** Verified event creation time in Unix milliseconds. Required after a trigger is rebound. */
+  occurredAt?: number;
   payload: Record<string, unknown>;
 }
 

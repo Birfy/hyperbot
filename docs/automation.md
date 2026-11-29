@@ -64,6 +64,8 @@ export HYPERBOT_COMPOSIO_TOOLKITS='{"github":{"authConfigId":"ac_example","tools
 
 The receiver validates the original signed body and binding before enqueuing work. Delivery retries reuse an accepted run ID. Tool writes still require approval from an authorized operator.
 
+If a provider trigger is reused for a new rule destination, Hyperbot records when the new binding takes effect. Events created before that binding can recover an existing receipt, but cannot start a new run at the new destination. Hyperbot uses the creation timestamp in the verified Composio payload for this check. [Composio event payloads](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events)
+
 ## Retry and delivery
 
 Operator retries reuse the run ID and keep the original event or schedule context. Use `retryAutomation(runId, key, expectedAttempt)` for eligible runs. If output already exists, retry its delivery. If external writes or computer inputs have already been sent and their outcome is uncertain, inspect the external state first. The runtime surfaces these cases without replaying the operation.

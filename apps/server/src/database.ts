@@ -927,3 +927,13 @@ export function migrateWebhookRotationRequests(db: Sqlite): void {
     PRAGMA user_version = 52;
   `));
 }
+
+export function migrateConnectorTriggerRebinding(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS connector_trigger_rebindings (
+      trigger_id TEXT PRIMARY KEY NOT NULL REFERENCES connector_triggers(id) ON DELETE CASCADE,
+      rebound_at INTEGER NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 53;
+  `));
+}

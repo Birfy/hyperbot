@@ -40,7 +40,9 @@ test("Composio executes through the pinned account on single-account projects", 
 });
 
 test("Composio links, fixed-account tools, approval binding, signed triggers, and revocation", { timeout: 20_000 }, async (t) => {
-  const store = new Store(":memory:");
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-trigger-rebinding-"));
+  const database = join(directory, "hyperbot.sqlite");
+  const store = new Store(database);
   const links = [];
   const operations = [];
   const disabled = [];
@@ -146,12 +148,13 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   };
   const app = createApi({ store, token: ownerToken, memories: store, runtime, connector,
     compressor: new RecentTurns(), retriever: new KeywordMemories() });
-  t.after(() => {
+  t.after(async () => {
     pendingConfirmation?.release.resolve();
     pendingVerification?.release.resolve();
     releaseEvent.resolve();
     releaseWrite.resolve();
-    return app.close();
+    try { await app.close(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
   });
   const base = await app.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(base, ownerToken);
@@ -270,11 +273,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       auth_config_id: "ac_github", user_id: "local-owner" },
     data: { message: "Ship", secret: "not sent", detail: "x".repeat(13_000) }, timestamp: "2026-11-28T00:00:00Z",
   });
-  async function deliver(body = signedEvent) {
+  async function deliver(body = signedEvent, eventId = "msg_execution") {
     const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = createHmac("sha256", secret).update(`msg_execution.${timestamp}.${body}`).digest("base64");
+    const signature = createHmac("sha256", secret).update(`${eventId}.${timestamp}.${body}`).digest("base64");
     return fetch(new URL("/v1/hooks/composio", base), { method: "POST", headers: {
-      "content-type": "application/json", "webhook-id": "msg_execution", "webhook-timestamp": timestamp,
+      "content-type": "application/json", "webhook-id": eventId, "webhook-timestamp": timestamp,
       "webhook-signature": `v1,${signature}`, "x-composio-webhook-version": "V3",
     }, body });
   }
@@ -343,6 +346,17 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   beforeRebind.release.resolve();
   assert.equal((await obsoleteDelivery).status, 204);
   assert(!(await owner.connectorTriggerHistory(privateRule.id)).some(({ eventId }) => eventId === beforeRebind.id));
+  const delayedId = "msg_created_before_rebind";
+  const delayed = JSON.stringify({ ...JSON.parse(signedEvent), id: delayedId, data: { message: "Old group-only event" } });
+  assert.equal((await deliver(delayed, delayedId)).status, 204);
+  const reopened = new Store(database);
+  try {
+    assert.equal(reopened.fireConnectorEvent(privateRule.id, { triggerId: "ti_repo", triggerSlug: commit,
+      accountId: links[0].remoteId, userId: "local-owner", authConfigId: "ac_github",
+      occurredAt: Date.parse(JSON.parse(delayed).timestamp), payload: JSON.parse(delayed).data,
+    }, delayedId, "fixture-digest"), "unavailable");
+  } finally { reopened.close(); }
+  assert(!(await owner.connectorTriggerHistory(privateRule.id)).some(({ eventId }) => eventId === delayedId));
   const privateDelivery = await event("msg_private", {}, { message: "Private release", conversationId: group.id });
   assert.equal(privateDelivery.status, 202);
   const privateRun = await owner.waitForRun((await privateDelivery.json()).runId, undefined, AbortSignal.timeout(5_000));

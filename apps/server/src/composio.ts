@@ -133,8 +133,11 @@ export class ComposioSdkTransport implements ConnectorTransport {
     const event = result.payload;
     const account = event.metadata.connectedAccount;
     if (!event.payload || account.status !== "ACTIVE" || event.userId !== account.userId) return undefined;
+    const timestamp = "timestamp" in result.rawPayload ? result.rawPayload.timestamp : undefined;
+    const occurredAt = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
     return { triggerId: event.metadata.id, triggerSlug: event.triggerSlug, accountId: account.id,
-      userId: account.userId, authConfigId: account.authConfigId, payload: event.payload };
+      userId: account.userId, authConfigId: account.authConfigId, payload: event.payload,
+      ...(Number.isFinite(occurredAt) ? { occurredAt } : {}) };
   }
 }
 

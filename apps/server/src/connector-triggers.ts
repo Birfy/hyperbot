@@ -3,7 +3,7 @@ import type { ConnectorTrigger, ConnectorTriggerSpec } from "@hyperbot/contracts
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
-export type ConnectorTriggerRecord = ConnectorTrigger & { userId: string; appId: string | null; remoteId: string };
+export type ConnectorTriggerRecord = ConnectorTrigger & { userId: string; appId: string | null; remoteId: string; reboundAt: number | null };
 type CreationRequest = { key: string; hash: string; retryBinding: string | null; upsertHash: string };
 type Row = Omit<ConnectorTriggerRecord, "payloadFields" | "enabled" | "remoteDisable"> & {
   payloadFields: string; enabled: number; disableConfirmed: number;
@@ -11,6 +11,7 @@ type Row = Omit<ConnectorTriggerRecord, "payloadFields" | "enabled" | "remoteDis
 const columns = `id, remote_id AS remoteId, connection_id AS connectionId, owner_id AS userId, application_id AS appId,
   trigger_slug AS trigger, name, bot_id AS botId, conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId,
   instruction, payload_fields AS payloadFields, enabled,
+  (SELECT rebound_at FROM connector_trigger_rebindings WHERE trigger_id = connector_triggers.id) AS reboundAt,
   EXISTS (SELECT 1 FROM connector_trigger_disable_receipts WHERE trigger_id = connector_triggers.id) AS disableConfirmed`;
 
 export class ConnectorTriggerStore {
@@ -63,6 +64,8 @@ export class ConnectorTriggerStore {
             handoff_bot_id = ?, instruction = ?, payload_fields = ?, enabled = 1 WHERE id = ?
         `).run(principal.appId, spec.trigger, spec.name, spec.botId, spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null,
           spec.instruction, JSON.stringify(spec.payloadFields ?? []), id);
+        this.db.prepare(`INSERT INTO connector_trigger_rebindings (trigger_id, rebound_at) VALUES (?, ?)
+          ON CONFLICT (trigger_id) DO UPDATE SET rebound_at = excluded.rebound_at`).run(id, Date.now());
         this.db.prepare("DELETE FROM connector_trigger_disable_receipts WHERE trigger_id = ?").run(id);
         this.db.prepare("UPDATE connector_trigger_creation_requests SET superseded = 1 WHERE trigger_id = ?").run(id);
       } else {
