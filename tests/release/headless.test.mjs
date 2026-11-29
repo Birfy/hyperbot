@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -14,9 +14,11 @@ import { seedLegacyDatabase } from "../support/legacy-db.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
-test("the previous SDK can use a packaged headless server after migration and recovery", { timeout: 65_000 }, async (t) => {
-  assert(process.env.HYPERBOT_HEADLESS_DIR && process.env.HYPERBOT_PREVIOUS_SDK,
-    "Provide the headless distribution and compiled entrypoint of the previous SDK");
+const runCommand = promisify(execFile);
+
+test("the previous SDK and the installed public SDK can use a packaged headless server", { timeout: 80_000 }, async (t) => {
+  assert(process.env.HYPERBOT_HEADLESS_DIR && process.env.HYPERBOT_PREVIOUS_SDK && process.env.HYPERBOT_SDK_PACKS_DIR,
+    "Provide the headless distribution, previous SDK entrypoint and current SDK tarballs");
   const candidate = await realpath(process.env.HYPERBOT_HEADLESS_DIR);
   const serverFile = join(candidate, "server", "dist", "main.js");
   const workerFile = join(candidate, "worker", "worker.py");
@@ -37,6 +39,38 @@ test("the previous SDK can use a packaged headless server after migration and re
     await Promise.all([host && stop(host.child), worker && stop(worker.child)]);
     await rm(directory, { recursive: true, force: true });
   });
+  const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
+  const tarballs = await readdir(packs);
+  const [contracts, sdk] = ["contracts", "sdk"].map((name) => {
+    const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
+    assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
+    return matches[0];
+  });
+  const consumer = join(directory, "consumer");
+  await mkdir(consumer);
+  await writeFile(join(consumer, "package.json"), '{"name":"hyperbot-sdk-consumer","private":true}');
+  await writeFile(join(consumer, "pnpm-workspace.yaml"),
+    `overrides:\n  "@hyperbot/sdk>@hyperbot/contracts": "file:./${contracts}"\n`);
+  await Promise.all([contracts, sdk].map((file) => copyFile(join(packs, file), join(consumer, file))));
+  await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", `./${contracts}`, `./${sdk}`], {
+    cwd: consumer, timeout: 15_000,
+  });
+  const consumerModules = `${join(await realpath(consumer), "node_modules")}${sep}`;
+  const resolveInstalled = createRequire(join(consumer, "package.json")).resolve;
+  const sdkFile = await realpath(resolveInstalled("@hyperbot/sdk"));
+  assert(sdkFile.startsWith(consumerModules));
+  assert((await realpath(resolveInstalled("@hyperbot/contracts/worker-protocol-v1.json"))).startsWith(consumerModules));
+  await writeFile(join(consumer, "client.mts"), `
+    import type { Run } from "@hyperbot/contracts";
+    import { HyperbotClient } from "@hyperbot/sdk";
+    export const readRun = (url: string, token: string, id: string): Promise<Run> =>
+      new HyperbotClient(url, token).getRun(id);
+  `);
+  const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
+  await runCommand(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", "client.mts"], {
+    cwd: consumer, timeout: 10_000,
+  });
+  const { HyperbotClient: InstalledClient } = await import(pathToFileURL(sdkFile).href);
   seedLegacyDatabase(db);
 
   let modelCalls = 0;
@@ -99,10 +133,9 @@ test("the previous SDK can use a packaged headless server after migration and re
   await stop(host.child);
   const bundle = join(directory, "backup");
   const restoredDb = join(directory, "restored", "hyperbot.sqlite");
-  const maintenance = promisify(execFile);
   const backupCli = join(candidate, "server", "dist", "backup-cli.js");
   for (const [command, database] of [["create", db], ["verify", db], ["restore", restoredDb]]) {
-    const { stdout } = await maintenance(process.execPath, [backupCli, command, bundle], {
+    const { stdout } = await runCommand(process.execPath, [backupCli, command, bundle], {
       cwd: directory, env: { ...process.env, HYPERBOT_DB: database, HYPERBOT_DESKTOP_IMAGE: "" },
       timeout: 8_000,
     });
@@ -114,5 +147,9 @@ test("the previous SDK can use a packaged headless server after migration and re
   assert.equal((await client.getRun(final.id)).output, final.output);
   assert.equal(await (await client.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
   assert.equal((await client.sendMessage("legacy-private", "Save a headless candidate notes file", key)).id, final.id);
+  const installed = new InstalledClient(host.address, token);
+  assert.equal((await installed.capabilities()).apiVersion, 1);
+  assert.equal((await installed.getRun(final.id)).output, final.output);
+  assert.equal(await (await installed.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
   assert.equal(modelCalls, 2);
 });

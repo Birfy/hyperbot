@@ -89,6 +89,19 @@ SDK 示例本身可以作为独立的无界面客户端。
 pnpm example "给我列出三项产品发布前的检查"
 ```
 
+独立 TypeScript 应用可以从同一个候选构建的 `typescript-sdk` 制品下载 SDK 和契约包。把两个文件放到应用目录，在 `pnpm-workspace.yaml` 中指定 SDK 依赖的本地契约包，再执行离线安装。
+
+```yaml
+overrides:
+  "@hyperbot/sdk>@hyperbot/contracts": "file:./hyperbot-contracts-0.1.0.tgz"
+```
+
+```sh
+pnpm add --offline ./hyperbot-contracts-0.1.0.tgz ./hyperbot-sdk-0.1.0.tgz
+```
+
+安装后从 `@hyperbot/sdk` 导入 `HyperbotClient`，用基座 URL 和获准的 API 凭据创建客户端。
+
 API 默认监听 `127.0.0.1:8701`，Worker 使用 `127.0.0.1:8702`。数据默认保存在 `data/hyperbot.sqlite`。`HYPERBOT_DB` 可指定数据库路径。修改 Worker 端口时同时设置 `HYPERBOT_WORKER_PORT` 和服务端的 `HYPERBOT_WORKER_URL`。
 
 `pnpm bot` 也可以连接独立基座。设置 `HYPERBOT_API_URL` 和获准的 API 凭据。已存在多个 Bot 时，用 `HYPERBOT_BOT_ID` 选择要聊天的 Bot。个人模式的数据可在停止启动器后用同一 SQLite 路径打开，例如 `HYPERBOT_DB=data/personal/hyperbot.sqlite pnpm start`。
@@ -588,4 +601,4 @@ pnpm test:performance
 
 - `ci.yml` 在 PR 和 `main` 提交上运行基座、参考应用和 Linux 桌面检查。三项全部通过后，`Hyperbot required checks` 才会成功。仓库保护规则可将此检查设为合并必过项。
 - `integration.yml` 在默认分支每日 18:25 UTC 运行，也可在 `main` 手动触发。真实 MaaS、经 Agent Core 读取真实 Composio 测试仓库和双桌面检查均需通过。为 `modelarts` 和 `composio` 环境配置测试凭据及对应变量。缺少凭据或检查被跳过时，集成汇总会标明结果并拦住候选。
-- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。旧 SDK 验证通过后，Actions 上传同一份 `headless-candidate` 压缩包。
+- `release.yml` 在 `main` 上以同一个提交运行 CI 和真实集成。门禁将候选压缩包解压到独立目录，从 `previous_sdk_sha` 指定的历史提交构建 SDK，再用它连接解包后的基座，验证 v1 SQLite 迁移、审批、SSE 重放及文件取回。门禁还会在独立项目中离线安装当前 SDK 和契约，验证安装后的客户端可以访问同一个基座。通过后上传 `headless-candidate` 和 `typescript-sdk` 制品。
