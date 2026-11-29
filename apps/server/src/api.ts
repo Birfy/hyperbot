@@ -53,6 +53,7 @@ interface Options {
   tools?: ToolRegistry;
   localTools?: ToolProvider;
   toolProviders?: readonly ToolProvider[];
+  toolProviderBindings?: ReadonlyMap<ToolProvider, string>;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
   computers?: ComputerManager;
@@ -62,7 +63,7 @@ interface Options {
 export function createApi({ store, runtime, compressor, memories, retriever, token, clock = Date.now, schedulePollMs, scheduleSource,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
-  localTools = new LocalTextTools(), toolProviders = [], logger = { level: "warn" } }: Options) {
+  localTools = new LocalTextTools(), toolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
@@ -73,7 +74,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
     ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
     ...(desktopTools ? [desktopTools] : []),
-  ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])]);
+  ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])], toolProviderBindings);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
   app.setErrorHandler((error, request, reply) => {
@@ -158,10 +159,10 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       const offers = tools.available(scope, enabled);
       return store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
         || offers.some(({ definition, binding }) => definition.name === call.name && definition.version === call.version
-          && (binding ?? null) === call.binding)
+          && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
         || (desktopRevision && computers && !computers.available && desktopTools?.available(call.name, scope)
-          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some(({ name, version }) =>
-            name === call.name && version === call.version)));
+          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some(({ name, version, effect }) =>
+            name === call.name && version === call.version && (call.effect === null || effect === call.effect))));
     });
     computers?.startMaintenance();
     queue.wake();

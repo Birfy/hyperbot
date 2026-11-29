@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ScheduleSource, ServerExtensionV1 } from "@hyperbot/core";
+import type { ScheduleSource, ServerExtensionV1, ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -93,6 +93,7 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
   const components: ServerComponents = {};
   const owners = new Map<string, string>();
   const toolProviders = [];
+  const toolProviderBindings = new Map<ToolProvider, string>();
   for (const path of paths) {
     const extension = (await loadServerExtension(path))!;
     if (modules.has(extension.id)) throw new Error(`Duplicate server extension ID: ${extension.id}`);
@@ -106,11 +107,14 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
       Object.assign(components, { [slot]: component });
     }
     toolProviders.push(...extension.toolProviders ?? []);
+    const toolBinding = JSON.stringify(["extension", extension.id, extension.version]);
+    for (const provider of extension.toolProviders ?? []) toolProviderBindings.set(provider, toolBinding);
+    if (extension.localTools) toolProviderBindings.set(extension.localTools, toolBinding);
   }
   if (toolProviders.length) Object.assign(components, { toolProviders });
   const backendOwner = owners.get("computerBackend");
   const computerBackendRevision = backendOwner ? `${backendOwner}@${modules.get(backendOwner)}` : undefined;
-  return { components, modules, computerBackendRevision };
+  return { components, modules, computerBackendRevision, toolProviderBindings };
 }
 
 export function configureScheduleSource(extension: Pick<ServerComponents, "scheduleSource"> | undefined,

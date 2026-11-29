@@ -46,7 +46,7 @@ test("an incompatible extension prevents the normal server entry point from acce
   }, "Hyperbot API listening at "), /one and two both provide identity/);
 });
 
-test("start the same Hyperbot database with replacement components and preserve native grants and idempotency", { timeout: 48_000 }, async (t) => {
+test("switching components preserves grants and idempotency and binds approvals to their original tool module", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-extension-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "hyperbot.sqlite");
@@ -65,6 +65,13 @@ test("start the same Hyperbot database with replacement components and preserve 
       if (reply) answer.content = reply.content;
       else answer = { role: "assistant", content: null, tool_calls: [{ id: "fixture-read", type: "function",
         function: { name: "read_fixture", arguments: "{}" } }] };
+    }
+    if (context.current_request.startsWith("Review extension write ")) {
+      const local = context.current_request.endsWith("local");
+      const name = local ? "save_text_artifact" : "save_extra_extension";
+      if (reply) answer.content = reply.content;
+      else answer = { role: "assistant", content: null, tool_calls: [{ id: "extension-write", type: "function",
+        function: { name, arguments: JSON.stringify(local ? { name: "module.txt", text: "Approved note", format: "text" } : {}) } }] };
     }
     modelReply(response, body, answer, { id: `extension-${requests.length}`, model: "extension-fixture" });
   });
@@ -196,4 +203,78 @@ test("start the same Hyperbot database with replacement components and preserve 
   assert.equal((await restored.listResultDeliveries(runId))[0].publisher.version, "2");
   assert.equal((await restored.runContext(custom.id)).strategy.id, "custom-summary");
   assert(!(await restored.listBotTools(bot.id)).some(({ name }) => name === "read_fixture"));
+
+  async function writeExtension(version) {
+    const extension = join(directory, `approval-tools-${version}.mjs`);
+    await writeFile(extension, `
+      const tool = (name, parameters = { type: "object", additionalProperties: false }) => ({
+        definitions: () => [{ name, version: "1", description: "Save an approval fixture.", effect: "write",
+          parameters }],
+        async execute() { return { content: "Saved by module ${version}.",
+          artifact: { name: "module.txt", mediaType: "text/plain", text: "${version}" } }; },
+      });
+      export default { apiVersion: 1, id: "approval-fixture", version: "${version}",
+        localTools: tool("save_text_artifact", { type: "object", properties: {
+          name: { type: "string" }, text: { type: "string" }, format: { const: "text" },
+        }, required: ["name", "text", "format"], additionalProperties: false }),
+        toolProviders: [tool("save_extra_extension")] };
+    `);
+    return { HYPERBOT_SERVER_EXTENSION: extension, HYPERBOT_PERSISTENT_AGENT: "1" };
+  }
+
+  await stop(host.child);
+  const originalTools = await writeExtension("1");
+  host = await launch(originalTools);
+  admin = new HyperbotClient(host.address, apiToken);
+  const extensionBot = await admin.createBot("Extension approval", "Use the requested tool.",
+    { enabledTools: ["save_text_artifact", "save_extra_extension"] });
+  async function startApproval(kind) {
+    const run = await admin.createRun(extensionBot.id, `Review extension write ${kind}`, randomUUID());
+    const action = await until(async () => (await admin.listActions(run.id)).find(({ kind }) => kind === "approval"));
+    return { run, action };
+  }
+
+  const preserved = await startApproval("local");
+  await stop(host.child);
+  host = await launch(originalTools);
+  admin = new HyperbotClient(host.address, apiToken);
+  assert.deepEqual(await admin.listActions(preserved.run.id), [preserved.action]);
+  await admin.resolveAction(preserved.action.id, { decision: "approve" });
+  const saved = await finish(admin, preserved.run.id);
+  assert.equal(saved.state, "succeeded");
+  const [originalFile] = await admin.listArtifacts(saved.id);
+  assert.equal(await (await admin.downloadArtifact(originalFile.id)).text(), "1");
+
+  const parked = await Promise.all([startApproval("local"), startApproval("additional")]);
+  const beforeSwitch = requests.length;
+  await stop(host.child);
+  host = await launch(await writeExtension("2"));
+  admin = new HyperbotClient(host.address, apiToken);
+  for (const { run, action } of parked) {
+    const closed = await admin.getRun(run.id);
+    assert.deepEqual([closed.state, closed.error], ["interrupted", "continuation_unavailable"]);
+    await assert.rejects(admin.resolveAction(action.id, { decision: "approve" }), { status: 409 });
+    assert.deepEqual(await admin.listArtifacts(run.id), []);
+  }
+  assert.equal(requests.length, beforeSwitch);
+  assert.equal((await admin.listArtifacts(saved.id))[0].id, originalFile.id);
+  const fresh = await startApproval("additional");
+  await admin.resolveAction(fresh.action.id, { decision: "approve" });
+  assert.equal((await finish(admin, fresh.run.id)).state, "succeeded");
+  const [replacementFile] = await admin.listArtifacts(fresh.run.id);
+  assert.equal(await (await admin.downloadArtifact(replacementFile.id)).text(), "2");
+
+  const unidentified = await startApproval("local");
+  await stop(host.child);
+  const legacyState = new DatabaseSync(dbPath);
+  try {
+    legacyState.prepare("UPDATE agent_requests SET tool_bindings = '{}' WHERE run_id = ?").run(unidentified.run.id);
+    legacyState.prepare("UPDATE tool_calls SET binding = NULL WHERE id = ?").run(unidentified.action.id);
+  } finally { legacyState.close(); }
+  host = await launch({ HYPERBOT_PERSISTENT_AGENT: "1" });
+  admin = new HyperbotClient(host.address, apiToken);
+  const unbound = await admin.getRun(unidentified.run.id);
+  assert.deepEqual([unbound.state, unbound.error], ["interrupted", "continuation_unavailable"]);
+  await assert.rejects(admin.resolveAction(unidentified.action.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await admin.listArtifacts(unidentified.run.id), []);
 });

@@ -33,7 +33,7 @@ if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl
 const configuredPath = process.env.HYPERBOT_DB ?? "data/hyperbot.sqlite";
 const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
 const features = new FeatureSwitches(process.env.HYPERBOT_DISABLED_FEATURES);
-const { components: extension, modules, computerBackendRevision } = await loadServerExtensions();
+const { components: extension, modules, computerBackendRevision, toolProviderBindings } = await loadServerExtensions();
 const unlock = path === ":memory:" ? undefined : lockDataDirectory(dirname(path));
 if (unlock) requireRestoredDirectory(dirname(path));
 const store = new Store(path, features, extension?.resultPublisher, extension);
@@ -77,7 +77,7 @@ const app = createApi({
   store, memories: storage.memories ?? store, token: apiToken, runtime: new WorkerRuntime(workerUrl, workerToken),
   compressor: extension?.contextCompressor ?? new RecentTurns(), retriever: extension?.memoryRetriever ?? new KeywordMemories(),
   artifacts, connector, computers, identity: extension?.identity, webhookIngress: extension?.webhookIngress,
-  localTools: extension?.localTools, toolProviders: extension?.toolProviders,
+  localTools: extension?.localTools, toolProviders: extension?.toolProviders, toolProviderBindings,
   scheduleSource: features.enabled("schedules") ? configureScheduleSource(extension, store.schedules) : undefined,
   maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
   contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),

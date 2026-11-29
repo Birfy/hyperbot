@@ -6,14 +6,16 @@ import type { ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, BoundTool, ScopedToolProvider, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { isWorkerMessage } from "./worker-protocol.js";
 
-interface RegisteredTool { definition: ToolDefinition; provider: ToolProvider; validate: ValidateFunction }
-export type ToolOffer = (Omit<RegisteredTool, "validate"> & { binding?: undefined }) | (BoundTool & { provider: ScopedToolProvider });
+type LocalTool = { kind: "local"; definition: ToolDefinition; provider: ToolProvider; binding?: string };
+type RegisteredTool = LocalTool & { validate: ValidateFunction };
+export type ToolOffer = LocalTool | (BoundTool & { kind: "scoped"; provider: ScopedToolProvider });
 
 export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
   private readonly scopedValidators = new Map<string, ValidateFunction>();
 
-  constructor(providers: readonly ToolProvider[], private scoped: readonly ScopedToolProvider[] = []) {
+  constructor(providers: readonly ToolProvider[], private scoped: readonly ScopedToolProvider[] = [],
+              bindings?: ReadonlyMap<ToolProvider, string>) {
     const schemas = new Ajv({ strict: false });
     for (const provider of providers) {
       for (const definition of provider.definitions()) {
@@ -21,7 +23,10 @@ export class ToolRegistry {
           throw new Error("Invalid or duplicate local tool definition");
         }
         const copy = structuredClone(definition);
-        this.tools.set(copy.name, { definition: copy, provider, validate: schemas.compile(copy.parameters) });
+        // Built-in clarification is resolved by the host, without invoking the local provider.
+        const builtinBinding = provider instanceof LocalTextTools && copy.effect !== "user_input" ? "hyperbot:local-text" : undefined;
+        this.tools.set(copy.name, { kind: "local", definition: copy, provider, binding: bindings?.get(provider) ?? builtinBinding,
+          validate: schemas.compile(copy.parameters) });
       }
     }
   }
@@ -47,14 +52,14 @@ export class ToolRegistry {
         const name = offer.definition.name;
         if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || names.has(name)) throw new Error("Duplicate scoped tool");
         names.add(name);
-        offers.push({ ...offer, provider });
+        offers.push({ ...offer, kind: "scoped", provider });
       }
     }
     return offers;
   }
 
   valid(offer: ToolOffer, parameters: Record<string, unknown>): boolean {
-    if (!offer.binding) return !!this.tools.get(offer.definition.name)?.validate(parameters);
+    if (offer.kind === "local") return !!this.tools.get(offer.definition.name)?.validate(parameters);
     const key = JSON.stringify([offer.binding, offer.definition.version]);
     let validate = this.scopedValidators.get(key);
     if (!validate) {
@@ -68,7 +73,7 @@ export class ToolRegistry {
   async execute(offer: ToolOffer, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     context.signal.throwIfAborted();
     if (!this.valid(offer, parameters)) throw new Error("Invalid tool request");
-    if (offer.binding !== undefined) return offer.provider.execute(offer, parameters, context);
+    if (offer.kind === "scoped") return offer.provider.execute(offer, parameters, context);
     return offer.provider.execute(offer.definition.name, parameters, context);
   }
 }
