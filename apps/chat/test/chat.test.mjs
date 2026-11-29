@@ -459,10 +459,24 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await context.setOffline(true);
   await page.getByText("连接已断开", { exact: true }).waitFor();
   await page.unroute(snapshotPath);
+  const eventsPath = `**/api/conversations/${conversation.id}/events?*`;
+  const reconnectCursors = [];
+  await page.route(eventsPath, async (route) => {
+    reconnectCursors.push(new URL(route.request().url()).searchParams.get("cursor"));
+    if (reconnectCursors.length === 1) {
+      await route.fulfill({ status: 502, contentType: "text/plain", body: "temporary gateway failure" });
+    } else {
+      await route.continue();
+    }
+  });
   const reconnectStarted = performance.now();
   await context.setOffline(false);
   await page.getByText("简报已交付。", { exact: true }).waitFor({ timeout: 35_000 });
   const reconnectMs = Math.round(performance.now() - reconnectStarted);
+  assert(reconnectCursors.length >= 2);
+  assert(Number(reconnectCursors[0]) > 0);
+  assert.equal(reconnectCursors[1], reconnectCursors[0]);
+  await page.unroute(eventsPath);
   assert.equal(await page.getByText("生成一份简报", { exact: true }).count(), 1);
   assert.equal(await page.getByText("简报已交付。", { exact: true }).count(), 1);
   const download = page.waitForEvent("download");
@@ -472,7 +486,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert.equal(await readFile(await file.path(), "utf8"), "# 团队简报\n已完成。\n");
   await writePerformanceReport(join(output, "performance.json"), {
     browser: browser.version(), persistedQuestionToVisibleMs: questionVisibleAt - questionPersistedAt,
-    reconnectToVisibleFinalResultMs: reconnectMs,
+    gatewayRecoveryToVisibleFinalResultMs: reconnectMs,
   });
 
   const priorReply = page.locator(".message-content").filter({ has: page.getByText("简报已交付。", { exact: true }) });

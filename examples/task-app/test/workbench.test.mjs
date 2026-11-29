@@ -209,6 +209,8 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await context.setOffline(true);
   await page.getByText("连接已断开", { exact: true }).waitFor();
   await page.unroute(snapshotPath);
+  await page.route(`**/api/runs/${attached.id}/events?*`, (route) =>
+    route.fulfill({ status: 503, contentType: "text/plain", body: "temporarily unavailable" }), { times: 1 });
   await context.setOffline(false);
   await page.getByText("交接清单已经交付。", { exact: true }).waitFor();
   await page.getByText("归档完成", { exact: true }).waitFor();

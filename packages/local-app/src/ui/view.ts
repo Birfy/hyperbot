@@ -204,8 +204,11 @@ export function observeEvents<T extends { id: number }>(path: string, after: num
   let connectedBefore = false;
   let cursor = after;
   let current: EventSource | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let failedOpens = 0;
 
   function connect() {
+    clearTimeout(retry);
     if (!open || !navigator.onLine) return;
     current?.close();
     const url = new URL(path, window.location.origin);
@@ -215,11 +218,19 @@ export function observeEvents<T extends { id: number }>(path: string, after: num
     source.onopen = () => {
       if (current !== source) return;
       // A consumer's HTTP refresh may have failed after it received an event.
-      const reconnected = connectedBefore;
+      const reconnected = connectedBefore || failedOpens > 0;
       connectedBefore = true;
+      failedOpens = 0;
       status("connected", reconnected);
     };
-    source.onerror = () => { if (current === source) status("reconnecting"); };
+    source.onerror = () => {
+      if (current !== source) return;
+      status("reconnecting");
+      // EventSource only retries on its own while CONNECTING. An HTTP gateway error can close it.
+      if (current === source && source.readyState === EventSource.CLOSED) {
+        retry = setTimeout(connect, 500 * 2 ** Math.min(failedOpens++, 4));
+      }
+    };
     source.addEventListener("unavailable", () => { if (current === source) { close(); status("unavailable"); } });
     source.onmessage = ({ data }) => {
       if (current !== source) return;
@@ -231,6 +242,7 @@ export function observeEvents<T extends { id: number }>(path: string, after: num
   }
 
   function offline() {
+    clearTimeout(retry);
     current?.close();
     current = undefined;
     status("offline");
@@ -238,6 +250,7 @@ export function observeEvents<T extends { id: number }>(path: string, after: num
 
   function close() {
     open = false;
+    clearTimeout(retry);
     current?.close();
     current = undefined;
     window.removeEventListener("offline", offline);
