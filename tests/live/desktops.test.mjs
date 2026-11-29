@@ -395,12 +395,12 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   const reportText = (title) => `# ${title}\n\n- 已核对测试仓库与附件。\n`;
   const reviewerTask = (name, challenge) => [
     `先调用 computer_stage_artifact，将 input_artifacts 中唯一的 ${name} 放入本机。等待批准后继续。`,
-    `调用 computer_browser_input，用 operation=open 打开 ${reviewUrl}，保存返回的 tab_id。`,
+    `调用 computer_browser_input，用 operation=open 打开 ${reviewUrl}。`,
     ...(challenge ? [
-      "调用 computer_request_takeover，请用户登录。等待用户交还电脑后调用 computer_read_window 检查已认证页面。",
+      "保存打开页面返回的 tab_id，调用 computer_request_takeover 请用户登录。等待用户交还电脑后调用 computer_read_window 检查已认证页面。",
       `用 computer_browser_read 的 operation=inspect 检查该 tab_id。用 computer_browser_input 的 operation=fill，expected_url=${reviewUrl}，name=Review note，text=${reviewNote}。`,
       `使用 computer_browser_input 点击角色 button、名称 Confirm review 的按钮，expected_url 为 ${reviewUrl}。`,
-    ] : ["继续使用已登录的页面。"]),
+    ] : ["本轮只打开页面一次，用已有登录态访问即可。打开成功后立即调用 save_text_artifact，不再检查网页、读取窗口或提交表单。"]),
     `根据 bot_notes 找出固定晨报标题。用 save_text_artifact 保存 Markdown，文件名 ${reportName}，首行为 # 加记忆中的标题。正文用一句话说明已核对测试仓库与附件。`,
     "批准保存后回复：晨报已完成。",
   ].join(" ");
