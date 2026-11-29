@@ -430,6 +430,8 @@ SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/auto
 
 支持 `webhook-creation-idempotency` 的基座可用 `createWebhook(spec, key)` 或 `createAutomation("webhook", spec, key)` 重试创建。HTTP 请求使用 `Idempotency-Key`。同一用户和应用使用同一键重试相同配置时，返回 `200`、原规则和 `replayed: true`。密钥只在首次创建的 `201` 回执中返回。首次回执丢失时，可在原规则上轮换密钥。同一键用于不同配置时返回 `409`。
 
+支持 `webhook-rotation-idempotency` 的基座可用 `rotateWebhookSecret(id, { idempotencyKey, replacement })` 重试轮换。客户端用密码学安全的随机数生成 32 字节，并将其编码成由 64 个小写十六进制字符组成的字符串作为 `replacement`。在确认成功前保留同一组参数。HTTP 请求通过 `Idempotency-Key` 发送键，通过 JSON 请求体发送 `replacement`。同一请求重投时，服务端确认该凭据仍然有效。如果它已被后续轮换替代，服务端返回 `409`。Bearer 令牌和轮换回执均只保存摘要。
+
 调用方发送 `application/json` 和 `X-Hyperbot-Event-Id`。重试沿用同一个事件 ID。查询 `/v1/capabilities` 时，`webhook-bearer` 表示当前部署支持 Bearer 模式。
 
 - `authentication: "bearer"` 规则使用 `Authorization: Bearer <secret>`。基座只保存令牌的 SHA-256 摘要。支持该模式时，聊天插件默认用 Bearer 创建规则。

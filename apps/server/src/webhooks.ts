@@ -84,14 +84,29 @@ export class WebhookStore {
     `).run(id, userId, Number(allowGroups)).changes === 1;
   }
 
-  rotateSecret(id: string, userId: string, allowGroups: boolean): string | undefined {
-    const secret = randomBytes(32).toString("hex");
-    const result = this.db.prepare(`
-      UPDATE webhooks SET secret = CASE authentication WHEN 'bearer' THEN ? ELSE ? END
-      WHERE id = ? AND owner_id = ? AND enabled = 1
-        AND (? = 1 OR group_id IS NULL)
-    `).run(bearerHash(secret), secret, id, userId, Number(allowGroups));
-    return result.changes === 1 ? secret : undefined;
+  rotateSecret(id: string, principal: Principal, rotation?: { key: string; replacement: string }):
+  { secret: string } | "idempotency_conflict" | "webhook_rotation_superseded" | "webhook_replacement_used" | undefined {
+    return this.db.transaction(() => {
+      const rule = this.get(id);
+      if (!rule || rule.userId !== principal.userId || (rule.groupId && !principal.scopes.includes("groups"))) return undefined;
+      const secret = rotation?.replacement ?? randomBytes(32).toString("hex");
+      const digest = bearerHash(secret);
+      const credential = rule.authentication === "bearer" ? digest : secret;
+      const scope = principal.appId ?? "";
+      if (rotation) {
+        const receipt = this.db.get<{ digest: string }>(`SELECT replacement_hash AS digest FROM webhook_rotation_requests
+          WHERE webhook_id = ? AND application_scope = ? AND request_key = ?`, id, scope, rotation.key);
+        if (receipt) {
+          if (receipt.digest !== digest) return "idempotency_conflict";
+          return rule.credential === credential ? { secret } : "webhook_rotation_superseded";
+        }
+        if (rule.credential === credential || this.db.get(`SELECT 1 FROM webhook_rotation_requests
+          WHERE webhook_id = ? AND replacement_hash = ?`, id, digest)) return "webhook_replacement_used";
+        this.db.prepare("INSERT INTO webhook_rotation_requests VALUES (?, ?, ?, ?)").run(id, scope, rotation.key, digest);
+      }
+      this.db.prepare("UPDATE webhooks SET secret = ? WHERE id = ?").run(credential, id);
+      return { secret };
+    });
   }
 
   findDelivery(id: string, eventId: string): Delivery | undefined {

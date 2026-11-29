@@ -77,6 +77,7 @@ const errors: Record<string, string> = {
   bot_version_conflict: "Bot 资料已在别处更新。请重新打开设置后再编辑。",
   automation_destination_unavailable: "执行 Bot 或投递目标当前不可用。请检查会话和群成员。",
   webhook_authentication_unavailable: "当前部署不支持这种 Webhook 鉴权方式。",
+  webhook_rotation_superseded: "这次轮换已被更新的凭据替代。可以重新发起轮换。",
   connector_trigger_unavailable: "无法订阅应用事件。请检查账号授权和事件配置。",
   invalid_memory: "请检查记忆内容和标签。每个标签最多 40 字，最多 8 个。",
   connector_trigger_change_in_progress: "该账号的事件订阅正在更新。请稍后重试。",

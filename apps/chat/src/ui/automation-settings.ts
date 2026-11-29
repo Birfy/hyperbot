@@ -309,12 +309,20 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     finally { button.disabled = false; }
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-event-history], button[data-disable-event], button[data-rotate-hook]")) {
+    let rotation: { key: string; replacement: string } | undefined;
     button.onclick = async () => {
       button.disabled = true;
       try {
         const { disableEvent, eventHistory, id, rotateHook } = button.dataset;
         if (rotateHook) {
-          const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, undefined, "POST");
+          if (features.includes("webhook-rotation-idempotency")) {
+            rotation ??= {
+              key: crypto.randomUUID(),
+              replacement: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+            };
+          }
+          const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, rotation, "POST");
+          rotation = undefined;
           const confirmation = button.closest("details");
           if (confirmation) confirmation.open = false;
           await revealWebhook({ id: rotateHook, secret, rotated: true,
@@ -332,8 +340,11 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
             runId: item.runId, error: item.runError, runAttempt: item.runAttempt, canRetry: item.canRetry, failureStage: item.failureStage,
           })));
         }
-      } catch (error) { notice(error); }
-      finally { button.disabled = false; }
+      } catch (error) {
+        if (error instanceof ChatError && error.status >= 400 && error.status < 500
+          && error.status !== 408 && error.status !== 429) rotation = undefined;
+        notice(error);
+      } finally { button.disabled = false; }
     };
   }
 }

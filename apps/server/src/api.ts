@@ -272,7 +272,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       ...(principal.scopes.includes("bots") ? ["direct-runs", "bot-creation-idempotency", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
-      ...(principal.scopes.includes("bots") && features.enabled("webhooks") ? ["webhook-creation-idempotency"] : []),
+      ...(principal.scopes.includes("bots") && features.enabled("webhooks")
+        ? ["webhook-creation-idempotency", "webhook-rotation-idempotency"] : []),
       ...(principal.scopes.includes("bots") && features.enabled("schedules") ? ["schedule-creation-idempotency"] : []),
       ...(principal.scopes.includes("bots") && principal.scopes.includes("connections") && connectorTriggersEnabled
         ? ["connector-trigger-creation-idempotency"] : []),

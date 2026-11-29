@@ -385,11 +385,25 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByRole("button", { name: "运行记录", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
   await automations.getByText("轮换访问令牌", { exact: true }).click();
+  let firstRotation;
+  await page.route(`**/api/webhooks/${rule.id}/rotate-secret`, async (route) => {
+    firstRotation = route.request().postDataJSON();
+    assert.match(firstRotation.replacement, /^[a-f0-9]{64}$/);
+    assert.equal((await route.fetch()).status(), 200);
+    await route.abort();
+  }, { times: 1 });
+  await automations.getByRole("button", { name: "轮换并停用旧密钥" }).click();
+  await automations.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await page.route(`**/api/webhooks/${rule.id}/rotate-secret`, async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), firstRotation);
+    await route.continue();
+  }, { times: 1 });
   failNextWebhookList = true;
   await automations.getByRole("button", { name: "轮换并停用旧密钥" }).click();
   await automations.getByRole("heading", { name: "Webhook 密钥已轮换" }).waitFor();
   const rotated = await automations.getByLabel("访问令牌，仅显示一次").inputValue();
   assert.notEqual(rotated, secret);
+  assert.equal(rotated, firstRotation.replacement);
   await automations.getByText("凭据已签发。暂时无法刷新规则列表。", { exact: true }).waitFor();
   await automations.getByRole("button", { name: "刷新自动化列表", exact: true }).click();
   await automations.getByText("凭据已签发。暂时无法刷新规则列表。", { exact: true }).waitFor({ state: "hidden" });

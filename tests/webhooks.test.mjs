@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,7 +159,7 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.equal(requests.length, 4);
 });
 
-test("keyed Webhook creation replays the rule and never reissues a credential", async (t) => {
+test("keyed Webhook creation and credential rotation can be retried after losing a response", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-webhook-creation-"));
   const database = join(directory, "base.sqlite");
   const token = "webhook-creation-owner-token1";
@@ -183,7 +183,7 @@ test("keyed Webhook creation replays the rule and never reissues a credential", 
   assert.deepEqual(await client.listWebhooks(), [created.rule]);
   await assert.rejects(client.createWebhook({ ...spec, authentication: "hmac-sha256" }, key), { status: 409, code: "idempotency_conflict" });
   await app.close();
-  const restarted = await open();
+  let restarted = await open();
   client = restarted.client;
   assert.deepEqual(await client.createWebhook(spec, key), { rule: created.rule, replayed: true });
   const send = (secret) => fetch(new URL(`/v1/hooks/${created.rule.id}`, restarted.origin), {
@@ -194,11 +194,38 @@ test("keyed Webhook creation replays the rule and never reissues a credential", 
   assert.equal(accepted.status, 202);
   const { runId } = await accepted.json();
   assert.equal((await client.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).output, "Recorded");
-  const replacement = await client.rotateWebhookSecret(created.rule.id);
+  const rotation = { idempotencyKey: "replace-after-network-loss", replacement: randomBytes(32).toString("hex") };
+  const firstRotation = await fetch(new URL(`/v1/webhooks/${created.rule.id}/rotate-secret`, restarted.origin), {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`,
+      "idempotency-key": rotation.idempotencyKey }, body: JSON.stringify({ replacement: rotation.replacement }),
+  });
+  assert.equal(firstRotation.status, 200);
+  await firstRotation.body.cancel();
+  const saved = new DatabaseSync(database, { readOnly: true });
+  try {
+    const digest = createHash("sha256").update(rotation.replacement).digest("hex");
+    assert.equal(saved.prepare("SELECT secret FROM webhooks WHERE id = ?").get(created.rule.id).secret, digest);
+    assert.equal(saved.prepare("SELECT replacement_hash AS digest FROM webhook_rotation_requests WHERE webhook_id = ?")
+      .get(created.rule.id).digest, digest);
+  } finally { saved.close(); }
+  await app.close();
+  restarted = await open();
+  client = restarted.client;
+  const replacement = await client.rotateWebhookSecret(created.rule.id, rotation);
+  assert.equal(replacement, rotation.replacement);
+  await assert.rejects(client.rotateWebhookSecret(created.rule.id, { ...rotation, replacement: randomBytes(32).toString("hex") }),
+    { status: 409, code: "idempotency_conflict" });
   assert.equal((await send(created.secret)).status, 401);
   const replay = await send(replacement);
   assert.equal(replay.status, 200);
   assert.deepEqual(await replay.json(), { runId, duplicate: true });
+  const newer = await client.rotateWebhookSecret(created.rule.id);
+  await assert.rejects(client.rotateWebhookSecret(created.rule.id, rotation),
+    { status: 409, code: "webhook_rotation_superseded" });
+  await assert.rejects(client.rotateWebhookSecret(created.rule.id, { ...rotation, idempotencyKey: "reuse-old-replacement" }),
+    { status: 409, code: "webhook_replacement_used" });
+  assert.equal((await send(replacement)).status, 401);
+  assert.equal((await send(newer)).status, 200);
   await client.disableWebhook(created.rule.id);
   assert.deepEqual(await client.createWebhook(spec, key), { rule: { ...created.rule, enabled: false }, replayed: true });
 });
