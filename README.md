@@ -476,7 +476,7 @@ export HYPERBOT_DESKTOP_TOKEN="${HYPERBOT_DESKTOP_TOKEN:?Set the desktop host cr
 HYPERBOT_DESKTOP_IMAGE=hyperbot-desktop:local pnpm desktop
 ```
 
-在基座进程的环境里配置同一个 socket 和已生成的桌面凭据后运行 `pnpm start`。两个进程默认各使用 `HYPERBOT_DESKTOP_LIMIT=2`，调整时给它们配置相同的上限。桌面进程持有 Docker 接入，基座负责 Bot、运行和人工接管的授权校验。桌面进程重启后，基座重新发现仍在运行的容器，原电脑 ID、页面和登录态继续可用。断线期间的接管租约失效，真人可重新接管。Agent 的输入结果未知时，基座把该工具调用标记为待核对。
+在基座进程的环境里配置同一个 socket 和已生成的桌面凭据后运行 `pnpm start`。两个进程默认各使用 `HYPERBOT_DESKTOP_LIMIT=2`，调整时给它们配置相同的上限。桌面进程持有 Docker 接入，基座负责 Bot、运行和人工接管的授权校验。桌面进程重启后，基座重新发现仍在运行的容器，原电脑 ID、页面和登录态继续可用。断线期间的接管租约失效，真人可重新接管。 重新接管后，旧连接上迟到的画面或错误不会影响新连接。Agent 的输入结果未知时，基座把该工具调用标记为待核对。
 
 每个 Bot 的 Linux 桌面拥有独立的用户目录卷和容器网络，Chromium 配置、登录状态和下载文件保存在该卷。Bot 首次使用桌面时启动容器，也可由用户手动唤醒。休眠释放运行资源。默认空闲十分钟休眠，最多同时运行两台电脑，用 `HYPERBOT_DESKTOP_IDLE_MS` 和 `HYPERBOT_DESKTOP_LIMIT` 配置。备份桌面时保留对应的命名卷与 SQLite 内的电脑 ID。换用其他桌面实现时可通过 `ComputerBackend` 接入。
 

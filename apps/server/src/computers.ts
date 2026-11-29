@@ -41,6 +41,7 @@ export class ComputerManager {
   private maintenance?: ReturnType<typeof setInterval>;
   private sweeping?: Promise<void>;
   private initialized = false;
+  private connectionEpoch = 0;
   private readonly shutdown = new AbortController();
 
   constructor(private store: Store, private backend: ComputerBackend, private maxActive = 2,
@@ -88,6 +89,7 @@ export class ComputerManager {
       desktop.agentRunId = reservedRunId ?? undefined;
       this.prune(desktop);
     }
+    this.connectionEpoch++;
     this.initialized = true;
   }
 
@@ -436,11 +438,12 @@ export class ComputerManager {
   private async readFrame(desktop: Desktop, signal?: AbortSignal): Promise<Uint8Array> {
     if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
     try {
-      return await this.callBackend(() => this.backend.snapshot(desktop.id, signal));
+      return await this.callBackend(() => this.backend.snapshot(desktop.id, signal), () => {
+        // A capture failure alone does not invalidate a human lease.
+        if (!signal?.aborted && !desktop.human) desktop.state = "fault";
+      });
     } catch {
       signal?.throwIfAborted();
-      // A capture failure alone does not invalidate a human lease. A lost host connection does.
-      if (!desktop.human) desktop.state = "fault";
       throw new ComputerError("computer_frame_unavailable", 503);
     }
   }
@@ -448,11 +451,12 @@ export class ComputerManager {
   private async clearHumanClipboard(desktop: Desktop): Promise<void> {
     if (!desktop.humanClipboard) return;
     try {
-      await this.callBackend(() => this.backend.clearClipboard(desktop.id));
+      await this.callBackend(() => this.backend.clearClipboard(desktop.id), () => {
+        desktop.state = "fault";
+        desktop.human = undefined;
+      });
       desktop.humanClipboard = false;
     } catch (error) {
-      desktop.state = "fault";
-      desktop.human = undefined;
       throw new ComputerError("computer_clipboard_unavailable", 503, error);
     }
   }
@@ -461,24 +465,33 @@ export class ComputerManager {
     if (desktop.state !== "ready") throw new ComputerError("computer_not_ready");
     signal?.throwIfAborted();
     try {
-      await this.callBackend(() => this.backend.input(desktop.id, input, signal));
+      await this.callBackend(() => this.backend.input(desktop.id, input, signal), () => {
+        desktop.state = "fault";
+        desktop.human = undefined;
+      });
     } catch (cause) {
-      desktop.state = "fault";
-      desktop.human = undefined;
       throw new Error("Desktop input outcome unavailable", { cause });
     }
   }
 
-  private async callBackend<T>(operation: () => Promise<T>): Promise<T> {
-    try { return await operation(); }
-    catch (error) {
+  private async callBackend<T>(operation: () => Promise<T>, onFailure?: () => void): Promise<T> {
+    const epoch = this.connectionEpoch;
+    try {
+      const result = await operation();
+      if (epoch !== this.connectionEpoch) throw new DesktopTransportUnavailable("The desktop connection changed while the request was pending");
+      return result;
+    } catch (error) {
+      // Other desktops may already be in use on the replacement connection.
+      if (epoch !== this.connectionEpoch) throw error;
       if (error instanceof DesktopTransportUnavailable) {
+        this.connectionEpoch++;
         this.initialized = false;
         for (const desktop of this.desktops.values()) {
           desktop.human = undefined;
           if (desktop.state !== "sleeping") desktop.state = "fault";
         }
       }
+      onFailure?.();
       throw error;
     }
   }

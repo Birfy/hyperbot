@@ -300,6 +300,55 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
   assert.equal(await (await replaced.client.downloadArtifact(file.id)).text(), "Current backend report.");
 });
 
+test("desktop recovery ignores stale frames and failures from a retired host connection", { timeout: 12_000 }, async (t) => {
+  for (const oldResponse of ["failed request", "late frame"]) {
+    await t.test(oldResponse, async (scenario) => {
+      const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
+      const { backend, client } = await host(scenario, runtime);
+      const first = await client.createBot("First desk", "Use the first computer");
+      const second = await client.createBot("Second desk", "Use the second computer");
+      const oldFirst = await client.takeOverComputer(first.id);
+      const oldSecond = await client.takeOverComputer(second.id);
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const snapshot = backend.snapshot.bind(backend);
+      let disconnect = true;
+      backend.snapshot = async (id) => {
+        if (id === oldFirst.computerId) {
+          entered.resolve();
+          await release.promise;
+          if (oldResponse === "failed request") throw new DesktopTransportUnavailable("Delayed transport failure");
+        }
+        if (id === oldSecond.computerId && disconnect) {
+          disconnect = false;
+          throw new DesktopTransportUnavailable("Host generation changed");
+        }
+        return snapshot(id);
+      };
+      const staleFrame = assert.rejects(client.computerFrame(first.id), { status: 503, code: "computer_frame_unavailable" });
+      const move = { type: "move", x: 22, y: 34 };
+      try {
+        await entered.promise;
+        await assert.rejects(client.computerFrame(second.id), { status: 503, code: "computer_frame_unavailable" });
+        assert.equal((await client.wakeComputer(second.id)).id, oldSecond.computerId);
+        const current = await client.takeOverComputer(second.id);
+        release.resolve();
+        await staleFrame;
+
+        assert.equal((await client.botComputer(first.id)).state, "ready");
+        await assert.rejects(client.sendComputerInput(first.id, oldFirst.token, move), { status: 409, code: "computer_lease_invalid" });
+        await assert.rejects(client.sendComputerInput(second.id, oldSecond.token, move), { status: 409, code: "computer_lease_invalid" });
+        await client.sendComputerInput(second.id, current.token, move);
+        assert.equal((await client.botComputer(second.id)).state, "takeover");
+        assert.deepEqual(backend.inputByDesktop.get(current.computerId), [move]);
+      } finally {
+        release.resolve();
+        await staleFrame.catch(() => {});
+      }
+    });
+  }
+});
+
 test("computer API isolates Bot desktops and enforces owner, app, capacity and lease expiry", { timeout: 20_000 }, async (t) => {
   let now = Date.now();
   const runtime = { execute: async () => { assert.fail("Unexpected model call"); } };
