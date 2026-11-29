@@ -444,7 +444,7 @@ SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/auto
 
 应用用 `createSchedule` 传入 `startAtLocal`、`timeZone` 和 `cadence`。例如 `2026-11-30T09:00`、`Asia/Shanghai` 和 `weekdays` 表示从指定日期开始每个工作日九点运行。工作日指周一至周五。日程可选群及接手 Bot。`nextRunAt` 是 UTC 时间，便于应用按用户时区显示。
 
-`setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销，以及有权查看的任务的当前执行状态。服务会跳过离线或暂停期间错过的周期，并保留最近的错过记录。启动后到期的周期照常调度。运行历史最多显示最近 100 条。同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
+`setScheduleEnabled` 暂停或恢复自动触发。主动使用 `runScheduleNow` 可立即入队，用幂等键处理重复请求。`scheduleHistory` 可查询已入队、错过、忙碌或授权撤销，以及有权查看的任务的当前执行状态。服务会跳过离线或暂停期间错过的周期，并保留最近的错过记录。启动后到期的周期照常调度。同一次调度检查发现多个到期周期时，只尝试最新的一个，较早的周期记为错过。运行历史最多显示最近 100 条。同一日程已有未结束运行时跳过下一次自动触发。夏令时重叠采用较早时刻，缺失时间使用跳变后的首个有效时刻。
 
 聊天插件的「自动化」支持给目标群选择接手 Bot、订阅已授权的 Composio 应用事件、轮换 Webhook 密钥，并通过运行记录打开对应任务。收到 Webhook 创建或轮换回执后，面板会立即显示凭据。规则列表暂时无法刷新时，可以单独重试列表查询。关闭面板会清除凭据显示。自动化面板显示最近可见的运行结果或调度状态。私聊投递目标以首条手动消息和会话标识显示，可从规则直接打开原私聊。 SDK 可用 `listConversations(botId, { includePreview: true })` 获取同一消息摘要。SDK 的三个规则列表方法可传入 `{ includeLatest: true }` 获取同一摘要。定时、Webhook 和 Composio 的运行记录可以逐批展开，重试后保留已展开的范围。接入其他应用时可用 `connectorTriggerHistory` 查询 Composio 规则最近 100 条有权访问的接收记录。
 

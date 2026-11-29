@@ -56,6 +56,32 @@ test("automatic occurrences advance atomically across busy, missed and replayed 
   }
 });
 
+test("a delayed tick records the earlier calendar occurrence when a time-zone jump compresses two days", () => {
+  const store = new Store(":memory:");
+  try {
+    const bot = store.createBot("Scheduler", "Run this task");
+    const spec = { botId: bot.id, name: "Daily task", instruction: "Daily request",
+      startAtLocal: "2011-12-30T00:01", timeZone: "Pacific/Apia", cadence: "daily" };
+    const startup = ms("2011-12-30T09:59Z");
+    const firstDue = ms("2011-12-30T10:00Z");
+    const latestDue = ms("2011-12-30T10:01Z");
+    assert.equal(nextScheduledAt(spec, startup), firstDue);
+    assert.equal(nextScheduledAt(spec, firstDue), latestDue);
+    const rule = store.schedules.create(spec, localAdmin, firstDue);
+    const accepted = store.processScheduledRun(rule.id, latestDue, startup);
+    assert.deepEqual([accepted.status, accepted.scheduledAt], ["enqueued", iso(latestDue)]);
+    assert.deepEqual(store.schedules.history(rule.id).map(({ status, scheduledAt, runId }) => [status, scheduledAt, runId]), [
+      ["enqueued", iso(latestDue), accepted.runId], ["missed", iso(firstDue), null],
+    ]);
+    assert.equal(store.processScheduledRun(rule.id, latestDue, startup), undefined);
+    assert.equal(iso(store.schedules.get(rule.id).nextDue), "2011-12-31T10:01:00.000Z");
+    assert.equal(store.claim().id, accepted.runId);
+    assert.equal(store.claim(), undefined);
+  } finally {
+    store.close();
+  }
+});
+
 test("a restart records each recent offline miss and still accepts the occurrence due since startup", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-schedule-restart-"));
   const path = join(folder, "base.sqlite");
@@ -64,11 +90,16 @@ test("a restart records each recent offline miss and still accepts the occurrenc
   const startup = ms("2026-11-30T01:00Z");
   const beforeRestart = new Store(path);
   let schedule;
+  let oneOff;
   try {
     const bot = beforeRestart.createBot("Scheduler", "Run this task");
     schedule = beforeRestart.schedules.create({
       botId: bot.id, name: "Daily task", instruction: "Daily request",
       startAtLocal: "2026-11-28T09:00", timeZone: "Asia/Shanghai", cadence: "daily",
+    }, localAdmin, firstDue);
+    oneOff = beforeRestart.schedules.create({
+      botId: bot.id, name: "One-time task", instruction: "One-time request",
+      startAtLocal: "2026-11-28T09:00", timeZone: "Asia/Shanghai", cadence: "once",
     }, localAdmin, firstDue);
   } finally {
     beforeRestart.close();
@@ -87,6 +118,11 @@ test("a restart records each recent offline miss and still accepts the occurrenc
       ["missed", iso(firstDue), null],
     ]);
     assert.equal(iso(afterRestart.schedules.get(schedule.id).nextDue), "2026-12-01T01:00:00.000Z");
+    const missedOnce = afterRestart.processScheduledRun(oneOff.id, now, startup);
+    assert.deepEqual([missedOnce.status, missedOnce.scheduledAt, missedOnce.runId], ["missed", iso(firstDue), null]);
+    assert.deepEqual(afterRestart.schedules.history(oneOff.id).map((entry) => ({ ...entry })), [missedOnce]);
+    assert.equal(afterRestart.schedules.get(oneOff.id).nextDue, null);
+    assert.equal(afterRestart.processScheduledRun(oneOff.id, now, startup), undefined);
     assert.equal(afterRestart.claim().id, occurrence.runId);
     assert.equal(afterRestart.claim(), undefined);
   } finally {

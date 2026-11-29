@@ -658,17 +658,19 @@ export class Store implements MemoryStore {
     return this.db.transaction(() => {
       const rule = this.schedules.get(id);
       if (!this.features.enabled("schedules") || !rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
-      let due = rule.nextDue;
+      const firstDue = rule.nextDue;
       const earliestEligible = Math.max(activeSince, now - 60_000);
-      if (due < earliestEligible) {
-        const missed = this.schedules.recordMissed(rule, due, earliestEligible);
-        const next = nextScheduledAt(rule, earliestEligible - 1);
-        if (next === null || next > now) {
-          this.schedules.advance(id, next);
-          return missed;
-        }
-        due = next;
+      let due = firstDue < earliestEligible ? nextScheduledAt(rule, earliestEligible - 1) : firstDue;
+      if (due === null || due > now) {
+        this.schedules.advance(id, due);
+        return this.schedules.recordMissed(rule, firstDue, earliestEligible);
       }
+      let next = nextScheduledAt(rule, due);
+      while (next !== null && next <= now) {
+        due = next;
+        next = nextScheduledAt(rule, due);
+      }
+      if (due > firstDue) this.schedules.recordMissed(rule, firstDue, due);
       const key = `automatic:${due}`;
       let occurrence: ScheduleOccurrence;
       if (this.features.destination(rule.groupId, rule.handoffBotId)) {
@@ -681,7 +683,7 @@ export class Store implements MemoryStore {
         const run = this.enqueueAutomation(rule, "schedule", rule.instruction, `schedule:${id}:${key}`);
         occurrence = this.schedules.recordOccurrence(id, key, due, "automatic", "enqueued", run.id);
       }
-      this.schedules.advance(id, nextScheduledAt(rule, now));
+      this.schedules.advance(id, next);
       return occurrence;
     });
   }
