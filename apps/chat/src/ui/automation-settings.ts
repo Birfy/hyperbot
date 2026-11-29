@@ -6,9 +6,18 @@ import { $, api, choiceOptions, controls, formValues, h, labels, notice, segment
 
 type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
 
+function webhookReceipt(issued: IssuedWebhook) {
+  return `<section class="action-card"><h3 tabindex="-1">${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
+    <label>接收路径<input value="/v1/hooks/${h(issued.id)}" readonly></label>
+    <label>${issued.authentication === "bearer" ? "访问令牌" : "签名密钥"}，仅显示一次<input value="${h(issued.secret)}" readonly></label>
+    ${issued.authentication === "bearer" ? "<p>在 Authorization 请求头中发送 Bearer 和令牌，并填写 X-Hyperbot-Event-Id。</p>" : ""}
+    <div data-rule-list-error hidden><p role="status">凭据已签发。暂时无法刷新规则列表。</p>
+      <button type="button" data-refresh-rules>刷新自动化列表</button></div></section>`;
+}
+
 export async function automations(bots: Bot[], groups: Group[], features: readonly string[],
-                                  runSchedule: (id: string) => Promise<ScheduleOccurrence>, issued?: IssuedWebhook): Promise<void> {
-  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, runSchedule, webhook);
+                                  runSchedule: (id: string) => Promise<ScheduleOccurrence>, issued?: IssuedWebhook,
+                                  previousView?: HTMLElement): Promise<void> {
   const schedulesEnabled = features.includes("schedules");
   const webhooksEnabled = features.includes("webhooks");
   const bearerEnabled = features.includes("webhook-bearer");
@@ -20,6 +29,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     connectorsEnabled ? api<AppConnection[]>("/api/connections") : [],
     connectorsEnabled ? api<ConnectorToolkit[]>("/api/connectors") : [],
   ]);
+  if (previousView && (!previousView.isConnected || !previousView.closest("dialog")?.open)) return;
   const triggerChoices = (toolkit: string) => toolkits.find(({ slug }) => slug === toolkit)?.triggers ?? [];
   const triggerAccounts = accounts.filter(({ status, toolkit }) => status === "active" && triggerChoices(toolkit).length > 0);
   const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
@@ -39,11 +49,8 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     ${features.includes("bot-handoff") ? `<label data-handoff hidden>接手 Bot<select name="handoffBotId">${emptyHandoff}</select></label>` : ""}
     <label>任务指令<textarea name="instruction" rows="3" required maxlength="4000"></textarea></label>`;
   const payload = '<label>允许注入的字段，用逗号分隔<input name="payload" placeholder="event, title, url"></label>';
-  const dialog = controls("自动化", `<div class="sheet-body">
-    ${issued ? `<section class="action-card"><h3>${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
-      <label>接收路径<input value="/v1/hooks/${h(issued.id)}" readonly></label>
-      <label>${issued.authentication === "bearer" ? "访问令牌" : "签名密钥"}，仅显示一次<input value="${h(issued.secret)}" readonly></label>
-      ${issued.authentication === "bearer" ? "<p>在 Authorization 请求头中发送 Bearer 和令牌，并填写 X-Hyperbot-Event-Id。</p>" : ""}</section>` : ""}
+  const dialog = controls("自动化", `<div class="sheet-body" data-automation-view>
+    <div data-webhook-receipt ${issued ? "" : "hidden"}>${issued ? webhookReceipt(issued) : ""}</div>
     ${schedulesEnabled ? `<section class="settings-section"><h3>定时任务</h3>
     ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
       <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "暂停"}</small>
@@ -85,6 +92,34 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         ${common}${payload}<button type="submit" class="primary">订阅事件</button></form></details>` : ""}
       ${!triggerAccounts.length ? '<p class="muted">在「已连接应用」授权支持事件订阅的账号后，可创建规则。</p>' : ""}</section>` : ""}
     </div>`);
+
+  const view = $("[data-automation-view]", dialog);
+  const receipt = $("[data-webhook-receipt]", view);
+  const active = () => dialog.open && view.isConnected;
+  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, runSchedule, webhook, view);
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    receipt.replaceChildren();
+    dialog.onclose = null;
+  };
+  if (issued) $("h3", receipt).focus();
+
+  async function revealWebhook(webhook: IssuedWebhook) {
+    if (!active()) return;
+    receipt.innerHTML = webhookReceipt(webhook);
+    receipt.hidden = false;
+    $("h3", receipt).focus();
+    const warning = $("[data-rule-list-error]", receipt);
+    const refresh = $<HTMLButtonElement>("[data-refresh-rules]", warning);
+    const retry = async () => {
+      refresh.disabled = true;
+      try { await reload(webhook); }
+      catch { if (active() && warning.isConnected) warning.hidden = false; }
+      finally { refresh.disabled = false; }
+    };
+    refresh.onclick = () => void retry();
+    await retry();
+  }
 
   function bindDestinations(form: HTMLFormElement | null) {
     if (!form) return;
@@ -168,7 +203,10 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         ...inputFields(value), payloadFields: payloadFields(value("payload")),
         ...(bearerEnabled ? { authentication: value("authentication") } : {}),
       });
-      await reload({ id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
+      hookForm.reset();
+      const creation = hookForm.closest("details");
+      if (creation) creation.open = false;
+      await revealWebhook({ id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
     });
   };
   const triggerForm = dialog.querySelector<HTMLFormElement>("#new-trigger");
@@ -226,7 +264,9 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         const { disableEvent, eventHistory, id, rotateHook } = button.dataset;
         if (rotateHook) {
           const { secret } = await api<{ secret: string }>(`/api/webhooks/${segment(rotateHook)}/rotate-secret`, undefined, "POST");
-          await reload({ id: rotateHook, secret, rotated: true,
+          const confirmation = button.closest("details");
+          if (confirmation) confirmation.open = false;
+          await revealWebhook({ id: rotateHook, secret, rotated: true,
             authentication: hooks.find(({ id }) => id === rotateHook)?.authentication });
         } else if (disableEvent) {
           await api(`/api/${disableEvent}/${segment(id!)}`, undefined, "DELETE");

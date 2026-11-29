@@ -182,9 +182,20 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await hookForm.getByLabel("投递到").selectOption({ label: "私聊会话 1" });
   await hookForm.getByLabel("任务指令").fill("处理自动化通知");
   assert.equal(await hookForm.getByLabel("鉴权方式").inputValue(), "bearer");
+  const webhookList = "**/api/webhooks";
+  let failNextWebhookList = true;
+  await page.route(webhookList, (route) => {
+    if (route.request().method() !== "GET" || !failNextWebhookList) return route.continue();
+    failNextWebhookList = false;
+    return route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } });
+  });
   await hookForm.getByRole("button", { name: "创建 Webhook" }).click();
   const secret = await automations.getByLabel("访问令牌，仅显示一次").inputValue();
   const path = await automations.getByLabel("接收路径").inputValue();
+  await automations.getByText("凭据已签发。暂时无法刷新规则列表。", { exact: true }).waitFor();
+  await automations.getByRole("button", { name: "刷新自动化列表", exact: true }).click();
+  await automations.getByText("私聊通知", { exact: true }).waitFor();
+  assert.equal((await automations.getByLabel("访问令牌，仅显示一次").inputValue()) === secret, true);
   const [rule] = await sdk.listWebhooks();
   const [scout] = await sdk.listBots();
   const [conversation] = await sdk.listConversations(scout.id);
@@ -206,13 +217,20 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await automations.getByRole("button", { name: "运行记录", exact: true }).click();
   await automations.getByText(eventId, { exact: true }).waitFor();
   await automations.getByText("轮换访问令牌", { exact: true }).click();
+  failNextWebhookList = true;
   await automations.getByRole("button", { name: "轮换并停用旧密钥" }).click();
   await automations.getByRole("heading", { name: "Webhook 密钥已轮换" }).waitFor();
   const rotated = await automations.getByLabel("访问令牌，仅显示一次").inputValue();
   assert.notEqual(rotated, secret);
+  await automations.getByText("凭据已签发。暂时无法刷新规则列表。", { exact: true }).waitFor();
+  await automations.getByRole("button", { name: "刷新自动化列表", exact: true }).click();
+  await automations.getByText("凭据已签发。暂时无法刷新规则列表。", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal((await automations.getByLabel("访问令牌，仅显示一次").inputValue()) === rotated, true);
+  await page.unroute(webhookList);
   assert.equal((await deliver(secret)).status, 401);
   assert.deepEqual(await (await deliver(rotated)).json(), { runId: receipt.runId, duplicate: true });
   await automations.getByRole("button", { name: "关闭" }).click();
+  await page.locator("[data-webhook-receipt] input").first().waitFor({ state: "detached" });
   const dispatchPath = `**/api/conversations/${conversation.id}/dispatch`;
   await page.route(dispatchPath, async (route) => {
     const accepted = await route.fetch();
