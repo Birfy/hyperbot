@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import type { ConnectorGateway, VerifiedTriggerEvent } from "@hyperbot/composio/gateway";
+import type { ConnectorGateway, RuntimeStore } from "@hyperbot/persistence";
+import type { VerifiedTriggerEvent } from "@hyperbot/core";
 import { field, isObject, issue, requestKey, value } from "./http.js";
-import type { RuntimeStore } from "@hyperbot/persistence";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
 import { payloadDigest, WebhookVerificationAborted, withWebhookVerification } from "@hyperbot/persistence/webhooks";

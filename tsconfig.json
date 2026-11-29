@@ -57,6 +57,9 @@
     },
     {
       "path": "./packages/platform"
+    },
+    {
+      "path": "./packages/computer-protocol"
     }
   ]
 }

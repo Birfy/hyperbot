@@ -10,7 +10,7 @@ import test from "node:test";
 import { localOwnerId } from "../packages/persistence/dist/access.js";
 import { createDesktopTestApi } from "./support/computer-lifecycle.mjs";
 import { ComputerManager, computerManagerPlugin, computerServices } from "../packages/execution/dist/computers.js";
-import { DesktopTransportUnavailable } from "../packages/computer/dist/desktop-wire.js";
+import { DesktopTransportUnavailable } from "../packages/computer-protocol/dist/index.js";
 import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";

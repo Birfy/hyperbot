@@ -30,6 +30,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm build
+      - name: Verify the minimal installation without optional adapters
+        run: |
+          export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal"
+          pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy "$HYPERBOT_MINIMAL_DIR"
+          node --test tests/release/minimal-install.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
       - run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=base-results.xml tests/*.test.mjs

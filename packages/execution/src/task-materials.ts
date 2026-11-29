@@ -2,7 +2,7 @@ import { isArtifactImage, type ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, AttachmentTextReader, BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
-import { maxComputerFrameBytes } from "@hyperbot/computer";
+import { maxComputerFrameBytes } from "@hyperbot/computer-protocol";
 
 const artifactId = { type: "string", pattern: "^[a-f0-9-]{36}$" };
 const maxOffset = 100_000;

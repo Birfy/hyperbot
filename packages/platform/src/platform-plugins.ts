@@ -7,7 +7,7 @@ export function computerBackendPlugin(env: NodeJS.ProcessEnv, apiCredentials?: r
   return { id: "bot-computer", version: "1", provides: [service], async activate(host) {
     const socket = apiCredentials && env.HYPERBOT_DESKTOP_SOCKET;
     if (socket) {
-      const { desktopToken } = await import("@hyperbot/computer");
+      const { desktopToken } = await import("@hyperbot/computer-protocol");
       const token = desktopToken(env.HYPERBOT_DESKTOP_TOKEN);
       if (apiCredentials.includes(token)) throw new Error("Desktop host credentials must differ from public API and worker credentials");
       const { RemoteComputerBackend } = await import("@hyperbot/computer/remote");

@@ -13,7 +13,7 @@ import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
-import type { ConnectorGateway } from "@hyperbot/composio/gateway";
+import type { ConnectorGateway } from "@hyperbot/persistence";
 import { serveEvents } from "./events.js";
 import type { EventTopic } from "@hyperbot/events";
 import { featureUnavailable, registerUnavailable } from "./features.js";

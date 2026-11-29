@@ -6,7 +6,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { desktopHomeArchiveFormat, type ArtifactStore, type DesktopArchives, type PortableMemoryStore } from "@hyperbot/core";
 import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerName } from "./data-directory.js";
-import { dockerDesktopArchivesId } from "@hyperbot/computer/archives";
+import { dockerDesktopArchivesId } from "@hyperbot/computer-protocol";
 import { assertStorage, bindStorage, configuredStorage, openStorage, storedStorage, type OpenStorage, type StorageSelection } from "./data-storage.js";
 import { Sqlite } from "./database.js";
 import { SqliteMemories } from "./memory-store.js";

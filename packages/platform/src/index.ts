@@ -1,5 +1,4 @@
 import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
-import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import { accessServices, agentServices, automationServices, groupServices, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
@@ -7,7 +6,7 @@ import { agentStateChannelPlugin, builtinToolPlugins, createExecutionSession, ex
   executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins,
   type ExecutionReports, type ExecutionSessionOptions } from "@hyperbot/execution";
 import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
-import { persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
+import { connectorServices, persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
   sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
 import { platformPlugins } from "./platform-plugins.js";
@@ -43,8 +42,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
   const builtins = [...sqliteStatePlugins, runtimePersistencePlugin(database, features)];
   const replaceable = run ? builtinToolPlugins(features) : [];
   const external = new Set(plugins.keys());
-  const connectorGatewayId = "connector-gateway";
-  let connectorGateway: PluginService<ConnectorGateway | null> | undefined;
+  const { gateway: connectorGateway } = connectorServices;
   if (run) {
     const workerUrl = new URL(run.worker.url);
     if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl.hostname)
@@ -54,10 +52,11 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
     if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
-    if (features.enabled("app-connections") && (env.HYPERBOT_COMPOSIO_TOOLKITS || env.HYPERBOT_COMPOSIO_API_KEY
-      || [...plugins.values()].some(({ provides }) => provides?.some(({ id }) => id === platformServices.connectorTransport.id || id === connectorGatewayId)))) {
-      const { connectorServices, composioGatewayPlugin } = await import("@hyperbot/composio/gateway");
-      connectorGateway = connectorServices.gateway;
+    const provides = (service: PluginService<unknown>) =>
+      [...plugins.values()].some((plugin) => plugin.provides?.some(({ id }) => id === service.id));
+    if (features.enabled("app-connections") && !provides(connectorGateway)
+      && (env.HYPERBOT_COMPOSIO_TOOLKITS || env.HYPERBOT_COMPOSIO_API_KEY || provides(platformServices.connectorTransport))) {
+      const { composioGatewayPlugin } = await import("@hyperbot/composio/gateway");
       replaceable.push(composioGatewayPlugin({ policy: env.HYPERBOT_COMPOSIO_TOOLKITS, publicUrl: env.HYPERBOT_PUBLIC_URL,
         webhookSecret: env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, configured: !!env.HYPERBOT_COMPOSIO_API_KEY, external }));
     }
@@ -81,7 +80,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id, toolServices.handoff.id] : []),
     ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id, computerServices.manager.id] : []),
     ...(!features.enabled("desktop-cua") || env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
-    ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id, connectorGatewayId] : []),
+    ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id, connectorGateway.id] : []),
     ...(!features.enabled("schedules")
       ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.scheduleDispatch.id,
         automationServices.scheduleRunner.id, automationServices.conversationSchedules.id] : []),
@@ -121,7 +120,7 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
     const memories = host.require(persistenceServices.memories);
     const artifacts = host.require(persistenceServices.artifacts);
     const computers = host.get(computerServices.manager) ?? undefined;
-    const connector = connectorGateway ? host.get(connectorGateway) ?? undefined : undefined;
+    const connector = host.get(connectorGateway) ?? undefined;
     function externalBinding(service: PluginService<unknown>): string | undefined {
       const owner = host.provider(service);
       return owner && external.has(owner.id) ? JSON.stringify([service.id, owner.id, owner.version]) : undefined;
@@ -135,7 +134,7 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
       retriever: host.require(agentServices.memoryRecall),
       computers, connector,
       ...toolsFromPlugins(host, { profile: true }),
-      connectorToolBinding: connectorGateway && externalBinding(connectorGateway),
+      connectorToolBinding: externalBinding(connectorGateway),
       desktopManagerBinding: externalBinding(computerServices.manager),
       resolveRunHooks: runHooksFromPlugins(host),
       steeringPolicy: host.get(steeringServices.policy),

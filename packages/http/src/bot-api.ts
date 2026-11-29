@@ -4,7 +4,7 @@ import type { BotModel, BotModelCatalog } from "@hyperbot/contracts";
 import type { ModelCatalog } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isWorkerMessage } from "@hyperbot/agent-core";
-import { validComputerFrame } from "@hyperbot/computer";
+import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { field, issue, requestKey, value } from "./http.js";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";

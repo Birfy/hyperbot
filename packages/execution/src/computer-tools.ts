@@ -1,9 +1,8 @@
 import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { ComputerBackendChanged, ComputerError, type ComputerService } from "./computers.js";
-import { computerInputSchema, parseComputerInput } from "@hyperbot/computer";
-import { browserInput, browserRead, parseBrowserCommand } from "@hyperbot/computer";
-import { DesktopTransportUnavailable, safeDesktopAppName } from "@hyperbot/computer";
+import { browserInput, browserRead, computerInputSchema, DesktopTransportUnavailable,
+  parseBrowserCommand, parseComputerInput, safeDesktopAppName } from "@hyperbot/computer-protocol";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 

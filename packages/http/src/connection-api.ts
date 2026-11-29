@@ -1,9 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ConnectorGateway } from "@hyperbot/composio/gateway";
+import type { ConnectorGateway, RuntimeStore } from "@hyperbot/persistence";
 import { field, isObject, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
-import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 
 declare module "fastify" {

@@ -32,6 +32,9 @@
     },
     {
       "path": "../../packages/execution"
+    },
+    {
+      "path": "../../packages/computer-protocol"
     }
   ]
 }

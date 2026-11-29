@@ -1,26 +1,15 @@
 import { createHash } from "node:crypto";
 import { Ajv } from "ajv";
 import type { ConnectorToolkit, ToolDefinition } from "@hyperbot/contracts";
-import { platformServices, type BoundTool, type ConnectorTransport, type ScopedToolProvider, type ToolContext, type ToolResult, type ToolScope } from "@hyperbot/core";
-import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
-import { persistenceServices } from "@hyperbot/persistence";
+import { platformServices, type BoundTool, type ConnectorTransport, type ToolContext, type ToolResult, type ToolScope } from "@hyperbot/core";
+import type { HyperbotPlugin } from "@hyperbot/runtime";
+import { connectorServices, persistenceServices, type ConnectorGateway, type ConnectorPolicy,
+  type ConnectorToolkitPolicy, type RuntimeStore } from "@hyperbot/persistence";
 import type { AccountRecord, GrantRecord } from "@hyperbot/persistence/connections";
-import type { RuntimeStore } from "@hyperbot/persistence";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-
-interface ToolkitPolicy {
-  authConfigId: string;
-  tools: Record<string, "read" | "write">;
-  triggers: string[];
-}
-export type ConnectorPolicy = ReadonlyMap<string, ToolkitPolicy>;
-export type { VerifiedTriggerEvent } from "@hyperbot/core";
-
-export type ConnectorGateway = Pick<ComposioProvider, keyof ComposioProvider>;
-export const connectorServices = Object.freeze({ gateway: pluginService<ConnectorGateway | null>("connector-gateway") });
 
 export function composioGatewayPlugin({ policy, publicUrl, webhookSecret, configured, external }: {
   policy?: string; publicUrl?: string; webhookSecret?: string; configured: boolean; external: ReadonlySet<string>;
@@ -50,14 +39,14 @@ const slugPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
 export function readConnectorPolicy(input: string): ConnectorPolicy {
   const data: unknown = JSON.parse(input);
   if (!isObject(data) || !Object.keys(data).length) throw new Error("Configure one or more Composio toolkits");
-  const policy = new Map<string, ToolkitPolicy>();
+  const policy = new Map<string, ConnectorToolkitPolicy>();
   for (const [slug, value] of Object.entries(data)) {
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(slug) || !isObject(value)
       || typeof value.authConfigId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.authConfigId)
       || !isObject(value.tools) || (value.triggers !== undefined && !Array.isArray(value.triggers))) {
       throw new Error("Invalid Composio toolkit configuration");
     }
-    const tools: ToolkitPolicy["tools"] = {};
+    const tools: ConnectorToolkitPolicy["tools"] = {};
     for (const [name, effect] of Object.entries(value.tools)) {
       if (!slugPattern.test(name) || !name.startsWith(`${slug.toUpperCase()}_`) || effect !== "read" && effect !== "write") {
         throw new Error("Invalid Composio tool policy");
@@ -73,7 +62,7 @@ export function readConnectorPolicy(input: string): ConnectorPolicy {
   return policy;
 }
 
-export class ComposioProvider implements ScopedToolProvider {
+export class ComposioProvider implements ConnectorGateway {
   private readonly transportIdentity: readonly string[] | undefined;
 
   constructor(private store: RuntimeStore, readonly transport: ConnectorTransport, readonly policy: ConnectorPolicy,

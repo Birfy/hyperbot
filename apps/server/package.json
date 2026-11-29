@@ -7,12 +7,15 @@
     "dist"
   ],
   "dependencies": {
-    "@hyperbot/computer": "workspace:*",
+    "@hyperbot/computer-protocol": "workspace:*",
     "@hyperbot/core": "workspace:*",
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/http": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/platform": "workspace:*",
     "@hyperbot/runtime": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@hyperbot/computer": "workspace:*"
   }
 }

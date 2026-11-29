@@ -78,6 +78,7 @@ flowchart LR
 | `@hyperbot/skills` | Optional, grant-scoped Skills loaded by the Agent Core worker. |
 | `@hyperbot/automation` | Schedule polling, webhook verification, and opt-in approvals for follow-ups proposed during a conversation. |
 | `@hyperbot/computer`, `@hyperbot/composio` | Per-Bot persistent desktop and CUA, plus account-bound connectors and app triggers. |
+| `@hyperbot/computer-protocol` | Shared validation and wire types for desktop input, frames, and backups. |
 | `@hyperbot/core`, `@hyperbot/contracts`, `@hyperbot/sdk` | Plugin contracts, public data and protocol types, and the client SDK. |
 
 Chat and Workbench consume the public API as separate applications. An embedding can also start the execution queue with the private Agent Core state channel and omit the public API. The headless build, runtime, and plugin packages can be installed without either UI.
@@ -102,6 +103,8 @@ try {
 ```
 
 The profile starts execution, scheduled work, and Bot memory capture where enabled. The embedding is trusted code and owns the authorization boundary for its users. Use the HTTP adapter and SDK for clients outside the host process.
+
+Deploy `@hyperbot/platform` with `pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy DESTINATION` and select the `minimal` profile to omit the desktop host, Composio SDK, public HTTP API, and reference applications from an embedded installation. The Python Agent Core Worker remains required. A deployment using the built-in desktop or Composio backend includes the corresponding optional package.
 
 ## Plugins
 

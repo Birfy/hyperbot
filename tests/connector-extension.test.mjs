@@ -142,8 +142,8 @@ test("durable connector work keeps its original transport and authorization bind
   const gatewayPath = join(folder, "gateway.mjs");
   await writeFile(gatewayPath, `
     import { platformServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
-    import { connectorServices, ComposioProvider, readConnectorPolicy } from ${JSON.stringify(new URL("../packages/composio/dist/gateway.js", import.meta.url).href)};
-    import { persistenceServices } from ${JSON.stringify(new URL("../packages/persistence/dist/index.js", import.meta.url).href)};
+    import { ComposioProvider, readConnectorPolicy } from ${JSON.stringify(new URL("../packages/composio/dist/gateway.js", import.meta.url).href)};
+    import { connectorServices, persistenceServices } from ${JSON.stringify(new URL("../packages/persistence/dist/index.js", import.meta.url).href)};
     const { connectorTransport } = platformServices;
     const { store } = persistenceServices;
     export default { apiVersion: 1, id: "fixture-gateway", version: "1", plugins: [{ id: "fixture-custom-gateway", version: "1",

@@ -9,7 +9,7 @@ import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
-import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer";
+import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
 import { ComputerBackendChanged, type ComputerService } from "./computers.js";

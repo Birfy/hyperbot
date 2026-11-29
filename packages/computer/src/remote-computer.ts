@@ -2,10 +2,9 @@ import { lstatSync } from "node:fs";
 import { request } from "node:http";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
-import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
   desktopRevision, desktopRevisionPattern, desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
-  maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
+  maxComputerFrameBytes, maxDesktopBrowserBytes, maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
 
 const catalog = "/v1/desktops";
 const binary = "application/octet-stream";

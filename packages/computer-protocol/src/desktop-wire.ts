@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
 export const desktopWidth = 1024;
+export const dockerDesktopArchivesId = "docker-desktop-home";
 export const desktopHeight = 768;
 export const maxDesktopWindowBytes = 24_128;
 export const maxDesktopBrowserBytes = 24_128;

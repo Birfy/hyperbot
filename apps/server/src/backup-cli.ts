@@ -2,7 +2,6 @@ import { createBackup, restoreBackup, verifyBackup } from "@hyperbot/persistence
 import { storageSelection } from "@hyperbot/persistence";
 import { platformServices, storageServices } from "@hyperbot/core";
 import { activatePlugins } from "@hyperbot/runtime";
-import { DockerDesktopArchives } from "@hyperbot/computer/archives";
 import { loadProfile, loadServerExtensions } from "@hyperbot/platform";
 
 process.umask(0o077);
@@ -25,8 +24,11 @@ try {
       .filter(({ id }) => provided.has(id));
     const host = await activatePlugins(installed, services, "required");
     try {
-      const desktops = host.get(platformServices.desktopArchives)
-        ?? (image ? new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND) : undefined);
+      let desktops = host.get(platformServices.desktopArchives);
+      if (!desktops && image) {
+        const { DockerDesktopArchives } = await import("@hyperbot/computer/archives");
+        desktops = new DockerDesktopArchives(image, process.env.HYPERBOT_DOCKER_COMMAND);
+      }
       const storage = storageSelection(host);
       const summary = command === "create" ? await createBackup(database, directory, desktops, storage)
         : await restoreBackup(directory, database, desktops, storage);

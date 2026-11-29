@@ -5,16 +5,21 @@
   "type": "module",
   "types": "./dist/index.d.ts",
   "exports": "./dist/index.js",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@hyperbot/agent-core": "workspace:*",
     "@hyperbot/automation": "workspace:*",
-    "@hyperbot/composio": "workspace:*",
-    "@hyperbot/computer": "workspace:*",
+    "@hyperbot/computer-protocol": "workspace:*",
     "@hyperbot/core": "workspace:*",
     "@hyperbot/events": "workspace:*",
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/runtime": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@hyperbot/composio": "workspace:*",
+    "@hyperbot/computer": "workspace:*"
   }
 }

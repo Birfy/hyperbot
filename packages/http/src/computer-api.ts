@@ -1,7 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ComputerError, type ComputerService } from "@hyperbot/execution/computers";
-import { parseComputerInput } from "@hyperbot/computer";
-import { validComputerFrame } from "@hyperbot/computer";
+import { parseComputerInput, validComputerFrame } from "@hyperbot/computer-protocol";
 import { field, issue, validExpectedAttempt, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
 import type { RuntimeStore } from "@hyperbot/persistence";

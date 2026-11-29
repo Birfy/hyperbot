@@ -30,9 +30,9 @@ importers:
 
   apps/server:
     dependencies:
-      '@hyperbot/computer':
+      '@hyperbot/computer-protocol':
         specifier: workspace:*
-        version: link:../../packages/computer
+        version: link:../../packages/computer-protocol
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -51,6 +51,10 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+    optionalDependencies:
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../../packages/computer
 
   examples/task-app:
     dependencies:
@@ -112,6 +116,9 @@ importers:
 
   packages/computer:
     dependencies:
+      '@hyperbot/computer-protocol':
+        specifier: workspace:*
+        version: link:../computer-protocol
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -121,6 +128,15 @@ importers:
       fastify:
         specifier: ^5.6.2
         version: 5.12.8
+
+  packages/computer-protocol:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/contracts: {}
 
@@ -147,9 +163,9 @@ importers:
       '@hyperbot/automation':
         specifier: workspace:*
         version: link:../automation
-      '@hyperbot/computer':
+      '@hyperbot/computer-protocol':
         specifier: workspace:*
-        version: link:../computer
+        version: link:../computer-protocol
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -186,12 +202,9 @@ importers:
       '@hyperbot/automation':
         specifier: workspace:*
         version: link:../automation
-      '@hyperbot/composio':
+      '@hyperbot/computer-protocol':
         specifier: workspace:*
-        version: link:../composio
-      '@hyperbot/computer':
-        specifier: workspace:*
-        version: link:../computer
+        version: link:../computer-protocol
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -243,9 +256,9 @@ importers:
       '@hyperbot/agent-core':
         specifier: workspace:*
         version: link:../agent-core
-      '@hyperbot/computer':
+      '@hyperbot/computer-protocol':
         specifier: workspace:*
-        version: link:../computer
+        version: link:../computer-protocol
       '@hyperbot/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -270,12 +283,9 @@ importers:
       '@hyperbot/automation':
         specifier: workspace:*
         version: link:../automation
-      '@hyperbot/composio':
+      '@hyperbot/computer-protocol':
         specifier: workspace:*
-        version: link:../composio
-      '@hyperbot/computer':
-        specifier: workspace:*
-        version: link:../computer
+        version: link:../computer-protocol
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core
@@ -291,6 +301,13 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
+    optionalDependencies:
+      '@hyperbot/composio':
+        specifier: workspace:*
+        version: link:../composio
+      '@hyperbot/computer':
+        specifier: workspace:*
+        version: link:../computer
 
   packages/runtime: {}
 

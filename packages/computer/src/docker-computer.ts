@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
-import { maxComputerFrameBytes, validComputerFrame } from "./computer-frame.js";
-import { desktopHeight, desktopIdPattern, desktopRevision, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes } from "./desktop-wire.js";
+import { desktopHeight, desktopIdPattern, desktopRevision, desktopWidth, maxComputerFrameBytes, maxDesktopBrowserBytes,
+  maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
 
 const label = "org.hyperbot.computer-id";
 const controller = "/usr/local/bin/hyperbot-desktop-control";

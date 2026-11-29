@@ -46,3 +46,5 @@ The `@hyperbot/events` package makes notifications independently replaceable. SQ
 `@hyperbot/platform` assembles the built-in profile for both embedders and the public API launcher. The same execution session starts and drains the queue, schedules, automatic memory capture, and private Worker channel in each host.
 
 The profile resolves a runtime store factory before migration or activation. Execution and transport consumers use the public state operations. The bundled SQLite factory keeps its schema and transaction-bound state providers, and a replacement can open its own backend.
+
+The minimal embedded deployment runs without the optional desktop host, Composio SDK, HTTP adapter, and reference applications installed. The shared desktop validation lives in the lightweight protocol package. CI deploys the base without optional dependencies and runs a task through the native Worker.

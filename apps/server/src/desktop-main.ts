@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { dirname } from "node:path";
 import { platformServices } from "@hyperbot/core";
 import { createDesktopHost } from "@hyperbot/computer/host";
-import { desktopSocketOwner, desktopSocketPath, desktopToken } from "@hyperbot/computer";
+import { desktopSocketOwner, desktopSocketPath, desktopToken } from "@hyperbot/computer-protocol";
 import { lockFile } from "@hyperbot/persistence/data-directory";
 import { computerBackendPlugin, loadProfile, loadServerExtensions } from "@hyperbot/platform";
 import { computerBackendRevision } from "@hyperbot/execution/computers";

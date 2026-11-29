@@ -4,16 +4,39 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src"],
+  "include": [
+    "src"
+  ],
   "references": [
-    { "path": "../agent-core" },
-    { "path": "../automation" },
-    { "path": "../composio" },
-    { "path": "../computer" },
-    { "path": "../core" },
-    { "path": "../events" },
-    { "path": "../execution" },
-    { "path": "../persistence" },
-    { "path": "../runtime" }
+    {
+      "path": "../agent-core"
+    },
+    {
+      "path": "../automation"
+    },
+    {
+      "path": "../composio"
+    },
+    {
+      "path": "../computer"
+    },
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../events"
+    },
+    {
+      "path": "../execution"
+    },
+    {
+      "path": "../persistence"
+    },
+    {
+      "path": "../runtime"
+    },
+    {
+      "path": "../computer-protocol"
+    }
   ]
 }

@@ -5,7 +5,7 @@ import { persistenceServices } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin, type PluginContext } from "@hyperbot/runtime";
 import type { Principal } from "@hyperbot/persistence/access";
 import type { ComputerHandbackAction, RuntimeStore } from "@hyperbot/persistence";
-import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "@hyperbot/computer";
+import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "@hyperbot/computer-protocol";
 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";

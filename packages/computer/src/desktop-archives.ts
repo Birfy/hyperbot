@@ -1,3 +1,4 @@
+import { dockerDesktopArchivesId } from "@hyperbot/computer-protocol";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -9,7 +10,6 @@ const runFile = promisify(execFile);
 const restoreLabel = "org.hyperbot.restore-id";
 const desktopHome = "/home/desktop";
 
-export const dockerDesktopArchivesId = "docker-desktop-home";
 
 export class DockerDesktopArchives implements DesktopArchives {
   readonly id = dockerDesktopArchivesId;

@@ -73,7 +73,7 @@ jobs:
           pnpm --dir packages/contracts pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/sdk pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --dir packages/core pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          for plugin in runtime events agent-core automation computer composio persistence execution platform http skills hooks mcp steering usage; do
+          for plugin in runtime events agent-core automation computer computer-protocol composio persistence execution platform http skills hooks mcp steering usage; do
             pnpm --dir "packages/$plugin" pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           done
       - name: Build the previous SDK from its original commit

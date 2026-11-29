@@ -1,12 +1,9 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply } from "fastify";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
-import { validComputerFrame } from "./computer-frame.js";
-import { parseBrowserCommand } from "./computer-browser.js";
-import { parseComputerInput } from "./computer-input.js";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, safeDesktopExport, safeDesktopName,
-  safeDesktopAppName } from "./desktop-wire.js";
+  desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, parseBrowserCommand, parseComputerInput,
+  safeDesktopAppName, safeDesktopExport, safeDesktopName, validComputerFrame } from "@hyperbot/computer-protocol";
 
 type DesktopRoute = { Params: { id: string } };
 const catalog = "/v1/desktops";

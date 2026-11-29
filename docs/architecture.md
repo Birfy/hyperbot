@@ -35,7 +35,8 @@ flowchart TB
 | [`@hyperbot/steering`](../packages/steering) | Scoped in-flight instruction policy and Agent Core queue delivery |
 | [`@hyperbot/skills`](../packages/skills) | Grant-scoped reading of operator-curated Skills using Agent Core |
 | [`@hyperbot/automation`](../packages/automation) | Schedule polling and Webhook verification |
-| [`@hyperbot/computer`](../packages/computer) | Computer protocol, desktop host, and Docker and socket adapters |
+| [`@hyperbot/computer-protocol`](../packages/computer-protocol) | Shared desktop input, frame and wire validation |
+| [`@hyperbot/computer`](../packages/computer) | Optional desktop host and Docker and socket adapters |
 | [`@hyperbot/composio`](../packages/composio) | Composio account-bound transport and trigger adapter |
 | [`@hyperbot/persistence`](../packages/persistence) | Public runtime store contract and the bundled SQLite provider, migrations, and backups |
 | [`@hyperbot/events`](../packages/events) | Profile-selected event notifications and subscription deadlines |
