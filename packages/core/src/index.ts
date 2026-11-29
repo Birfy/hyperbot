@@ -97,6 +97,7 @@ export const groupServices = Object.freeze({
 export const automationServices = Object.freeze({
   scheduleCandidates: pluginService<ScheduleSource>("schedule-candidates"),
   schedulePoller: pluginService<SchedulePoller>("schedule-poller"),
+  conversationSchedules: pluginService<ConversationSchedules>("conversation-schedules"),
   nativeWebhookIngress: pluginService<WebhookIngress>("native-webhook-ingress"),
   webhookIngress: pluginService<WebhookIngress>("webhook-ingress"),
 });
@@ -139,6 +140,14 @@ export const steeringServices = Object.freeze({
 export interface ToolContext extends ToolScope {
   callId: string;
   signal: AbortSignal;
+}
+
+export const conversationScheduleTool = "schedule_follow_up";
+
+export interface ConversationSchedules {
+  accepts(scope: Readonly<ToolScope>): boolean;
+  /** Register the approved call's persisted schedule and return its durable tool result. */
+  register(context: Readonly<ToolContext>): string;
 }
 
 export const maxDesktopArtifactBytes = 8 * 1024 * 1024;

@@ -14,6 +14,7 @@ import { rgbPng } from "../support/png.mjs";
 import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
 import { usageProfile } from "../support/usage.mjs";
+import { conversationScheduleProfile, waitForScheduleApproval } from "../support/conversation-schedule.mjs";
 import { steeringFixture } from "../support/steering.mjs";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
@@ -275,6 +276,50 @@ test("Huawei Cloud usage reaches a configured token cap before the next provider
   const monthly = await client.usage({ botId: bot.id, groupBy: "model" });
   assert.equal(monthly.buckets[0].key, cloud.model);
   assert.deepEqual([monthly.totals.calls, monthly.totals.deniedCalls], [1, 1]);
+});
+
+test("Huawei Cloud proposes an approved follow-up and delivers it back to the originating chat", { timeout: 95_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-follow-up-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const database = join(folder, "state.sqlite");
+  const store = new Store(database);
+  const bot = store.createBot("Follow-up planner", "For explicit scheduling requests use schedule_follow_up with the requested values. For a scheduled instruction, follow that instruction exactly.");
+  store.close();
+  const profile = await conversationScheduleProfile(folder, [bot.id]);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: database, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const chat = await client.createConversation(bot.id);
+  const time = new Date(Date.now() + 3_600_000).toISOString().slice(0, 16);
+  const marker = `FOLLOWUP-${randomBytes(4).toString("hex")}`;
+  const instruction = `Reply with exactly ${marker} and nothing else.`;
+  const task = await client.sendMessage(chat.id, `Use schedule_follow_up to create a one-time follow-up named Check-in at ${time} UTC. Use this exact future instruction: ${instruction}`, randomUUID());
+  const approval = await waitForScheduleApproval(client, task.id, 30_000);
+  assert.equal(approval.toolName, "schedule_follow_up");
+  assert.equal(approval.parameters.startAtLocal, time);
+  assert.equal(approval.parameters.cadence, "once");
+  assert.match(approval.parameters.instruction, new RegExp(marker));
+  assert.deepEqual(await client.listSchedules(), []);
+  await client.resolveAction(approval.id, { decision: "approve" });
+  const done = (id) => client.waitForRun(id, undefined, AbortSignal.timeout(30_000));
+  const configured = await done(task.id);
+  assert.equal(configured.state, "succeeded", configured.error);
+  const [schedule] = await client.listSchedules();
+  assert.equal(schedule.conversationId, chat.id);
+  const occurrence = await client.runScheduleNow(schedule.id, randomUUID());
+  const result = await done(occurrence.runId);
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output?.trim(), marker);
+  assert((await client.conversationChat(chat.id)).messages.some(({ text, runId }) => text === marker && runId === result.id));
 });
 
 test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {

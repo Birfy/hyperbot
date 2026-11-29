@@ -74,7 +74,7 @@ flowchart LR
 | `@hyperbot/steering` | Optional instruction delivery into an active run through the native Agent Core queue. |
 | `@hyperbot/hooks` | Optional, declarative Agent Core runtime hooks scoped to a Bot and operator. |
 | `@hyperbot/skills` | Optional, grant-scoped Skills loaded by the Agent Core worker. |
-| `@hyperbot/automation` | Schedule polling and Webhook verification. |
+| `@hyperbot/automation` | Schedule polling, webhook verification, and opt-in approvals for follow-ups proposed during a conversation. |
 | `@hyperbot/computer`, `@hyperbot/composio` | Per-Bot persistent desktop and CUA, plus account-bound connectors and app triggers. |
 | `@hyperbot/core`, `@hyperbot/contracts`, `@hyperbot/sdk` | Plugin contracts, public data and protocol types, and the client SDK. |
 

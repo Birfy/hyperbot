@@ -1051,3 +1051,12 @@ export function migrateModelUsage(db: Sqlite): void {
       PRAGMA user_version = 59;`);
   });
 }
+
+export function migrateOneTimeFollowUps(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('schedules') WHERE name = 'catch_up'")) {
+      db.exec("ALTER TABLE schedules ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0 CHECK(catch_up IN (0, 1))");
+    }
+    db.exec("PRAGMA user_version = 60");
+  });
+}

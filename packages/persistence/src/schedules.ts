@@ -6,11 +6,11 @@ import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
 export type ScheduleRecord = Omit<Schedule, "nextRunAt" | "enabled"> &
-  Pick<Principal, "userId" | "appId"> & { nextDue: number | null; enabled: number };
+  Pick<Principal, "userId" | "appId"> & { nextDue: number | null; enabled: number; catchUp: number };
 
 const columns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
   conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, start_at_local AS startAtLocal,
-  time_zone AS timeZone, cadence, enabled, next_due AS nextDue`;
+  time_zone AS timeZone, cadence, enabled, next_due AS nextDue, catch_up AS catchUp`;
 const occurrenceColumns = "id, scheduled_at AS scheduledAt, mode, status, run_id AS runId";
 const historyLimit = 100;
 
@@ -87,13 +87,13 @@ function recentMissedOccurrences(spec: WallClock, firstDue: number, before: numb
 export class ScheduleStore implements ScheduleSource {
   constructor(private db: Sqlite) {}
 
-  create(spec: ScheduleSpec, principal: Principal, nextDue: number): Schedule {
+  create(spec: ScheduleSpec, principal: Pick<Principal, "userId" | "appId">, nextDue: number, catchUp = false): Schedule {
     const id = randomUUID();
     this.db.prepare(`
       INSERT INTO schedules (id, owner_id, application_id, name, bot_id, conversation_id, group_id, handoff_bot_id, instruction,
-        start_at_local, time_zone, cadence, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        start_at_local, time_zone, cadence, next_due, catch_up) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, principal.userId, principal.appId, spec.name, spec.botId, spec.conversationId ?? null, spec.groupId ?? null, spec.handoffBotId ?? null,
-      spec.instruction, spec.startAtLocal, spec.timeZone, spec.cadence, nextDue);
+      spec.instruction, spec.startAtLocal, spec.timeZone, spec.cadence, nextDue, Number(catchUp));
     return this.view(this.get(id)!);
   }
 

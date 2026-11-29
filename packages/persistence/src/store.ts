@@ -12,7 +12,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage } from "./database.js";
+  migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
+  migrateOneTimeFollowUps } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type ContextSummary, type ModelUsagePolicy } from "@hyperbot/core";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
@@ -27,7 +28,7 @@ import { GroupStore } from "./groups.js";
 import { sqliteStateFactories, type StateFactories } from "./state-plugins.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
-import { ScheduleStore, nextScheduledAt, type ScheduleRecord } from "./schedules.js";
+import { ScheduleStore, nextScheduledAt, validWallClock, type ScheduleRecord } from "./schedules.js";
 import { ToolStore, type PreparedCall, type SavedArtifact, type ToolPause } from "./tool-store.js";
 import { openForSteering, RunSteeringStore } from "./run-steering.js";
 import { ModelUsageStore } from "./model-usage.js";
@@ -39,7 +40,7 @@ import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResol
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type ModelCallPurpose, type RunFailureStage, type RunOutputChange, type UsageDimension, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
-import { materializeContext, type ApplicationSubject, type AuthorizationPolicy, type HandoffPolicy, type MemoryStore, type MessageRouter, type ResultPublisher,
+import { conversationScheduleTool, materializeContext, type ApplicationSubject, type AuthorizationPolicy, type HandoffPolicy, type MemoryStore, type MessageRouter, type ResultPublisher,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
 
@@ -204,7 +205,8 @@ export class Store implements MemoryStore {
         migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
-        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage];
+        migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
+        migrateModelUsage, migrateOneTimeFollowUps];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -625,6 +627,43 @@ export class Store implements MemoryStore {
         && this.handoffAllowed(principal, groupId, botId, handoffBotId)));
   }
 
+  acceptsConversationSchedule(scope: Readonly<ToolScope>): boolean {
+    if (!this.features.enabled("schedules")) return false;
+    const run = this.runRecord(scope.runId);
+    return !!run && !run.triggerSource && !run.parentRunId && this.access.isHuman(run.ownerId) && !!(run.conversationId || run.groupId)
+      && run.ownerId === scope.userId && run.appId === scope.appId && run.botId === scope.botId
+      && run.conversationId === scope.conversationId && run.groupId === scope.groupId
+      && this.authorized(run) && this.canConfigureAutomation(scope, scope.botId, scope);
+  }
+
+  registerConversationSchedule(context: Readonly<ToolContext>, now = Date.now()): string {
+    context.signal.throwIfAborted();
+    return this.db.transaction(() => {
+      const pause = this.tools.pause(context.runId);
+      const call = pause && this.tools.calls(pause).find(({ id }) => id === context.callId);
+      if (!call || call.name !== conversationScheduleTool || call.effect !== "write" || call.status !== "executing"
+        || this.actions.get(call.id)?.status !== "approved") throw new Error("Schedule call has no active approval");
+      const finish = (status: "complete" | "failed", content: string) => {
+        if (!this.tools.finishCall(call.id, status, content)) throw new Error("Schedule call is no longer active");
+        return content;
+      };
+      if (!this.acceptsConversationSchedule(context)) return finish("failed", "The conversation schedule is no longer available.");
+      const { name, instruction, startAtLocal, timeZone, cadence } = call.parameters;
+      if (typeof name !== "string" || !name.trim() || name.length > 100 || typeof instruction !== "string"
+        || !instruction.trim() || instruction.length > 8_000 || typeof startAtLocal !== "string" || typeof timeZone !== "string"
+        || timeZone.length > 64 || !validWallClock(startAtLocal, timeZone)
+        || (cadence !== "once" && cadence !== "daily" && cadence !== "weekly" && cadence !== "weekdays")) {
+        return finish("failed", "The approved schedule has an invalid local date, time zone, cadence, or instruction.");
+      }
+      const spec = { name, instruction, startAtLocal, timeZone, cadence, botId: context.botId,
+        conversationId: context.conversationId ?? undefined, groupId: context.groupId ?? undefined } as const;
+      const due = nextScheduledAt(spec, now);
+      if (due === null) return finish("failed", "The approved schedule time has already passed.");
+      const rule = this.schedules.create(spec, context, due, cadence === "once");
+      return finish("complete", `Scheduled ${rule.id} (${rule.cadence}). Next run: ${rule.nextRunAt} in UTC. Results return here.`);
+    });
+  }
+
   withLatestAutomation<Rule extends { id: string; conversationId: string | null }>(source: AutomationSource, rules: Rule[], principal: Principal):
   (Rule & { latestResult: AutomationLatestResult | null; conversationPreview?: string | null })[] {
     if (!rules.length) return [];
@@ -739,7 +778,8 @@ export class Store implements MemoryStore {
       if (!this.features.enabled("schedules") || !rule?.enabled || rule.nextDue === null || rule.nextDue > now) return undefined;
       const firstDue = rule.nextDue;
       const earliestEligible = Math.max(activeSince, now - 60_000);
-      let due = firstDue < earliestEligible ? nextScheduledAt(rule, earliestEligible - 1) : firstDue;
+      const catchUp = rule.cadence === "once" && rule.catchUp === 1;
+      let due = !catchUp && firstDue < earliestEligible ? nextScheduledAt(rule, earliestEligible - 1) : firstDue;
       if (due === null || due > now) {
         this.schedules.advance(id, due);
         return this.schedules.recordMissed(rule, firstDue, earliestEligible);

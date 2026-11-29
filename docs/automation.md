@@ -25,6 +25,23 @@ Choose `once`, `daily`, `weekdays`, or `weekly`. The local start time uses an IA
 
 Use `setScheduleEnabled` to pause or resume and `scheduleHistory` for recent occurrences. The scheduler skips missed occurrences during downtime and avoids overlapping runs for the same schedule. An idempotency key on creation or **Run now** recovers the original rule or occurrence if a response is lost.
 
+### Follow-ups from a conversation
+
+Add `conversationSchedulesPlugin` to a profile with schedules and local tools enabled. Grant it to the Bots allowed to propose follow-ups.
+
+```js
+import { conversationSchedulesPlugin } from "@hyperbot/automation";
+
+export default {
+  apiVersion: 1, id: "chat-follow-ups", version: "1",
+  plugins: [conversationSchedulesPlugin({ botIds: ["your-bot-id"] })],
+};
+```
+
+Ask an enabled Bot to follow up once or on a recurring schedule. The approval card shows the instruction, local time, time zone, and cadence. After approval, the Bot's schedule and the tool receipt are saved in the same transaction. The schedule uses the current Bot and conversation or group. Manage it alongside other schedules. If a one-time follow-up comes due during downtime, the scheduler runs it once after restart. Application permissions and destination membership are checked again before the run and delivery. [OpenMausBot routine schedules and check-backs](https://github.com/milind-soni/OpenMausBot/blob/main/docs/routine-schedules.md#check-back-later)
+
+The tool is available in interactive conversations initiated by the Bot owner. Scheduled runs, webhook runs, and delegated runs cannot use it to start another schedule. Extensions can replace the `automationServices.conversationSchedules` provider to supply their own durable schedule registration.
+
 ## Webhooks
 
 ```ts

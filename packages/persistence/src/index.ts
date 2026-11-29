@@ -69,3 +69,17 @@ export const sqliteScheduleCandidates: HyperbotPlugin = {
     host.provide(automationServices.scheduleCandidates, { due: (now) => state.schedules.due(now).map(({ id }) => ({ id })) });
   },
 };
+
+export const sqliteConversationSchedules: HyperbotPlugin = {
+  id: "sqlite-conversation-schedules",
+  version: "1",
+  provides: [automationServices.conversationSchedules],
+  requires: [persistenceServices.store],
+  activate(host) {
+    const state = host.require(persistenceServices.store);
+    host.provide(automationServices.conversationSchedules, {
+      accepts: state.acceptsConversationSchedule.bind(state),
+      register: state.registerConversationSchedule.bind(state),
+    });
+  },
+};

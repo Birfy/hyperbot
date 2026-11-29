@@ -18,6 +18,7 @@ import { FeatureSwitches } from "../../../packages/persistence/dist/features.js"
 import { KeywordMemories, RecentTurns } from "../../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { start } from "../../../tests/support/process.mjs";
+import { conversationScheduleProfile } from "../../../tests/support/conversation-schedule.mjs";
 import { writePerformanceReport } from "../../../tests/support/performance.mjs";
 import { createChatApp } from "../dist/server.js";
 
@@ -56,6 +57,10 @@ function fixtureModel(t) {
       if (!used.has("format")) result = tool("format", "ask_user", { question: "What file format should I use?", options: ["Markdown", "Plain text"] });
       else if (!used.has("save")) result = tool("save", "save_text_artifact", { name: "Team briefing.md", text: "# Team briefing\nDone.\n", format: "markdown" });
       else text = "The briefing was delivered.";
+    } else if (prompt === "Schedule a review") {
+      if (!used.has("schedule")) result = tool("schedule", "schedule_follow_up", { name: "Review draft", instruction: "Ask for the current draft.",
+        startAtLocal: new Date(Date.now() + 3_600_000).toISOString().slice(0, 16), timeZone: "UTC", cadence: "once" });
+      else text = "Review scheduled.";
     } else if (prompt === "Start a group handoff") {
       text = system.includes("Quill") ? "Quill I took over and finished publishing." : "Atlas The first stage is complete.";
     } else if (prompt === "Write a morning briefing") {
@@ -125,6 +130,46 @@ test("the chat composer uploads files and shows images in the sent message", { t
   const [conversation] = await admin.listConversations(bot.id);
   const [userMessage] = await admin.conversationMessages(conversation.id);
   assert.deepEqual(new Set(userMessage.artifacts.map(({ name }) => name)), new Set(["sample.png", "notes.txt"]));
+});
+
+test("Chat previews and approves a follow-up proposed in a conversation", { timeout: 32_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-chat-follow-up-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const database = join(folder, "state.sqlite");
+  const store = new Store(database);
+  const planner = store.createBot("Planner", "Help arrange a follow-up.");
+  store.close();
+  const profile = await conversationScheduleProfile(folder, [planner.id]);
+  const model = await fixtureModel(t);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "chat-fixture",
+    HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: adminToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: database, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ");
+  const chat = createChatApp({ baseUrl: server.address, credential: adminToken, accessKey });
+  t.after(() => chat.close());
+  const website = await chat.listen({ port: 0, host: "127.0.0.1" });
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(website);
+  await page.getByLabel("Access key").fill(accessKey);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Planner", exact: true }).click();
+  await message(page, "Schedule a review");
+  const approval = page.getByRole("region", { name: "Schedule follow-up" });
+  await approval.getByText("Review draft", { exact: true }).waitFor();
+  await approval.getByText("Ask for the current draft.", { exact: true }).waitFor();
+  await approval.getByText(/UTC · once/).waitFor();
+  await approval.getByRole("button", { name: "Create schedule" }).click();
+  await page.getByText("Review scheduled.", { exact: true }).waitFor();
+  const client = new HyperbotClient(server.address, adminToken);
+  const [schedule] = await client.listSchedules();
+  assert.equal(schedule.botId, planner.id);
+  assert.equal(schedule.conversationId, (await client.listConversations(planner.id))[0].id);
 });
 
 test("the chat preview updates in place and catches up while PersistentAgent is still answering", { timeout: 38_000 }, async (t) => {
@@ -1105,7 +1150,8 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await desktop.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1320, height: 900 });
   await page.getByText("Computer returned. The task continued to completion.", { exact: true }).waitFor();
-  assert.equal((await userClient.getRun(pendingTakeover.runId)).state, "succeeded");
+  const returnedRun = await userClient.waitForRun(pendingTakeover.runId, undefined, AbortSignal.timeout(8_000));
+  assert.equal(returnedRun.state, "succeeded");
   assert.equal(inputs.length, 1);
   assert(model.requests.some((history) => JSON.stringify(history).includes("data:image/png;base64,")));
 

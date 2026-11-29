@@ -1,4 +1,4 @@
-import { persistenceServices, sqlitePlugin, sqliteScheduleCandidates, sqliteStatePlugins } from "@hyperbot/persistence";
+import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
@@ -40,7 +40,7 @@ if (!migrateOnly) {
     const { automationPlugins } = await import("@hyperbot/automation");
     builtins.push(...automationPlugins({ schedules, webhooks }));
   }
-  if (schedules) builtins.push(sqliteScheduleCandidates);
+  if (schedules) builtins.push(sqliteScheduleCandidates, sqliteConversationSchedules);
 }
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
@@ -50,7 +50,8 @@ const disabledServices = new Set([
   ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id] : []),
   ...(!features.enabled("desktop-cua") || process.env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
   ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id] : []),
-  ...(!features.enabled("schedules") ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id] : []),
+  ...(!features.enabled("schedules")
+    ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.conversationSchedules.id] : []),
   ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
 ]);
 for (const plugin of plugins.values()) {

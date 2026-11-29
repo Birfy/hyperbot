@@ -4,15 +4,21 @@ import { $, ChatError, controls, h, request, segment } from "./view.js";
 
 export function actionCard(action: ActionRequest, botName: string) {
   const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
-  const title = action.kind === "approval" ? "Approval required" : action.kind === "takeover" ? "Computer takeover needed" : "Your answer is needed";
+  const schedule = action.kind === "approval" && action.toolName === "schedule_follow_up";
+  const title = schedule ? "Schedule follow-up" : action.kind === "approval" ? "Approval required"
+    : action.kind === "takeover" ? "Computer takeover needed" : "Your answer is needed";
   let details = `<div class="tool-name">${h(action.toolName)}</div><pre>${h(JSON.stringify(action.parameters, null, 2))}</pre>`;
   if (action.toolName === "save_text_artifact") details = `<p class="tool-name">Write file · ${h(action.parameters.name)}</p><pre>${h(action.parameters.text)}</pre>`;
   if (action.toolName === "computer_export_file") details = `<p class="tool-name">From ${h(botName)} 's computer as a private artifact</p><pre>${h(action.parameters.path)}</pre>`;
   if (action.toolName === "computer_stage_artifact") details = `<p class="tool-name">Copy attachment to ${h(botName)} 's computer</p>
     <p>${h(action.inputArtifact?.name ?? "task attachment")}</p>`;
   if (action.toolName === "propose_bot_memory") details = `<p class="tool-name">Save as ${h(botName)} 's private memory</p><pre>${h(action.parameters.text)}</pre>`;
+  if (schedule) {
+    const { name, startAtLocal, timeZone, cadence, instruction } = action.parameters;
+    details = `<p><strong>${h(name)}</strong></p><p>${h(String(startAtLocal).replace("T", " "))} · ${h(timeZone)} · ${h(cadence)}</p><pre>${h(instruction)}</pre>`;
+  }
   const body = action.kind === "approval" ? `${details}
-    <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">Allow once</button>
+    <div class="actions"><button class="primary" type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="approve">${schedule ? "Create schedule" : "Allow once"}</button>
     <button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="deny">Deny</button></div>`
     : action.kind === "takeover" ? `<p>${h(action.parameters.reason)}</p>${desktopButton(action.botId, botName, action.runId, action.id)}`
       : `<p>${h(action.parameters.question)}</p>${options.length ? `<div class="actions">${options.map((text) =>

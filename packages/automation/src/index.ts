@@ -3,6 +3,7 @@ import type { HyperbotPlugin } from "@hyperbot/runtime";
 import { nativeWebhookIngress } from "./webhook.js";
 
 export { startSchedulePolling } from "./polling.js";
+export { conversationSchedulesPlugin } from "./conversation-schedules.js";
 export { isWebhookEventId, nativeWebhookIngress, verifyWebhook } from "./webhook.js";
 
 export function automationPlugins({ schedules, webhooks }: {
