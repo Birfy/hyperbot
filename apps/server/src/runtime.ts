@@ -6,7 +6,7 @@ import type { ContextBuilder } from "./context.js";
 import type { AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "./store.js";
 import type { ToolCallRecord, ToolPause } from "./tool-store.js";
-import type { ToolOffer, ToolRegistry } from "./tools.js";
+import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "./computer-frame.js";
 import { WaitingForComputer, type DesktopTools } from "./computer-tools.js";
 import { ComputerBackendChanged } from "./computers.js";
@@ -403,8 +403,7 @@ export class Queue {
         const current = this.currentTools(run);
         this.store.startToolPause(run.id, continuation, result.tools.map((call) => {
           const offer = allowed?.get(call.name);
-          const definition = offer && current.some((tool) => tool.definition.name === call.name
-            && tool.definition.version === offer.definition.version && tool.definition.effect === offer.definition.effect
+          const definition = offer && current.some((tool) => sameToolContract(offer.definition, tool.definition)
             && tool.binding === offer.binding)
             && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
           if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
@@ -532,7 +531,7 @@ export class Queue {
     const offers = this.currentTools(run).filter(({ definition, binding }) => {
       const original = frozen.get(definition.name);
       const expectedBinding = Object.hasOwn(toolBindings, definition.name) ? toolBindings[definition.name] : undefined;
-      return original?.version === definition.version && original.effect === definition.effect && binding === expectedBinding;
+      return sameToolContract(original, definition) && binding === expectedBinding;
     });
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds,
       inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [] });
@@ -608,9 +607,12 @@ export class Queue {
   }
 
   private matchingTool(run: Run, call: ToolCallRecord): ToolOffer | undefined {
-    return this.currentTools(run).find(({ definition, binding }) => definition.name === call.name
-      && definition.version === call.version && (call.effect === null || definition.effect === call.effect)
-      && (binding ?? null) === call.binding);
+    const original = this.offered.get(run.id)?.tools.get(call.name);
+    if (!original || original.definition.version !== call.version
+      || (call.effect !== null && original.definition.effect !== call.effect)
+      || (original.binding ?? null) !== call.binding) return undefined;
+    return this.currentTools(run).find(({ definition, binding }) =>
+      sameToolContract(original.definition, definition) && binding === original.binding);
   }
 
   private async executeTool(run: ClaimedRun, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {

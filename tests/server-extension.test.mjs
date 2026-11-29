@@ -204,8 +204,8 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal((await restored.runContext(custom.id)).strategy.id, "custom-summary");
   assert(!(await restored.listBotTools(bot.id)).some(({ name }) => name === "read_fixture"));
 
-  async function writeExtension(version) {
-    const extension = join(directory, `approval-tools-${version}.mjs`);
+  async function writeExtension(version, revisedSchema = false) {
+    const extension = join(directory, `approval-tools-${version}${revisedSchema ? "-revised" : ""}.mjs`);
     await writeFile(extension, `
       const tool = (name, parameters = { type: "object", additionalProperties: false }) => ({
         definitions: () => [{ name, version: "1", description: "Save an approval fixture.", effect: "write",
@@ -217,7 +217,10 @@ test("switching components preserves grants and idempotency and binds approvals 
         localTools: tool("save_text_artifact", { type: "object", properties: {
           name: { type: "string" }, text: { type: "string" }, format: { const: "text" },
         }, required: ["name", "text", "format"], additionalProperties: false }),
-        toolProviders: [tool("save_extra_extension")] };
+        toolProviders: [tool("save_extra_extension", ${JSON.stringify({
+          type: "object", additionalProperties: false,
+          ...(revisedSchema ? { properties: { destination: { type: "string" } } } : {}),
+        })})] };
     `);
     return { HYPERBOT_SERVER_EXTENSION: extension, HYPERBOT_PERSISTENT_AGENT: "1" };
   }
@@ -228,15 +231,31 @@ test("switching components preserves grants and idempotency and binds approvals 
   admin = new HyperbotClient(host.address, apiToken);
   const extensionBot = await admin.createBot("Extension approval", "Use the requested tool.",
     { enabledTools: ["save_text_artifact", "save_extra_extension"] });
-  async function startApproval(kind) {
-    const run = await admin.createRun(extensionBot.id, `Review extension write ${kind}`, randomUUID());
+  const extensionConversation = await admin.createConversation(extensionBot.id);
+  const previous = await admin.sendMessage(extensionConversation.id, "Record the earlier turn", randomUUID());
+  assert.equal((await finish(admin, previous.id)).state, "succeeded");
+  async function startApproval(kind, conversationId) {
+    const input = `Review extension write ${kind}`;
+    const run = conversationId ? await admin.sendMessage(conversationId, input, randomUUID())
+      : await admin.createRun(extensionBot.id, input, randomUUID());
     const action = await until(async () => (await admin.listActions(run.id)).find(({ kind }) => kind === "approval"));
     return { run, action };
   }
 
-  const preserved = await startApproval("local");
+  const preserved = await startApproval("local", extensionConversation.id);
+  const savedContext = await admin.runContext(preserved.run.id);
+  assert.equal(savedContext.strategy.id, "recent-turns");
+  assert.deepEqual(savedContext.modelHistory.history.map(({ input }) => input), [previous.input]);
+  const compressor = join(directory, "approval-compressor.mjs");
+  await writeFile(compressor, `
+    export default { apiVersion: 1, id: "approval-compressor", version: "1",
+      contextCompressor: { id: "approval-summary", version: "1",
+        compact: (history) => [{ kind: "summary", sourceIds: history.map(({ id }) => id), text: "New compressor summary." }]
+      }
+    };
+  `);
   await stop(host.child);
-  host = await launch(originalTools);
+  host = await launch({ ...originalTools, HYPERBOT_SERVER_EXTENSIONS: JSON.stringify([compressor]) });
   admin = new HyperbotClient(host.address, apiToken);
   assert.deepEqual(await admin.listActions(preserved.run.id), [preserved.action]);
   await admin.resolveAction(preserved.action.id, { decision: "approve" });
@@ -244,6 +263,14 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal(saved.state, "succeeded");
   const [originalFile] = await admin.listArtifacts(saved.id);
   assert.equal(await (await admin.downloadArtifact(originalFile.id)).text(), "1");
+  assert.deepEqual(await admin.runContext(saved.id), savedContext);
+  const resumed = requests.filter(({ context }) => context.current_request === preserved.run.input).at(-1).context;
+  assert.deepEqual(resumed.prior_turns?.map(({ input }) => input), [previous.input]);
+  assert.equal(resumed.history_summaries, undefined);
+  const newTurn = await admin.sendMessage(extensionConversation.id, "Use the current compressor", randomUUID());
+  assert.equal((await finish(admin, newTurn.id)).state, "succeeded");
+  assert.equal((await admin.runContext(newTurn.id)).strategy.id, "approval-summary");
+  assert.deepEqual(requests.at(-1).context.history_summaries, ["New compressor summary."]);
 
   const parked = await Promise.all([startApproval("local"), startApproval("additional")]);
   const beforeSwitch = requests.length;
@@ -263,6 +290,18 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal((await finish(admin, fresh.run.id)).state, "succeeded");
   const [replacementFile] = await admin.listArtifacts(fresh.run.id);
   assert.equal(await (await admin.downloadArtifact(replacementFile.id)).text(), "2");
+
+  const unchangedVersion = await startApproval("additional");
+  await stop(host.child);
+  host = await launch(await writeExtension("2", true));
+  admin = new HyperbotClient(host.address, apiToken);
+  const changedSchema = await admin.getRun(unchangedVersion.run.id);
+  assert.deepEqual([changedSchema.state, changedSchema.error], ["interrupted", "continuation_unavailable"]);
+  await assert.rejects(admin.resolveAction(unchangedVersion.action.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await admin.listArtifacts(changedSchema.id), []);
+  const revised = await startApproval("additional");
+  await admin.resolveAction(revised.action.id, { decision: "approve" });
+  assert.equal((await finish(admin, revised.run.id)).state, "succeeded");
 
   const unidentified = await startApproval("local");
   await stop(host.child);

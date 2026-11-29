@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Ajv, type ValidateFunction } from "ajv";
 import type { ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, BoundTool, ScopedToolProvider, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
@@ -9,6 +10,11 @@ import { isWorkerMessage } from "./worker-protocol.js";
 type LocalTool = { kind: "local"; definition: ToolDefinition; provider: ToolProvider; binding?: string };
 type RegisteredTool = LocalTool & { validate: ValidateFunction };
 export type ToolOffer = LocalTool | (BoundTool & { kind: "scoped"; provider: ScopedToolProvider });
+
+export function sameToolContract(original: ToolDefinition | undefined, current: ToolDefinition): boolean {
+  return !!original && original.name === current.name && original.version === current.version
+    && original.effect === current.effect && isDeepStrictEqual(original.parameters, current.parameters);
+}
 
 export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
@@ -60,7 +66,7 @@ export class ToolRegistry {
 
   valid(offer: ToolOffer, parameters: Record<string, unknown>): boolean {
     if (offer.kind === "local") return !!this.tools.get(offer.definition.name)?.validate(parameters);
-    const key = JSON.stringify([offer.binding, offer.definition.version]);
+    const key = JSON.stringify([offer.binding, offer.definition.name, offer.definition.version, offer.definition.parameters]);
     let validate = this.scopedValidators.get(key);
     if (!validate) {
       validate = new Ajv({ strict: false }).compile(offer.definition.parameters);

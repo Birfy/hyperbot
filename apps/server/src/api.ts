@@ -21,7 +21,7 @@ import { MemoryTools } from "./memory-tools.js";
 import { DesktopTools } from "./computer-tools.js";
 import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
-import { LocalTextTools, MemoryArtifactStore, ToolRegistry } from "./tools.js";
+import { LocalTextTools, MemoryArtifactStore, sameToolContract, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, value } from "./http.js";
@@ -157,12 +157,14 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
       if (desktopRevision ? !computers?.compatible(run.id) : store.hasDesktopToolHistory(run.id)) return false;
       const enabled = store.tools.enabled(run.botId);
       const offers = tools.available(scope, enabled);
+      const original = new Map(specification.tools?.map((tool) => [tool.name, tool]));
       return store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
-        || offers.some(({ definition, binding }) => definition.name === call.name && definition.version === call.version
+        || offers.some(({ definition, binding }) => sameToolContract(original.get(call.name), definition) && definition.version === call.version
           && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
         || (desktopRevision && computers && !computers.available && desktopTools?.available(call.name, scope)
-          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some(({ name, version, effect }) =>
-            name === call.name && version === call.version && (call.effect === null || effect === call.effect))));
+          && enabled.has(call.name) && call.binding === null && desktopTools.definitions().some((definition) =>
+            sameToolContract(original.get(call.name), definition) && definition.version === call.version
+            && (call.effect === null || definition.effect === call.effect))));
     });
     computers?.startMaintenance();
     queue.wake();
