@@ -12,6 +12,7 @@ export interface BotShare {
 export interface BotCreateOptions {
   avatar?: string | null;
   enabledTools?: readonly string[];
+  idempotencyKey?: string;
 }
 export interface BotEdit {
   name?: string;

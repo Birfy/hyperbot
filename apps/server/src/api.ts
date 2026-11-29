@@ -266,7 +266,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
-      ...(principal.scopes.includes("bots") ? ["direct-runs", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
+      ...(principal.scopes.includes("bots") ? ["direct-runs", "bot-creation-idempotency", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")

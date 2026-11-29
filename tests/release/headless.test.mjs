@@ -172,6 +172,9 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.notEqual((await client.createConversation("legacy-bot")).id, legacyCreated.id);
   const creationKey = randomUUID();
   let installed = new InstalledClient(host.address, token);
+  const botCreationKey = randomUUID();
+  const createdBot = await installed.createBot("Candidate Bot", "Stay available after restoration.", { idempotencyKey: botCreationKey });
+  const createdComputer = await installed.botComputer(createdBot.id);
   const created = await installed.createConversation("legacy-bot", creationKey);
   assert.notEqual(created.id, legacyCreated.id);
   assert((await installed.automationDestinations("legacy-bot")).conversations.some(({ id }) => id === created.id));
@@ -228,6 +231,8 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.equal((await client.sendMessage("legacy-private", candidateTask, key)).id, final.id);
   installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
+  assert.deepEqual(await installed.createBot("Candidate Bot", "Stay available after restoration.", { idempotencyKey: botCreationKey }), createdBot);
+  assert.deepEqual(await installed.botComputer(createdBot.id), createdComputer);
   assert.equal((await installed.getRun(final.id)).output, final.output);
   assert.deepEqual(await installed.conversationRunSnapshot("legacy-private"), {
     runs: await client.listRuns("legacy-private"), eventCursor: events.at(-1).id,

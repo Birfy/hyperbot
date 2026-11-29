@@ -17,9 +17,12 @@ export async function openPersonalBot(client, botId) {
   }
   if (bots.length === 1) return bots[0];
   if (bots.length > 1) throw new Error("当前有多个 Bot，请用 HYPERBOT_BOT_ID 指定要使用的一个。");
-  const { botTools } = await client.capabilities();
+  const { botTools, features } = await client.capabilities();
   if (botTools) {
-    return client.createBot("助手", personalBotInstructions, { enabledTools: initialTools.filter((name) => botTools.includes(name)) });
+    return client.createBot("助手", personalBotInstructions, {
+      enabledTools: initialTools.filter((name) => botTools.includes(name)),
+      idempotencyKey: features.includes("bot-creation-idempotency") ? "hyperbot-personal-bootstrap-v1" : undefined,
+    });
   }
   const bot = await client.createBot("助手", personalBotInstructions);
   const tools = await client.listBotTools(bot.id);

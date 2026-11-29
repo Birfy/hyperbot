@@ -63,6 +63,8 @@ pnpm bot "帮我把今天要做的事排个优先级"
 
 自定义应用也可以通过 `createBot` 的 `enabledTools` 选项在创建时启用工具。具备 Bot 权限的客户端可从 `GET /v1/capabilities` 的 `botTools` 字段获取当前部署可启用的工具名称。基座在同一事务保存 Bot、固定电脑身份与初始工具配置。
 
+支持 `bot-creation-idempotency` 的基座可通过 `createBot` 的 `idempotencyKey` 选项安全重试创建。HTTP 客户端使用 `Idempotency-Key` 请求头。相同用户和应用用同一键重试相同请求时，返回原 Bot 的当前资料，沿用同一台电脑。用同一键提交不同配置会返回 `409`。
+
 个人提示词借鉴 OpenMausBot 对常驻角色、对话习惯和任务数据的区分。助手先给结果，用现有资料消除小疑问，在缺少关键决定时才发起澄清。只在工具确认后汇报已完成的操作。自动化按已配置的格式交付，事件字段只提供任务数据。用 `pnpm test:modelarts` 通过真实模型回归这些行为。[OpenMausBot 提示词装配](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/system-prompt.ts) [OpenMausBot 对话习惯](https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/reply-habits.ts)
 
 ### 独立部署基座

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { openPersonalBot } from "../examples/personal-profile.mjs";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
@@ -49,23 +50,31 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
   let client = new HyperbotClient(host.address, token);
   const { botTools } = await client.capabilities();
   assert(botTools.includes("ask_user"));
+  const idempotencyKey = randomUUID();
   await assert.rejects(client.createBot("Invalid preset", "Do not create.", { enabledTools: ["ask_user", "missing"] }),
     { status: 400, code: "invalid_bot_tools" });
   const fault = new DatabaseSync(database);
   try {
     fault.exec(`CREATE TRIGGER fail_initial_tool BEFORE INSERT ON bot_tools WHEN NEW.name = 'save_text_artifact'
       BEGIN SELECT RAISE(ABORT, 'fixture storage failure'); END`);
-    await assert.rejects(client.createBot("Interrupted preset", "Roll back this Bot.", { enabledTools: ["ask_user", "save_text_artifact"] }),
+    await assert.rejects(client.createBot("Scout", "Original instruction.", { idempotencyKey, enabledTools: ["ask_user", "save_text_artifact"] }),
       { status: 500 });
     assert.deepEqual(await client.listBots(), []);
-    for (const table of ["bot_tools", "bot_computers", "bot_profile_revisions"]) {
+    for (const table of ["bot_tools", "bot_computers", "bot_profile_revisions", "bot_creation_requests"]) {
       assert.equal(fault.prepare(`SELECT count(*) AS total FROM ${table}`).get().total, 0, table);
     }
   } finally {
     fault.exec("DROP TRIGGER IF EXISTS fail_initial_tool");
     fault.close();
   }
-  const bot = await client.createBot("Scout", "Original instruction.", { enabledTools: ["ask_user"] });
+  const create = () => client.createBot("Scout", "Original instruction.", { idempotencyKey, enabledTools: ["ask_user"] });
+  const [bot, replay] = await Promise.all([create(), create()]);
+  assert.deepEqual(replay, bot);
+  assert.deepEqual(await client.listBots(), [bot]);
+  await assert.rejects(client.createBot("Scout", "Changed creation request.", { idempotencyKey, enabledTools: ["ask_user"] }),
+    { status: 409, code: "idempotency_conflict" });
+  await assert.rejects(client.createBot("Scout", "Invalid request key.", { idempotencyKey: "spaces are invalid" }),
+    { status: 400, code: "invalid_idempotency_key" });
   assert.equal(bot.profileVersion, 1);
   const computer = await client.botComputer(bot.id);
   const conversation = await client.createConversation(bot.id);
@@ -75,6 +84,26 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
   const application = await client.createApplication("Profile clients", ["bots", "groups"]);
   const memberCredential = await client.issueAppCredential(application.id, member.id);
   const outsiderCredential = await client.issueAppCredential(application.id, outsider.id);
+  const newPersonalClient = new HyperbotClient(host.address, memberCredential);
+  const readPersonalBots = newPersonalClient.listBots.bind(newPersonalClient);
+  const bothReadEmpty = Promise.withResolvers();
+  let listings = 0;
+  const listing = t.mock.method(newPersonalClient, "listBots", async () => {
+    const bots = await readPersonalBots();
+    if (++listings === 2) bothReadEmpty.resolve();
+    await bothReadEmpty.promise;
+    assert.deepEqual(bots, []);
+    return bots;
+  });
+  const [firstPersonal, secondPersonal] = await Promise.all([openPersonalBot(newPersonalClient), openPersonalBot(newPersonalClient)]);
+  listing.mock.restore();
+  assert.deepEqual(secondPersonal, firstPersonal);
+  assert.deepEqual(await readPersonalBots(), [firstPersonal]);
+  const scoped = new HyperbotClient(host.address, await client.issueAppCredential(application.id, (await client.currentUser()).id));
+  const scopedBot = await scoped.createBot("App Bot", "Created by the application.", { idempotencyKey });
+  assert.notEqual(scopedBot.id, bot.id);
+  const anotherOwner = new HyperbotClient(host.address, outsiderCredential);
+  assert.notEqual((await anotherOwner.createBot("My Bot", "Created by a different owner.", { idempotencyKey })).id, scopedBot.id);
   await client.addGroupMember(group.id, "bot", bot.id);
   await client.addGroupMember(group.id, "user", member.id);
   const send = (text) => client.sendMessage(conversation.id, text, randomUUID());
@@ -110,6 +139,7 @@ test("Bot profile edits keep the computer and freeze instructions for queued and
   const peer = new HyperbotClient(host.address, memberCredential);
   const outside = new HyperbotClient(host.address, outsiderCredential);
   assert.deepEqual(await client.getBot(bot.id), edited);
+  assert.deepEqual(await create(), edited);
   assert.equal((await client.botComputer(bot.id)).id, computer.id);
   assert.deepEqual((await client.listBotTools(bot.id)).filter(({ enabled }) => enabled).map(({ name }) => name), ["ask_user"]);
   assert.deepEqual(await client.listConversations(bot.id), [conversation]);

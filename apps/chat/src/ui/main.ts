@@ -33,6 +33,7 @@ let inboxVersion = 0;
 let generation = 0;
 const drafts = new Map<string, Draft>();
 const pendingDispatches = new PendingSubmissions("hyperbot.pending-chat-dispatches");
+const pendingBotCreations = new PendingSubmissions("hyperbot.pending-bot-creations");
 const has = (feature: string) => overview.features.includes(feature);
 const ownedBots = () => overview.bots.filter(({ shared }) => !shared);
 const nameOf = (id: string) => thread?.members.find((member) => member.id === id)?.name
@@ -845,8 +846,14 @@ function newEntry(kind: "bot" | "group") {
     void submitted(form, async () => {
       const get = formValues(form);
       if (bot) {
-        const entry = await api<Bot>("/api/bots", { name: get("name"), instructions: get("instructions") });
-        overview.bots.push(entry);
+        const name = get("name");
+        const instructions = get("instructions");
+        const pending = has("bot-creation-idempotency") ? await pendingBotCreations.prepare([overview.user.id, name, instructions]) : undefined;
+        const entry = await api<Bot>("/api/bots", { name, instructions, key: pending?.key });
+        if (pending) pendingBotCreations.complete(pending);
+        const index = overview.bots.findIndex(({ id }) => id === entry.id);
+        if (index === -1) overview.bots.push(entry);
+        else overview.bots[index] = entry;
         dialog.close();
         await select({ kind, id: entry.id }, "push");
       } else {
@@ -1030,6 +1037,7 @@ async function perform(button: HTMLButtonElement) {
       inbox = [];
       drafts.clear();
       pendingDispatches.clear();
+      pendingBotCreations.clear();
       return signIn();
     case "select": return select({ kind: button.dataset.kind === "group" ? "group" : "bot", id }, "push");
     case "refresh-thread": if (current) return select(current); break;

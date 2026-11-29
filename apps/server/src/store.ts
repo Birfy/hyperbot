@@ -10,7 +10,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
-  migrateConversationPreviewIndex } from "./database.js";
+  migrateConversationPreviewIndex, migrateBotCreationRequests } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -182,7 +182,7 @@ export class Store implements MemoryStore {
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
-      migrateConversationPreviewIndex];
+      migrateConversationPreviewIndex, migrateBotCreationRequests];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -203,15 +203,36 @@ export class Store implements MemoryStore {
 
   createBot(name: string, instructions: string, ownerId = localOwnerId, avatar: Uint8Array | null = null,
             enabledTools: readonly string[] = []): Bot {
+    return this.db.transaction(() => this.insertBot(name, instructions, ownerId, avatar, enabledTools));
+  }
+
+  createBotOnce(name: string, instructions: string, principal: Principal, avatar: Uint8Array | null,
+                enabledTools: readonly string[], key: string, toolsAvailable: boolean) {
+    const scope = principal.appId ?? "";
+    const requestHash = createHash("sha256").update(JSON.stringify([name, instructions,
+      avatar && Buffer.from(avatar).toString("base64"), [...new Set(enabledTools)].sort()])).digest("hex");
     return this.db.transaction(() => {
-      const id = randomUUID();
-      this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id, avatar) VALUES (?, ?, ?, ?, ?)")
-        .run(id, name, instructions, ownerId, avatar);
-      this.saveBotRevision(id);
-      this.db.prepare("INSERT INTO bot_computers (id, bot_id) VALUES (?, ?)").run(randomUUID(), id);
-      for (const tool of enabledTools) this.tools.setEnabled(id, tool, true);
-      return this.getBot(id)!;
+      const receipt = this.db.get<{ botId: string; requestHash: string }>(`
+        SELECT bot_id AS botId, request_hash AS requestHash FROM bot_creation_requests
+        WHERE owner_id = ? AND application_scope = ? AND request_key = ?
+      `, principal.userId, scope, key);
+      if (receipt) return receipt.requestHash === requestHash ? { bot: this.getBot(receipt.botId)!, created: false } : "conflict";
+      if (!toolsAvailable) return "invalid_bot_tools";
+      const bot = this.insertBot(name, instructions, principal.userId, avatar, enabledTools);
+      this.db.prepare(`INSERT INTO bot_creation_requests (owner_id, application_scope, request_key, request_hash, bot_id)
+        VALUES (?, ?, ?, ?, ?)`).run(principal.userId, scope, key, requestHash, bot.id);
+      return { bot, created: true };
     });
+  }
+
+  private insertBot(name: string, instructions: string, ownerId: string, avatar: Uint8Array | null, enabledTools: readonly string[]): Bot {
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO bots (id, name, instructions, owner_id, avatar) VALUES (?, ?, ?, ?, ?)")
+      .run(id, name, instructions, ownerId, avatar);
+    this.saveBotRevision(id);
+    this.db.prepare("INSERT INTO bot_computers (id, bot_id) VALUES (?, ?)").run(randomUUID(), id);
+    for (const tool of enabledTools) this.tools.setEnabled(id, tool, true);
+    return this.getBot(id)!;
   }
 
   updateBot(id: string, ownerId: string, edit: StoredBotEdit): Bot | "conflict" | undefined {

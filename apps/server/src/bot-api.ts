@@ -1,7 +1,7 @@
 import { crc32 } from "node:zlib";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { validComputerFrame } from "./computer-frame.js";
-import { field, issue, value } from "./http.js";
+import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import type { ToolPause } from "./tool-store.js";
 import type { ToolRegistry } from "./tools.js";
@@ -43,18 +43,28 @@ export function registerBotApi(app: FastifyInstance, store: Store, tools: ToolRe
 
   app.get("/v1/bots", async ({ principal }, reply) => principal.scopes.includes("bots")
     ? store.visibleBots(principal) : issue(reply, 403, "scope_required"));
-  app.post("/v1/bots", { bodyLimit: profileBodyLimit }, async ({ principal, body }, reply) => {
+  app.post("/v1/bots", { bodyLimit: profileBodyLimit }, async ({ principal, body, headers }, reply) => {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const key = headers["idempotency-key"];
+    if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
     const name = field(body, "name", 100);
     const instructions = field(body, "instructions", 4_000);
     const avatarInput = value(body, "avatar");
     const avatar = readAvatar(avatarInput);
     if (!name || !instructions || (avatarInput !== undefined && avatar === undefined)) return issue(reply, 400, "invalid_bot");
-    const enabledTools = value(body, "enabledTools");
-    if (enabledTools !== undefined && (!Array.isArray(enabledTools)
-      || !enabledTools.every((tool) => typeof tool === "string" && tools.has(tool)))) {
+    const requestedTools = value(body, "enabledTools");
+    const enabledTools = requestedTools === undefined ? [] : requestedTools;
+    if (!Array.isArray(enabledTools) || !enabledTools.every((tool) => typeof tool === "string")) {
       return issue(reply, 400, "invalid_bot_tools");
     }
+    const toolsAvailable = enabledTools.every((tool) => tools.has(tool));
+    if (key !== undefined) {
+      const accepted = store.createBotOnce(name, instructions, principal, avatar ?? null, enabledTools, key, toolsAvailable);
+      if (accepted === "conflict") return issue(reply, 409, "idempotency_conflict");
+      if (accepted === "invalid_bot_tools") return issue(reply, 400, accepted);
+      return reply.code(accepted.created ? 201 : 200).send(accepted.bot);
+    }
+    if (!toolsAvailable) return issue(reply, 400, "invalid_bot_tools");
     return reply.code(201).send(store.createBot(name, instructions, principal.userId, avatar, enabledTools));
   });
   app.get<BotParams>("/v1/bots/:id", async ({ principal, params }, reply) => {

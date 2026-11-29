@@ -74,6 +74,7 @@ async function addBot(page, name, instruction) {
   await sheet.getByLabel("名称").fill(name);
   await sheet.getByLabel("Bot 指令").fill(instruction);
   await sheet.getByRole("button", { name: "创建并聊天" }).click();
+  await sheet.waitFor({ state: "hidden" });
   await page.getByRole("heading", { name, exact: true, level: 1 }).waitFor();
 }
 
@@ -135,12 +136,29 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     await page.goto(website);
     await page.getByLabel("访问密钥").fill(accessKey);
     await page.getByRole("button", { name: "继续" }).click();
+    const lostCreation = Promise.withResolvers();
+    await page.route("**/api/bots", async (route) => {
+      const receipt = await route.fetch();
+      assert(receipt.ok());
+      const { id } = await receipt.json();
+      await route.abort();
+      lostCreation.resolve(id);
+    }, { times: 1 });
+    await page.getByRole("button", { name: "新建 Bot", exact: true }).first().click();
+    const creation = page.getByRole("dialog", { name: "新建 Bot" });
+    await creation.getByLabel("名称").fill("Atlas");
+    await creation.getByLabel("Bot 指令").fill("Write a multipart answer.");
+    await creation.getByRole("button", { name: "创建并聊天" }).click();
+    const originalBotId = await lostCreation.promise;
+    await page.reload();
     await addBot(page, "Atlas", "Write a multipart answer.");
+    const [bot] = await client.listBots();
+    assert.deepEqual((await client.listBots()).map(({ id }) => id), [originalBotId]);
+    await page.getByRole("textbox", { name: "消息" }).waitFor();
     await message(page, "请分段回复");
     const preview = page.locator("[data-stream-output]");
     await preview.getByText("第一段", { exact: true }).waitFor();
     const firstNode = await preview.elementHandle();
-    const [bot] = await client.listBots();
     const [conversation] = await client.listConversations(bot.id);
     const [run] = await client.listRuns(conversation.id);
     assert.equal(run.state, "running");

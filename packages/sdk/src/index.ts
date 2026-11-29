@@ -297,8 +297,8 @@ export class HyperbotClient {
     return this.request("/v1/bots");
   }
 
-  createBot(name: string, instructions: string, options?: BotCreateOptions): Promise<Bot> {
-    return this.request("/v1/bots", { name, instructions, ...options });
+  createBot(name: string, instructions: string, { idempotencyKey, ...options }: BotCreateOptions = {}): Promise<Bot> {
+    return this.request("/v1/bots", { name, instructions, ...options }, idempotencyKey);
   }
 
   getBot(botId: string): Promise<Bot> {
