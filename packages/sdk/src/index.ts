@@ -17,6 +17,22 @@ export class HyperbotHttpError extends Error {
   }
 }
 
+const reconnectDelays = [150, 450, 1_350];
+
+function waitToReconnect(delay: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 export class HyperbotClient {
   private readonly origin?: string;
 
@@ -542,17 +558,32 @@ export class HyperbotClient {
 
   async waitForRun(runId: string, onEvent?: (event: RunEvent) => void, signal?: AbortSignal): Promise<Run> {
     let cursor = 0;
+    let retries = 0;
+    let terminal: Run | undefined;
     while (true) {
       signal?.throwIfAborted();
-      for await (const event of this.events(runId, cursor, signal)) {
-        cursor = event.id;
-        onEvent?.(event);
-      }
-      const run = await this.request<Run>(`/v1/runs/${encodeURIComponent(runId)}`, undefined, undefined, signal);
-      if (isTerminal(run.state)) {
-        // A terminal commit can land just after a time-limited stream closes.
-        for await (const event of this.events(runId, cursor, signal)) onEvent?.(event);
-        return run;
+      let deliveringEvent = false;
+      try {
+        for await (const event of this.events(runId, cursor, signal)) {
+          if (event.id <= cursor) continue;
+          cursor = event.id;
+          retries = 0;
+          deliveringEvent = true;
+          onEvent?.(event);
+          deliveringEvent = false;
+        }
+        if (terminal) return terminal;
+        const run = await this.request<Run>(`/v1/runs/${encodeURIComponent(runId)}`, undefined, undefined, signal);
+        // Drain the stream again in case the terminal commit followed the first stream's close.
+        if (isTerminal(run.state)) terminal = run;
+        retries = 0;
+      } catch (error) {
+        if (deliveringEvent) throw error;
+        signal?.throwIfAborted();
+        const retryable = error instanceof TypeError || (error instanceof HyperbotHttpError
+          && [502, 503, 504].includes(error.status) && error.code !== "capability_unavailable");
+        if (!retryable || retries >= reconnectDelays.length) throw error;
+        await waitToReconnect(reconnectDelays[retries++], signal);
       }
     }
   }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,6 +11,76 @@ import { Sqlite } from "../apps/server/dist/database.js";
 import { Store } from "../apps/server/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+
+test("SDK wait resumes from the last delivered event after a transient disconnect", { timeout: 8_000 }, async (t) => {
+  const firstEvent = { id: 11, type: "run.state_changed", runId: "fixture", state: "running" };
+  const terminalEvent = { ...firstEvent, id: 12, state: "succeeded" };
+  const result = { id: "fixture", state: "succeeded", output: "Recovered." };
+  const cursors = [];
+  let snapshotRequests = 0;
+  let unavailableRequests = 0;
+  const abort = new AbortController();
+  let firstStream;
+  const server = createServer((request, response) => {
+    if (request.url === "/v1/runs/forbidden/events") {
+      response.writeHead(403, { "content-type": "application/json" }).end('{"error":"scope_required"}');
+      return;
+    }
+    if (request.url === "/v1/runs/unavailable/events" || request.url === "/v1/runs/aborted/events") {
+      unavailableRequests++;
+      response.writeHead(503, { "content-type": "application/json" }).end('{"error":"server_shutting_down"}');
+      if (request.url.includes("/aborted/")) setTimeout(() => abort.abort(new Error("stop waiting")), 25);
+      return;
+    }
+    if (request.url.endsWith("/events")) {
+      const cursor = Number(request.headers["last-event-id"]);
+      cursors.push(cursor);
+      if (cursors.length === 2) {
+        response.writeHead(503, { "content-type": "application/json" }).end('{"error":"server_shutting_down"}');
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (!cursor) {
+        firstStream = response;
+        response.write(`id: ${firstEvent.id}\ndata: ${JSON.stringify(firstEvent)}\n\n`);
+        return;
+      }
+      for (const event of [firstEvent, terminalEvent].filter(({ id }) => id >= cursor)) {
+        response.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+      }
+      response.end();
+      return;
+    }
+    if (++snapshotRequests === 1) {
+      response.writeHead(503, { "content-type": "application/json" }).end('{"error":"server_shutting_down"}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const client = new HyperbotClient(`http://127.0.0.1:${server.address().port}`, "fixture");
+  const received = [];
+  const onEvent = (event) => {
+    received.push(event);
+    if (event.id === firstEvent.id) firstStream.destroy();
+  };
+  assert.deepEqual(await client.waitForRun(result.id, onEvent, AbortSignal.timeout(5_000)), result);
+  assert.deepEqual(received, [firstEvent, terminalEvent]);
+  assert.deepEqual(cursors, [0, 11, 11, 12, 12]);
+  assert.equal(snapshotRequests, 2);
+  await assert.rejects(client.waitForRun("forbidden"), { status: 403, code: "scope_required" });
+  await assert.rejects(client.waitForRun("unavailable"), { status: 503, code: "server_shutting_down" });
+  assert.equal(unavailableRequests, 4);
+  await assert.rejects(client.waitForRun("aborted", undefined, abort.signal), /stop waiting/);
+  assert.equal(unavailableRequests, 5);
+  const callbackFailure = new TypeError("caller handler failed");
+  await assert.rejects(client.waitForRun(result.id, () => { throw callbackFailure; }), (error) => error === callbackFailure);
+  assert.equal(cursors.length, 6);
+});
 
 test("event wakeups publish each changed topic after commit and discard a rolled-back transaction", (t) => {
   const db = new Sqlite(":memory:");
