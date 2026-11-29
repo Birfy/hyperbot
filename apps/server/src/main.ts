@@ -1,8 +1,8 @@
-import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates, sqliteStatePlugins } from "@hyperbot/persistence";
+import { persistenceServices, sqliteConversationSchedules, sqlitePlugin, sqliteScheduleCandidates, sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins } from "@hyperbot/runtime";
 import { accessServices, agentServices, automationServices, groupServices, platformServices, steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { httpPlugin, httpServices, type createApi } from "@hyperbot/http";
-import { builtinToolPlugins, executionPlugin, executionToolServices, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
+import { builtinToolPlugins, executionPlugin, executionServices, executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins } from "@hyperbot/execution";
 import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
 import type { ConnectorGateway } from "@hyperbot/composio/gateway";
 import type { PluginService } from "@hyperbot/runtime";
@@ -49,26 +49,29 @@ if (!migrateOnly) {
     replaceable.push(composioGatewayPlugin({ policy: process.env.HYPERBOT_COMPOSIO_TOOLKITS, publicUrl: process.env.HYPERBOT_PUBLIC_URL,
       webhookSecret: process.env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, configured: !!process.env.HYPERBOT_COMPOSIO_API_KEY, external }));
   }
-  builtins.push(...replaceable);
+  if (features.enabled("bot-memory")) replaceable.push(memoryCaptureRunnerPlugin);
   const schedules = features.enabled("schedules");
   const webhooks = features.enabled("webhooks");
   if (schedules || webhooks) {
-    const { automationPlugins } = await import("@hyperbot/automation");
+    const { automationPlugins, scheduleRunnerPlugin } = await import("@hyperbot/automation");
     builtins.push(...automationPlugins({ schedules, webhooks }));
+    if (schedules) replaceable.push(scheduleRunnerPlugin, sqliteScheduleDispatch);
   }
   if (schedules) builtins.push(sqliteScheduleCandidates, sqliteConversationSchedules);
+  builtins.push(...replaceable);
 }
 const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
 const disabledServices = new Set([
   ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),
-  ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id] : []),
+  ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id, executionServices.memoryCaptureRunner.id] : []),
   ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.publisher.id] : []),
   ...(!features.enabled("bot-handoff") ? [groupServices.handoff.id, toolServices.handoff.id] : []),
   ...(!features.enabled("desktop-cua") ? [executionToolServices.desktop.id, computerServices.manager.id] : []),
   ...(!features.enabled("desktop-cua") || process.env.HYPERBOT_DESKTOP_SOCKET ? [platformServices.computerBackend.id] : []),
   ...(!features.enabled("app-connections") ? [platformServices.connectorTransport.id, connectorGatewayId] : []),
   ...(!features.enabled("schedules")
-    ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.conversationSchedules.id] : []),
+    ? [automationServices.scheduleCandidates.id, automationServices.schedulePoller.id, automationServices.scheduleDispatch.id,
+      automationServices.scheduleRunner.id, automationServices.conversationSchedules.id] : []),
   ...(!features.enabled("webhooks") ? [automationServices.nativeWebhookIngress.id, automationServices.webhookIngress.id] : []),
 ]);
 for (const plugin of plugins.values()) {
@@ -90,7 +93,7 @@ if (migrateOnly) {
 }
 const required = [
   ...storage, httpServices.api, ...Object.values(agentServices),
-  ...(features.enabled("schedules") ? [automationServices.schedulePoller] : []),
+  ...(features.enabled("schedules") ? [automationServices.scheduleRunner] : []),
   ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : []),
 ];
 const host = await activatePlugins([...composition.values()], required);
@@ -108,7 +111,7 @@ try {
   app = host.require(httpServices.api)({
     store, closeStoreOnClose: false, memories, token: apiToken, runtime: host.require(agentServices.runtime),
     modelCatalog: host.require(agentServices.models),
-    memoryCapture: memories.captureMemories ? host.require(agentServices.memoryCapture) ?? undefined : undefined,
+    memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
     compressor: host.require(agentServices.context),
     retriever: host.require(agentServices.memoryRecall),
     artifacts, connector, computers, identity: host.get(accessServices.identity), webhookIngress: host.get(automationServices.webhookIngress),
@@ -116,7 +119,7 @@ try {
     connectorToolBinding: externalBinding(connectorGateway), desktopManagerBinding: externalBinding(computerServices.manager),
     resolveRunHooks: runHooksFromPlugins(host),
     steeringPolicy: host.get(steeringServices.policy),
-    scheduleSource: host.get(automationServices.schedulePoller),
+    scheduleRunner: host.get(automationServices.scheduleRunner),
     maxActiveRuns: Number(process.env.HYPERBOT_MAX_ACTIVE_RUNS ?? 2),
     shutdownDrainMs: watchParent ? 25_000 : undefined,
     contextTokenBudget: Number(process.env.HYPERBOT_CONTEXT_TOKEN_BUDGET ?? 12_000),

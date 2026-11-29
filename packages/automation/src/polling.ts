@@ -1,4 +1,4 @@
-import type { SchedulePoller } from "@hyperbot/core";
+import type { ScheduleDispatch, SchedulePoller, ScheduleRunner } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 
 interface PollingOptions {
@@ -46,5 +46,21 @@ export function startSchedulePolling({ source, clock, shutdown, interval, dispat
   return () => {
     controller.abort();
     clearInterval(timer);
+  };
+}
+
+export function createScheduleRunner(source: SchedulePoller, dispatch: ScheduleDispatch): ScheduleRunner {
+  return ({ clock = Date.now, interval = 1_000, wake, report }) => {
+    const shutdown = new AbortController();
+    let stop: (() => void) | undefined;
+    return {
+      start() {
+        if (shutdown.signal.aborted || stop) return;
+        stop = startSchedulePolling({ source, clock, interval, shutdown: shutdown.signal, report,
+          dispatch(id, now, activeSince) { if (dispatch(id, now, activeSince)) wake(); },
+        });
+      },
+      stop() { shutdown.abort(); stop?.(); },
+    };
   };
 }

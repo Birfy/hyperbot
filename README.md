@@ -106,7 +106,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | MCP | Add `mcpPlugin` from `@hyperbot/mcp` to grant selected tools and text resources to Bots. It supports Streamable HTTP, SSE, and local stdio servers. |
 | Connected apps | `connectorServices.gateway` selects the connected-app gateway. `platformServices.connectorTransport` selects the provider for account linking, tool execution, and events. The bundled transport uses Composio. |
 | Groups and handoff | `groupServices.router` selects eligible Bot members. `groupServices.handoff` constrains who can receive delegated work. The host checks membership and records the handoff. |
-| Schedules, webhooks, and delivery | `automationServices.schedulePoller` selects due candidates, `automationServices.webhookIngress` verifies signed input, and `groupServices.publisher` implements group delivery through a transactional sink. The host owns rules and deduplication. |
+| Schedules, webhooks, and delivery | `automationServices.scheduleRunner` manages polling, `schedulePoller` selects candidates, and `scheduleDispatch` admits due work transactionally. Webhook verification and group delivery have their own provider ports. |
 | Conversations, sessions, and approvals | `stateServices` supplies transaction-bound providers for message storage, Agent sessions, and approval receipts. |
 | Identity and authorization | `accessServices.identity` resolves application credentials. `accessServices.authorization` constrains scopes. The host checks resource grants and revocation. |
 

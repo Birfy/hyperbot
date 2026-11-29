@@ -26,10 +26,10 @@ const offer: BoundTool = {
 };
 
 export function conversationSchedulesPlugin({ botIds }: { botIds: readonly string[] }): HyperbotPlugin {
-  const { conversationSchedules, schedulePoller } = automationServices;
+  const { conversationSchedules, scheduleRunner } = automationServices;
   return {
     id: "conversation-schedules", version: "1",
-    requires: [conversationSchedules, schedulePoller],
+    requires: [conversationSchedules, scheduleRunner],
     contributes: [toolServices.scoped],
     activate(host) {
       if (!Array.isArray(botIds) || !botIds.length || botIds.some((id) => typeof id !== "string" || !/^[\w-]{1,64}$/.test(id))) {

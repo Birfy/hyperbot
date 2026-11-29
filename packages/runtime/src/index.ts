@@ -23,6 +23,12 @@ type PluginOwner = Readonly<{ id: string; version: string }>;
 
 type Dispose = () => void | Promise<void>;
 
+/** Work started when the application is ready and stopped before its dependencies are disposed. */
+export interface BackgroundRunner {
+  start(): void;
+  stop(): void | Promise<void>;
+}
+
 export interface PluginContext {
   require<T>(service: PluginService<T>): T;
   get<T>(service: PluginService<T>): T | undefined;

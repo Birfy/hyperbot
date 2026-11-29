@@ -1542,8 +1542,9 @@ export class Store implements MemoryStore {
       const captureImplementation = this.memoryCaptureImplementation;
       const captureSource = captureImplementation && this.memoryCaptureSource(run.id);
       if (captureImplementation && captureSource && eligibleStatements(captureSource.message).length) {
-        this.db.prepare("INSERT OR IGNORE INTO memory_capture_jobs (run_id, implementation, available_at) VALUES (?, ?, ?)")
+        const job = this.db.prepare("INSERT OR IGNORE INTO memory_capture_jobs (run_id, implementation, available_at) VALUES (?, ?, ?)")
           .run(run.id, captureImplementation, Date.now());
+        if (job.changes) this.db.eventChanged("memory-capture");
       }
     }
   }

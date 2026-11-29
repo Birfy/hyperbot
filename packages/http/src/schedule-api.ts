@@ -1,28 +1,17 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ScheduleCadence } from "@hyperbot/contracts";
-import type { SchedulePoller } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
 import { validWallClock } from "@hyperbot/persistence/schedules";
 import type { Store } from "@hyperbot/persistence/store";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
-import { startSchedulePolling } from "@hyperbot/automation";
 
 function isCadence(input: unknown): input is ScheduleCadence {
   return input === "once" || input === "daily" || input === "weekly" || input === "weekdays";
 }
 
-export function registerScheduleApi(app: FastifyInstance, store: Store, wake: () => void, clock: () => number,
-                                    shutdown: AbortSignal, interval = 1_000, source: SchedulePoller = store.schedules) {
+export function registerScheduleApi(app: FastifyInstance, store: Store, wake: () => void, clock: () => number) {
   const { schedules } = store;
-  let stop: (() => void) | undefined;
-  app.addHook("onReady", async () => {
-    stop = startSchedulePolling({ source, clock, shutdown, interval,
-      dispatch(id, now, activeSince) { if (store.processScheduledRun(id, now, activeSince)?.runId) wake(); },
-      report(error) { app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed"); },
-    });
-  });
-  app.addHook("preClose", async () => { stop?.(); });
 
   function owned(id: string, { principal }: FastifyRequest) {
     const record = schedules.get(id);

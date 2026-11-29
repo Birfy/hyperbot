@@ -1,10 +1,25 @@
 import { automationServices } from "@hyperbot/core";
-import type { HyperbotPlugin } from "@hyperbot/runtime";
+import type { BackgroundRunner, HyperbotPlugin } from "@hyperbot/runtime";
 import { nativeWebhookIngress } from "./webhook.js";
+import { createScheduleRunner } from "./polling.js";
 
-export { startSchedulePolling } from "./polling.js";
+export { createScheduleRunner } from "./polling.js";
 export { conversationSchedulesPlugin } from "./conversation-schedules.js";
 export { isWebhookEventId, nativeWebhookIngress, verifyWebhook } from "./webhook.js";
+
+export const scheduleRunnerPlugin: HyperbotPlugin = {
+  id: "schedule-runner", version: "1", provides: [automationServices.scheduleRunner],
+  requires: [automationServices.schedulePoller, automationServices.scheduleDispatch],
+  activate(host) {
+    const create = createScheduleRunner(host.require(automationServices.schedulePoller), host.require(automationServices.scheduleDispatch));
+    let runner: BackgroundRunner | undefined;
+    host.onDispose(() => runner?.stop());
+    host.provide(automationServices.scheduleRunner, (options) => {
+      if (runner) throw new Error("The profile already has a schedule runner");
+      return runner = create(options);
+    });
+  },
+};
 
 export function automationPlugins({ schedules, webhooks }: {
   schedules?: boolean;

@@ -70,6 +70,14 @@ export const sqliteScheduleCandidates: HyperbotPlugin = {
   },
 };
 
+export const sqliteScheduleDispatch: HyperbotPlugin = {
+  id: "schedule-dispatch", version: "1", provides: [automationServices.scheduleDispatch], requires: [persistenceServices.store],
+  activate(host) {
+    const state = host.require(persistenceServices.store);
+    host.provide(automationServices.scheduleDispatch, (id, now, activeSince) => !!state.processScheduledRun(id, now, activeSince)?.runId);
+  },
+};
+
 export const sqliteConversationSchedules: HyperbotPlugin = {
   id: "sqlite-conversation-schedules",
   version: "1",

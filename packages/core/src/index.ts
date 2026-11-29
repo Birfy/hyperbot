@@ -5,7 +5,7 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
   ModelCatalog, PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, StorageAdapter, WebhookIngress } from "./server-extension.js";
-import { pluginCollection, pluginService } from "@hyperbot/runtime";
+import { pluginCollection, pluginService, type BackgroundRunner } from "@hyperbot/runtime";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
 export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport,
@@ -122,10 +122,21 @@ export const groupServices = Object.freeze({
 export const automationServices = Object.freeze({
   scheduleCandidates: pluginService<ScheduleSource>("schedule-candidates"),
   schedulePoller: pluginService<SchedulePoller>("schedule-poller"),
+  scheduleDispatch: pluginService<ScheduleDispatch>("schedule-dispatch"),
+  scheduleRunner: pluginService<ScheduleRunner>("schedule-runner"),
   conversationSchedules: pluginService<ConversationSchedules>("conversation-schedules"),
   nativeWebhookIngress: pluginService<WebhookIngress>("native-webhook-ingress"),
   webhookIngress: pluginService<WebhookIngress>("webhook-ingress"),
 });
+
+/** Admit a currently due candidate through the host's transactional scheduler. */
+export type ScheduleDispatch = (id: string, now: number, activeSince: number) => boolean;
+export type ScheduleRunner = (options: {
+  clock?: () => number;
+  interval?: number;
+  wake(): void;
+  report(error: unknown): void;
+}) => BackgroundRunner;
 
 export const toolServices = Object.freeze({
   local: pluginService<ToolProvider>("local-tools"),

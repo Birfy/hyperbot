@@ -1,26 +1,63 @@
-import type { MemoryCapture, MemoryStore } from "@hyperbot/core";
-import { withDeadline } from "@hyperbot/runtime";
+import { agentServices, type MemoryCapture, type MemoryStore, type ModelBudgetGrant } from "@hyperbot/core";
+import { pluginService, withDeadline, type BackgroundRunner, type HyperbotPlugin } from "@hyperbot/runtime";
 import { isContextStrategy } from "./context.js";
 import type { MemoryCaptureJob, Store } from "@hyperbot/persistence/store";
-
-import type { AgentStateBridge } from "./agent-state.js";
 import { eligibleStatements } from "@hyperbot/persistence/memory-eligibility";
+import { persistenceServices } from "@hyperbot/persistence";
 
-export class MemoryCaptureQueue {
+export type MemoryCaptureRunner = (options: {
+  report(runId?: string): void;
+  openBudget?(job: MemoryCaptureJob): { grant: ModelBudgetGrant; close(): void };
+}) => BackgroundRunner;
+
+export const memoryCaptureRunnerService = pluginService<MemoryCaptureRunner | null>("memory-capture-runner");
+
+export const memoryCaptureRunnerPlugin: HyperbotPlugin = {
+  id: memoryCaptureRunnerService.id, version: "1", provides: [memoryCaptureRunnerService],
+  requires: [persistenceServices.store, persistenceServices.memories], optional: [agentServices.memoryCapture],
+  activate(host) {
+    const capture = host.get(agentServices.memoryCapture);
+    const memories = host.require(persistenceServices.memories);
+    if (!capture || !memories.captureMemories) return host.provide(memoryCaptureRunnerService, null);
+    const store = host.require(persistenceServices.store);
+    let runner: BackgroundRunner | undefined;
+    host.onDispose(() => runner?.stop());
+    host.provide(memoryCaptureRunnerService, (options) => {
+      if (runner) throw new Error("The profile already has a Bot memory capture runner");
+      return runner = createMemoryCaptureRunner(store, memories, capture)(options);
+    });
+  },
+};
+
+export function createMemoryCaptureRunner(store: Store, memories: MemoryStore, capture: MemoryCapture): MemoryCaptureRunner {
+  return (options) => new MemoryCaptureQueue(store, memories, capture, options);
+}
+
+class MemoryCaptureQueue implements BackgroundRunner {
   private active?: Promise<void>;
   private readonly shutdown = new AbortController();
 
   constructor(private store: Store, private memories: MemoryStore, private capture: MemoryCapture,
-              private report: (runId?: string) => void, private agentState?: AgentStateBridge) {
+              private options: Parameters<MemoryCaptureRunner>[0]) {
     if (!isContextStrategy(capture) || typeof capture.extract !== "function" || !memories.captureMemories) {
       throw new Error("Memory capture requires a versioned extractor and an idempotent memory adapter");
     }
     store.configureMemoryCapture(capture);
   }
 
-  wake(): void {
+  start(): void {
     if (this.active || this.shutdown.signal.aborted) return;
-    this.active = Promise.resolve().then(() => this.process()).catch(() => this.report()).finally(() => { this.active = undefined; });
+    this.active = this.run();
+  }
+
+  private async run(): Promise<void> {
+    while (!this.shutdown.signal.aborted) {
+      // Subscribe before draining so a commit between the final claim and the wait is visible.
+      const updated = this.store.eventUpdates.wait("memory-capture", this.shutdown.signal, 5_000, { unref: true });
+      try { await this.process(); }
+      catch { this.options.report(); }
+      await updated;
+    }
   }
 
   async stop(): Promise<void> {
@@ -42,7 +79,7 @@ export class MemoryCaptureQueue {
       const eligible = source ? eligibleStatements(source.message) : [];
       if (source && eligible.length) {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)]);
-        const budget = this.agentState?.openBudget({ job });
+        const budget = this.options.openBudget?.(job);
         const extracted = await withDeadline(Promise.resolve().then(() => this.capture.extract(eligible.join("\n"), signal,
           this.store.runModel(job.runId), budget?.grant)), signal).finally(() => budget?.close());
         signal.throwIfAborted();
@@ -58,7 +95,7 @@ export class MemoryCaptureQueue {
     } catch {
       if (this.shutdown.signal.aborted) this.store.finishMemoryCapture(job, 0);
       else {
-        this.report(job.runId);
+        this.options.report(job.runId);
         this.store.finishMemoryCapture(job, job.attempts < 3 ? 5_000 * job.attempts : undefined);
       }
     }
