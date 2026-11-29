@@ -1,4 +1,4 @@
-import type { ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
+import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -67,7 +67,8 @@ async function boot() {
   }
   root.innerHTML = `<header class="topbar">
     <div class="brand"><span class="mark">H</span>Hyperbot <span class="product">任务工作台</span></div>
-    <div class="actions"><span class="identity">${avatar(workspace.user.name, "user")}${h(workspace.user.name)}</span>
+    <div class="actions">${supports("action-inbox-events") ? '<button type="button" class="quiet" data-cmd="inbox">待我处理</button>' : ""}
+      <span class="identity">${avatar(workspace.user.name, "user")}${h(workspace.user.name)}</span>
       <button type="button" class="quiet" data-cmd="sign-out" aria-label="退出登录">退出</button></div>
     </header><main class="workspace">
     <section class="queue" aria-labelledby="tasks-title">
@@ -478,6 +479,49 @@ function newTask(botId = "", initialFile?: Artifact) {
   };
 }
 
+function openInbox() {
+  const dialog = controls("待我处理", '<div class="sheet-body" data-inbox><p role="status">正在读取待办…</p></div>');
+  const content = $("[data-inbox]", dialog);
+  const active = () => dialog.open && content.isConnected;
+  let feed: EventFeed | undefined;
+  let generation = 0;
+  async function refresh() {
+    const request = ++generation;
+    try {
+      const snapshot = await api<ActionInboxSnapshot>("/api/actions/inbox");
+      if (!active() || request !== generation) return;
+      const focused = content.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.action : undefined;
+      markup(content, snapshot.items.length ? `<ul class="task-list">${snapshot.items.map((action) => {
+        const summary = page.items.find(({ run }) => run.id === action.runId) ??
+          (selection?.id === action.runId ? selection.summary : undefined);
+        const botName = summary?.botName ?? workspace?.bots.find(({ id }) => id === action.botId)?.name ?? "Bot";
+        const title = summary && taskLabel(summary.run.input);
+        const label = action.kind === "approval" ? "请求确认" : action.kind === "takeover" ? "需要接管电脑" : "需要你的回答";
+        const reason = action.kind === "approval" ? action.parameters.name ?? action.toolName
+          : action.kind === "takeover" ? action.parameters.reason : action.parameters.question;
+        return `<li class="action-card"><h3>${h(label)} · ${h(botName)}</h3>
+          ${title ? `<p>${h(title)}</p>` : ""}<p class="reading">${h(reason)}</p>
+          <button type="button" data-cmd="inbox-task" data-id="${h(action.runId)}" data-action="${h(action.id)}"
+            aria-label="${h(`打开任务 · ${title ?? `${botName} · ${label}`}`)}">打开任务</button></li>`;
+      }).join("")}</ul>` : '<p role="status">没有待处理的请求。</p>');
+      if (focused) (content.querySelector<HTMLButtonElement>(`[data-action="${CSS.escape(focused)}"]`) ??
+        dialog.querySelector<HTMLButtonElement>("button[data-close]"))?.focus({ preventScroll: true });
+      feed ??= observeEvents<ActionInboxEvent>("/api/actions/events", snapshot.eventCursor, refresh, (status, reconnected) => {
+        if (!active()) return;
+        if (status === "unavailable") feed = undefined;
+        if (reconnected) void refresh();
+      });
+    } catch {
+      if (active() && request === generation) markup(content, '<p role="status">暂时无法读取待办。</p><button type="button" data-inbox-retry>重试</button>');
+    }
+  }
+  content.onclick = (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-inbox-retry]")) void refresh();
+  };
+  dialog.addEventListener("close", () => feed?.close(), { once: true });
+  void refresh();
+}
+
 async function resolveAction(id: string, decision: string, text?: string) {
   const current = selection;
   await api(`/api/actions/${segment(id)}`, { decision, text });
@@ -500,6 +544,17 @@ async function perform(button: HTMLButtonElement) {
       state = undefined;
       return signIn();
     case "select": return select(id);
+    case "inbox": return openInbox();
+    case "inbox-task": {
+      button.closest("dialog")?.close();
+      if (current?.id === id && current.summary) await refreshDetail(current);
+      else await select(id);
+      if (selection?.id === id && button.dataset.action) {
+        const card = document.querySelector<HTMLElement>(`#detail-actions [data-action-id="${CSS.escape(button.dataset.action)}"]`);
+        card?.focus();
+      }
+      break;
+    }
     case "retry-detail": return current && select(current.id);
     case "create-bot": return newBot();
     case "create-task": return newTask();

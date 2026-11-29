@@ -18,7 +18,7 @@ export function actionCard(action: ActionRequest, botName: string) {
       : `<p>${h(action.parameters.question)}</p>${options.length ? `<div class="actions">${options.map((text) =>
         `<button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="answer" data-answer="${h(text)}">${h(text)}</button>`).join("")}</div>`
         : `<form class="inline-form answer-form" data-id="${h(action.id)}"><input name="answer" maxlength="2000" required aria-label="回答"><button type="submit">提交回答</button></form>`}`;
-  return `<section class="action-card" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
+  return `<section class="action-card" data-action-id="${h(action.id)}" aria-label="${title}" tabindex="-1"><h3>${title}</h3>${body}</section>`;
 }
 
 export function artifactPreviewButton(file: ArtifactReference, canPreview: boolean) {

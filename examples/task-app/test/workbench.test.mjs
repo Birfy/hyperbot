@@ -209,11 +209,27 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal(attached.conversationId, conversation.id);
   assert(page.url().endsWith(`#run/${attached.id}`));
 
+  await page.getByLabel("任务状态").selectOption("succeeded");
+  await page.locator("#task-list").getByRole("button", { name: /工作台打开前的任务/ }).click();
+  await page.waitForURL(`**/#run/${seed.id}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "待我处理", exact: true }).click();
+  const inbox = page.getByRole("dialog", { name: "待我处理" });
+  await inbox.getByText("清单使用哪种格式？").waitFor();
+  assert.equal(await page.locator(`#task-list [data-id="${attached.id}"]`).count(), 0);
+
   await chatPage.goto(`${chatUrl}/#bot/${bot.id}/${conversation.id}`);
   await chatPage.getByLabel("访问密钥").fill(chatKey);
   await chatPage.getByRole("button", { name: "继续" }).click();
   await chatPage.getByRole("button", { name: "Markdown", exact: true }).click();
-  await page.getByRole("region", { name: "请求确认" }).waitFor();
+  await inbox.getByRole("heading", { name: "请求确认 · Field Notes" }).waitFor();
+  assert.equal(await inbox.getByText("清单使用哪种格式？").count(), 0);
+  await page.screenshot({ path: join(output, "mobile-inbox.png") });
+  await inbox.getByRole("button", { name: "打开任务 · Field Notes · 请求确认" }).click();
+  await page.waitForURL(`**/#run/${attached.id}`);
+  await page.getByRole("region", { name: "请求确认" }).and(page.locator(":focus")).waitFor();
+  await page.setViewportSize({ width: 1310, height: 900 });
+  await page.getByLabel("任务状态").selectOption("");
   await page.route("**/api/runs?*", (route) =>
     route.fulfill({ status: 503, json: { error: "hyperbot_unavailable" } }), { times: 1 });
   await page.reload();
