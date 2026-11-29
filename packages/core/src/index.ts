@@ -57,6 +57,8 @@ export interface AgentCoreRuntime extends AgentRuntime {
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]>;
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal): Promise<{ description: string; content: string }>;
+  readAttachment?(format: "pdf" | "docx" | "xlsx", bytes: Uint8Array, offset: number, signal: AbortSignal):
+    Promise<{ text: string; nextOffset: number | null }>;
   discoverMcp?(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
   invokeMcp?(server: McpEndpoint, tool: Pick<McpCatalogTool, "name" | "revision">,
              parameters: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply>;

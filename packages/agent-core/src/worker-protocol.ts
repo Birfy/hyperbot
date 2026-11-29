@@ -83,6 +83,8 @@ export interface WorkerMessages {
   McpCallReply: RunEnvelope & McpCallReply;
   SkillLoadRequest: RunEnvelope & { name: string; markdown: string };
   SkillLoadReply: RunEnvelope & { description: string; content: string };
+  AttachmentReadRequest: RunEnvelope & { format: "pdf" | "docx" | "xlsx"; data: string; offset: number };
+  AttachmentReadReply: RunEnvelope & { text: string; nextOffset: number | null };
   CompactContextReply: Answer & { processor: "FullCompactProcessor" };
   WorkerAnswer: Answer;
   WorkerPause: Pause;

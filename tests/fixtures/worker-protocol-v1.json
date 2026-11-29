@@ -1,4 +1,7 @@
 [
+  {"name": "native attachment request", "schema": "AttachmentReadRequest", "value": {"protocol": 1, "runId": "read-1", "format": "pdf", "data": "JVBERg==", "offset": 0}, "valid": true},
+  {"name": "native attachment request rejects paths", "schema": "AttachmentReadRequest", "value": {"protocol": 1, "runId": "read-1", "format": "pdf", "data": "JVBERg==", "offset": 0, "path": "/tmp/doc.pdf"}, "valid": false},
+  {"name": "native attachment response ends pagination", "schema": "AttachmentReadReply", "value": {"protocol": 1, "runId": "read-1", "text": "Example", "nextOffset": null}, "valid": true},
   {"name": "worker catalog lists safe model metadata", "schema": "ModelCatalogReply", "value": {"defaultModelId": "vendor/chat-v1", "models": [{"id": "vendor/chat-v1", "acceptsImages": false}]}, "valid": true},
   {"name": "worker catalog rejects credentials", "schema": "ModelCatalogReply", "value": {"defaultModelId": "vendor/chat-v1", "models": [{"id": "vendor/chat-v1", "acceptsImages": false, "apiKey": "private"}]}, "valid": false},
   {"name": "native memory extraction input", "schema": "MemoryExtractionRequest", "value": {"protocol": 1, "runId": "memory-1", "statements": ["I prefer short answers."]}, "valid": true},

@@ -27,7 +27,7 @@ configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_ou
 
 from persistent import CheckpointUnavailable, persistent_spec, run_persistent, validate_persistent
 from worker_protocol import (
-    AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
+    AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     MemoryExtractionReply, MemoryExtractionRequest, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection, ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
     WorkerAnswer, WorkerError, WorkerPause,
 )
@@ -362,6 +362,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/compact-context": (CompactContextRequest, None),
             "/internal/v1/extract-memory": (MemoryExtractionRequest, None),
             "/internal/v1/load-skill": (SkillLoadRequest, None),
+            "/internal/v1/read-attachment": (AttachmentReadRequest, None),
             "/internal/v1/mcp-discover": (McpDiscoverRequest, None),
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
@@ -375,7 +376,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             limit = (4_000_000 if self.path in {"/internal/v1/resume", "/internal/v1/continuation"}
-                     else 16 * 1024 * 1024 if self.path == "/internal/v1/compact-context" else 307200)
+                     else 16 * 1024 * 1024 if self.path in {"/internal/v1/compact-context", "/internal/v1/read-attachment"} else 307200)
             if not 0 < size <= limit:
                 self.send_error_reply(413, "invalid_body_size")
                 return
@@ -412,6 +413,10 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     self.send_error_reply(400, "invalid_skill")
                     return
                 response = SkillLoadReply(protocol=1, runId=request.runId, description=description, content=content)
+            elif isinstance(request, AttachmentReadRequest):
+                from attachment_parser import read_attachment
+                page = self.await_worker(asyncio.wait_for(read_attachment(request), timeout=18), 19)
+                response = AttachmentReadReply(protocol=1, runId=request.runId, **page)
             elif isinstance(request, McpDiscoverRequest):
                 from native_mcp import discover
                 tools = self.await_worker(discover(request), 12)

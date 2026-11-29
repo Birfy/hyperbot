@@ -129,6 +129,17 @@ class SkillLoadReply(RunRequest):
     content: str = Field(min_length=1, max_length=8192)
 
 
+class AttachmentReadRequest(RunRequest):
+    format: Literal["pdf", "docx", "xlsx"]
+    data: str = Field(min_length=4, max_length=11184812, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+    offset: int = Field(ge=0, le=100000)
+
+
+class AttachmentReadReply(RunRequest):
+    text: str = Field(max_length=1000)
+    nextOffset: int | None = Field(ge=1, le=100000)
+
+
 McpName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]
 McpRevision = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
@@ -516,7 +527,8 @@ HOST_REPLIES = {
 
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
-    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, WorkerAnswer,
+    MemoryExtractionRequest, MemoryExtractionReply, SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
+    McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

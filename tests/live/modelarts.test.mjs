@@ -15,6 +15,7 @@ import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
 import { usageProfile } from "../support/usage.mjs";
 import { conversationScheduleProfile, waitForScheduleApproval } from "../support/conversation-schedule.mjs";
+import { attachmentReaderProfile, pdfWithText } from "../support/attachment-reader.mjs";
 import { steeringFixture } from "../support/steering.mjs";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
@@ -320,6 +321,32 @@ test("Huawei Cloud proposes an approved follow-up and delivers it back to the or
   assert.equal(result.state, "succeeded", result.error);
   assert.equal(result.output?.trim(), marker);
   assert((await client.conversationChat(chat.id)).messages.some(({ text, runId }) => text === marker && runId === result.id));
+});
+
+test("Huawei Cloud answers from text extracted by the Agent Core PDF reader", { timeout: 65_000 }, async (t) => {
+  const { model, key, url } = modelArtsSettings();
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-pdf-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const profile = await attachmentReaderProfile(folder);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: join(folder, "state.sqlite"), HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const bot = await client.createBot("PDF reader", "Read the attachment with read_artifact before answering. Reply only with the requested value.");
+  const marker = `REF-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const file = await client.uploadArtifact("reference.pdf", new Blob([pdfWithText(`Reference code: ${marker}`)]), randomUUID());
+  const run = await client.createRun(bot.id, "Read the attached PDF with read_artifact and reply with exactly its reference code.",
+    randomUUID(), { artifactIds: [file.id] });
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(35_000));
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output?.trim(), marker);
 });
 
 test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {

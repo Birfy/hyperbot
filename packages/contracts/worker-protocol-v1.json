@@ -158,6 +158,95 @@
       "title": "ArtifactReference",
       "type": "object"
     },
+    "AttachmentReadReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 1000,
+          "title": "Text",
+          "type": "string"
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Nextoffset"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "text",
+        "nextOffset"
+      ],
+      "title": "AttachmentReadReply",
+      "type": "object"
+    },
+    "AttachmentReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "pdf",
+            "docx",
+            "xlsx"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "data": {
+          "maxLength": 11184812,
+          "minLength": 4,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "title": "Data",
+          "type": "string"
+        },
+        "offset": {
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "format",
+        "data",
+        "offset"
+      ],
+      "title": "AttachmentReadRequest",
+      "type": "object"
+    },
     "Bot": {
       "additionalProperties": false,
       "properties": {

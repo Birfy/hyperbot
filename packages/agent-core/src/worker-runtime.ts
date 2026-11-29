@@ -9,6 +9,7 @@ const REQUEST_SCHEMA = {
   "compact-context": "CompactContextRequest",
   "extract-memory": "MemoryExtractionRequest",
   "load-skill": "SkillLoadRequest",
+  "read-attachment": "AttachmentReadRequest",
   "mcp-discover": "McpDiscoverRequest",
   "mcp-call": "McpCallRequest",
   resume: "ResumeRequest",
@@ -98,6 +99,17 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const result: unknown = await response.json();
     if (!isWorkerMessage("SkillLoadReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core Skill reply");
     return { description: result.description, content: result.content };
+  }
+
+  async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal) {
+    const runId = randomUUID();
+    const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+    const response = await this.send("read-attachment", { protocol: 1, runId, format, data, offset }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("AttachmentReadReply", result) || result.runId !== runId
+      || (result.nextOffset !== null && result.nextOffset <= offset)) throw new Error("Invalid Agent Core attachment reply");
+    return { text: result.text, nextOffset: result.nextOffset };
   }
 
   async discoverMcp(server: McpEndpoint, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]> {
@@ -248,7 +260,8 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
     const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
-      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "continuation" && executionId ? 8_000 : 2_000);
+      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-attachment" ? 21_000
+        : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",

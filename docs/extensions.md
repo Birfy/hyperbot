@@ -228,6 +228,23 @@ Each additional provider declares a contribution to `toolServices.registered` or
 
 Enable the tool for a bot with `setBotTool(botId, "release_channel", true)`. Use `effect: "write"` for operations that require approval. Write tool implementations should report an unknown outcome when an external operation may have run without a receipt. The host records tool definitions and implementation versions when it asks for approval and rechecks them when continuing a run.
 
+## Native document reading
+
+Add the Agent Core reader to a profile with local tools enabled.
+
+```js
+import { nativeAttachmentReaderPlugin } from "@hyperbot/agent-core";
+
+export default {
+  apiVersion: 1, id: "documents", version: "1",
+  plugins: [nativeAttachmentReaderPlugin()],
+};
+```
+
+Attach a PDF, Word document (`.docx`), or Excel workbook (`.xlsx`) and ask the Bot to read it. `read_artifact` returns pages of text from authorized attachments. Agent Core extracts PDF text, Word paragraphs and tables, and workbook sheets and values. It reads workbook formula results if the file has cached them. The parser runs locally with bounded input, runtime, and output. The Bot's normal model call receives the extracted text. [Agent Core parser reference](https://github.com/openJiuwen-ai/agent-core/blob/develop/docs/en/SUMMARY.md)
+
+The reader handles files up to 8 MiB and exposes up to 100,000 Unicode characters per document. The PDF reader caps documents at 200 pages. The workbook reader caps the parsed grid at 50,000 cells. Scanned pages and embedded images need a visual reader. A profile can supply a different `toolServices.attachmentReader` implementation.
+
 ## Ports
 
 | Port | Contract and replacement behavior |

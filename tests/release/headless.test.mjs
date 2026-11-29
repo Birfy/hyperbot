@@ -14,6 +14,7 @@ import { writeProfile } from "../support/profiles.mjs";
 import { promisify } from "node:util";
 import { seedLegacyDatabase } from "../support/legacy-db.mjs";
 import { mcpFixture } from "../support/mcp.mjs";
+import { pdfWithText } from "../support/attachment-reader.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
@@ -198,6 +199,11 @@ test("previous and installed SDKs and independently built extensions work with t
     HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture", HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", PYTHONDONTWRITEBYTECODE: "1",
   }, "Hyperbot worker listening at ", options);
+  const installedAgentCore = await import(pathToFileURL(require.resolve("@hyperbot/agent-core")).href);
+  assert.equal(typeof installedAgentCore.nativeAttachmentReaderPlugin, "function");
+  const workerRuntime = new installedAgentCore.WorkerRuntime(new URL(worker.address), workerToken);
+  assert.deepEqual(await workerRuntime.readAttachment("pdf", pdfWithText("Packaged document reader"), 0, AbortSignal.timeout(10_000)),
+    { text: "Packaged document reader", nextOffset: null });
   const startHost = async (database = db, extension = "") => start(t, process.execPath, serverFile, {
     ...hostEnv, HYPERBOT_DB: database, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PROFILE: await writeProfile(directory, [extension].filter(Boolean)),
   }, "Hyperbot API listening at ", options);

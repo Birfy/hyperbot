@@ -101,7 +101,7 @@ Each Bot retains its own memory and Computer identity across sessions. Computer 
 | Runtime hooks | Add `nativeRunHooksPlugin` to provide bounded model guidance and deny selected tools through native Agent Core rails. |
 | Skills | Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile to grant operator-reviewed `SKILL.md` instructions to individual Bots. Agent Core loads the document and the Bot retrieves it on demand. |
 | Tools | `toolServices.local` replaces the bundled set. Contribute to `toolServices.registered` for per-Bot tools or `toolServices.scoped` for eligible runs. Agent Core requests tools and the server validates and dispatches them. |
-| Files and images | `storageServices.artifactAdapter` replaces byte storage. `toolServices.attachmentReader` supports additional file formats through `read_artifact`. The server owns attachment access and image validation. |
+| Files and images | Attach text and images through the SDK or Chat. Add `nativeAttachmentReaderPlugin` from `@hyperbot/agent-core` for PDF, DOCX, and XLSX text extraction through `read_artifact`. The byte store and reader are replaceable. |
 | Bot computers | `platformServices.computerBackend` supplies desktop lifecycle, screen, and input for each Bot. `platformServices.desktopArchives` handles offline profiles. The bundled backend uses Docker. |
 | MCP tools | Add `mcpPlugin` from `@hyperbot/mcp` to connect a Streamable HTTP server and grant selected tools to Bots. |
 | Connected apps | `platformServices.connectorTransport` replaces account linking, tool execution, and provider events. The bundled transport uses Composio. |
