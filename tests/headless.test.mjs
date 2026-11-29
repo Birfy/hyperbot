@@ -114,7 +114,11 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   await stop(server.child);
   const preparation = new Store(db);
   const interrupted = preparation.enqueue(a.id, null, "interrupted", randomUUID()).run;
-  assert.equal(preparation.claim().id, interrupted.id);
+  const dispatched = preparation.claim();
+  assert.equal(dispatched.id, interrupted.id);
+  preparation.beginRunDispatch(dispatched);
+  const beforeDispatch = preparation.enqueue(a.id, null, "claimed but not sent", randomUUID()).run;
+  assert.equal(preparation.claim().id, beforeDispatch.id);
   const queued = preparation.enqueue(a.id, null, "queued", randomUUID()).run;
   preparation.close();
 
@@ -123,6 +127,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.equal((await reopened.getRun(first.id)).output, "reply-1");
   assert.deepEqual(await reopened.listMemories(a.id), []);
   assert.equal((await reopened.getRun(interrupted.id)).state, "interrupted");
+  assert.equal((await reopened.waitForRun(beforeDispatch.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
+  assert.equal(upstreamRequests.filter((item) => item.messages.at(-1).content === "claimed but not sent").length, 1);
   assert.equal((await reopened.waitForRun(queued.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
   assert.equal(upstreamRequests.filter((item) => item.messages.at(-1).content === "interrupted").length, 0);
 

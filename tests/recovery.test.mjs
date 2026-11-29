@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { modelReply } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
@@ -85,6 +89,61 @@ async function workbench(t, runtime, { tools, logger, persistentAgent = false, s
 function done(client, id) {
   return client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
 }
+
+test("a host crash before dispatch reclaims the same persisted run without repeating its input", { timeout: 35_000 }, async (t) => {
+  const model = await fixtureModel(t);
+  const worker = await startWorker(t, model);
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-pre-dispatch-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const extension = join(folder, "wait-for-crash.mjs");
+  const started = join(folder, "compressor-entered");
+  await writeFile(extension, `
+    import { writeFileSync } from "node:fs";
+    export default {
+      apiVersion: 1, id: "crash-fixture", version: "1",
+      contextCompressor: {
+        id: "wait-for-crash", version: "1",
+        compact() {
+          writeFileSync(${JSON.stringify(started)}, "");
+          return new Promise(() => {});
+        },
+      },
+    };
+  `);
+  const launch = (extensionPath = "") => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
+    HYPERBOT_SERVER_EXTENSION: extensionPath, HYPERBOT_SERVER_EXTENSIONS: "", HYPERBOT_COMPOSIO_API_KEY: "",
+    HYPERBOT_COMPOSIO_TOOLKITS: "", HYPERBOT_DISABLED_FEATURES: "", HYPERBOT_PERSISTENT_AGENT: "1",
+  }, "Hyperbot API listening at ");
+  const initial = await launch(extension);
+  const before = new HyperbotClient(initial.address, ownerToken);
+  const bot = await before.createBot("Reporter", "Follow the task.");
+  const conversation = await before.createConversation(bot.id);
+  const seed = await before.sendMessage(conversation.id, "Seed conversation history", randomUUID());
+  assert.equal((await done(before, seed.id)).state, "succeeded");
+  const key = randomUUID();
+  const input = "Accepted before context preparation completes";
+  const receipt = await before.sendMessage(conversation.id, input, key);
+  await waitUntil(() => existsSync(started), "context compressor to start before Worker dispatch");
+  assert.equal((await before.getRun(receipt.id)).state, "running");
+  assert.equal(model.requests.filter((request) => request.input === input).length, 0);
+
+  const exited = once(initial.child, "exit");
+  initial.child.kill("SIGKILL");
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+  const restarted = await launch();
+  const after = new HyperbotClient(restarted.address, ownerToken);
+  const resolved = await done(after, receipt.id);
+  assert.deepEqual([resolved.state, resolved.output, resolved.attempt], ["succeeded", "Completed", 0]);
+  assert.equal((await after.sendMessage(conversation.id, input, key)).id, receipt.id);
+  const messages = await after.conversationMessages(conversation.id);
+  assert.equal(messages.filter((message) => message.authorKind === "user" && message.text === input).length, 1);
+  assert.equal(messages.filter((message) => message.authorKind === "bot" && message.runId === receipt.id).length, 1);
+  assert.deepEqual((await Array.fromAsync(after.events(receipt.id))).filter(({ type }) => type === "run.state_changed").map(({ state }) => state),
+    ["queued", "running", "queued", "running", "succeeded"]);
+  assert.equal(model.requests.filter((request) => request.input === input).length, 1);
+});
 
 test("Worker crash retains unstarted work and invalidates previous approvals before tools can execute", { timeout: 55_000 }, async (t) => {
   const model = await fixtureModel(t, ["In-flight run"], ["Old approval", "Unanswered", "Missing continuation", "Fresh approval"]);

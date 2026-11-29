@@ -8,7 +8,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateStorageBindings, migrateWorkspaces, migrateConversationHistory, migrateBotSessions, migrateMessageQuotes,
   migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation, migrateWebhookAuthentication,
   migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
-  migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts } from "./database.js";
+  migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
+  migrateUndispatchedRunLeases } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage } from "./worker-protocol.js";
@@ -143,7 +144,7 @@ export class Store implements MemoryStore {
       migrateApplicationCredentials, migrateServicePrincipals, migrateStorageBindings, migrateWorkspaces, migrateConversationHistory,
       migrateBotSessions, migrateMessageQuotes, migrateAutomationRetries, migrateActionInbox, migrateDesktopWait, migrateComputerReservation,
       migrateWebhookAuthentication, migrateDesktopRevision, migrateAgentToolBindings, migrateAgentMemoryReferences, migrateRunAttemptExecutions,
-      migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts];
+      migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts, migrateUndispatchedRunLeases];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -708,6 +709,7 @@ export class Store implements MemoryStore {
         ON CONFLICT (run_id, attempt) DO UPDATE SET execution_id = excluded.execution_id, worker_id = excluded.worker_id`)
         .run(run.id, run.attempt ?? 0, leaseId, workerId ?? null);
       if (!resumable) {
+        this.db.prepare("INSERT INTO undispatched_run_leases (lease_id) VALUES (?)").run(leaseId);
         this.db.prepare("UPDATE runs SET state = 'running' WHERE id = ?").run(run.id);
         this.addEvent(run.id, "running");
       }
@@ -742,12 +744,26 @@ export class Store implements MemoryStore {
       WHERE NOT EXISTS (SELECT 1 FROM run_leases WHERE run_id = tool_pauses.run_id)`)!.at;
   }
 
+  beginRunDispatch(run: ClaimedRun): void {
+    const begun = this.db.prepare(`
+      DELETE FROM undispatched_run_leases WHERE lease_id = ? AND EXISTS (
+        SELECT 1 FROM run_leases l JOIN runs r ON r.id = l.run_id WHERE l.id = ? AND r.id = ? AND r.state = 'running'
+      )
+    `).run(run.leaseId, run.leaseId, run.id);
+    if (!begun.changes) throw new Error("Run dispatch no longer owns an unstarted lease");
+  }
+
   requeueUnstarted(run: ClaimedRun): void {
-    this.db.transaction(() => {
-      const update = this.db.prepare(`UPDATE runs SET state = 'queued' WHERE id = ? AND state = 'running'
-        AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = runs.id AND id = ?)`);
-      if (update.run(run.id, run.leaseId).changes) this.addEvent(run.id, "queued", true);
-    });
+    this.db.transaction(() => this.requeueClaim(run.id, run.leaseId));
+  }
+
+  private requeueClaim(runId: string, leaseId: string): void {
+    const update = this.db.prepare(`UPDATE runs SET state = 'queued' WHERE id = ? AND state = 'running'
+      AND EXISTS (SELECT 1 FROM run_leases WHERE run_id = runs.id AND id = ?)`);
+    if (!update.run(runId, leaseId).changes) return;
+    this.db.prepare("DELETE FROM agent_requests WHERE run_id = ? AND context_execution_id = ?").run(runId, leaseId);
+    this.db.prepare("DELETE FROM context_snapshots WHERE run_id = ? AND execution_id = ?").run(runId, leaseId);
+    this.addEvent(runId, "queued", true);
   }
 
   startToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
@@ -1264,6 +1280,10 @@ export class Store implements MemoryStore {
           const compatible = continuationAvailable?.(run, pause, snapshot) ?? true;
           if (compatible === true) continue;
           this.settle(run, "interrupted", null, compatible || "continuation_unavailable");
+          continue;
+        }
+        if (!pause && lease && this.db.get("SELECT 1 FROM undispatched_run_leases WHERE lease_id = ?", lease.id)) {
+          this.requeueClaim(run.id, lease.id);
           continue;
         }
         this.settle(run, "interrupted", null, "host_restarted");

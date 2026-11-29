@@ -239,7 +239,9 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
     ["final"]);
 
   const interrupted = enqueue("Interrupt the child");
-  assert.equal(store.claim().id, interrupted.childRunId);
+  const dispatched = store.claim();
+  assert.equal(dispatched.id, interrupted.childRunId);
+  store.beginRunDispatch(dispatched);
   restart();
   assert.equal(store.getRun(interrupted.id).state, "interrupted");
   assert.equal(store.getRun(interrupted.childRunId).state, "interrupted");

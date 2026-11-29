@@ -811,3 +811,12 @@ export function migrateConnectorTriggerDisableReceipts(db: Sqlite): void {
     PRAGMA user_version = 41;
   `));
 }
+
+export function migrateUndispatchedRunLeases(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS undispatched_run_leases (
+      lease_id TEXT PRIMARY KEY NOT NULL REFERENCES run_leases(id) ON DELETE CASCADE
+    ) STRICT;
+    PRAGMA user_version = 42;
+  `));
+}

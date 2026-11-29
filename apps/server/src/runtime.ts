@@ -384,7 +384,8 @@ export class Queue {
       }
       const scope = this.store.toolScope(run.id);
       const answer = !pause && scope
-        ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId)) : undefined;
+        ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId),
+          () => this.store.beginRunDispatch(run)) : undefined;
       if (answer !== undefined) {
         this.store.finish(run.id, "succeeded", answer, null, { memoryCommand: true });
         return;
@@ -516,6 +517,7 @@ export class Queue {
   private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget): Promise<ExecutionResult> {
     const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
     if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
+      this.store.beginRunDispatch(run);
       return this.runtime.execute(request, target);
     }
     const prepared = this.offered.get(run.id);
@@ -526,6 +528,7 @@ export class Queue {
     this.requirePreparedContext(run);
     const connection = this.agentState.open(run, principalId);
     try {
+      this.store.beginRunDispatch(run);
       const result = await this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target);
       return this.durableResult(run, result);
     } finally {

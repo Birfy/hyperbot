@@ -190,7 +190,7 @@ test("upgrading a live v37 lease retains its execution identity when startup int
   assert.equal(lease.id, run.id);
   store.close();
   const old = new Sqlite(path);
-  try { old.exec("DROP TABLE run_attempt_executions; PRAGMA user_version = 37"); }
+  try { old.exec("DROP TABLE run_attempt_executions; DROP TABLE undispatched_run_leases; PRAGMA user_version = 37"); }
   finally { old.close(); }
 
   store = new Store(path);
