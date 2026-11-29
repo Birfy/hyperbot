@@ -903,3 +903,15 @@ export function migrateConnectorTriggerCreationRequests(db: Sqlite): void {
     PRAGMA user_version = 50;
   `));
 }
+
+export function migrateComputerHandbackReceipts(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS computer_handback_receipts (
+      computer_id TEXT NOT NULL REFERENCES bot_computers(id) ON DELETE CASCADE,
+      lease_digest BLOB NOT NULL, holder TEXT NOT NULL, expires_at INTEGER NOT NULL,
+      PRIMARY KEY (computer_id, lease_digest)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS computer_handback_receipts_expiry ON computer_handback_receipts(expires_at);
+    PRAGMA user_version = 51;
+  `));
+}

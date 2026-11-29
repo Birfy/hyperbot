@@ -290,6 +290,14 @@ test("DeepSeek V4 Flash resumes the same desktop after restart and invalidates p
   assert.equal(requests.length, beforeSwitch);
   assert.deepEqual(replacement.exported, []);
 
+  const newLease = await replaced.client.takeOverComputer(bot.id);
+  await replaced.client.returnComputer(bot.id, lease.token);
+  await assert.rejects(replaced.client.sendComputerInput(bot.id, lease.token, move),
+    { status: 409, code: "computer_lease_invalid" });
+  await replaced.client.sendComputerInput(bot.id, newLease.token, move);
+  await replaced.client.returnComputer(bot.id, newLease.token);
+  assert.deepEqual(replacement.inputByDesktop.get(computerId), [move]);
+
   const fresh = await replaced.client.createRun(bot.id, "Export the desktop report", randomUUID());
   const freshApproval = await pendingAction(replaced.client, fresh.id, "approval");
   await replaced.client.resolveAction(freshApproval.id, { decision: "approve" });
@@ -657,6 +665,10 @@ test("a PersistentAgent-enabled host uses ReAct for screenshots and exclusive hu
   assert.equal((await client.getRun(run.id)).state, "waiting_user");
   await client.returnComputer(bot.id, lease.token);
   assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
+  await client.returnComputer(bot.id, lease.token);
+  await assert.rejects(client.sendComputerInput(bot.id, lease.token, input), { status: 409, code: "computer_lease_invalid" });
+  const resolutions = await Array.fromAsync(client.events(run.id));
+  assert.equal(resolutions.filter(({ type }) => type === "action.resolved").length, 1);
   assert.deepEqual(backend.screens, [identity.id, identity.id]);
   assert.deepEqual(backend.inputByDesktop.get(identity.id), [input]);
   assert.deepEqual(backend.cleared, [identity.id]);

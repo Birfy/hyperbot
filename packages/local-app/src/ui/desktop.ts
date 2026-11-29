@@ -47,6 +47,7 @@ export function openDesktop(target: Target, returned: () => void) {
   let computer: BotComputer | undefined;
   let objectUrl: string | undefined;
   let frameLease: ActiveLease | undefined;
+  let pendingHandback: ActiveLease | undefined;
   let reading = false;
   let lastWheel = 0;
   let busy = false;
@@ -67,7 +68,7 @@ export function openDesktop(target: Target, returned: () => void) {
   }
 
   function frameInputLease(lease = localLease()) {
-    if (navigator.onLine && lease && lease === frameLease && !screen.hidden) return lease;
+    if (!pendingHandback && navigator.onLine && lease && lease === frameLease && !screen.hidden) return lease;
   }
 
   function hideFrame(message: string) {
@@ -99,13 +100,14 @@ export function openDesktop(target: Target, returned: () => void) {
     wake.hidden = sleep.hidden = !!computer?.requiresLeaseForFrame;
     wake.disabled = busy || !online || !canWake;
     sleep.disabled = busy || !online || computer?.state !== "ready";
-    take.hidden = !!active;
+    take.hidden = !!(active || pendingHandback);
     take.disabled = busy || !online || heldForAnotherTask || !computer || computer.state === "disabled" || computer.state === "starting";
-    release.hidden = !active;
+    release.hidden = !(active || pendingHandback);
     release.disabled = busy || !online;
     paste.hidden = openUrl.hidden = !interactive;
     screen.classList.toggle("interactive", interactive);
-    const inputStatus = interactive ? "你正在操作。点击画面可输入鼠标和键盘操作。"
+    const inputStatus = pendingHandback ? "归还状态待确认，可以重试。"
+      : interactive ? "你正在操作。点击画面可输入鼠标和键盘操作。"
       : active ? "画面恢复后可以继续操作。"
       : heldForAnotherTask ? "电脑在另一处接管中。请回到发起接管的任务或 Bot 页面继续操作。" : "";
     if (owner.textContent !== inputStatus) owner.textContent = inputStatus;
@@ -181,13 +183,18 @@ export function openDesktop(target: Target, returned: () => void) {
     leases.set(target.botId, { ...lease, runId, actionId, runAttempt: lease.runAttempt ?? expectedAttempt });
   });
   release.onclick = () => void command(async () => {
-    const lease = localLease();
+    const lease = pendingHandback ?? localLease();
     if (!lease) return;
+    pendingHandback = lease;
     try { await api(`${path}/lease`, { token: lease.token }, "DELETE"); }
     catch (error) {
-      if (leaseUnavailable(error)) forget(lease);
+      if (leaseUnavailable(error)) {
+        pendingHandback = undefined;
+        forget(lease);
+      }
       throw error;
     }
+    pendingHandback = undefined;
     forget(lease);
     if (target.actionId && !controller.signal.aborted) {
       close();

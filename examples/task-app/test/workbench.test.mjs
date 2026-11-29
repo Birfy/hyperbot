@@ -436,6 +436,16 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await desktop.getByRole("button", { name: "归还电脑" }).click();
   await desktop.getByText("桌面服务暂时不可用。", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(desktopRun.id)).state, "waiting_user");
+  await page.route(`**/api/bots/${bot.id}/computer/lease`, async (route) => {
+    assert.equal(route.request().method(), "DELETE");
+    const response = await route.fetch();
+    assert.equal(response.status(), 204);
+    await route.abort();
+  }, { times: 1 });
+  await desktop.getByRole("button", { name: "归还电脑" }).click();
+  await desktop.getByText("连接中断。恢复网络后可以重试。", { exact: true }).waitFor();
+  await sdk.waitForRun(desktopRun.id, undefined, AbortSignal.timeout(8_000));
+  await desktop.getByText("归还状态待确认，可以重试。", { exact: true }).waitFor();
   await desktop.getByRole("button", { name: "归还电脑" }).click();
   await desktop.waitFor({ state: "hidden" });
   await page.getByText("电脑已归还，原任务已完成。", { exact: true }).waitFor();

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isTerminal, type Artifact, type BotComputer, type ComputerInput, type ComputerLease, type Run } from "@hyperbot/contracts";
 import type { ComputerBackend, DesktopBrowserCommand, ToolContext, ToolScope } from "@hyperbot/core";
 import type { Principal } from "./access.js";
-import type { Store } from "./store.js";
+import type { ComputerHandbackAction, Store } from "./store.js";
 import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "./desktop-wire.js";
 
 type Identity = { id: string; botId: string };
@@ -220,8 +220,13 @@ export class ComputerManager {
     });
   }
 
-  async release(identity: Identity, principal: Principal, token: string): Promise<{ actionId: string | null; frame?: Uint8Array }> {
+  async release(identity: Identity, principal: Principal, token: string,
+                getHandback: (actionId: string | null, frame: Uint8Array | undefined) => ComputerHandbackAction | undefined): Promise<boolean> {
     return this.use(identity, async (desktop) => {
+      const digest = this.leaseDigest(token);
+      const holder = JSON.stringify([principal.userId, principal.appId, principal.credentialId, principal.requestOrigin]);
+      if (this.allowedHuman(principal, desktop.botId)
+        && this.store.hasComputerHandback(desktop.id, digest, holder, this.clock())) return false;
       const { actionId, runId } = this.requireLease(desktop, principal, token);
       await this.clearHumanClipboard(desktop);
       const durable = runId && this.store.tools.pause(runId)?.nativeExecutionId;
@@ -230,8 +235,9 @@ export class ComputerManager {
         return undefined;
       }) : undefined;
       this.requireLease(desktop, principal, token);
+      const changed = this.store.completeComputerHandback(desktop.id, digest, holder, this.clock(), getHandback(actionId, frame));
       desktop.human = undefined;
-      return { actionId, frame };
+      return changed;
     });
   }
 

@@ -11,7 +11,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
   migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
-  migrateConnectorTriggerCreationRequests } from "./database.js";
+  migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts } from "./database.js";
 import { ActionInbox } from "./action-inbox.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "./worker-protocol.js";
@@ -64,6 +64,9 @@ type RunEventRow = { id: number; type: RunEvent["type"]; runId: string; state: R
 const eventColumns = `events.id AS id, kind AS type, run_id AS runId, events.state AS state, events.at AS at,
   reference_id AS referenceId, payload`;
 const eventPageSize = 100;
+const computerHandbackReceiptMs = 5 * 60_000;
+
+export type ComputerHandbackAction = { action: ActionRequest; userId: string; text: string; image?: string };
 
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
@@ -184,7 +187,7 @@ export class Store implements MemoryStore {
       migrateConversationCreationRequests, migrateConnectorRevocationReceipts, migrateConnectorTriggerDisableReceipts,
       migrateUndispatchedRunLeases, migrateAgentPauseReceipts, migrateArtifactDigests, migrateAutomationHistoryIndexes,
       migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
-      migrateConnectorTriggerCreationRequests];
+      migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts];
     if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
     for (const migrate of migrations.slice(version)) migrate(this.db);
     this.memories = new SqliteMemories(this.db);
@@ -919,16 +922,37 @@ export class Store implements MemoryStore {
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, actor?: { id: string; image?: string }): ActionRequest {
-    const changed = this.db.transaction(() => {
-      if (!this.actions.resolve(action.id, resolution, actor?.id)) return false;
-      if (!this.tools.answerCall(action.id, resolution)) throw new Error("The tool call is no longer pending");
-      this.addDetailEvent(action.runId, "action.resolved", action.id);
-      if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
-      return true;
-    });
+    const changed = this.db.transaction(() => this.writeActionResolution(action, resolution, actor?.id));
     const resolved = this.actions.get(action.id)!;
     if (changed && actor?.image && resolved.status === "answered") this.tools.rememberImage(action.runId, action.id, actor.image);
     return resolved;
+  }
+
+  private writeActionResolution(action: ActionRequest, resolution: ActionResolution, actorId?: string): boolean {
+    if (!this.actions.resolve(action.id, resolution, actorId)) return false;
+    if (!this.tools.answerCall(action.id, resolution)) throw new Error("The tool call is no longer pending");
+    this.addDetailEvent(action.runId, "action.resolved", action.id);
+    if (this.getRun(action.runId)?.state === "running") this.addEvent(action.runId, "running");
+    return true;
+  }
+
+  hasComputerHandback(computerId: string, digest: Buffer, holder: string, now: number): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM computer_handback_receipts
+      WHERE computer_id = ? AND lease_digest = ? AND holder = ? AND expires_at > ?`).get(computerId, digest, holder, now);
+  }
+
+  completeComputerHandback(computerId: string, digest: Buffer, holder: string, now: number,
+                           handback?: ComputerHandbackAction): boolean {
+    const changed = this.db.transaction(() => {
+      const answered = !!handback && this.writeActionResolution(handback.action,
+        { decision: "answer", text: handback.text }, handback.userId);
+      this.db.prepare("DELETE FROM computer_handback_receipts WHERE expires_at <= ?").run(now);
+      this.db.prepare(`INSERT INTO computer_handback_receipts (computer_id, lease_digest, holder, expires_at)
+        VALUES (?, ?, ?, ?)`).run(computerId, digest, holder, now + computerHandbackReceiptMs);
+      return answered;
+    });
+    if (changed && handback?.image) this.tools.rememberImage(handback.action.runId, handback.action.id, handback.image);
+    return changed;
   }
 
   expireToolPauses(now: number): ToolPause[] {

@@ -134,16 +134,16 @@ export function registerComputerApi(app: FastifyInstance, store: Store, computer
     const lease = token(request);
     if (!lease) return issue(reply, 409, "computer_lease_invalid");
     return perform(reply, async () => {
-      const { actionId, frame } = await computers.release(id, request.principal, lease);
-      const action = actionId ? store.actions.get(actionId) : undefined;
-      if (action?.status === "pending" && store.canExecute(action.runId) && managedRun(request, action.runId)
-        && store.access.canUsePrincipal(request.principal, "computers")) {
+      const changed = await computers.release(id, request.principal, lease, (actionId, frame) => {
+        const action = actionId ? store.actions.get(actionId) : undefined;
+        if (action?.status !== "pending" || !store.canExecute(action.runId) || !managedRun(request, action.runId)
+          || !store.access.canUsePrincipal(request.principal, "computers")) return undefined;
         const image = frame && validComputerFrame(frame) ? Buffer.from(frame).toString("base64") : undefined;
         const text = image ? "The user handed the computer back. Continue from the current screen."
           : "The user handed the computer back. Read the current window with computer_read_window if it is available.";
-        store.resolveAction(action, { decision: "answer", text }, { id: request.principal.userId, image });
-        wake();
-      }
+        return { action, userId: request.principal.userId, text, image };
+      });
+      if (changed) wake();
       return reply.code(204).send();
     });
   });
