@@ -208,7 +208,8 @@ function transportCode(error: unknown): "worker_disconnected" | "worker_timeout"
 const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
 const fallbackMemories = new KeywordMemories();
 
-function recallMemories(retriever: MemoryRetriever, input: string, candidates: readonly Memory[]) {
+async function recallMemories(retriever: MemoryRetriever, input: string, candidates: readonly Memory[], signal: AbortSignal) {
+  signal.throwIfAborted();
   const recalled = new Map<string, string>();
   if (!candidates.length) return recalled;
   const selectIds = retriever.retrieveIds?.bind(retriever);
@@ -218,7 +219,9 @@ function recallMemories(retriever: MemoryRetriever, input: string, candidates: r
     if (!eligible.has(key)) eligible.set(key, { id, text });
   }
   const available = structuredClone(candidates);
-  const selected = selectIds ? selectIds(input, available) : retriever.retrieve(input, available);
+  const selected = await (selectIds ? selectIds(input, available, signal) : retriever.retrieve(input, available, signal));
+  signal.throwIfAborted();
+  if (!Array.isArray(selected)) throw new Error("Invalid memory selection");
   for (const key of selected) {
     const candidate = eligible.get(key);
     if (!candidate) continue;
@@ -487,26 +490,31 @@ export class Queue {
     const { modelHistory, snapshot } = await this.contexts.build(history, signal,
       (error) => this.report(error, run.id, "context_compressor_fallback"));
     signal.throwIfAborted();
-    if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
-    const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
-    const offers = this.runtime.resume ? this.currentTools(run)
-      .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
-    const tools = offers.map(({ definition }) => definition);
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const candidates = this.memories?.listMemories(bot.id, 100, sharedOnly ? "shared" : undefined)
       .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared")) ?? [];
-    let notes;
-    try {
-      notes = recallMemories(this.retriever, input, candidates);
-    } catch (error) {
-      this.report(error, run.id, "memory_retriever_fallback");
-      notes = recallMemories(fallbackMemories, input, candidates);
+    let notes = new Map<string, string>();
+    if (candidates.length) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+      try {
+        notes = await withDeadline(recallMemories(this.retriever, input, candidates, deadline), deadline);
+      } catch (error) {
+        signal.throwIfAborted();
+        this.report(error, run.id, "memory_retriever_fallback");
+        notes = await recallMemories(fallbackMemories, input, candidates, signal);
+      }
     }
+    signal.throwIfAborted();
+    if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
+    const textOnly = this.runtime.acceptsImages?.(run.workerId) === false;
+    const offers = this.runtime.resume ? this.currentTools(run)
+      .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
+    const tools = offers.map(({ definition }) => definition);
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
       memoryTexts, memoryIds: [...notes.values()],
@@ -523,6 +531,7 @@ export class Queue {
   }
 
   private async execute(run: ClaimedRun, request: ExecutionRequest, principalId: string, target: ExecutionTarget): Promise<ExecutionResult> {
+    this.requirePreparedContext(run);
     const desktopTools = request.tools?.some(({ name, effect }) => effect === "desktop" || name.startsWith("computer_"));
     if (!this.agentState || (desktopTools && this.runtime.acceptsImages?.(target.workerId) !== false)) {
       this.store.beginRunDispatch(run);
@@ -531,9 +540,10 @@ export class Queue {
     const prepared = this.offered.get(run.id);
     const toolBindings = Object.fromEntries(Array.from(prepared?.tools.values() ?? [])
       .flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]));
-    const frozen = this.store.rememberNativeRequest(run, { request, toolBindings, memoryIds: prepared?.memoryIds });
+    const snapshot = { request, toolBindings, memoryIds: prepared?.memoryIds };
+    const frozen = this.store.rememberNativeRequest(run, snapshot);
     this.restoreToolOffers(run, frozen);
-    this.requirePreparedContext(run);
+    if (frozen !== snapshot) this.requirePreparedContext(run);
     const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls));
     try {
       this.store.beginRunDispatch(run);

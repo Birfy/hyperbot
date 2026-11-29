@@ -150,7 +150,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.deepEqual(requests.at(-1).prior_turns, []);
 });
 
-test("revoked Bot memory interrupts paused work before its next model call", { timeout: 55_000 }, async (t) => {
+test("revoked Bot memory interrupts paused work and asynchronous recall before the next model call", { timeout: 55_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-memory-resume-"));
   const database = join(folder, "hyperbot.sqlite");
   const requests = [];
@@ -268,16 +268,69 @@ test("revoked Bot memory interrupts paused work before its next model call", { t
   const unrelatedBot = await admin.createBot("Other personal Bot", "Keep your own notes.");
   const unrelated = await admin.addMemory(unrelatedBot.id, "This note belongs to another Bot.", { pinned: true });
   await app.close();
-  ({ admin } = await open(false, {
+  ({ admin } = await open(true, {
     retrieve() { assert.fail("Use the exact ID selector"); },
-    retrieveIds() { return [unrelated.id, preferred.id, otherCopy.id]; },
+    async retrieveIds(_input, _candidates, signal) {
+      await sleep(5, undefined, { signal });
+      return [unrelated.id, preferred.id, otherCopy.id];
+    },
   }));
   const selected = await admin.sendMessage(chat.id, "Pause with recalled memory chosen by ID", randomUUID());
   const selectedAction = await actionFor(admin, selected);
   assert.deepEqual(requests.at(-1), [preferredText]);
   await admin.deleteMemory(bot.id, otherCopy.id);
+  await app.close();
+  ({ admin } = await open(true, {
+    retrieve() { return []; },
+    async retrieveIds() { return [shared.id]; },
+  }));
+  const beforeRankingChange = requests.length;
   await admin.resolveAction(selectedAction.id, { decision: "answer", text: "Continue" });
   assert.equal((await admin.waitForRun(selected.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
+  assert.deepEqual(requests.slice(beforeRankingChange).at(-1), [preferredText]);
+  const afterRankingChange = await admin.sendMessage(chat.id, "Use the new ranking", randomUUID());
+  assert.equal((await admin.waitForRun(afterRankingChange.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
+  assert.deepEqual(requests.at(-1), ["Revised note"]);
+
+  await app.close();
+  const pendingSearches = new Map();
+  ({ admin } = await open(false, {
+    retrieve() { return []; },
+    async retrieveIds(input, _candidates, signal) {
+      const pending = pendingSearches.get(input);
+      pending.started.resolve(signal);
+      await pending.release.promise;
+      return [preferred.id];
+    },
+  }));
+  function holdSearch(input) {
+    const pending = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    pendingSearches.set(input, pending);
+    return pending;
+  }
+  const cancelledSearch = holdSearch("Cancel during retrieval");
+  const cancelDuringRecall = await admin.createRun(bot.id, "Cancel during retrieval", randomUUID());
+  const cancelledSignal = await cancelledSearch.started.promise;
+  const beforeCancelledSearch = requests.length;
+  try {
+    await admin.cancelRun(cancelDuringRecall.id);
+    const cancelled = await admin.waitForRun(cancelDuringRecall.id, undefined, AbortSignal.timeout(9_000));
+    assert.equal(cancelled.state, "cancelled");
+    assert(cancelledSignal.aborted);
+  } finally {
+    cancelledSearch.release.resolve();
+  }
+  assert.equal(requests.length, beforeCancelledSearch);
+
+  const revokedSearch = holdSearch("Revoke during retrieval");
+  const revokeDuringRecall = await admin.createRun(bot.id, "Revoke during retrieval", randomUUID());
+  await revokedSearch.started.promise;
+  const beforeRevokedSearch = requests.length;
+  try { await admin.deleteMemory(bot.id, preferred.id); }
+  finally { revokedSearch.release.resolve(); }
+  const revokedDuringRecall = await admin.waitForRun(revokeDuringRecall.id, undefined, AbortSignal.timeout(9_000));
+  assert.deepEqual([revokedDuringRecall.state, revokedDuringRecall.error], ["interrupted", "memory_context_unavailable"]);
+  assert.equal(requests.length, beforeRevokedSearch);
 
   await app.close();
   const brokenRetriever = {

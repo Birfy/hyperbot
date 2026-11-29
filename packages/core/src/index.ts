@@ -120,9 +120,9 @@ export interface MemoryStore {
 }
 
 export interface MemoryRetriever {
-  retrieve(input: string, candidates: readonly Memory[]): string[];
+  retrieve(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
   /** Select the original entries when several candidates have the same text. */
-  retrieveIds?(input: string, candidates: readonly Memory[]): readonly string[];
+  retrieveIds?(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 }
 
 export class KeywordMemories implements MemoryRetriever {
