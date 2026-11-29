@@ -314,7 +314,7 @@ const automation = new HyperbotClient(baseUrl, token);
 
 暂停任务续跑前也会复核原附件。若文件失去访问权限，任务会以 `input_artifact_context_unavailable` 中断。原文件及已交付产物的访问继续遵循各自的授权。
 
-聊天插件可从私聊交付文件旁选择「引用」。任务工作台可从输入文件或结果文件选择「用此文件新建任务」。SDK 可用 `createRun(botId, input, key, { artifactIds, conversationId })` 提交文件引用，省略 `conversationId` 即创建独立任务。通过 `listInputArtifacts` 可查当前仍有权取用的文件。Agent 可直接读取获准的文本附件，二进制附件可在支持文件传输的 Bot 电脑中按审批流程打开。
+聊天插件可从私聊交付文件、群消息附件或群文件列表选择「引用」。预览暂时无法加载时，可以在同一对话框重试，也可以直接下载。任务工作台可从输入文件或结果文件选择「用此文件新建任务」。SDK 可用 `createRun(botId, input, key, { artifactIds, conversationId })` 提交文件引用，省略 `conversationId` 即创建独立任务。通过 `listInputArtifacts` 可查当前仍有权取用的文件。Agent 可直接读取获准的文本附件，二进制附件可在支持文件传输的 Bot 电脑中按审批流程打开。
 
 用 `postMessage(conversationId, { input, replyToMessageId }, key)` 引用同一会话中的既有消息。历史和消息事件会附上作者及摘录，聊天插件可以从消息旁选择引用。Bot 会收到这条明确选中的历史消息，即使它已超出近期上下文。源消息附带的文件仍按文件引用流程授权。
 

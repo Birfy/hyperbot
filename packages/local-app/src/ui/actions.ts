@@ -1,6 +1,6 @@
 import type { ActionRequest, Artifact, ArtifactPreview, ArtifactReference, RunFailureStage } from "@hyperbot/contracts";
 import { desktopButton } from "./desktop.js";
-import { $, controls, h, request, segment } from "./view.js";
+import { $, ChatError, controls, h, request, segment } from "./view.js";
 
 export function actionCard(action: ActionRequest, botName: string) {
   const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
@@ -39,28 +39,38 @@ let activePreview: AbortController | undefined;
 export async function openArtifactPreview(id: string) {
   const dialog = $<HTMLDialogElement>("#artifact-preview");
   const path = `/api/artifacts/${segment(id)}`;
+  const alreadyOpen = dialog.open;
   activePreview?.abort();
   const controller = new AbortController();
   activePreview = controller;
   const cancel = () => { if (!dialog.open) controller.abort(); };
-  controls("文件预览", `<div class="sheet-body"><p data-preview-status role="status">正在读取文件…</p>
-    <pre hidden></pre><a href="${path}/download" download hidden>下载文件</a></div>`, dialog);
+  controls("文件预览", `<div class="sheet-body"><p data-preview-status role="status" tabindex="-1">正在读取文件…</p>
+    <pre hidden></pre><div class="actions"><button type="button" data-preview-retry hidden>重试预览</button>
+    <a href="${path}/download" download hidden>下载文件</a></div></div>`, dialog);
+  const status = $("[data-preview-status]", dialog);
+  const download = $("a", dialog);
+  const retry = $<HTMLButtonElement>("[data-preview-retry]", dialog);
+  if (alreadyOpen) status.focus();
+  retry.onclick = () => void openArtifactPreview(id);
   dialog.addEventListener("close", cancel, { once: true });
   try {
     const response = await request(`${path}/preview`, { signal: controller.signal });
     const preview: ArtifactPreview = await response.json();
     if (!dialog.open || controller.signal.aborted) return;
     $("h2", dialog).textContent = preview.name;
-    const status = $("[data-preview-status]", dialog);
     status.textContent = preview.truncated ? "仅显示文件开头，下载可查看全文。" : "";
+    if (!preview.truncated && document.activeElement === status) $("button[data-close]", dialog).focus();
     status.hidden = !preview.truncated;
     const text = $("pre", dialog);
     text.textContent = preview.text;
     text.hidden = false;
-    $("a", dialog).hidden = false;
+    download.hidden = false;
   } catch (error) {
     if (dialog.open && !controller.signal.aborted) {
-      $("[data-preview-status]", dialog).textContent = error instanceof Error ? error.message : String(error);
+      status.textContent = error instanceof Error ? error.message : String(error);
+      const retryable = !(error instanceof ChatError) || error.status === 0 || error.status === 429 || error.status >= 500;
+      retry.hidden = !retryable;
+      download.hidden = !(retryable || (error instanceof ChatError && error.status === 415));
     }
   } finally {
     dialog.removeEventListener("close", cancel);

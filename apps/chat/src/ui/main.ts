@@ -705,7 +705,7 @@ function renderGroup(current: Thread) {
         <time datetime="${h(message.at)}">${time(message.at)}</time></div>
         ${renderQuote(current, message.replyTo)}
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
-        ${message.artifacts?.map((file) => fileLink(file)).join("") ?? ""}
+        ${message.artifacts?.map((file) => fileLink(file, has("group-artifacts"))).join("") ?? ""}
         ${quoteAction(message)}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
   }).join("");
@@ -954,13 +954,16 @@ async function perform(button: HTMLButtonElement) {
       target?.scrollIntoView({ block: "nearest" });
       break;
     }
-    case "reference-artifact":
-      if (current?.kind === "bot" && has("run-input-artifacts")) {
-        const files = [...current.artifacts.values(), ...Array.from(current.messages.values(), ({ artifacts }) => artifacts ?? [])];
-        const file = files.flat().find((candidate) => candidate.id === id);
-        if (file && referenceArtifact(current, file)) $("#message-text").focus();
-      }
+    case "reference-artifact": {
+      if (!current) break;
+      const messageId = button.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? "";
+      const attachments = current.messages.get(messageId)?.artifacts ?? [];
+      const files = current.kind === "group" && has("group-artifacts") ? attachments
+        : current.kind === "bot" && has("run-input-artifacts") ? [...attachments, ...Array.from(current.artifacts.values()).flat()] : [];
+      const file = files.find((candidate) => candidate.id === id);
+      if (file && referenceArtifact(current, file)) $("#message-text").focus();
       break;
+    }
     case "remove-file-reference":
       if (current) {
         current.references.delete(id);

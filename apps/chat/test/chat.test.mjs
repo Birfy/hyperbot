@@ -707,7 +707,17 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const files = page.getByRole("dialog", { name: "群文件" });
   await page.setViewportSize({ width: 390, height: 844 });
   const previewButton = files.getByRole("button", { name: `预览 ${published.name}`, exact: true });
+  await page.route(`**/api/artifacts/${published.id}/preview`, (route) =>
+    route.fulfill({ status: 502, json: { error: "hyperbot_unavailable" } }), { times: 1 });
   await previewButton.press("Enter");
+  const failedPreview = page.getByRole("dialog", { name: "文件预览" });
+  await failedPreview.getByText("暂时连不上 Hyperbot 基座，请检查基座是否运行。", { exact: true }).waitFor();
+  const recoveryDownload = page.waitForEvent("download");
+  await failedPreview.getByRole("link", { name: "下载文件" }).click();
+  const recoveredFile = await recoveryDownload;
+  assert.equal(recoveredFile.suggestedFilename(), published.name);
+  assert.equal(await readFile(await recoveredFile.path(), "utf8"), "# 团队简报\n已完成。\n");
+  await failedPreview.getByRole("button", { name: "重试预览" }).press("Enter");
   const preview = page.getByRole("dialog", { name: published.name, exact: true });
   await preview.getByRole("link", { name: "下载文件" }).waitFor();
   assert.equal(await preview.locator("pre").textContent(), "# 团队简报\n已完成。\n");
@@ -719,7 +729,15 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert(await previewButton.evaluate((button) => button === document.activeElement));
   await page.setViewportSize({ width: 1320, height: 900 });
   await files.getByRole("button", { name: `引用 ${published.name}`, exact: true }).click();
-  await page.getByRole("button", { name: `移除引用 ${published.name}` }).waitFor();
+  const removeReference = page.getByRole("button", { name: `移除引用 ${published.name}` });
+  await removeReference.click();
+  const fileMessage = (await peerClient.listGroupMessages(group.id)).find(({ source, artifacts }) =>
+    source === "artifact" && artifacts?.some(({ id }) => id === published.id));
+  assert(fileMessage);
+  const inlineFile = page.locator(`[data-message-id="${fileMessage.id}"]`);
+  await inlineFile.getByRole("button", { name: `引用 ${published.name}`, exact: true }).press("Enter");
+  await removeReference.waitFor();
+  assert(await page.locator("#message-text").evaluate((input) => document.activeElement === input));
   await serviceMessage.getByRole("button", { name: "引用消息", exact: true }).click();
   await composer.getByText("测试服务身份的消息", { exact: true }).waitFor();
   await message(page, "请复查这份简报");
