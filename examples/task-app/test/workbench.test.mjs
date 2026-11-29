@@ -27,10 +27,11 @@ function tool(id, name, args) {
 async function fixtureModel(t) {
   let requests = 0;
   let failAutomation = true;
-  let failHandoff = true;
+  let handoffFailures = 2;
   let handoffTarget;
   const releaseReply = Promise.withResolvers();
-  t.after(() => releaseReply.resolve());
+  const releaseHandoffFailure = Promise.withResolvers();
+  t.after(() => { releaseReply.resolve(); releaseHandoffFailure.resolve(); });
   const server = createServer(async (request, response) => {
     const bytes = [];
     for await (const chunk of request) bytes.push(chunk);
@@ -88,10 +89,11 @@ async function fixtureModel(t) {
         artifact_ids: [String(saved.content).match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]],
       });
     } else if (input === "用阶段材料完成简报") {
-      if (failHandoff) {
-        failHandoff = false;
+      if (handoffFailures > 0) {
+        handoffFailures--;
+        if (handoffFailures === 0) await releaseHandoffFailure.promise;
         response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
-          error: { type: "invalid_request_error", message: "fixture fails the first handoff" },
+          error: { type: "invalid_request_error", message: "fixture fails the handoff attempt" },
         }));
         return;
       }
@@ -104,6 +106,7 @@ async function fixtureModel(t) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return { base: `http://127.0.0.1:${server.address().port}/v1`, releaseReply: releaseReply.resolve,
+    releaseHandoffFailure: releaseHandoffFailure.resolve,
     setHandoffTarget(id) { handoffTarget = id; } };
 }
 
@@ -416,11 +419,31 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await sdk.addGroupMember(group.id, "bot", editor.id);
   await page.getByRole("button", { name: "查看接手任务" }).click();
   await page.getByText("归档完成", { exact: true }).waitFor();
-  await chatPage.reload();
-  await childCard.getByRole("button", { name: "重试接手" }).click();
+  const staleSnapshot = Promise.withResolvers();
+  const releaseSnapshot = Promise.withResolvers();
+  await chatPage.route(`**/api/runs/${childId}/summary`, async (route) => {
+    const response = await route.fetch();
+    const summary = await response.json();
+    staleSnapshot.resolve(summary);
+    await releaseSnapshot.promise;
+    await route.fulfill({ response, json: summary });
+  }, { times: 1 });
+  try {
+    await chatPage.reload();
+    assert.equal((await staleSnapshot.promise).run.attempt, 0);
+    await sdk.retryHandoff(childId, randomUUID(), 0);
+    await childCard.getByText("运行中", { exact: true }).waitFor();
+    model.releaseHandoffFailure();
+    await childCard.getByText("执行失败", { exact: true }).waitFor();
+  } finally {
+    model.releaseHandoffFailure();
+    releaseSnapshot.resolve();
+  }
+  const retryLatest = childCard.getByRole("button", { name: "重试接手" }).and(chatPage.locator("[data-attempt='1']"));
+  await retryLatest.click();
   await page.getByText("接手任务已完成。", { exact: true }).waitFor();
   assert(page.url().endsWith(`#run/${childId}`));
-  assert.equal((await sdk.getRun(childId)).attempt, 1);
+  assert.equal((await sdk.getRun(childId)).attempt, 2);
   assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
   await page.getByRole("button", { name: "重试投递 群聊回复" }).waitFor();
   await childCard.getByRole("button", { name: "重试投递", exact: true }).click();

@@ -251,8 +251,8 @@ export interface GroupChatPage {
 }
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
-  | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state">; sourceMessageId: string }
-  | { type: "group.run.output_changed"; runId: string; change: RunOutputChange }
+  | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state" | "attempt">; sourceMessageId: string }
+  | { type: "group.run.output_changed"; runId: string; attempt?: number; change: RunOutputChange }
   | { type: "group.artifact.published"; artifact: Artifact }
 );
 export type GroupMembershipEvent = Pick<GroupEvent, "id" | "groupId" | "at"> & { type: "group.members.changed" };

@@ -38,6 +38,7 @@ const nameOf = (id: string) => thread?.members.find((member) => member.id === id
   ?? overview.bots.find((bot) => bot.id === id)?.name ?? "Bot";
 const draftId = (current: Thread) => current.conversationId ?? current.id;
 const handoffEndedEarly = (run?: Run) => !!run?.parentRunId && (run.state === "failed" || run.state === "interrupted");
+const runAttempt = (run?: Pick<Run, "attempt">) => run?.attempt ?? 0;
 
 function threadAvatar(current: Thread) {
   const image = current.kind === "bot" ? botAvatarUrl(overview.bots.find(({ id }) => id === current.id)) : undefined;
@@ -443,6 +444,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
     }
     if (event.type === "run.output_changed" || event.type === "group.run.output_changed") {
       const run = current.runs.get(event.runId);
+      if (event.type === "group.run.output_changed" && event.attempt !== undefined && event.attempt < runAttempt(run)) return;
       const next = run && applyOutputChange(run, event.change);
       if (next) {
         if (next !== run) {
@@ -483,7 +485,10 @@ async function refreshGroupRun(current: Thread, id: string) {
     const snapshot = summary?.run ?? await api<Run>(path);
     if (thread !== current) return;
     const latest = current.runs.get(id);
-    if (latest?.state !== previous?.state && snapshot.state !== latest?.state) return;
+    const attempt = runAttempt(snapshot);
+    const latestAttempt = runAttempt(latest);
+    if (attempt < latestAttempt) return;
+    if (attempt === latestAttempt && latest?.state !== previous?.state && snapshot.state !== latest?.state) return;
     if (summary && (summary.canRetryHandoff ?? (snapshot.state === "failed" && summary.canManage && !summary.delegated))) {
       current.retryableHandoffs.add(id);
     } else current.retryableHandoffs.delete(id);
@@ -493,7 +498,8 @@ async function refreshGroupRun(current: Thread, id: string) {
   finally {
     current.refreshingRuns.delete(id);
     const latest = current.runs.get(id);
-    if (thread === current && previous?.state !== latest?.state && handoffEndedEarly(latest)) {
+    if (thread === current && handoffEndedEarly(latest)
+      && (previous?.state !== latest?.state || runAttempt(previous) !== runAttempt(latest))) {
       void refreshGroupRun(current, id);
     }
   }
@@ -511,10 +517,14 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
   } else {
     const { run } = event;
     const old = current.runs.get(run.id);
-    if (old?.state !== run.state) current.retryableHandoffs.delete(run.id);
+    const attempt = run.attempt ?? runAttempt(old);
+    if (attempt < runAttempt(old)) return;
+    const restarting = attempt > runAttempt(old);
+    if (old?.state !== run.state || restarting) current.retryableHandoffs.delete(run.id);
     current.runs.set(run.id, {
       conversationId: null, groupId: current.id, input: current.messages.get(event.sourceMessageId)?.text ?? "",
-      output: null, error: null, ...old, ...run,
+      output: null, error: null, ...old, ...run, attempt,
+      ...(restarting ? { output: null, outputPreview: null } : {}),
       ...(isDone(run.state) ? {} : { error: null }),
     });
     current.source.set(run.id, event.sourceMessageId);

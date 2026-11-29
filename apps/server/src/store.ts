@@ -1456,14 +1456,14 @@ export class Store implements MemoryStore {
   }
 
   private clearRunOutput(runId: string): void {
-    const existing = this.db.get<Pick<Run, "groupId" | "conversationId"> & { revision: number }>(`
-      SELECT group_id AS groupId, conversation_id AS conversationId, output_revision AS revision
+    const existing = this.db.get<Pick<Run, "groupId" | "conversationId" | "attempt"> & { revision: number }>(`
+      SELECT group_id AS groupId, conversation_id AS conversationId, execution_attempt AS attempt, output_revision AS revision
       FROM runs WHERE id = ? AND output_preview IS NOT NULL
     `, runId);
     if (existing) this.writeRunOutput(runId, existing, existing.revision + 1, null, null);
   }
 
-  private writeRunOutput(runId: string, { groupId, conversationId }: Pick<Run, "groupId" | "conversationId">,
+  private writeRunOutput(runId: string, { groupId, conversationId, attempt }: Pick<Run, "groupId" | "conversationId" | "attempt">,
                          revision: number, preview: string | null, delta: string | null): void {
     const change: RunOutputChange = { revision, delta };
     const at = new Date().toISOString();
@@ -1471,7 +1471,7 @@ export class Store implements MemoryStore {
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.output_changed', ?)")
       .run(runId, at, JSON.stringify(change));
     this.runEventChanged(runId, conversationId);
-    if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, change }, at);
+    if (groupId) this.groups.addEvent(groupId, { type: "group.run.output_changed", runId, attempt, change }, at);
   }
 
   private addEvent(runId: string, state: RunState, keepQueueOrder = false, stage?: RunFailureStage): void {
@@ -1493,7 +1493,7 @@ export class Store implements MemoryStore {
     if (route?.groupId) {
       const { id, botId, parentRunId, childRunId } = this.getRun(runId)!;
       this.groups.addEvent(route.groupId, {
-        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state }, sourceMessageId: route.messageId,
+        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state, attempt }, sourceMessageId: route.messageId,
       }, at);
     }
   }

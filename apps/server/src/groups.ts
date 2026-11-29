@@ -4,7 +4,7 @@ import type { Sqlite } from "./database.js";
 
 type EventContent = Pick<Extract<GroupEvent, { type: "group.message.created" }>, "type" | "message">
   | Pick<Extract<GroupEvent, { type: "group.run.state_changed" }>, "type" | "run" | "sourceMessageId">
-  | Pick<Extract<GroupEvent, { type: "group.run.output_changed" }>, "type" | "runId" | "change">
+  | Pick<Extract<GroupEvent, { type: "group.run.output_changed" }>, "type" | "runId" | "attempt" | "change">
   | Pick<Extract<GroupEvent, { type: "group.artifact.published" }>, "type" | "artifact">
   | Pick<GroupMembershipEvent, "type">;
 

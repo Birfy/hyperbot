@@ -148,6 +148,13 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   const states = (await Array.fromAsync(owner.events(child.id))).filter(({ type }) => type === "run.state_changed");
   assert.deepEqual(states.filter(({ state }) => state === "failed" || state === "succeeded")
     .map(({ state, attempt }) => [state, attempt ?? 0]), [["failed", 0], ["succeeded", 1]]);
+  const groupAttempts = [];
+  for await (const event of observer.groupEvents(group.id, 0, AbortSignal.timeout(8_000))) {
+    if (event.type !== "group.run.state_changed" || event.run.id !== child.id) continue;
+    if (event.run.state === "failed" || event.run.state === "succeeded") groupAttempts.push([event.run.state, event.run.attempt]);
+    if (event.run.state === "succeeded") break;
+  }
+  assert.deepEqual(groupAttempts, [["failed", 0], ["succeeded", 1]]);
   assert.equal(rootStarts, 1);
   assert.equal(childStarts, 2);
   assert.deepEqual(childContexts[0], childContexts[1]);
