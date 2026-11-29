@@ -35,7 +35,7 @@ test("Composio executes through the pinned account on single-account projects", 
   assert.equal(providerSession.delete.mock.callCount(), 1);
 });
 
-test("Composio links, fixed-account tools, approval binding, signed triggers, and revocation", async (t) => {
+test("Composio links, fixed-account tools, approval binding, signed triggers, and revocation", { timeout: 20_000 }, async (t) => {
   const store = new Store(":memory:");
   const links = [];
   const operations = [];
@@ -49,6 +49,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const sdkVerifier = new ComposioSdkTransport("test-project-key");
   let activeOnComposio = true;
   let canDisableOnComposio = true;
+  let pendingConfirmation;
   const transport = {
     async link(userId, authConfigId, callbackUrl) {
       const remoteId = `ca_example_${links.length + 1}`;
@@ -56,6 +57,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       return { remoteId, url: `https://connect.example/${remoteId}` };
     },
     async isActive(account) {
+      const confirmation = pendingConfirmation;
+      if (confirmation?.remoteId === account.remoteId) {
+        confirmation.entered.resolve();
+        await confirmation.release.promise;
+      }
       return activeOnComposio && links.some((item) => item.userId === account.userId && item.authConfigId === account.authConfigId
         && item.remoteId === account.remoteId && account.toolkit === "github");
     },
@@ -116,7 +122,12 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   };
   const app = createApi({ store, token: ownerToken, memories: store, runtime, connector,
     compressor: new RecentTurns(), retriever: new KeywordMemories() });
-  t.after(() => { releaseEvent.resolve(); releaseWrite.resolve(); return app.close(); });
+  t.after(() => {
+    pendingConfirmation?.release.resolve();
+    releaseEvent.resolve();
+    releaseWrite.resolve();
+    return app.close();
+  });
   const base = await app.listen({ port: 0, host: "127.0.0.1" });
   const owner = new HyperbotClient(base, ownerToken);
   const bob = await owner.createUser("Bob");
@@ -143,9 +154,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   activeOnComposio = false;
   assert.equal((await callback(0)).status, 409);
   activeOnComposio = true;
-  assert.equal((await callback(0)).status, 200);
-  assert.equal((await callback(0)).status, 200);
-  const [first] = await owner.listConnections();
+  const confirmed = await Promise.all([callback(0), callback(0)]);
+  assert.deepEqual(confirmed.map(({ status }) => status), [200, 200]);
+  const accounts = await owner.listConnections();
+  assert.equal(accounts.length, 1);
+  const [first] = accounts;
   assert.equal(first.status, "active");
   assert.equal(first.remoteId, undefined);
   assert.deepEqual(await observer.listConnections(), []);
@@ -309,7 +322,27 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   const callbackApp = await owner.createApplication("OAuth app", ["connections"]);
   const exchange = await owner.createAppCredential(callbackApp.id, (await owner.currentUser()).id);
   await new HyperbotClient(base, exchange.token).connectToolkit("github");
-  await owner.revokeAppCredential(callbackApp.id, exchange.credential.id);
+  function holdConfirmation(index) {
+    pendingConfirmation = { remoteId: links[index].remoteId, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    return pendingConfirmation;
+  }
+  const revoked = holdConfirmation(2);
+  const callbackWithRevocation = callback(2);
+  await revoked.entered.promise;
+  try { await owner.revokeAppCredential(callbackApp.id, exchange.credential.id); }
+  finally { revoked.release.resolve(); }
+  assert.equal((await callbackWithRevocation).status, 409);
   assert.equal((await callback(2)).status, 400);
+
+  const expiringLink = await owner.connectToolkit("github");
+  const expiring = holdConfirmation(3);
+  const expiredCallback = callback(3);
+  await expiring.entered.promise;
+  const mockedTime = t.mock.method(Date, "now", () => Date.parse(expiringLink.expiresAt) + 1);
+  try {
+    expiring.release.resolve();
+    assert.equal((await expiredCallback).status, 409);
+    assert.equal((await callback(3)).status, 400);
+  } finally { mockedTime.mock.restore(); }
   assert.equal((await owner.listConnections()).length, 2);
 });
