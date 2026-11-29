@@ -6,6 +6,7 @@
     <a href="#quickstart">Quickstart</a> ·
     <a href="#demo">Demo</a> ·
     <a href="#architecture">Architecture</a> ·
+    <a href="#plugins">Plugins</a> ·
     <a href="docs/README.md">Documentation</a>
   </p>
 </div>
@@ -57,7 +58,54 @@ flowchart LR
   API --> Tools["Tools · Composio · bot desktops"]
 ```
 
-The API owns durable state, execution leases, authorization, and tool approvals. The Python worker runs Agent Core. [Extension ports](docs/extensions.md) let you replace components such as context compression, memory, tool providers, and desktop backends.
+The TypeScript API is the application base. It owns sessions, runs, durable state, authorization, approvals, and delivery. The Python worker runs agents through openJiuwen Agent Core. It also uses Agent Core's `ContextEngine` and `FullCompactProcessor` when older history needs compaction. The API retains the authorized source references and recent messages. Applications can host their own user interface or use the reference chat and workbench.
+
+## Plugins
+
+| Capability | How to extend it |
+| --- | --- |
+| Application UI and flows | Build an independent client with versioned HTTP, resumable SSE, or `@hyperbot/sdk`. |
+| Context and Bot memory | Replace context selection policy, memory retrieval, or versioned memory storage. The bundled worker performs semantic compaction through Agent Core. |
+| Tools | Replace bundled local tools, add tools that can be enabled per Bot, or offer scoped tools for eligible runs. Agent Core requests tools and the host validates and dispatches them. |
+| Computers, files, and connectors | Supply a computer backend, desktop archive adapter, artifact store, or connected-app transport. |
+| Identity, routing, and delivery | Supply credential and authorization policies, group routing and handoff policies, a schedule source, webhook verification, or a result publisher. |
+
+The base supplies run state, session history, permission checks, tool approvals, and delivery recovery for every application. Model selection currently comes from the worker configuration. The [server extension contract](packages/core/src/server-extension.ts) lists the available operator-installed ports.
+
+### Add a tool
+
+Save this example as `release-tools.mjs` in your checkout:
+
+```js
+export default {
+  apiVersion: 1,
+  id: "release-tools",
+  version: "1",
+  toolProviders: [{
+    definitions() {
+      return [{
+        name: "release_channel",
+        version: "1",
+        description: "Read the release channel.",
+        effect: "read",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      }];
+    },
+    async execute(_name, _input, { signal }) {
+      signal.throwIfAborted();
+      return { content: "internal" };
+    },
+  }],
+};
+```
+
+Load the module when starting the base:
+
+```sh
+HYPERBOT_SERVER_EXTENSIONS='["./release-tools.mjs"]' pnpm bot:serve
+```
+
+Enable the tool in the Bot's settings or call `client.setBotTool(botId, "release_channel", true)` from an authorized SDK client. Ask the Bot which release channel it uses. Multiple tool providers can coexist with distinct names. Policies and storage adapters have one provider per port. Install only modules you trust to run in the server process. See [server extensions](docs/extensions.md) for versioning, access scopes, and storage migration.
 
 ## Documentation
 

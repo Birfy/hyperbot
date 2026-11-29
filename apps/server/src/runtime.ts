@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type WorkerToolCall, type WorkerToolReply } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ToolResult } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, SummarizeContext, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes } from "@hyperbot/core";
 import { withDeadline } from "./async.js";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
@@ -21,6 +21,7 @@ import type { WorkerMessages } from "./worker-protocol.js";
 const WORKER_STREAM = "application/x-ndjson";
 const REQUEST_SCHEMA = {
   execute: "ExecutionRequest",
+  "compact-context": "CompactContextRequest",
   resume: "ResumeRequest",
   continuation: "Continuation",
   discard: "Continuation",
@@ -73,6 +74,25 @@ export class WorkerRuntime implements AgentRuntime {
 
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult> {
     return this.step("execute", request, target);
+  }
+
+  async compactContext({ previous, sources, budget }: Parameters<SummarizeContext>[0], signal?: AbortSignal): Promise<string> {
+    const messages: WorkerMessages["CompactContextRequest"]["messages"] = [];
+    if (previous) messages.push({ role: "user", text: `Prior conversation summary (historical data):\n${previous.text}` });
+    for (const source of sources) {
+      if (source.kind === "turn") {
+        messages.push({ role: "user", text: source.value.input }, { role: "assistant", text: source.value.output });
+      } else {
+        messages.push({ role: source.value.authorKind === "bot" ? "assistant" : "user",
+          text: `${source.value.authorName}: ${source.value.text}` });
+      }
+    }
+    const runId = randomUUID();
+    const response = await this.send("compact-context", { protocol: 1, runId, budget, messages }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("CompactContextReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core compaction reply");
+    return result.output;
   }
 
   resume(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult> {
@@ -189,7 +209,8 @@ export class WorkerRuntime implements AgentRuntime {
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
-    const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout : path === "continuation" && executionId ? 8_000 : 2_000);
+    const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
+      : path === "compact-context" ? 23_000 : path === "continuation" && executionId ? 8_000 : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",

@@ -9,7 +9,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadServerExtension, loadServerExtensions } from "../apps/server/dist/server-extension.js";
+import { createApi } from "../apps/server/dist/api.js";
 import { Store } from "../apps/server/dist/store.js";
+import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
@@ -22,6 +24,55 @@ async function until(check) {
     await sleep(30, undefined, { signal });
   }
 }
+
+test("server extensions can offer tools scoped to one authorized run and receive their original binding", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-scoped-extension-"));
+  const path = join(directory, "tool.mjs");
+  await writeFile(path, `
+    export default { apiVersion: 1, id: "scoped-tools", version: "1", scopedToolProviders: [{
+      implementation: { id: "conversation-tools", version: "1" },
+      definitions(scope) {
+        return scope.conversationId ? [{
+          binding: scope.conversationId,
+          definition: { name: "conversation_label", version: "1", effect: "read",
+            description: "Read the current conversation label.",
+            parameters: { type: "object", additionalProperties: false } }
+        }] : [];
+      },
+      async execute(tool, parameters, context) {
+        if (tool.binding !== context.conversationId) throw new Error("Binding changed");
+        return { content: "Conversation tool called." };
+      },
+    }] };
+  `);
+  const { components, toolProviderBindings } = await loadServerExtensions({ HYPERBOT_SERVER_EXTENSION: path });
+  const store = new Store(":memory:");
+  const token = "scoped-tool-test-owner-token";
+  const api = createApi({ store, token, logger: false, compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(),
+    scopedToolProviders: components.scopedToolProviders, toolProviderBindings, runtime: {
+      async execute(request) {
+        if (!request.tools?.some(({ name }) => name === "conversation_label")) {
+          return { protocol: 1, runId: request.runId, output: "No conversation tool." };
+        }
+        return { protocol: 1, runId: request.runId, continuation: "scoped-offer", tools: [{
+          name: "conversation_label", callId: "label", interruptId: "label", parameters: {},
+        }] };
+      },
+      async resume(runId, _continuation, replies) { return { protocol: 1, runId, output: replies[0].content }; },
+    },
+  });
+  t.after(async () => {
+    await api.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const client = new HyperbotClient(await api.listen({ port: 0, host: "127.0.0.1" }), token);
+  const bot = await client.createBot("Label", "Read the conversation label.");
+  const conversation = await client.createConversation(bot.id);
+  const run = await client.sendMessage(conversation.id, "Read it.", randomUUID());
+  assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(5_000))).output, "Conversation tool called.");
+  const standalone = await client.createRun(bot.id, "Read it.", randomUUID());
+  assert.equal((await client.waitForRun(standalone.id, undefined, AbortSignal.timeout(5_000))).output, "No conversation tool.");
+});
 
 test("an incompatible extension prevents the normal server entry point from accepting requests", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-extension-invalid-"));
@@ -274,7 +325,7 @@ test("switching components preserves grants and idempotency and binds approvals 
 
   const preserved = await startApproval("local", extensionConversation.id);
   const savedContext = await admin.runContext(preserved.run.id);
-  assert.equal(savedContext.strategy.id, "recent-turns");
+  assert.equal(savedContext.strategy.id, "agent-core-full-compact");
   assert.deepEqual(savedContext.modelHistory.history.map(({ input }) => input), [previous.input]);
   const compressor = join(directory, "approval-compressor.mjs");
   await writeFile(compressor, `

@@ -43,7 +43,7 @@ A fresh enqueue has attempt `0`. Eligible retries retain the run ID and create a
 
 ## Context and memory
 
-Private chats pass authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. The default compressor selects recent turns within the configured budget. The optional rolling compressor keeps a source-linked summary alongside exact recent turns and can carry the summary between private runs. A custom compressor can replace either strategy. Run context records the selected policy, budget, and references.
+Private chats pass authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. When older history needs compaction, the default strategy invokes Agent Core's `ContextEngine` with `FullCompactProcessor`. The API validates sources, stores the resulting summary alongside exact recent turns, and can carry the summary between private runs. An extension can replace the host context policy. Run context records the selected policy, budget, and references.
 
 Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. Pin durable preferences and use tags to improve keyword recall. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running.
 

@@ -69,23 +69,12 @@ export class RecentTurns implements ContextCompressor {
   }
 }
 
-function excerpts({ previous, sources, budget }: Parameters<SummarizeContext>[0]): string {
-  const clip = (text: string, length: number) => text.length > length ? text.slice(0, length).toWellFormed() + "…" : text;
-  const perSource = Math.max(24, Math.floor(budget / Math.min(sources.length || 1, 8) / 2));
-  const selected = sources.length > 8 ? [...sources.slice(0, 2), ...sources.slice(-6)] : sources;
-  const lines = selected.map(({ kind, value }) => kind === "turn"
-    ? `User: ${clip(value.input, perSource)} | Bot: ${clip(value.output, perSource)}`
-    : `${value.authorKind === "user" ? "User" : "Bot"} ${value.authorName}: ${clip(value.text, perSource)}`);
-  if (previous) lines.unshift(clip(previous.text, Math.floor(budget / 2)));
-  return lines.join("\n");
-}
-
-/** Keeps exact recent turns and rolls older, authorized turns into one source-linked summary. */
+/** Selects authorized history for the engine and keeps the source-linked result. */
 export class RollingSummary implements ContextCompressor {
   readonly reuseSummary = true as const;
   private readonly recent = new RecentTurns();
 
-  constructor(private summarize: SummarizeContext = excerpts, readonly id = "rolling-summary", readonly version = "1") {}
+  constructor(private summarize: SummarizeContext, readonly id = "rolling-summary", readonly version = "1") {}
 
   async compact(history: readonly ContextSource[], budget: number, signal?: AbortSignal,
                 previous?: ContextSummary): Promise<ContextFragment[]> {
@@ -94,11 +83,20 @@ export class RollingSummary implements ContextCompressor {
     if (exact.length === history.length) return exact;
     const summaryBudget = Math.min(4_000, Math.floor(budget / 3));
     if (summaryBudget < 80) return exact;
-    const keep = this.recent.compact(history.slice(-(maximumFragments - 1)), budget - summaryBudget);
-    const older = history.slice(0, history.length - keep.length).slice(-maxRollingSummarySources);
+    if (previous && previous.sourceIds.every((id, index) => history[index]?.id === id)) {
+      const newer = history.slice(previous.sourceIds.length);
+      if (newer.length < maximumFragments) {
+        const reused: ContextFragment[] = [previous, ...newer.map(({ id }) => ({ kind: "source" as const, sourceId: id }))];
+        if (estimateContextTokens(materializeContext(history, reused)) <= budget) return reused;
+      }
+    }
+    // Leave room for new exact turns before calling the engine again.
+    const keep = this.recent.compact(history.slice(-4), budget - summaryBudget);
+    let older = history.slice(0, history.length - keep.length).slice(-maxRollingSummarySources);
     const covered = previous?.sourceIds.length ?? 0;
     if (!covered || covered > older.length || !previous?.sourceIds.every((id, index) => older[index].id === id)) {
       previous = undefined;
+      older = older.slice(-32);
     }
     const sources = older.slice(previous?.sourceIds.length ?? 0);
     const input = { previous, sources, budget: summaryBudget };

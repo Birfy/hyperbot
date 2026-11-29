@@ -28,7 +28,7 @@ import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
-  ScheduleSource, ToolProvider, WebhookIngress } from "@hyperbot/core";
+  ScheduleSource, ScopedToolProvider, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
 import { failureStage } from "./run-diagnostics.js";
 import { Store } from "./store.js";
@@ -55,7 +55,8 @@ interface Options {
   tools?: ToolRegistry;
   localTools?: ToolProvider;
   toolProviders?: readonly ToolProvider[];
-  toolProviderBindings?: ReadonlyMap<ToolProvider, string>;
+  scopedToolProviders?: readonly ScopedToolProvider[];
+  toolProviderBindings?: ReadonlyMap<ToolProvider | ScopedToolProvider, string>;
   artifacts?: ArtifactStore;
   connector?: ComposioProvider;
   computers?: ComputerManager;
@@ -66,7 +67,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, persistentAgent = false, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), tools: installedTools, identity = nativeIdentity, webhookIngress = nativeWebhookIngress,
-  localTools = new LocalTextTools(), toolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
+  localTools = new LocalTextTools(), toolProviders = [], scopedToolProviders = [], toolProviderBindings, logger = { level: "warn" } }: Options) {
   const features = store.features;
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
@@ -77,7 +78,8 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(features.enabled("local-tools") ? [localTools, ...toolProviders] : []),
     ...(memoryEnabled ? [new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId))] : []),
     ...(desktopTools ? [desktopTools] : []),
-  ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : [])], toolProviderBindings);
+  ], [new TaskMaterialTools(store, artifacts), ...(connector ? [connector] : []),
+    ...(features.enabled("local-tools") ? scopedToolProviders : [])], toolProviderBindings);
   const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
   app.setErrorHandler((error, request, reply) => {

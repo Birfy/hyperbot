@@ -310,12 +310,17 @@ test("native group handoff keeps scoped context and resumes after both processes
     const results = new Map(body.messages.filter(({ role }) => role === "tool")
       .map(({ tool_call_id, content }) => [tool_call_id, content]));
     const judging = body.messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'));
-    const stage = judging ? "participation" : tools.has("delegate") ? "scout" : "writer";
+    const compacting = body.messages.some(({ role, content }) => role === "system" && typeof content === "string"
+      && content.includes("Respond with TEXT ONLY"));
+    const stage = compacting ? "compaction" : judging ? "participation" : tools.has("delegate") ? "scout" : "writer";
     requests.push({ stage, body, results });
     const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] });
     let message = { role: "assistant", content: "The handoff task is complete." };
-    if (judging) {
+    if (compacting) {
+      assert.equal(tools.size, 0);
+      message.content = "<summary>Earlier group history covered the request background.</summary>";
+    } else if (judging) {
       message.content = JSON.stringify({ decision: "ignore", effort: "quick", reason: "fixture" });
     } else if (stage === "scout") {
       if (!results.has("current-group")) message = call("current-group", "search_group_messages", { query: "history-seed" });
@@ -447,6 +452,7 @@ test("native group handoff keeps scoped context and resumes after both processes
   const judging = requests.filter(({ stage }) => stage === "participation");
   const scoutCalls = requests.filter(({ stage }) => stage === "scout");
   const writerCalls = requests.filter(({ stage }) => stage === "writer");
+  assert(requests.some(({ stage }) => stage === "compaction"));
   assert.equal(judging.length, 2);
   const contents = ({ body }) => body.messages.map(({ content }) => content).join("\n");
   assert(contents(scoutCalls[0]).includes(before));

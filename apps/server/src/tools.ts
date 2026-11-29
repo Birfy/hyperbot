@@ -9,7 +9,7 @@ import { isWorkerMessage } from "./worker-protocol.js";
 
 type LocalTool = { kind: "local"; definition: ToolDefinition; provider: ToolProvider; binding?: string };
 type RegisteredTool = LocalTool & { validate: ValidateFunction };
-export type ToolOffer = LocalTool | (BoundTool & { kind: "scoped"; provider: ScopedToolProvider });
+export type ToolOffer = LocalTool | (BoundTool & { kind: "scoped"; provider: ScopedToolProvider; originalBinding?: string });
 
 export function sameToolContract(original: ToolDefinition | undefined, current: ToolDefinition): boolean {
   return !!original && original.name === current.name && original.version === current.version
@@ -21,7 +21,7 @@ export class ToolRegistry {
   private readonly scopedValidators = new Map<string, ValidateFunction>();
 
   constructor(providers: readonly ToolProvider[], private scoped: readonly ScopedToolProvider[] = [],
-              bindings?: ReadonlyMap<ToolProvider, string>) {
+              private bindings?: ReadonlyMap<ToolProvider | ScopedToolProvider, string>) {
     const schemas = new Ajv({ strict: false });
     for (const provider of providers) {
       for (const definition of provider.definitions()) {
@@ -54,11 +54,15 @@ export class ToolRegistry {
       && (!provider.available || provider.available(definition.name, scope)));
     const names = new Set(offers.map(({ definition }) => definition.name));
     for (const provider of this.scoped) {
+      const namespace = this.bindings?.get(provider);
       for (const offer of provider.definitions(scope)) {
         const name = offer.definition.name;
         if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || names.has(name)) throw new Error("Duplicate scoped tool");
+        if (namespace && (!isWorkerMessage("ToolDefinition", offer.definition) || typeof offer.binding !== "string"
+          || !offer.binding || offer.binding.length > 512)) throw new Error("Invalid scoped extension tool");
         names.add(name);
-        offers.push({ ...offer, kind: "scoped", provider });
+        offers.push({ ...offer, kind: "scoped", provider,
+          ...(namespace ? { originalBinding: offer.binding, binding: JSON.stringify([namespace, offer.binding]) } : {}) });
       }
     }
     return offers;
@@ -79,7 +83,10 @@ export class ToolRegistry {
   async execute(offer: ToolOffer, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     context.signal.throwIfAborted();
     if (!this.valid(offer, parameters)) throw new Error("Invalid tool request");
-    if (offer.kind === "scoped") return offer.provider.execute(offer, parameters, context);
+    if (offer.kind === "scoped") {
+      return offer.provider.execute(offer.originalBinding === undefined ? offer : { definition: offer.definition, binding: offer.originalBinding },
+        parameters, context);
+    }
     return offer.provider.execute(offer.definition.name, parameters, context);
   }
 }

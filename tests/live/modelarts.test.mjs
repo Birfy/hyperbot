@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,17 +12,28 @@ import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { Store } from "../../apps/server/dist/store.js";
 import { localAdmin } from "../../apps/server/dist/access.js";
 import { openPersonalBot } from "../../examples/personal-profile.mjs";
-import { modelArtsSettings } from "../support/live-dependencies.mjs";
+import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
 
 test("Huawei Cloud recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+  const cloud = modelArtsSettings();
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));
   const database = join(folder, "history.sqlite");
   const answer = `BOX-${randomInt(100000, 999999)}`;
+  let nativeModelCall = false;
+  const relay = createServer(async (request, response) => {
+    const raw = Buffer.concat(await Array.fromAsync(request));
+    const body = JSON.parse(raw);
+    const isCompaction = body.messages.some(({ role, content }) => role === "system" && typeof content === "string"
+      && content.includes("Respond with TEXT ONLY")) && !body.tools?.length;
+    const forwarded = await forwardModelArts(cloud, request, response, raw, body);
+    if (forwarded && isCompaction) nativeModelCall = true;
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => relay.close(resolve)));
   const store = new Store(database);
   let conversation, oldRunId;
   try {
@@ -45,19 +57,21 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
     await rm(folder, { recursive: true, force: true });
   });
   worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "workers/agent/worker.py", {
-    HYPERBOT_MODEL: model, HYPERBOT_MODEL_KEY: key, HYPERBOT_MODEL_URL: url.href, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
+    HYPERBOT_MODEL: cloud.model, HYPERBOT_MODEL_KEY: "loopback-live-relay",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${relay.address().port}/v1`, HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken,
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
   server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_MODEL_KEY: "", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
-    HYPERBOT_CONTEXT_COMPRESSION: "rolling", HYPERBOT_CONTEXT_TOKEN_BUDGET: "1800",
+    HYPERBOT_CONTEXT_TOKEN_BUDGET: "4000",
   }, "Hyperbot API listening at ", { includeDiagnostics: false });
   const client = new HyperbotClient(server.address, token);
   const run = await client.sendMessage(conversation.id, "What reference code did I give earlier? Reply with only the code.", randomUUID());
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(95_000));
   assert.equal(result.state, "succeeded", result.error);
   const context = await client.runContext(run.id);
-  assert.equal(context.strategy.id, "rolling-summary");
+  assert(nativeModelCall, "Agent Core's native compactor must call the real Huawei model");
+  assert.equal(context.strategy.id, "agent-core-full-compact");
   assert(context.fragments[0].sourceIds.includes(oldRunId));
   assert(context.modelHistory.historySummaries[0].includes(answer));
   assert(!context.modelHistory.history.some(({ input, output }) => input.includes(answer) || output.includes(answer)));

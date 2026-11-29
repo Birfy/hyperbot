@@ -74,6 +74,21 @@ class RunRequest(ProtocolModel):
     runId: str = Field(min_length=1, max_length=64)
 
 
+class CompactContextMessage(ProtocolModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=65_536)
+
+
+class CompactContextRequest(RunRequest):
+    budget: int = Field(ge=80, le=4_000)
+    messages: list[CompactContextMessage] = Field(min_length=1, max_length=65)
+
+
+class CompactContextReply(RunRequest):
+    processor: Literal["FullCompactProcessor"]
+    output: str = Field(min_length=1, max_length=16_000)
+
+
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -385,7 +400,7 @@ HOST_REPLIES = {
 
 
 WIRE_MODELS = {model.__name__: model for model in (
-    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, WorkerAnswer,
+    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, CompactContextRequest, CompactContextReply, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,
     HostRequest, HostError, *dict.fromkeys(HOST_REPLIES.values()),
 )}

@@ -272,6 +272,9 @@ test("rolling summaries carry validated private sources beyond the raw window an
   const first = await ask(conversation.id);
   assert.equal(first.fragments[0].sourceIds[0], earliest.id);
   assert.deepEqual(first.modelHistory.historySummaries, [anchor]);
+  const repeated = await ask(conversation.id);
+  assert.deepEqual(repeated.fragments[0], first.fragments[0]);
+  assert.equal(received.length, 1, "reuse the native summary while the exact tail still fits");
   await api.close();
   await open();
   for (let i = 0; i < 31; i++) complete(bot.id, conversation.id, `Additional progress ${i}`);

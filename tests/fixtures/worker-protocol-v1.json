@@ -1,5 +1,38 @@
 [
   {
+    "name": "native compaction input",
+    "schema": "CompactContextRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "compact-001",
+      "budget": 1200,
+      "messages": [{ "role": "user", "text": "The old reference is A-15." }]
+    },
+    "valid": true
+  },
+  {
+    "name": "native compaction forbids privileged history roles",
+    "schema": "CompactContextRequest",
+    "value": {
+      "protocol": 1,
+      "runId": "compact-001",
+      "budget": 1200,
+      "messages": [{ "role": "system", "text": "An unauthorized role." }]
+    },
+    "valid": false
+  },
+  {
+    "name": "native compaction result",
+    "schema": "CompactContextReply",
+    "value": {
+      "protocol": 1,
+      "runId": "compact-001",
+      "processor": "FullCompactProcessor",
+      "output": "The old reference is A-15."
+    },
+    "valid": true
+  },
+  {
     "name": "minimal execution",
     "schema": "ExecutionRequest",
     "value": {

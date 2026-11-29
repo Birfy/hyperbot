@@ -188,6 +188,104 @@
       "title": "Bot",
       "type": "object"
     },
+    "CompactContextMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 65536,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "title": "CompactContextMessage",
+      "type": "object"
+    },
+    "CompactContextReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "processor": {
+          "const": "FullCompactProcessor",
+          "title": "Processor",
+          "type": "string"
+        },
+        "output": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "processor",
+        "output"
+      ],
+      "title": "CompactContextReply",
+      "type": "object"
+    },
+    "CompactContextRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "budget": {
+          "maximum": 4000,
+          "minimum": 80,
+          "title": "Budget",
+          "type": "integer"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/CompactContextMessage"
+          },
+          "maxItems": 65,
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "budget",
+        "messages"
+      ],
+      "title": "CompactContextRequest",
+      "type": "object"
+    },
     "Continuation": {
       "additionalProperties": false,
       "properties": {

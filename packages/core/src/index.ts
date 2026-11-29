@@ -63,6 +63,7 @@ export interface ToolProvider {
 export interface BoundTool { definition: ToolDefinition; binding: string }
 
 export interface ScopedToolProvider {
+  readonly implementation?: Readonly<ContextStrategy>;
   definitions(scope: ToolScope): readonly BoundTool[];
   execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }

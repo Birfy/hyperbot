@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ScheduleSource, ServerExtensionV1, ToolProvider } from "@hyperbot/core";
+import type { ScheduleSource, ScopedToolProvider, ServerExtensionV1, ToolProvider } from "@hyperbot/core";
 
 const componentId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -34,8 +34,9 @@ function hasIdentity(value: unknown): value is { id: string; version: string } {
   return typeof id === "string" && typeof version === "string" && componentId.test(id) && componentId.test(version);
 }
 
-function extensionTools(extension: ServerExtensionV1): ToolProvider[] {
-  return [...(extension.localTools ? [extension.localTools] : []), ...(extension.toolProviders ?? [])];
+function extensionTools(extension: ServerExtensionV1): (ToolProvider | ScopedToolProvider)[] {
+  return [...(extension.localTools ? [extension.localTools] : []), ...(extension.toolProviders ?? []),
+    ...(extension.scopedToolProviders ?? [])];
 }
 
 export async function loadServerExtension(path?: string): Promise<ServerExtensionV1 | undefined> {
@@ -46,7 +47,7 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
     throw new Error("Server extension requires apiVersion 1, an ID and a version");
   }
   for (const key of Object.keys(loaded)) {
-    if (![...Object.keys(methods), "apiVersion", "id", "version", "toolProviders", "scheduleSource"].includes(key)) {
+    if (![...Object.keys(methods), "apiVersion", "id", "version", "toolProviders", "scopedToolProviders", "scheduleSource"].includes(key)) {
       throw new Error(`Unknown server extension component: ${key}`);
     }
   }
@@ -57,9 +58,11 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
       throw new Error(`Invalid server extension component: ${key}`);
     }
   }
-  if (loaded.toolProviders !== undefined && (!Array.isArray(loaded.toolProviders)
-    || loaded.toolProviders.some((provider) => !hasMethods(provider, methods.localTools)))) {
-    throw new Error("Invalid server extension component: toolProviders");
+  for (const key of ["toolProviders", "scopedToolProviders"] as const) {
+    const providers = loaded[key];
+    if (providers !== undefined && (!Array.isArray(providers) || providers.some((provider) => !hasMethods(provider, methods.localTools)))) {
+      throw new Error(`Invalid server extension component: ${key}`);
+    }
   }
   const providerIds = new Set<string>();
   for (const provider of extensionTools(loaded)) {
@@ -113,7 +116,8 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
   const components: ServerComponents = {};
   const owners = new Map<string, string>();
   const toolProviders = [];
-  const toolProviderBindings = new Map<ToolProvider, string>();
+  const scopedToolProviders = [];
+  const toolProviderBindings = new Map<ToolProvider | ScopedToolProvider, string>();
   for (const path of paths) {
     const extension = (await loadServerExtension(path))!;
     if (modules.has(extension.id)) throw new Error(`Duplicate server extension ID: ${extension.id}`);
@@ -127,6 +131,7 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
       Object.assign(components, { [slot]: component });
     }
     toolProviders.push(...extension.toolProviders ?? []);
+    scopedToolProviders.push(...extension.scopedToolProviders ?? []);
     for (const provider of extensionTools(extension)) {
       const implementation = provider.implementation;
       const identity = implementation
@@ -136,6 +141,7 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
     }
   }
   if (toolProviders.length) Object.assign(components, { toolProviders });
+  if (scopedToolProviders.length) Object.assign(components, { scopedToolProviders });
   const retriever = components.memoryRetriever;
   const retrieverOwner = owners.get("memoryRetriever");
   const retrieverVersion = retrieverOwner && modules.get(retrieverOwner);

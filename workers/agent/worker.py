@@ -32,7 +32,7 @@ from openjiuwen.core.session.stream.emitter import StreamEmitter
 from openjiuwen.core.session.stream.manager import StreamWriterManager
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 from worker_protocol import (
-    AnswerFrame, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
+    AnswerFrame, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     ResumeRequest, RunRequest, WorkerAnswer, WorkerError, WorkerPause,
 )
 
@@ -442,6 +442,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         routes = {
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
+            "/internal/v1/compact-context": (CompactContextRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/discard": (Continuation, self.runtime.discard),
@@ -453,7 +454,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 4_000_000 if self.path in {"/internal/v1/resume", "/internal/v1/continuation"} else 307200
+            limit = (4_000_000 if self.path in {"/internal/v1/resume", "/internal/v1/continuation"}
+                     else 16 * 1024 * 1024 if self.path == "/internal/v1/compact-context" else 307200)
             if not 0 < size <= limit:
                 self.send_error_reply(413, "invalid_body_size")
                 return
@@ -472,7 +474,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
-            if is_step:
+            if isinstance(request, CompactContextRequest):
+                from context_compaction import PROCESSOR, compact_history
+                native = compact_history(request, self.runtime.model_name, self.runtime.api_base, self.runtime.api_key)
+                output = self.await_worker(asyncio.wait_for(native, timeout=21), 22)
+                response = CompactContextReply(protocol=1, runId=request.runId, output=output, processor=PROCESSOR)
+            elif is_step:
                 streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
                 receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint, streaming), 2)
