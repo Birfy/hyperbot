@@ -367,6 +367,7 @@ export class Store implements MemoryStore {
     const summary = runSummary(row, principal.userId);
     const stage = this.latestFailureStage(row.id, row.state, row.error);
     return { ...summary, ...(stage ? { failureStage: stage } : {}),
+      ...(row.parentRunId ? { canRetryHandoff: this.mayRetryHandoff(row, principal) } : {}),
       ...(this.mayRetryAutomation(summary.run, principal) ? { canRetryAutomation: true } : {}) };
   }
 
@@ -1039,12 +1040,8 @@ export class Store implements MemoryStore {
       if (this.db.get("SELECT 1 FROM handoff_retries WHERE run_id = ? AND request_key = ?", runId, key)) {
         return { run: this.getRun(runId)!, created: false };
       }
-      const parent = child.parentRunId && this.runRecord(child.parentRunId);
-      if (!parent || child.state !== "failed" || parent.state !== "failed" || !this.authorized(parent) || !this.authorized(child)
-        || child.desktopInputStarted || this.tools.hasNonReplayableCalls(runId)
-        || this.db.get("SELECT 1 FROM run_leases WHERE run_id IN (?, ?)", runId, parent.id)) {
-        return "unavailable";
-      }
+      const parent = this.handoffRetryParent(child);
+      if (!parent) return "unavailable";
       this.db.prepare("INSERT INTO handoff_retries VALUES (?, ?)").run(runId, key);
       const restart = this.db.prepare(`UPDATE runs SET state = ?, error = NULL, output = NULL, desktop_revision = NULL,
         execution_attempt = execution_attempt + 1 WHERE id = ?`);
@@ -1054,6 +1051,24 @@ export class Store implements MemoryStore {
       this.addEvent(runId, "queued");
       return { run: this.getRun(runId)!, created: true };
     });
+  }
+
+  private mayRetryHandoff(run: SummaryRow, principal: Principal): boolean {
+    if (run.state !== "failed" || run.ownerId !== principal.userId) return false;
+    const child = this.runRecord(run.id);
+    return !!child && !!this.handoffRetryParent(child);
+  }
+
+  private handoffRetryParent(child: RunRecord): RunRecord | undefined {
+    if (!child.parentRunId || child.state !== "failed" || this.blockedExecution(child)
+      || !this.authorized(child) || child.desktopInputStarted || this.tools.hasNonReplayableCalls(child.id)) return undefined;
+    const parent = this.runRecord(child.parentRunId);
+    if (parent?.state !== "failed" || this.blockedExecution(parent) || !this.authorized(parent)) return undefined;
+    // A plain execution failure can be retried while the old continuation is discarded.
+    // Claiming the retry still requires the child's previous lease to be released.
+    if (child.error !== "execution_failed"
+      && this.db.get("SELECT 1 FROM run_leases WHERE run_id IN (?, ?)", child.id, parent.id)) return undefined;
+    return parent;
   }
 
   private mayRetryAutomation(run: Pick<Run, "id" | "state" | "triggerSource">, principal: Principal): boolean {

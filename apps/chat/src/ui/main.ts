@@ -14,6 +14,7 @@ type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
   messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
   artifacts: Map<string, Artifact[]>; pendingReplies: Map<string, string>; refreshingRuns: Set<string>; before: string | null;
+  retryableHandoffs: Set<string>;
   references: Map<string, ArtifactReference>;
   quote?: MessageQuote;
   events?: EventFeed; reload?: ReturnType<typeof setTimeout>;
@@ -149,7 +150,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
   const current: Thread = {
     ...selection, name: target.name, conversations: [], members: [], mentions: new Set(), handoff: "", before: null,
     messages: new Map(), runs: new Map(), source: new Map(), artifacts: new Map(), pendingReplies: new Map(),
-    refreshingRuns: new Set(), references: new Map(),
+    refreshingRuns: new Set(), retryableHandoffs: new Set(), references: new Map(),
   };
   thread = current;
   root.querySelector(".layout")?.classList.remove("nav-open");
@@ -182,7 +183,11 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
       drawHeader(current);
       drawMentions(current);
       drawLog(current);
-      void refreshArtifacts(current, Array.from(current.runs.values()).slice(-8).map(({ id }) => id));
+      const runs = Array.from(current.runs.values());
+      void refreshArtifacts(current, runs.slice(-8).map(({ id }) => id));
+      for (const run of runs.slice(0, -8)) {
+        if (run.parentRunId && run.state === "failed") void refreshGroupRun(current, run.id);
+      }
       subscribe(current, `${path}/events`, page.eventCursor);
     }
     if (thread === current) {
@@ -430,13 +435,28 @@ function subscribe(current: Thread, path: string, cursor = 0) {
 async function refreshGroupRun(current: Thread, id: string) {
   if (current.refreshingRuns.has(id)) return;
   current.refreshingRuns.add(id);
+  const previous = current.runs.get(id);
+  const path = `/api/runs/${segment(id)}`;
   try {
-    const snapshot = await api<Run>(`/api/runs/${segment(id)}`);
+    const summary = previous?.parentRunId && previous.state === "failed" && has("handoff-retry")
+      ? await api<RunSummary>(path + "/summary") : undefined;
+    const snapshot = summary?.run ?? await api<Run>(path);
     if (thread !== current) return;
-    current.runs.set(id, mergeRunPreview(snapshot, current.runs.get(id)));
+    const latest = current.runs.get(id);
+    if (latest?.state !== previous?.state && snapshot.state !== latest?.state) return;
+    if (summary && (summary.canRetryHandoff ?? (summary.canManage && !summary.delegated)) && snapshot.state === "failed") {
+      current.retryableHandoffs.add(id);
+    } else current.retryableHandoffs.delete(id);
+    current.runs.set(id, mergeRunPreview(snapshot, latest));
     drawLog(current);
   } catch { /* A later event or reopening the group can refresh the snapshot. */ }
-  finally { current.refreshingRuns.delete(id); }
+  finally {
+    current.refreshingRuns.delete(id);
+    const latest = current.runs.get(id);
+    if (thread === current && previous?.state !== "failed" && latest?.state === "failed" && latest.parentRunId) {
+      void refreshGroupRun(current, id);
+    }
+  }
 }
 
 function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "group.run.output_changed" }>) {
@@ -450,6 +470,7 @@ function applyGroupEvent(current: Thread, event: Exclude<GroupEvent, { type: "gr
   } else {
     const { run } = event;
     const old = current.runs.get(run.id);
+    if (run.state !== "failed") current.retryableHandoffs.delete(run.id);
     current.runs.set(run.id, {
       conversationId: null, groupId: current.id, input: current.messages.get(event.sourceMessageId)?.text ?? "",
       output: null, error: null, ...old, ...run,
@@ -474,6 +495,7 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
     const [artifacts, deliveries] = await Promise.all([
       api<Artifact[]>(`${path}/artifacts`).catch(() => undefined),
       shouldCheckReply ? api<ResultDelivery[]>(`${path}/deliveries`).catch(() => undefined) : undefined,
+      current.kind === "group" && run?.parentRunId && run.state === "failed" ? refreshGroupRun(current, id) : undefined,
     ]);
     if (artifacts) current.artifacts.set(id, artifacts);
     if (deliveries) {
@@ -545,7 +567,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared) ? desktopButton(run.botId, nameOf(run.botId), run.id) : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
-      ${owned && has("handoff-retry") && run.parentRunId && run.state === "failed"
+      ${owned && run.state === "failed" && current.retryableHandoffs.has(run.id)
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">文件</button>` : ""}
     </div></div>

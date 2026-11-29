@@ -227,6 +227,21 @@ test("handoff restart keeps a queued child and atomically resolves an interrupte
   assert(store.tools.hasUnknownCalls(writingChild.id));
   store.releaseRunLease(writingChild);
   assert.equal(store.retryHandoff(writingChild.id, "unsafe-retry", localAdmin), "unavailable");
+
+  const reversible = enqueue("Retry after a model failure");
+  const failedChild = store.claim();
+  assert.equal(failedChild.id, reversible.childRunId);
+  store.finish(failedChild.id, "failed", null, "execution_failed");
+  assert.equal(store.visibleRunSummary(failedChild.id, localAdmin).canRetryHandoff, true);
+  const retry = store.retryHandoff(failedChild.id, "safe-retry", localAdmin);
+  assert.deepEqual([retry.run.id, retry.run.state, retry.run.attempt], [failedChild.id, "queued", 1]);
+  assert.equal(store.claim(), undefined);
+  store.releaseRunLease(failedChild);
+  const nextAttempt = store.claim();
+  assert.deepEqual([nextAttempt.id, nextAttempt.attempt], [failedChild.id, 1]);
+  store.finish(nextAttempt.id, "succeeded", "recovered", null);
+  store.releaseRunLease(nextAttempt);
+  assert.equal(store.getRun(reversible.id).output, "recovered");
 });
 
 test("disabling an application closes its stream and rejects its pending execution and publication", async (t) => {

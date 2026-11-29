@@ -284,6 +284,7 @@ export interface RunSummary {
   canManage: boolean;
   failureStage?: RunFailureStage;
   delegated?: true;
+  canRetryHandoff?: boolean;
   canRetryAutomation?: true;
 }
 export interface RunPage { items: RunSummary[]; before: string | null }

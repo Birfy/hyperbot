@@ -124,6 +124,8 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   assert.equal(omitted.id, omittedId);
   assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
   assert.deepEqual(await observer.listInputArtifacts(child.id), []);
+  assert.equal((await owner.runSummary(child.id)).canRetryHandoff, true);
+  assert.equal((await observer.runSummary(child.id)).canRetryHandoff, false);
   await assert.rejects(observer.retryHandoff(child.id, randomUUID()), { status: 404 });
   await assert.rejects(observer.downloadArtifact(chosen.id), { status: 404 });
   assert.equal(await (await owner.downloadArtifact(chosen.id)).text(), chosenText);
@@ -142,6 +144,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   assert.equal((await owner.runContext(child.id, 0)).attempt, 0);
   assert.equal((await owner.runContext(child.id)).attempt, 1);
   assert.equal((await owner.retryHandoff(child.id, retryKey)).state, "succeeded");
+  assert.equal((await owner.runSummary(child.id)).canRetryHandoff, false);
   const states = (await Array.fromAsync(owner.events(child.id))).filter(({ type }) => type === "run.state_changed");
   assert.deepEqual(states.filter(({ state }) => state === "failed" || state === "succeeded")
     .map(({ state, attempt }) => [state, attempt ?? 0]), [["failed", 0], ["succeeded", 1]]);

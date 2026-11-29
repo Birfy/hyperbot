@@ -27,6 +27,8 @@ function tool(id, name, args) {
 async function fixtureModel(t) {
   let requests = 0;
   let failAutomation = true;
+  let failHandoff = true;
+  let handoffTarget;
   const releaseReply = Promise.withResolvers();
   t.after(() => releaseReply.resolve());
   const server = createServer(async (request, response) => {
@@ -34,7 +36,12 @@ async function fixtureModel(t) {
     for await (const chunk of request) bytes.push(chunk);
     const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
     const { messages } = body;
-    const user = messages.find(({ role }) => role === "user")?.content;
+    if (messages.some(({ content }) => typeof content === "string" && content.includes("只输出一个 JSON 对象"))) {
+      modelReply(response, body, { role: "assistant", content: '{"decision":"respond","effort":"quick","reason":"fixture"}' },
+        { id: `judge-${++requests}`, model: "workbench-model" });
+      return;
+    }
+    const user = messages.findLast(({ role }) => role === "user")?.content;
     const context = typeof user === "string" && user.startsWith("{") ? JSON.parse(user) : { current_request: user };
     const input = context.current_request;
     const previous = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
@@ -70,6 +77,25 @@ async function fixtureModel(t) {
         return;
       }
       message = { role: "assistant", content: "自动化已补跑。" };
+    } else if (input === "接力生成简报") {
+      const saved = messages.find(({ tool_call_id }) => tool_call_id === "stage-file");
+      if (!saved) message = tool("stage-file", "save_text_artifact", {
+        name: "阶段材料.md", text: "# 阶段材料\n", format: "markdown",
+      });
+      else message = tool("pass-stage", "delegate", {
+        bot_id: handoffTarget,
+        instruction: "用阶段材料完成简报", summary: "继续处理阶段材料。",
+        artifact_ids: [String(saved.content).match(/Artifact ID: ([a-f0-9-]{36})/)?.[1]],
+      });
+    } else if (input === "用阶段材料完成简报") {
+      if (failHandoff) {
+        failHandoff = false;
+        response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
+          error: { type: "invalid_request_error", message: "fixture fails the first handoff" },
+        }));
+        return;
+      }
+      message = { role: "assistant", content: "接手任务已完成。" };
     }
     modelReply(response, body, message, {
       id: `chatcmpl-workbench-${++requests}`, model: "workbench-model", usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
@@ -77,7 +103,8 @@ async function fixtureModel(t) {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  return { base: `http://127.0.0.1:${server.address().port}/v1`, releaseReply: releaseReply.resolve };
+  return { base: `http://127.0.0.1:${server.address().port}/v1`, releaseReply: releaseReply.resolve,
+    setHandoffTarget(id) { handoffTarget = id; } };
 }
 
 async function submitTask(page, input, attach = false) {
@@ -120,7 +147,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const baseUrl = await server.listen({ host: "127.0.0.1", port: 0 });
   const admin = new HyperbotClient(baseUrl, ownerKey);
   const owner = await admin.createUser("Taylor");
-  const chatApp = await admin.createApplication("Chat browser", ["bots"]);
+  const chatApp = await admin.createApplication("Chat browser", ["bots", "groups"]);
   const taskApp = await admin.createApplication("Task browser", ["bots", "groups", "computers"]);
   const chatCredential = await admin.issueAppCredential(chatApp.id, owner.id);
   const taskCredential = await admin.issueAppCredential(taskApp.id, owner.id);
@@ -253,6 +280,58 @@ test("task workbench and chat continue the same authorized Agent Core run across
   await page.getByText("自动化已补跑。", { exact: true }).waitFor();
   await page.locator("#timeline").getByText(/执行器返回失败/).waitFor();
   assert.equal((await sdk.getRun(occurrence.runId)).attempt, 1);
+
+  const editor = await sdk.createBot("Editor", "Finish briefs from stage files.");
+  model.setHandoffTarget(editor.id);
+  await sdk.addGroupMember(group.id, "bot", editor.id);
+  const { runs: [handoff] } = await sdk.postGroupMessage(group.id, {
+    input: "接力生成简报", mentionedBotIds: [bot.id], handoffBotId: editor.id,
+  }, randomUUID());
+  await page.goto(`${taskUrl}/#run/${handoff.id}`);
+  await page.getByRole("button", { name: "允许这一次" }).click();
+  const failedHandoff = await sdk.waitForRun(handoff.id, undefined, AbortSignal.timeout(12_000));
+  assert.equal(failedHandoff.state, "failed", worker.diagnostics());
+  assert(failedHandoff.childRunId);
+  const childId = failedHandoff.childRunId;
+  const [stage] = await sdk.listArtifacts(handoff.id);
+  assert.equal(stage.name, "阶段材料.md");
+  assert.equal((await sdk.runSummary(childId)).canRetryHandoff, true);
+
+  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
+  await page.getByRole("button", { name: "查看接手任务" }).click();
+  assert(page.url().endsWith(`#run/${childId}`));
+  await page.getByRole("heading", { name: "输入文件" }).waitFor();
+  await page.getByRole("button", { name: "预览 阶段材料.md" }).click();
+  const stagePreview = page.getByRole("dialog", { name: "阶段材料.md" });
+  await stagePreview.getByRole("link", { name: "下载文件" }).waitFor();
+  assert.equal(await stagePreview.locator("pre").textContent(), "# 阶段材料\n");
+  await stagePreview.getByRole("button", { name: "关闭" }).click();
+
+  await chatPage.goto(`${chatUrl}/?view=group#group/${group.id}`);
+  const childCard = chatPage.locator(`[data-run-id="${childId}"]`);
+  await childCard.getByRole("button", { name: "重试接手" }).waitFor();
+  await sdk.removeGroupMember(group.id, "bot", editor.id);
+  assert.equal((await sdk.runSummary(childId)).canRetryHandoff, false);
+  await chatPage.reload();
+  await childCard.getByText("执行失败", { exact: true }).waitFor();
+  await page.reload();
+  await page.locator("#detail-heading").getByText("执行失败", { exact: true }).waitFor();
+  assert.equal(await childCard.getByRole("button", { name: "重试接手" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "重试接手" }).count(), 0);
+  assert.equal(await page.getByRole("heading", { name: "输入文件" }).count(), 0);
+  await page.getByRole("button", { name: "查看上游任务" }).click();
+  await page.getByRole("link", { name: /阶段材料\.md/ }).waitFor();
+
+  await sdk.addGroupMember(group.id, "bot", editor.id);
+  await page.getByRole("button", { name: "查看接手任务" }).click();
+  await page.getByRole("button", { name: "重试接手" }).click();
+  await page.getByText("接手任务已完成。", { exact: true }).waitFor();
+  assert.equal((await sdk.getRun(childId)).attempt, 1);
+  assert.deepEqual((await sdk.listInputArtifacts(childId)).map(({ id }) => id), [stage.id]);
+  await page.getByRole("button", { name: "重试投递 群聊回复" }).click();
+  await chatPage.getByText("接手任务已完成。", { exact: true }).waitFor();
+  assert.deepEqual((await sdk.listGroupMessages(group.id)).filter(({ runId }) => runId === childId)
+    .map(({ authorId }) => authorId), [editor.id]);
 
   await linked.click();
   await page.setViewportSize({ width: 390, height: 844 });

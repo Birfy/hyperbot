@@ -218,7 +218,7 @@ async function refreshDetail(current: Selection) {
 function drawDetail(current: Selection) {
   const summary = current.summary;
   if (!summary) return;
-  const { run, botName, canManage, delegated, createdAt, canRetryAutomation, failureStage } = summary;
+  const { run, botName, canManage, delegated, createdAt, canRetryHandoff, canRetryAutomation, failureStage } = summary;
   const canPublish = canManage && !delegated;
   const canReuse = supports("run-input-artifacts");
   const fileActions = { canStartTask: canReuse, canPreview: supports("artifact-preview") };
@@ -233,7 +233,7 @@ function drawDetail(current: Selection) {
     <div class="actions run-controls">
       ${ownedComputer ? desktopButton(run.botId, botName, canManage && !isDone(run.state) ? run.id : undefined) : ""}
       ${canManage && !isDone(run.state) ? `<button type="button" class="quiet" data-cmd="cancel" data-id="${h(run.id)}">停止任务</button>` : ""}
-      ${canPublish && supports("handoff-retry") && run.parentRunId && run.state === "failed"
+      ${supports("handoff-retry") && (canRetryHandoff ?? (canPublish && run.parentRunId && run.state === "failed"))
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}">重试接手</button>` : ""}
       ${canRetryAutomation ? `<button type="button" data-cmd="retry-automation" data-id="${h(run.id)}">重试自动化</button>` : ""}
       ${run.parentRunId ? `<button type="button" data-cmd="select" data-id="${h(run.parentRunId)}">查看上游任务</button>` : ""}
