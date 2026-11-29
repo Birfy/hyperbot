@@ -43,7 +43,7 @@ function fixtureModel(t) {
         { id: "group-participation", model: "chat-fixture" });
       return;
     }
-    const current = messages.findLast(({ role, content }) => role === "user" && typeof content === "string")?.content;
+    const current = messages.findLast(({ role, content }) => role === "user" && typeof content === "string" && !content.startsWith("[STEERING] "))?.content;
     let prompt = current;
     if (current?.startsWith("{")) {
       try { prompt = JSON.parse(current).current_request ?? current; } catch { /* plain text */ }
@@ -697,8 +697,11 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
       return commit();
     },
   });
+  let steeringGrant;
   const base = createApi({
     store, token: adminToken, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+    steeringPolicy: { id: "browser-steering-fixture", version: "1", permits: (scope) => !!steeringGrant
+      && scope.userId === steeringGrant.userId && scope.botId === steeringGrant.botId && scope.appId === steeringGrant.appId },
     compressor: new RecentTurns(), memories: store, retriever: new KeywordMemories(), computers: new ComputerManager(store, backend),
   });
   t.after(() => base.close());
@@ -749,6 +752,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
 
   await addBot(page, "Atlas", "You are Atlas. Collect and verify input.");
   const atlas = (await userClient.listBots()).find(({ name }) => name === "Atlas");
+  steeringGrant = { botId: atlas.id, userId: user.id, appId: appEntry.id };
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Atlas settings" });
   for (const toolName of ["Ask the user", "Deliver a text file", "Request human takeover"]) {
@@ -793,9 +797,19 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   assert(Number.isFinite(questionPersistedAt) && questionVisibleAt >= questionPersistedAt);
   await page.reload();
   await page.getByText("What file format should I use?", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add instruction" }).click();
+  const steering = page.getByRole("dialog", { name: "Add instruction" });
+  const instruction = "Please include the verified figures.";
+  await steering.getByLabel("Instruction", { exact: true }).fill(instruction);
+  await steering.getByRole("button", { name: "Send instruction" }).click();
+  await steering.getByText("Queued", { exact: false }).waitFor();
+  const [queuedInstruction] = await userClient.runSteering(run.id);
+  assert.deepEqual([queuedInstruction.text, queuedInstruction.status], [instruction, "pending"]);
+  await steering.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Markdown", exact: true }).click();
   const approval = page.getByRole("region", { name: "Approval required" });
   await approval.getByRole("button", { name: "Allow once" }).waitFor();
+  assert.equal((await userClient.runSteering(run.id))[0].status, "received");
   await page.screenshot({ path: join(output, "desktop-approval.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await approval.getByRole("button", { name: "Allow once" }).evaluate((button) => button.scrollIntoView({ block: "nearest" }));

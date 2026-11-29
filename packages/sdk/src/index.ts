@@ -1,6 +1,6 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
-  type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
+  type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotModelCatalog, BotShare, BotTool,
   ComputerInput, ComputerLease, ComputerTakeoverTarget, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
@@ -535,6 +535,15 @@ export class HyperbotClient {
   runContext(id: string, attempt?: number): Promise<RunContext> {
     const suffix = attempt === undefined ? "" : `?attempt=${encodeURIComponent(String(attempt))}`;
     return this.request(`/v1/runs/${encodeURIComponent(id)}/context${suffix}`);
+  }
+
+  steerRun(runId: string, text: string, key: string, expectedAttempt?: number): Promise<RunSteeringReceipt> {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/steering`, { text, expectedAttempt }, key);
+  }
+
+  runSteering(runId: string, attempt?: number): Promise<RunSteeringReceipt[]> {
+    const query = attempt === undefined ? "" : `?attempt=${encodeURIComponent(String(attempt))}`;
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/steering${query}`);
   }
 
   async cancelRun(id: string, expectedAttempt?: number): Promise<Run> {

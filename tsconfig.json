@@ -45,6 +45,9 @@
     },
     {
       "path": "./packages/mcp"
+    },
+    {
+      "path": "./packages/steering"
     }
   ]
 }

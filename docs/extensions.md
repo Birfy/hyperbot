@@ -123,6 +123,23 @@ Agent Core applies guidance in `before_model_call` and rejects matching calls in
 
 A downstream plugin can contribute a synchronous selector to `runHookServices.policies`. It receives only the run scope and should return the same declarative guidance or tool names for the same scope until the policy changes. The Worker receives data over its private protocol. Policy rules grant no tool access and approvals still follow the host flow.
 
+## In-flight instructions
+
+Add a trusted extension that imports `nativeSteeringPlugin` from `@hyperbot/steering` and includes it in the profile's plugins. Each grant identifies a Bot and human task owner. Set `applicationId`, `groupId` or `automationSource` to grant the corresponding scope. Omitted values select the local application, a private run and a chat or direct task. A custom plugin can provide `steeringServices.policy` with an ID, version and a `permits(scope)` function. Use a new version when changing a policy's behavior.
+
+```ts
+import { nativeSteeringPlugin } from "@hyperbot/steering";
+
+export default {
+  apiVersion: 1, id: "my-steering", version: "1",
+  plugins: [nativeSteeringPlugin([{ botId: "your-bot-id", userId: "local-owner" }])],
+};
+```
+
+Chat shows **Add instruction** on active tasks when the profile advertises `run-steering`. Applications can check `runSummary(id).canSteer`, submit via `steerRun(runId, text, idempotencyKey, expectedAttempt)`, and read `runSteering(runId, attempt)`. Each attempt accepts up to eight text instructions of 2,000 characters each.
+
+The host stores accepted instructions in order and Agent Core reads them at model boundaries. An instruction queued while a task waits for an answer or approval is delivered when that task resumes. The existing question or approval keeps its own answer and permission controls. An update can supersede a newly proposed tool call before dispatch. Instructions apply to their original attempt through restarts and are visible through receipts to the submitting scope. Receipts distinguish queued, confirmed, undelivered and unconfirmed delivery. An unconfirmed receipt means the instruction reached model-call preparation and the host has no confirmation. Retry the original submission with its original key to check its status. The capability and delivery outcomes follow the pattern described by OpenMausBot. [OpenMausBot steering contract](https://github.com/milind-soni/OpenMausBot/blob/main/server/contracts.ts)
+
 ## MCP tools
 
 Add `mcpPlugin` from `@hyperbot/mcp` to the profile. Each entry describes a Streamable HTTP MCP server, its allowed tool names, and the Bot and operator grants for each tool.

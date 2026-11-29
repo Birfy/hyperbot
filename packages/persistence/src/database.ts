@@ -1014,3 +1014,21 @@ export function migrateToolResultImages(db: Sqlite): void {
     PRAGMA user_version = 57;
   `));
 }
+
+export function migrateRunSteering(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS run_steering (
+      id TEXT PRIMARY KEY NOT NULL,
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      attempt INTEGER NOT NULL,
+      request_key TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      offered_at TEXT,
+      received_at TEXT,
+      UNIQUE (run_id, request_key)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS run_steering_attempt ON run_steering(run_id, attempt);
+    PRAGMA user_version = 58;
+  `));
+}

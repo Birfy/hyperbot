@@ -1618,5 +1618,61 @@
       "value": "aGVsbG8="
     },
     "valid": false
+  },
+  {
+    "name": "poll steering under a live execution grant",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "steeringPull"
+    },
+    "valid": true
+  },
+  {
+    "name": "acknowledge a steering receipt",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "steeringAck",
+      "ids": [
+        "steering-1"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "acknowledgement needs receipt IDs",
+    "schema": "HostRequest",
+    "value": {
+      "operation": "steeringAck",
+      "ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "steering batch with receipt state",
+    "schema": "HostSteeringReply",
+    "value": {
+      "value": [
+        {
+          "id": "steering-1",
+          "text": "Update the task.",
+          "received": false
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "steering receipt state is boolean",
+    "schema": "HostSteeringReply",
+    "value": {
+      "value": [
+        {
+          "id": "steering-1",
+          "text": "Update the task.",
+          "received": "false"
+        }
+      ]
+    },
+    "valid": false
   }
 ]

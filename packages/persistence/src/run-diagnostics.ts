@@ -13,7 +13,7 @@ export function failureStage(error: string, fallback: RunFailureStage = "executi
     case "computer_backend_changed": return "tool";
     case "host_restarted": case "worker_disconnected": case "worker_timeout": case "worker_unavailable":
     case "continuation_unavailable": return "worker";
-    case "group_chat_unavailable": case "bot_handoff_unavailable": case "app_connections_unavailable": return "configuration";
+    case "steering_unavailable": case "group_chat_unavailable": case "bot_handoff_unavailable": case "app_connections_unavailable": return "configuration";
     default: return fallback;
   }
 }

@@ -6,6 +6,7 @@ import { actionCard, artifactLink, artifactPreviewButton, artifactThumbnail, fai
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections } from "./settings.js";
+import { addRunInstruction, clearSteeringSubmissions } from "./steering.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
   PendingSubmissions, privateConversationLabel, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
@@ -728,6 +729,8 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared)
         ? desktopButton(run.botId, nameOf(run.botId), run.id, undefined, runAttempt(run)) : ""}
+      ${owned && has("run-steering") && ["running", "waiting_user", "waiting_computer"].includes(run.state)
+        ? `<button type="button" data-cmd="steer" data-id="${h(run.id)}">Add instruction</button>` : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">Stop task</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Retry handoff</button>` : ""}
@@ -1111,6 +1114,7 @@ async function perform(button: HTMLButtonElement) {
       drafts.clear();
       pendingDispatches.clear();
       pendingBotCreations.clear();
+      clearSteeringSubmissions();
       return signIn();
     case "select": return select({ kind: button.dataset.kind === "group" ? "group" : "bot", id }, "push");
     case "refresh-thread": if (current) return select(current); break;
@@ -1220,6 +1224,7 @@ async function perform(button: HTMLButtonElement) {
       expectedAttempt: button.dataset.attempt ? Number(button.dataset.attempt) : undefined,
     }, () => void refreshInbox());
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
+    case "steer": return addRunInstruction(id, overview.user.id);
     case "cancel": {
       const previous = current?.runs.get(id);
       try {

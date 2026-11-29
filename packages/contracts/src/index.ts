@@ -334,6 +334,7 @@ export interface RunSummary {
   groupName: string | null;
   createdAt: string | null;
   canManage: boolean;
+  canSteer?: true;
   failureStage?: RunFailureStage;
   delegated?: true;
   canRetryHandoff?: boolean;
@@ -484,6 +485,16 @@ export interface AgentHostGrant {
   groupId?: string;
 }
 
+export interface RunSteeringReceipt {
+  id: string;
+  runId: string;
+  attempt: number;
+  text: string;
+  createdAt: string;
+  receivedAt: string | null;
+  status: "pending" | "received" | "not_received" | "unconfirmed";
+}
+
 export interface RunHooks {
   revision: string;
   guidance: string[];
@@ -505,6 +516,7 @@ export interface ExecutionRequest extends ContextModelInput {
   quotedMessage?: MessageQuote;
   tools?: ToolDefinition[];
   agentHost?: AgentHostGrant;
+  steeringRevision?: string;
 }
 
 export interface WorkerToolCall {

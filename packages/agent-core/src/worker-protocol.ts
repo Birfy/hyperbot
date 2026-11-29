@@ -41,6 +41,9 @@ export type AgentHostRequest =
   | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
   | { operation: "group" }
   | { operation: "toolImage"; digest: string }
+  | { operation: "steeringPull" }
+  | { operation: "steeringOffer"; ids: string[] }
+  | { operation: "steeringAck"; ids: string[] }
   | AgentHostWindowRequest;
 
 export const agentHostReplySchemas = {
@@ -51,6 +54,9 @@ export const agentHostReplySchemas = {
   report: "HostCommitReply",
   group: "HostGroupReply",
   toolImage: "HostToolImageReply",
+  steeringPull: "HostSteeringReply",
+  steeringOffer: "HostCommitReply",
+  steeringAck: "HostCommitReply",
   get: "HostWindowReply",
   scan: "HostScanReply",
   delete: "HostDeleteReply",
@@ -88,6 +94,7 @@ export interface WorkerMessages {
   HostRequest: AgentHostRequest;
   HostToolImageReply: { value: string | null };
   HostCommitReply: { value: null };
+  HostSteeringReply: { value: { id: string; text: string; received: boolean }[] };
   HostBooleanReply: { value: boolean };
   HostDeleteReply: { value: number };
   HostWindowReply: { value: AgentHostWindowData | null };

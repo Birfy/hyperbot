@@ -193,6 +193,7 @@ class ExecutionRequest(RunRequest):
     quotedMessage: MessageQuote | None = None
     tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
     agentHost: AgentHostGrant | None = None
+    steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class NativeToolResume(ProtocolModel):
@@ -398,6 +399,25 @@ class HostToolImageReply(ProtocolModel):
     value: Annotated[str, Field(max_length=2_000_000, pattern=r"^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")] | None
 
 
+class HostSteeringPull(ProtocolModel):
+    operation: Literal["steeringPull"]
+
+
+class HostSteeringMark(ProtocolModel):
+    operation: Literal["steeringOffer", "steeringAck"]
+    ids: list[HostIdentifier] = Field(min_length=1, max_length=8)
+
+
+class HostSteeringInstruction(ProtocolModel):
+    id: HostIdentifier
+    text: str = Field(min_length=1, max_length=2000)
+    received: bool
+
+
+class HostSteeringReply(ProtocolModel):
+    value: list[HostSteeringInstruction] = Field(max_length=8)
+
+
 class HostTextWindow(ProtocolModel):
     encoding: Literal["text"]
     data: str = Field(max_length=1_500_000)
@@ -423,7 +443,7 @@ class HostWindowWrite(ProtocolModel):
     expiresIn: HostExpirySeconds | None = None
 
 
-class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostToolImage | HostWindowLookup | HostWindowWrite]):
+class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostToolImage | HostSteeringPull | HostSteeringMark | HostWindowLookup | HostWindowWrite]):
     pass
 
 
@@ -482,7 +502,7 @@ class HostError(ProtocolModel):
 
 HOST_REPLIES = {
     "record": HostCommitReply, "pause": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
-    "group": HostGroupReply, "toolImage": HostToolImageReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
+    "group": HostGroupReply, "toolImage": HostToolImageReply, "steeringPull": HostSteeringReply, "steeringOffer": HostCommitReply, "steeringAck": HostCommitReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
     "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply,
 }
 

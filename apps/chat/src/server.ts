@@ -8,6 +8,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     "/": [new URL("../public/index.html", import.meta.url), "text/html; charset=utf-8"],
     "/chat.css": [new URL("../public/chat.css", import.meta.url), "text/css; charset=utf-8"],
     "/main.js": [new URL("./ui/main.js", import.meta.url), "text/javascript; charset=utf-8"],
+    "/steering.js": [new URL("./ui/steering.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/settings.js": [new URL("./ui/settings.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/automation-settings.js": [new URL("./ui/automation-settings.js", import.meta.url), "text/javascript; charset=utf-8"],
   });

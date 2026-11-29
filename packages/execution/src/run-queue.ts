@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, ToolResult } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, type ContextBuilder } from "./context.js";
-import type { AgentStateBridge } from "./agent-state.js";
+import { steeringRevision, type AgentStateBridge } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, Store } from "@hyperbot/persistence/store";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
@@ -21,6 +21,7 @@ class MemoryContextUnavailable extends Error {}
 class InputArtifactContextUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
 class RunHooksChanged extends Error {}
+class SteeringUnavailable extends Error {}
 
 const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
 const fallbackMemories = new KeywordMemories();
@@ -56,6 +57,7 @@ type PreparedContext = {
   memoryIds?: readonly string[];
   inputArtifactIds: readonly string[];
   hooks?: RunHooks;
+  steeringRevision?: string;
 };
 
 export class Queue {
@@ -82,6 +84,7 @@ export class Queue {
     private agentState?: AgentStateBridge,
     private desktopTools?: DesktopTools,
     private resolveRunHooks?: ResolveRunHooks,
+    private steeringPolicy?: SteeringPolicy,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -296,7 +299,7 @@ export class Queue {
       }
       const contextUnavailable = error instanceof MemoryContextUnavailable || error instanceof InputArtifactContextUnavailable || error instanceof RunHooksChanged;
       const interrupted = error instanceof ContinuationUnavailable || contextUnavailable
-        || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged;
+        || error instanceof UnknownToolOutcome || error instanceof ComputerBackendChanged || error instanceof SteeringUnavailable;
       const durableOutput = this.agentState && (!pause || pause.nativeExecutionId)
         ? this.store.completedAgentReply(run) : undefined;
       if (durableOutput) {
@@ -304,9 +307,11 @@ export class Queue {
         return;
       }
       if (contextUnavailable) stage = "context";
+      if (error instanceof SteeringUnavailable) stage = "configuration";
       const code = error instanceof MemoryContextUnavailable ? "memory_context_unavailable"
         : error instanceof InputArtifactContextUnavailable ? "input_artifact_context_unavailable"
         : error instanceof RunHooksChanged ? "run_hooks_changed"
+        : error instanceof SteeringUnavailable ? "steering_unavailable"
         : error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
         ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
       this.report(error, run.id, code, stage);
@@ -344,6 +349,7 @@ export class Queue {
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
     const hooks = this.resolveRunHooks?.(scope);
+    const runSteeringRevision = steeringRevision(this.steeringPolicy, scope);
     const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
     const rolling = this.contexts.rollingStrategy;
@@ -385,9 +391,10 @@ export class Queue {
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
       memoryTexts, memoryIds: [...notes.values()],
-      inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [], hooks });
+      inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [], hooks, steeringRevision: runSteeringRevision });
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
+      ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
@@ -412,7 +419,8 @@ export class Queue {
     const frozen = this.store.rememberNativeRequest(run, snapshot);
     this.restoreToolOffers(run, frozen);
     if (frozen !== snapshot) this.requirePreparedContext(run);
-    const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls));
+    const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls),
+      frozen.request.steeringRevision);
     try {
       this.store.beginRunDispatch(run);
       const result = await withDeadline(this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target), signal);
@@ -444,7 +452,7 @@ export class Queue {
       return sameToolContract(original, definition) && binding === expectedBinding;
     });
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds,
-      inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks });
+      inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks, steeringRevision: request.steeringRevision });
   }
 
   memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
@@ -464,6 +472,15 @@ export class Queue {
     }
   }
 
+  steeringPolicyMatches(run: Run, revision: string): boolean {
+    return steeringRevision(this.steeringPolicy, this.store.toolScope(run.id)) === revision;
+  }
+
+  canSteer(run: Run): boolean {
+    const revision = this.store.nativeAgentSnapshot(run)?.request.steeringRevision;
+    return !!revision && this.steeringPolicyMatches(run, revision);
+  }
+
   runHooksAvailable(run: Run, hooks?: RunHooks): boolean {
     if (!hooks && !this.resolveRunHooks) return true;
     const scope = this.store.toolScope(run.id);
@@ -479,6 +496,7 @@ export class Queue {
     const prepared = this.offered.get(run.id);
     if (!prepared) return;
     if (!this.runHooksAvailable(run, prepared.hooks)) throw new RunHooksChanged();
+    if (prepared.steeringRevision && !this.steeringPolicyMatches(run, prepared.steeringRevision)) throw new SteeringUnavailable();
     if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
     if (!this.store.inputArtifactContextAvailable(run.id, prepared.inputArtifactIds)) throw new InputArtifactContextUnavailable();
   }
@@ -490,7 +508,8 @@ export class Queue {
       const scope = this.store.toolScope(run.id);
       if (!this.agentState || !snapshot || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
         || this.store.tools.hasExecutingCalls(run.id) || !this.runtime.validateContinuation) throw new ContinuationUnavailable();
-      const connection = this.agentState.open(run, scope.userId, (calls) => this.prepareToolCalls(run, calls));
+      const connection = this.agentState.open(run, scope.userId, (calls) => this.prepareToolCalls(run, calls),
+        snapshot.request.steeringRevision);
       try {
         const nativeTarget = { ...target, nativeResume: { request: snapshot.request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
         this.restoreToolOffers(run, snapshot);

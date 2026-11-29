@@ -20,7 +20,7 @@ function encoded(input: unknown, maximum: number): string {
 export class AgentState {
   constructor(private db: Sqlite) {}
 
-  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" | "pause" | "toolImage" }>): unknown {
+  apply(run: ClaimedRun, request: Exclude<AgentHostRequest, { operation: "group" | "pause" | "toolImage" | "steeringPull" | "steeringOffer" | "steeringAck" }>): unknown {
     switch (request.operation) {
       case "record": return this.record(run, request.event);
       case "read": return this.events(run.id, request.executionId);

@@ -541,6 +541,19 @@
             }
           ],
           "default": null
+        },
+        "steeringRevision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steeringrevision"
         }
       },
       "required": [
@@ -1723,6 +1736,12 @@
           "$ref": "#/$defs/HostToolImage"
         },
         {
+          "$ref": "#/$defs/HostSteeringPull"
+        },
+        {
+          "$ref": "#/$defs/HostSteeringMark"
+        },
+        {
           "$ref": "#/$defs/HostWindowLookup"
         },
         {
@@ -1753,6 +1772,95 @@
         "value"
       ],
       "title": "HostScanReply",
+      "type": "object"
+    },
+    "HostSteeringInstruction": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9_.:\\-]{1,128}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "received": {
+          "title": "Received",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "received"
+      ],
+      "title": "HostSteeringInstruction",
+      "type": "object"
+    },
+    "HostSteeringMark": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "enum": [
+            "steeringOffer",
+            "steeringAck"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "ids": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.:\\-]{1,128}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "ids"
+      ],
+      "title": "HostSteeringMark",
+      "type": "object"
+    },
+    "HostSteeringPull": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "steeringPull",
+          "title": "Operation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "title": "HostSteeringPull",
+      "type": "object"
+    },
+    "HostSteeringReply": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "items": {
+            "$ref": "#/$defs/HostSteeringInstruction"
+          },
+          "maxItems": 8,
+          "title": "Value",
+          "type": "array"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "HostSteeringReply",
       "type": "object"
     },
     "HostTextWindow": {

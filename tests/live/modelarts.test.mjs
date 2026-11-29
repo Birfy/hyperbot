@@ -13,6 +13,7 @@ import { mcpFixture } from "../support/mcp.mjs";
 import { rgbPng } from "../support/png.mjs";
 import { hookFixture } from "../support/hooks.mjs";
 import { skillFixture } from "../support/skills.mjs";
+import { steeringFixture } from "../support/steering.mjs";
 import { promisify } from "node:util";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { Store } from "../../packages/persistence/dist/store.js";
@@ -255,6 +256,56 @@ test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_00
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(60_000));
   assert.equal(result.state, "succeeded", result.error);
   assert.equal(result.output?.trim().toLowerCase().replace(/\.$/, ""), color);
+});
+
+test("Huawei Cloud follows an instruction submitted during a PersistentAgent model call", { timeout: 100_000 }, async (t) => {
+  const settings = modelArtsSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-steering-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const { allowed, database, profile } = await steeringFixture(folder);
+  const firstCall = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const messages = [];
+  const relay = createServer(async (request, response) => {
+    const raw = Buffer.concat(await Array.fromAsync(request));
+    const body = JSON.parse(raw);
+    messages.push(body.messages);
+    if (messages.length === 1) {
+      firstCall.resolve();
+      await release.promise;
+    }
+    if (!response.destroyed) await forwardModelArts(settings, request, response, raw, body);
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    release.resolve();
+    relay.closeAllConnections();
+    await new Promise((resolve) => relay.close(resolve));
+  });
+  const token = randomBytes(32).toString("hex");
+  const workerToken = randomBytes(32).toString("hex");
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: settings.model, HYPERBOT_MODEL_KEY: settings.key, HYPERBOT_MODEL_URL: `http://127.0.0.1:${relay.address().port}/v1`,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ", { includeDiagnostics: false });
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL_KEY: "",
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0", HYPERBOT_DB: database, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ", { includeDiagnostics: false });
+  const client = new HyperbotClient(server.address, token);
+  const original = `START-${randomBytes(4).toString("hex")}`;
+  const updated = `UPDATED-${randomBytes(4).toString("hex")}`;
+  const run = await client.createRun(allowed.id, `Reply with only the identifier ${original}.`, randomUUID());
+  await Promise.race([firstCall.promise, sleep(12_000, undefined, { ref: false }).then(() => assert.fail("The first model request did not arrive"))]);
+  const receipt = await client.steerRun(run.id, `Change the answer. Reply with only the identifier ${updated}.`, randomUUID(), 0);
+  assert.equal(receipt.status, "pending");
+  release.resolve();
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(60_000));
+  assert.equal(result.state, "succeeded", result.error);
+  assert.equal(result.output?.trim(), updated);
+  assert(!JSON.stringify(messages[0]).includes(updated));
+  assert(messages.slice(1).some((window) => window.some(({ role, content }) => role === "user" && content.includes(updated))));
+  assert.equal((await client.runSteering(run.id))[0].status, "received");
 });
 
 test("Huawei Cloud follows a native Agent Core Skill granted to one Bot", { timeout: 120_000 }, async (t) => {

@@ -73,6 +73,8 @@ const errors: Record<string, string> = {
   run_not_found: "This account cannot access the task.",
   run_attempt_changed: "This task has a new execution attempt. Check its current status and try again.",
   idempotency_conflict: "This request was already submitted. Refresh to see the result.",
+  steering_unavailable: "This task no longer accepts additional instructions.",
+  steering_limit: "This task has reached its limit of eight additional instructions.",
   action_unavailable: "This request expired.",
   invalid_request: "Check your input.",
   invalid_bot: "Check the name, instructions, and avatar. Use a PNG up to 40 KB and 256 × 256 pixels.",

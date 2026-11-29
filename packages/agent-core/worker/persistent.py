@@ -26,6 +26,7 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail,
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
 from persistent_group import HostGroupChat, native_message
 from run_hooks import RUN_HOOK, build_run_hooks
+from run_steering import RUN_STEERING, build_host_steering
 from worker_protocol import HOST_REPLIES, HostRequest
 
 
@@ -80,6 +81,7 @@ def build_host_gate(params, context):
 
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(RUN_HOOK, build_run_hooks)
+register_rail_provider(RUN_STEERING, build_host_steering)
 
 
 class HostPorts:
@@ -235,6 +237,8 @@ def persistent_spec(request, system, model_name, api_base, api_key):
     tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
                       input_params=tool.parameters, execution="client", stateless=True, parallel_safe=False) for tool in request.tools]
     rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else []
+    if request.steeringRevision:
+        rails.append(RailSpec(type=RUN_STEERING, params={"revision": request.steeringRevision}))
     if request.runHooks:
         rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
@@ -314,7 +318,7 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
                 for call_id, result in results.items()))
         context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
                                          card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: (results, window, accepts_images)})
+                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host})
         if confirmation is None:
             if group is not None:
                 source = native_message((await group.snapshot())["source"])

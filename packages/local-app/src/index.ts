@@ -161,6 +161,14 @@ export function mountActions(app: FastifyInstance) {
       { follow: request.query.follow === "1" })));
   app.post<WithBody<{ expectedAttempt?: number }>>("/api/runs/:id/cancel", ({ params, body, localClient }) =>
     localClient.cancelRun(params.id, body?.expectedAttempt));
+  app.get<Id & { Querystring: { attempt?: string } }>("/api/runs/:id/steering", ({ params, query, localClient }, reply) => {
+    const attempt = query.attempt === undefined ? undefined : /^\d+$/.test(query.attempt) ? Number(query.attempt) : NaN;
+    return attempt === undefined || Number.isSafeInteger(attempt)
+      ? localClient.runSteering(params.id, attempt) : reply.code(400).send({ error: "invalid_run_attempt" });
+  });
+  app.post<WithBody<Key & { text: string; expectedAttempt?: number }>>("/api/runs/:id/steering", ({ params, body, localClient }, reply) =>
+    validKey(body?.key) && typeof body.text === "string"
+      ? localClient.steerRun(params.id, body.text, body.key, body.expectedAttempt) : reply.code(400).send({ error: "invalid_steering" }));
   app.post<Retry>("/api/runs/:id/retry-handoff", ({ params, body, localClient }, reply) =>
     validKey(body?.key) ? localClient.retryHandoff(params.id, body.key, body.expectedAttempt) : reply.code(400).send({ error: "invalid_request" }));
   app.post<Retry>("/api/runs/:id/retry-automation", ({ params, body, localClient }, reply) =>

@@ -6,6 +6,7 @@ import { registerAdminApi } from "./admin-api.js";
 import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { attachmentMessageInput, isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
+import { registerSteeringApi } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { TaskMaterialTools } from "@hyperbot/execution/task-materials";
 import { ContextBuilder } from "@hyperbot/execution/context";
@@ -18,7 +19,7 @@ import { registerMemoryApi } from "./memory-api.js";
 import { MemoryCaptureQueue } from "@hyperbot/execution/memory-capture";
 import { MemoryTools } from "@hyperbot/execution/memory-tools";
 import { DesktopTools } from "@hyperbot/execution/computer-tools";
-import type { ResolveRunHooks } from "@hyperbot/core";
+import type { ResolveRunHooks, SteeringPolicy } from "@hyperbot/core";
 import type { ComputerManager } from "@hyperbot/execution/computers";
 import type { ComposioProvider } from "@hyperbot/composio/gateway";
 import { LocalTextTools, sameToolContract, ToolRegistry } from "@hyperbot/execution/tools";
@@ -44,6 +45,7 @@ const runStates: readonly RunState[] =
 interface Options {
   queueFactory?: QueueFactory;
   resolveRunHooks?: ResolveRunHooks;
+  steeringPolicy?: SteeringPolicy;
   store: Store;
   closeStoreOnClose?: boolean;
   runtime: AgentRuntime;
@@ -73,7 +75,7 @@ interface Options {
   logger?: FastifyServerOptions["logger"];
 }
 
-export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, resolveRunHooks, token, clock = Date.now, schedulePollMs, scheduleSource,
+export function createApi({ store, closeStoreOnClose = true, queueFactory = createQueue, runtime, compressor, memories, retriever, memoryCapture, resolveRunHooks, steeringPolicy, token, clock = Date.now, schedulePollMs, scheduleSource,
   shutdownDrainMs = 5_000,
   maxActiveRuns, contextTokenBudget = 12_000, connector: installedConnector, computers: installedComputers,
   artifacts = new MemoryArtifactStore(), attachmentTextReader, modelCatalog, tools: installedTools, identity = nativeIdentity, webhookIngress,
@@ -114,12 +116,12 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
       app.log.warn(diagnostic, "Run state or delivery requires attention");
     } else app.log.info(diagnostic, "Run activity");
   });
-  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address()) : undefined;
+  const agentState = runtime.usesPersistentAgent ? new AgentStateBridge(store, () => app.server.address(), steeringPolicy) : undefined;
   const queue = queueFactory(store, runtime, new ContextBuilder(compressor, contextEnabled ? contextTokenBudget : 0),
     memoryEnabled ? memories : undefined, retriever, (_error, runId, code, stage) => {
     if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
     else app.log.error({ event: "queue.error", code }, "Job queue failed");
-  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools, resolveRunHooks);
+  }, tools, artifacts, maxActiveRuns, agentState, installedTools ? undefined : desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
   const expected = Buffer.from(`Bearer ${token}`);
   const shutdown = new AbortController();
   let taskTimer: ReturnType<typeof setInterval> | undefined;
@@ -166,6 +168,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   app.addHook("onReady", async () => {
     await computers?.initialize().catch(() => app.log.warn("Desktop backend was unavailable during startup"));
     store.interruptStaleRuns(!!agentState, (run, pause, { request: specification, memoryIds }) => {
+      if (specification.steeringRevision && !queue.steeringPolicyMatches(run, specification.steeringRevision)) return "steering_unavailable";
       if (!queue.runHooksAvailable(run, specification.runHooks)) return "run_hooks_changed";
       if (!queue.memoryContextAvailable(run, specification.memories, memoryIds)) return "memory_context_unavailable";
       if (!store.inputArtifactContextAvailable(run.id, specification.inputArtifacts?.map(({ id }) => id) ?? [])) {
@@ -206,6 +209,7 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
+  if (steeringPolicy && agentState) registerSteeringApi(app, store, (run) => queue.canSteer(run));
   registerComputerApi(app, store, computers, () => queue.wake());
   if (memoryEnabled) registerMemoryApi(app, store, memories, !!captureQueue);
   else registerUnavailable(app, "bot-memory", "/v1/bots/:id/memories");
@@ -283,6 +287,8 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(agentState && steeringPolicy && store.access.isHuman(principal.userId)
+        && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))) ? ["run-steering"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")) ? ["run-event-feed"] : []),
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares", "artifact-preview"] : []),
@@ -458,8 +464,12 @@ export function createApi({ store, closeStoreOnClose = true, queueFactory = crea
     return store.visibleRuns(principal, { before, limit, state: state as RunState | undefined,
       includeEventCursor: query.includeEventCursor === "1" }) ?? issue(reply, 400, "invalid_run_cursor");
   });
-  app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) =>
-    store.visibleRunSummary(params.id, principal) ?? issue(reply, 404, "run_not_found"));
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/summary", async ({ params, principal }, reply) => {
+    const summary = store.visibleRunSummary(params.id, principal);
+    if (!summary) return issue(reply, 404, "run_not_found");
+    if (steeringPolicy && agentState && store.canSubmitSteering(params.id, principal) && queue.canSteer(summary.run)) summary.canSteer = true;
+    return summary;
+  });
   app.get<{ Params: { id: string }; Querystring: { attempt?: unknown } }>("/v1/runs/:id/context", async ({ params, principal, query }, reply) => {
     const run = store.visibleRun(params.id, principal);
     if (!run || !store.canManageRun(params.id, principal.userId)) return issue(reply, 404, "run_not_found");

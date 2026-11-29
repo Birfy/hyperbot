@@ -125,6 +125,16 @@ export const runHookServices = Object.freeze({
   policies: pluginCollection<RunHookProvider>("agent-run-hooks"),
 });
 
+export interface SteeringPolicy {
+  id: string;
+  version: string;
+  permits(scope: Readonly<ToolScope>): boolean;
+}
+
+export const steeringServices = Object.freeze({
+  policy: pluginService<SteeringPolicy>("agent-steering-policy"),
+});
+
 export interface ToolContext extends ToolScope {
   callId: string;
   signal: AbortSignal;
