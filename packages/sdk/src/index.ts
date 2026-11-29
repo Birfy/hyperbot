@@ -7,7 +7,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   ConversationDetails, ConversationMember, ConversationPage, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
-import type { AutomationDelivery, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
   Workspace, WorkspaceInvitation, WorkspaceMember, WorkspaceProfile, WorkspaceRole } from "@hyperbot/contracts";
 
@@ -182,6 +182,10 @@ export class HyperbotClient {
 
   connectorTriggerHistory(id: string): Promise<AutomationDelivery[]> {
     return this.request(`/v1/connector-triggers/${encodeURIComponent(id)}/history`);
+  }
+
+  automationDestinations(botId: string): Promise<AutomationDestinations> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/automation-destinations`);
   }
 
   createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source]): Promise<AutomationRegistrations[Source]> {

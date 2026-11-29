@@ -172,6 +172,7 @@ test("previous and installed SDKs and independently built extensions work with t
   let installed = new InstalledClient(host.address, token);
   const created = await installed.createConversation("legacy-bot", creationKey);
   assert.notEqual(created.id, legacyCreated.id);
+  assert((await installed.automationDestinations("legacy-bot")).conversations.some(({ id }) => id === created.id));
   const year = new Date().getUTCFullYear() + 1;
   const schedule = await installed.createAutomation("schedule", {
     name: "Headless schedule", botId: "legacy-bot", conversationId: created.id, instruction: "Summarize the notes.",

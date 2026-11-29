@@ -1,4 +1,4 @@
-import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
+import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationDestinations, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
   Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, WebhookAuthentication, WebhookRegistration,
   WebhookRule } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
@@ -22,6 +22,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const webhooksEnabled = features.includes("webhooks");
   const bearerEnabled = features.includes("webhook-bearer");
   const connectorsEnabled = features.includes("connector-triggers");
+  const authorizedDestinations = features.includes("automation-destination-options");
   const [schedules, hooks, triggers, accounts, toolkits] = await Promise.all([
     schedulesEnabled ? api<Schedule[]>("/api/schedules") : [],
     webhooksEnabled ? api<WebhookRule[]>("/api/webhooks") : [],
@@ -33,9 +34,9 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const triggerChoices = (toolkit: string) => toolkits.find(({ slug }) => slug === toolkit)?.triggers ?? [];
   const triggerAccounts = accounts.filter(({ status, toolkit }) => status === "active" && triggerChoices(toolkit).length > 0);
   const botOptions = choiceOptions(bots, '<option value="">选择 Bot</option>');
-  const destinationOptions = (conversations: Conversation[] = []) => choiceOptions([
+  const destinationOptions = (conversations: Conversation[] = [], eligibleGroups: Group[] = authorizedDestinations ? [] : groups) => choiceOptions([
     ...conversations.map(({ id, preview }) => ({ id: `private:${id}`, name: privateConversationLabel(id, preview) })),
-    ...groups.map(({ id, name }) => ({ id: `group:${id}`, name })),
+    ...eligibleGroups.map(({ id, name }) => ({ id: `group:${id}`, name })),
   ], '<option value="">仅保存任务结果</option>');
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "Bot";
   type Rule = Schedule | WebhookRule | ConnectorTrigger;
@@ -135,8 +136,11 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     const bot = $<HTMLSelectElement>('select[name="botId"]', form);
     const target = $<HTMLSelectElement>('select[name="destination"]', form);
     const handoffField = form.querySelector<HTMLElement>("[data-handoff]");
+    const submit = $<HTMLButtonElement>('button[type="submit"]', form);
     let revision = 0;
     let handoffRevision = 0;
+    let destinations: AutomationDestinations | undefined;
+    if (authorizedDestinations) target.disabled = true;
     async function refreshHandoff() {
       if (!handoffField) return;
       const current = ++handoffRevision;
@@ -147,9 +151,10 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       handoffField.hidden = true;
       if (!bot.value || !value.startsWith("group:")) return;
       try {
-        const members = await api<GroupMember[]>(`/api/groups/${segment(value.slice("group:".length))}/members`);
+        const groupId = value.slice("group:".length);
+        const candidates = authorizedDestinations ? destinations?.groups.find(({ id }) => id === groupId)?.handoffBots ?? []
+          : (await api<GroupMember[]>(`/api/groups/${segment(groupId)}/members`)).filter(({ kind, id }) => kind === "bot" && id !== bot.value);
         if (current !== handoffRevision || !form?.isConnected) return;
-        const candidates = members.filter(({ kind, id }) => kind === "bot" && id !== bot.value);
         if (!candidates.length) return;
         selection.innerHTML = choiceOptions(candidates, emptyHandoff);
         if (candidates.some(({ id }) => id === previous)) selection.value = previous;
@@ -162,6 +167,31 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     bot.onchange = async () => {
       const current = ++revision;
       const group = target.value.startsWith("group:") ? target.value : "";
+      if (authorizedDestinations) {
+        destinations = undefined;
+        target.innerHTML = bot.value ? '<option value="">正在读取投递位置…</option>' : destinationOptions();
+        target.disabled = true;
+        submit.disabled = !!bot.value;
+        void refreshHandoff();
+        if (!bot.value) return;
+        try {
+          const options = await api<AutomationDestinations>(`/api/bots/${segment(bot.value)}/automation-destinations`);
+          if (current !== revision || !form.isConnected) return;
+          destinations = options;
+          target.innerHTML = destinationOptions(options.conversations, options.groups);
+          if (options.groups.some(({ id }) => `group:${id}` === group)) target.value = group;
+          target.disabled = false;
+          void refreshHandoff();
+        } catch (error) {
+          if (current !== revision || !form.isConnected) return;
+          target.innerHTML = destinationOptions();
+          target.disabled = false;
+          notice(error);
+        } finally {
+          if (current === revision && form.isConnected) submit.disabled = false;
+        }
+        return;
+      }
       target.innerHTML = destinationOptions();
       target.value = group;
       void refreshHandoff();

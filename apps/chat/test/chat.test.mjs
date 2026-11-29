@@ -812,6 +812,8 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
     assert.equal((await (await page.request.get(`${website}/api/overview`)).json()).user.id, user.id);
   } finally { await peerBrowser.close(); }
 
+  await userClient.createGroup("执行 Bot 未加入的群");
+  await page.reload();
   await page.getByRole("button", { name: "自动化" }).click();
   const automations = page.getByRole("dialog", { name: "自动化" });
   await automations.getByText("新建定时任务", { exact: true }).click();
@@ -819,6 +821,8 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   await scheduleForm.getByLabel("名称", { exact: true }).fill("工作日接力");
   await scheduleForm.getByLabel("执行 Bot").selectOption({ label: "Atlas" });
   await scheduleForm.getByLabel("投递到").selectOption({ label: "简报小组" });
+  assert.deepEqual(await scheduleForm.getByLabel("投递到").evaluate((select) =>
+    [...select.options].filter(({ value }) => value.startsWith("group:")).map(({ text }) => text)), ["简报小组"]);
   await scheduleForm.getByLabel("接手 Bot").selectOption({ label: "Quill" });
   await scheduleForm.getByLabel("任务指令").fill("写一份晨报");
   await scheduleForm.getByLabel("开始时间").fill("2099-12-29T08:00");

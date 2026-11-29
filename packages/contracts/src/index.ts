@@ -116,6 +116,10 @@ interface SavedAutomationDestination {
   groupId: string | null;
   handoffBotId: string | null;
 }
+export interface AutomationDestinations {
+  conversations: Conversation[];
+  groups: (Group & { handoffBots: GroupMember[] })[];
+}
 export type AutomationSource = "schedule" | "webhook" | "composio";
 export interface AutomationSpecs {
   schedule: ScheduleSpec;

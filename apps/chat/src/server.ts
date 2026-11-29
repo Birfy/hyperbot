@@ -85,6 +85,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   mountActions(app);
   mountDesktop(app);
 
+  app.get<Id>("/api/bots/:id/automation-destinations", ({ params, localClient: client }) => client.automationDestinations(params.id));
   app.get("/api/schedules", ({ localClient: client }) => client.listSchedules({ includeLatest: true }));
   app.post<{ Body: ScheduleSpec }>("/api/schedules", ({ body, localClient: client }) => client.createSchedule(body));
   app.get<Id>("/api/schedules/:id/history", ({ params, localClient: client }) => client.scheduleHistory(params.id));

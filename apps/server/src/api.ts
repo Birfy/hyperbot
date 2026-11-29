@@ -26,7 +26,7 @@ import { serveEvents } from "./events.js";
 import type { EventTopic } from "./event-updates.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
-import { isTerminal, type RunState } from "@hyperbot/contracts";
+import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ContextCompressor, IdentityProvider, MemoryRetriever, MemoryStore,
   ScheduleSource, ToolProvider, WebhookIngress } from "@hyperbot/core";
 import { Queue } from "./runtime.js";
@@ -238,6 +238,21 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     const { create, feature } = automationCreators[source];
     return create ? create({ body: value(body, "spec"), principal }, reply) : featureUnavailable(reply, feature);
   });
+  app.get<{ Params: { id: string } }>("/v1/bots/:id/automation-destinations", async ({ params: { id }, principal }, reply) => {
+    if (!principal.scopes.includes("bots") || !store.ownsBot(id, principal.userId)) return issue(reply, 404, "bot_not_found");
+    const conversations = store.listConversations(id, principal.userId, principal.appId);
+    const previews = store.conversations.privatePreviews(conversations.map(({ id }) => id), principal.userId, principal.appId);
+    const groups: AutomationDestinations["groups"] = [];
+    if (principal.scopes.includes("groups") && features.enabled("group-chat")) {
+      for (const group of store.groups.list(principal.userId)) {
+        if (!store.canConfigureAutomation(principal, id, { groupId: group.id })) continue;
+        const handoffBots = features.enabled("bot-handoff") ? store.groups.members(group.id).filter(({ kind, id: memberId }) =>
+          kind === "bot" && memberId !== id && store.canConfigureAutomation(principal, id, { groupId: group.id, handoffBotId: memberId })) : [];
+        groups.push({ ...group, handoffBots });
+      }
+    }
+    return { conversations: conversations.map((conversation) => ({ ...conversation, preview: previews.get(conversation.id) ?? null })), groups };
+  });
   app.get("/v1/health", async ({ principal }, reply) =>
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
   app.get("/v1/capabilities", async ({ principal }) => ({
@@ -255,7 +270,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && features.enabled("webhooks") && webhookIngress.verifyBearer ? ["webhook-bearer"] : []),
       ...(principal.scopes.includes("bots") && (features.enabled("schedules") || features.enabled("webhooks")
-        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-create", "automation-private-destination", "automation-run-retry"] : []),
+        || (connectorTriggersEnabled && principal.scopes.includes("connections"))) ? ["automation-create", "automation-destination-options", "automation-private-destination", "automation-run-retry"] : []),
       ...(contextEnabled && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))
         ? ["context-history"] : []),
       ...(agentState && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")))

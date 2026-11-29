@@ -119,6 +119,9 @@ test("scheduled and signed events return to the selected private conversation th
     [unrelated.id, "Isolated conversation context"], [conversation.id, "Selected conversation context"],
   ]);
   assert.equal(Object.hasOwn((await sameUser.listConversations(bot.id))[0], "preview"), false);
+  assert((await owner.capabilities()).features.includes("automation-destination-options"));
+  assert.deepEqual(await sameUser.automationDestinations(bot.id), { conversations: previews, groups: [] });
+  await assert.rejects(otherUser.automationDestinations(bot.id), { status: 404, code: "bot_not_found" });
 
   const scheduleSpec = {
     name: "Daily report", botId: bot.id, conversationId: conversation.id, instruction: "记住：自动化的任务指令",

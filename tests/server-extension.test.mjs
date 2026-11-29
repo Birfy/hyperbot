@@ -164,6 +164,10 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal(handoffStopped.childRunId, null);
   await assert.rejects(client.postGroupMessage(room.id, { input: "Reject immediately", mentionedBotIds: [bot.id], handoffBotId: receiver.id },
     randomUUID()), { status: 403, code: "handoff_policy_denied" });
+  const targets = await client.automationDestinations(bot.id);
+  assert(targets.conversations.some(({ id }) => id === conversation.id));
+  assert.deepEqual(targets.groups, [{ ...room, handoffBots: [] }]);
+  assert.deepEqual((await denied.automationDestinations(bot.id)).groups, []);
   await assert.rejects(client.createWebhook({ name: "Denied handoff", botId: bot.id, groupId: room.id,
     handoffBotId: receiver.id, instruction: "Review updates" }), { status: 404, code: "automation_destination_unavailable" });
   await assert.rejects(client.postGroupMessage(room.id, { input: "Try to route outside the group" }, randomUUID()),

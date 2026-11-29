@@ -418,6 +418,8 @@ Bot 所有者可启用 `propose_bot_memory`。Agent 在所有者的私聊中使�
 
 SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/automations` 的 `{ source, spec }`。来源可选 `schedule`、`webhook` 或 `composio`。返回值与各来源的专用创建接口一致，Webhook 创建时返回该规则的接收密钥。可通过 `automation-create` 能力查询统一入口，并用各来源的能力标识核对当前部署支持的规则类型。
 
+在提供 `automation-destination-options` 能力的基座上，用 `automationDestinations(botId)` 获取当前应用可访问的私聊、执行 Bot 所在的群和接力策略允许的接手 Bot。基座在创建和触发规则时重新校验目标。
+
 ## 接入外部 Webhook
 
 应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。创建和轮换时返回该规则的独立密钥。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
