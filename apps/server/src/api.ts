@@ -23,6 +23,7 @@ import type { ComputerManager } from "./computers.js";
 import type { ComposioProvider } from "./composio.js";
 import { LocalTextTools, MemoryArtifactStore, sameToolContract, ToolRegistry } from "./tools.js";
 import { serveEvents } from "./events.js";
+import type { EventTopic } from "./event-updates.js";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
 import { isTerminal, type RunState } from "@hyperbot/contracts";
@@ -227,6 +228,7 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat")) ? ["run-event-feed"] : []),
       ...(store.access.isHuman(principal.userId) ? ["action-inbox-events"] : []),
       ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["artifact-shares", "artifact-preview"] : []),
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
@@ -433,6 +435,32 @@ export function createApi({ store, runtime, compressor, memories, retriever, tok
     queue.wake();
     return reply.code(result.created ? 202 : 200).send(result.run);
   });
+  app.get<{ Querystring: { runId?: unknown; conversationId?: unknown } }>("/v1/events", async (request, reply) => {
+    const { runId, conversationId } = request.query;
+    if ((runId !== undefined && !isConversationResourceId(runId))
+      || (conversationId !== undefined && !isConversationResourceId(conversationId))) {
+      return issue(reply, 400, "invalid_event_filter");
+    }
+    const { principal } = request;
+    const maySubscribe = (identity: Principal) => identity.scopes.includes("bots")
+      || (identity.scopes.includes("groups") && features.enabled("group-chat"));
+    if (!maySubscribe(principal)) return issue(reply, 403, "scope_required");
+    if (runId && !store.canReadRunEvent(runId, principal)) return issue(reply, 404, "run_not_found");
+    if (conversationId && !readableConversation(conversationId, principal)) return issue(reply, 404, "conversation_not_found");
+    let subscriber = principal;
+    const topic: EventTopic = runId ? `run:${runId}` : conversationId ? `conversation:${conversationId}` : "runs";
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic }, () => {
+      const current = authorize(request);
+      if (!current || current.userId !== principal.userId || current.appId !== principal.appId
+        || current.credentialId !== principal.credentialId || !maySubscribe(current)) return false;
+      if (runId && !store.canReadRunEvent(runId, current)) return false;
+      if (conversationId && !readableConversation(conversationId, current)) return false;
+      subscriber = current;
+      return true;
+    }, (cursor) => store.visibleRunEvents(subscriber, { runId, conversationId }, cursor),
+    (event) => store.canReadRunEvent(event.runId, subscriber, event.type === "run.delivery_changed"));
+  });
+
   app.get<{ Params: { id: string }; Querystring: { follow?: string } }>("/v1/runs/:id/events", async (request, reply) => {
     const { id } = request.params;
     const follow = request.query.follow === "1";

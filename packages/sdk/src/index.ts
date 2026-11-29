@@ -1,5 +1,5 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
-  type MemorySettings, type Run, type RunEvent, type RunOptions, type RunPage,
+  type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSummary } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotShare, BotTool,
@@ -530,6 +530,13 @@ export class HyperbotClient {
   async deleteMemory(botId: string, memoryId: string, expectedVersion?: number): Promise<void> {
     const query = expectedVersion === undefined ? "" : `?expectedVersion=${encodeURIComponent(expectedVersion)}`;
     await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}${query}`, { method: "DELETE" });
+  }
+
+  runEvents(filter: RunEventFilter = {}, cursor = 0, signal?: AbortSignal): AsyncGenerator<RunEvent> {
+    const query = new URLSearchParams();
+    if (filter.runId !== undefined) query.set("runId", filter.runId);
+    if (filter.conversationId !== undefined) query.set("conversationId", filter.conversationId);
+    return this.stream(`/v1/events${query.size ? "?" + query : ""}`, cursor, signal);
   }
 
   events(runId: string, cursor = 0, signal?: AbortSignal, options: { follow?: boolean } = {}): AsyncGenerator<RunEvent> {

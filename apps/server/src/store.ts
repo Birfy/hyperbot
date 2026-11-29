@@ -31,18 +31,39 @@ import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResol
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type Conversation, type ConversationPage,
   type Delegation, type ExecutionRequest,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
-  type ResultDelivery, type Run, type RunContext, type RunEvent, type RunPage, type RunQuery,
+  type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type RunFailureStage, type RunOutputChange, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
 import { materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher, type ServerExtensionV1,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
 
+function publicRunEvent({ id, type, runId, state, at, referenceId, payload }: RunEventRow): RunEvent {
+  if (type === "action.required" || type === "action.resolved" || type === "action.expired") {
+    return { id, runId, at, type, actionId: referenceId };
+  }
+  if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
+  if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
+  if (type === "run.delivery_changed") {
+    const delivery = JSON.parse(payload!) as Pick<ResultDelivery, "id" | "artifactId" | "status">;
+    return { id, runId, at, type, delivery };
+  }
+  const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string; failureStage?: RunFailureStage } : undefined;
+  return { id, runId, at, type, state, ...(details?.attempt ? { attempt: details.attempt } : {}),
+    ...(details?.error ? { error: details.error, failureStage: details.failureStage ?? failureStage(details.error) } : {}) };
+}
+
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
 const hasHandoffChild = "EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)";
 const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = runs.id)";
 const automationFeature = { schedule: "schedules", webhook: "webhooks", composio: "connector-triggers" } as const;
+type RunEventRow = { id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string;
+  referenceId: string; payload: string | null };
+const eventColumns = `events.id AS id, kind AS type, run_id AS runId, events.state AS state, events.at AS at,
+  reference_id AS referenceId, payload`;
+const eventPageSize = 100;
+
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
   WHEN state = 'running' AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND p.desktop_retry_at IS NOT NULL)
@@ -972,7 +993,7 @@ export class Store implements MemoryStore {
     const delivery = { id, artifactId, status };
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.delivery_changed', ?)")
       .run(runId, at, JSON.stringify(delivery));
-    this.runEventChanged(runId, undefined);
+    this.runEventChanged(runId, current.groupId);
     this.groups.addEvent(current.groupId, { type: "group.run.delivery_changed", runId, delivery }, at);
     this.recordRunDiagnostic(runId, { event: "run.delivery", deliveryId: id, deliveryAttempt: attempts, artifactId, messageId, status,
       elapsedMs: Math.round(performance.now() - started), ...(status === "pending" ? { error: "result_delivery_pending" } : {}) });
@@ -1644,6 +1665,7 @@ export class Store implements MemoryStore {
 
   private runEventChanged(runId: string, conversationId: string | null | undefined): void {
     this.db.eventChanged(`run:${runId}`);
+    this.db.eventChanged("runs");
     if (conversationId) this.db.eventChanged(`conversation:${conversationId}`);
   }
 
@@ -1655,24 +1677,40 @@ export class Store implements MemoryStore {
     return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor);
   }
 
+  visibleRunEvents(principal: Principal, { runId, conversationId }: RunEventFilter, cursor: number) {
+    // Even an empty page can advance past events outside this subscriber's scope.
+    const latest = this.db.get<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM events")!.id;
+    const scope: string[] = [];
+    const keys: string[] = [];
+    if (runId) {
+      scope.push("events.run_id = ?");
+      keys.push(runId);
+    }
+    if (conversationId) {
+      scope.push("runs.conversation_id = ?");
+      keys.push(conversationId);
+    }
+    const rows = this.db.all<RunEventRow>(`
+      SELECT ${eventColumns} FROM events JOIN runs ON runs.id = events.run_id
+      WHERE events.id > ? AND events.id <= ? AND ${visibleRunFilter}
+      AND (? OR runs.group_id IS NULL) AND (kind <> 'run.delivery_changed' OR runs.owner_id = ?)
+      ${scope.length ? "AND " + scope.join(" AND ") : ""}
+      ORDER BY events.id LIMIT ${eventPageSize}
+    `, cursor, latest, ...visibility(principal), Number(this.features.enabled("group-chat")), principal.userId, ...keys);
+    return { events: rows.map(publicRunEvent), scanned: rows.length === eventPageSize ? rows.at(-1)!.id : latest };
+  }
+
+  canReadRunEvent(runId: string, principal: Principal, delivery = false): boolean {
+    return !!this.db.get(`SELECT 1 FROM runs WHERE id = ? AND ${visibleRunFilter}
+      AND (? OR group_id IS NULL) AND (? = 0 OR owner_id = ?)`,
+      runId, ...visibility(principal), Number(this.features.enabled("group-chat")), Number(delivery), principal.userId);
+  }
+
   private readRunEvents(scope: string, id: string, cursor: number, includeDeliveries = false): RunEvent[] {
-    return this.db.all<{ id: number; type: RunEvent["type"]; runId: string; state: RunState; at: string; referenceId: string; payload: string | null }>(`
-      SELECT id, kind AS type, run_id AS runId, state, at, reference_id AS referenceId, payload FROM events
-      WHERE ${scope} AND id > ? AND (? OR kind <> 'run.delivery_changed') ORDER BY id
-    `, id, cursor, Number(includeDeliveries)).map(({ id, type, runId, state, at, referenceId, payload }) => {
-      if (type === "action.required" || type === "action.resolved" || type === "action.expired") {
-        return { id, runId, at, type, actionId: referenceId };
-      }
-      if (type === "artifact.published") return { id, runId, at, type, artifactId: referenceId };
-      if (type === "run.output_changed") return { id, runId, at, type, change: JSON.parse(payload!) as RunOutputChange };
-      if (type === "run.delivery_changed") {
-        const delivery = JSON.parse(payload!) as Pick<ResultDelivery, "id" | "artifactId" | "status">;
-        return { id, runId, at, type, delivery };
-      }
-      const details = payload ? JSON.parse(payload) as { attempt?: number; error?: string; failureStage?: RunFailureStage } : undefined;
-      return { id, runId, at, type, state, ...(details?.attempt ? { attempt: details.attempt } : {}),
-        ...(details?.error ? { error: details.error, failureStage: details.failureStage ?? failureStage(details.error) } : {}) };
-    });
+    return this.db.all<RunEventRow>(`
+      SELECT ${eventColumns} FROM events
+      WHERE ${scope} AND events.id > ? AND (? OR kind <> 'run.delivery_changed') ORDER BY events.id
+    `, id, cursor, Number(includeDeliveries)).map(publicRunEvent);
   }
 
   private interruptTools(runId: string): void {

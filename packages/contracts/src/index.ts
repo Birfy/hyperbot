@@ -284,6 +284,7 @@ export type GroupDeliveryEvent = Pick<GroupEvent, "id" | "groupId" | "at"> & {
 export type RunState = "queued" | "running" | "waiting_user" | "waiting_computer" | "waiting_child" | "succeeded" | "failed" | "interrupted" | "cancelled";
 export type RunFailureStage = "authorization" | "configuration" | "context" | "execution" | "human_input" | "tool" | "handoff" | "worker";
 export interface RunQuery { before?: string; limit?: number; state?: RunState }
+export interface RunEventFilter { runId?: string; conversationId?: string }
 export interface RunOptions { conversationId?: string; artifactIds?: readonly string[] }
 export interface Run {
   id: string;

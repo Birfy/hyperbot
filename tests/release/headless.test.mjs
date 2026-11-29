@@ -174,6 +174,12 @@ test("the previous SDK and the installed public SDK can use a packaged headless 
   assert.equal((await installed.capabilities()).apiVersion, 1);
   assert.equal((await installed.getRun(final.id)).output, final.output);
   assert.deepEqual((await installed.runContext(final.id)).memoryRecall, memoryRecall);
+  const replayedEvents = [];
+  for await (const event of installed.runEvents({ runId: final.id }, events[0].id, AbortSignal.timeout(5_000))) {
+    replayedEvents.push(event);
+    if (event.id === events.at(-1).id) break;
+  }
+  assert.deepEqual(replayedEvents, events.slice(1));
   assert.equal(await (await installed.downloadArtifact(artifact.id)).text(), "# Compatible release\n");
   assert.deepEqual(await installed.createConversation("legacy-bot", creationKey), created);
   assert.equal((await installed.listConversations("legacy-bot")).length, 4);

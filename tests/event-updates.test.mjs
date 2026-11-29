@@ -167,16 +167,20 @@ test("run, conversation and group streams wake on local commits and replay commi
 
   const runStream = client.events(run.id, running.id, signal.signal);
   const conversationStream = client.conversationEvents(conversation.id, running.id, signal.signal);
+  const allRunEvents = client.runEvents({}, running.id, signal.signal);
   const groupStream = client.groupEvents(group.id, 0, signal.signal);
   const runUpdate = observe(`run:${run.id}`, runStream);
   const conversationUpdate = observe(`conversation:${conversation.id}`, conversationStream);
   const groupUpdate = observe(`group:${group.id}`, groupStream);
-  await Promise.all([runUpdate.ready, conversationUpdate.ready, groupUpdate.ready]);
+  const feedUpdate = observe("runs", allRunEvents);
+  await Promise.all([runUpdate.ready, conversationUpdate.ready, groupUpdate.ready, feedUpdate.ready]);
   const dispatch = await client.postGroupMessage(group.id, { input: "In-process commit." }, randomUUID());
   release.resolve();
-  const [runEvent, conversationEvent, groupEvent] = await Promise.all([runUpdate.next, conversationUpdate.next, groupUpdate.next]);
+  const [runEvent, conversationEvent, groupEvent, feedEvent] = await Promise.all([runUpdate.next, conversationUpdate.next, groupUpdate.next, feedUpdate.next]);
   assert.equal(runEvent.value.state, "succeeded");
   assert.deepEqual(conversationEvent.value, runEvent.value);
+  assert.deepEqual(feedEvent.value, runEvent.value);
+  await allRunEvents.return();
   assert.equal(groupEvent.value.message.id, dispatch.message.id);
   assert.equal((await runStream.next()).done, true);
   await conversationStream.return();
@@ -210,4 +214,88 @@ test("run, conversation and group streams wake on local commits and replay commi
   assert.deepEqual([queued.runId, queued.state, queued.attempt], [runId, "queued", 1]);
   assert(queued.id > terminal.id);
   await following.return();
+});
+
+
+test("a run event feed replays scoped events and preserves group and application isolation", { timeout: 12_000 }, async (t) => {
+  const store = new Store(":memory:");
+  const token = "run-event-feed-owner-fixture";
+  const runtime = { async execute({ runId, input }, target) {
+    if (input === "Second visible task") {
+      for (let index = 0; index < 125; index++) target.onOutput("Segment ");
+    }
+    return { protocol: 1, runId, output: "Handled." };
+  } };
+  const app = createApi({ store, runtime, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories() });
+  t.after(() => app.close());
+  const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+  const owner = new HyperbotClient(origin, token);
+  const groupApp = await owner.createApplication("Feed reader", ["groups"]);
+  const member = await owner.createUser("Group reader");
+  const reader = new HyperbotClient(origin, await owner.issueAppCredential(groupApp.id, member.id));
+  const bot = await owner.createBot("Feed Bot", "Complete tasks.");
+  const privateChat = await owner.createConversation(bot.id);
+  const room = await owner.createGroup("Visible room");
+  const otherRoom = await owner.createGroup("Other room");
+  await owner.addGroupMember(room.id, "user", member.id);
+  for (const group of [room, otherRoom]) await owner.addGroupMember(group.id, "bot", bot.id);
+  assert((await reader.capabilities()).features.includes("run-event-feed"));
+
+  const direct = await owner.sendMessage(privateChat.id, "Private task", randomUUID());
+  await owner.waitForRun(direct.id, undefined, AbortSignal.timeout(5_000));
+  const { runs: [other] } = await owner.postGroupMessage(otherRoom.id, { input: "Other group's task", mentionedBotIds: [bot.id] }, randomUUID());
+  await owner.waitForRun(other.id, undefined, AbortSignal.timeout(5_000));
+  const { runs: [first] } = await owner.postGroupMessage(room.id, { input: "First visible task", mentionedBotIds: [bot.id] }, randomUUID());
+  await reader.waitForRun(first.id, undefined, AbortSignal.timeout(5_000));
+  const { runs: [second] } = await owner.postGroupMessage(room.id, { input: "Second visible task", mentionedBotIds: [bot.id] }, randomUUID());
+  await reader.waitForRun(second.id, undefined, AbortSignal.timeout(5_000));
+
+  async function throughRun(client, filter, run, cursor = 0) {
+    const seen = [];
+    for await (const event of client.runEvents(filter, cursor, AbortSignal.timeout(5_000))) {
+      seen.push(event);
+      if (event.runId === run.id && event.type === "run.state_changed" && event.state === "succeeded") return seen;
+    }
+    assert.fail("Expected a terminal event before the stream ended");
+  }
+  const privateEvents = await throughRun(owner, { conversationId: privateChat.id }, direct);
+  assert.deepEqual(privateEvents, await Array.fromAsync(owner.events(direct.id)));
+  const groupEvents = await throughRun(reader, {}, second);
+  const visibleIds = [...new Set(groupEvents.map(({ runId }) => runId))];
+  assert.deepEqual(visibleIds, [first.id, second.id]);
+  assert.equal(groupEvents.filter((event) => event.type === "run.output_changed" && event.change.delta !== null).length, 125);
+  assert(!groupEvents.some(({ type }) => type === "run.delivery_changed"));
+  const ownerGroupEvents = await throughRun(owner, { conversationId: room.id }, second);
+  assert(ownerGroupEvents.some(({ type, runId }) => type === "run.delivery_changed" && runId === first.id));
+  const firstEvents = await throughRun(reader, { runId: first.id, conversationId: room.id }, first);
+  assert.deepEqual(firstEvents, groupEvents.filter(({ runId }) => runId === first.id));
+  const replay = await throughRun(reader, { conversationId: room.id }, second, firstEvents.at(-1).id);
+  assert.deepEqual(replay, groupEvents.filter(({ runId }) => runId === second.id));
+  await assert.rejects(reader.runEvents({ runId: direct.id }).next(), { status: 404, code: "run_not_found" });
+  await assert.rejects(reader.runEvents({ conversationId: otherRoom.id }).next(), { status: 404, code: "conversation_not_found" });
+  await assert.rejects(reader.runEvents({ runId: "invalid/id" }).next(), { status: 400, code: "invalid_event_filter" });
+  await assert.rejects(reader.runEvents({}, -1).next(), { status: 400, code: "invalid_event_cursor" });
+
+  const cursor = replay.at(-1).id;
+  const live = reader.runEvents({}, cursor, AbortSignal.timeout(5_000));
+  const scoped = reader.runEvents({ conversationId: room.id }, cursor, AbortSignal.timeout(5_000));
+  try {
+    const next = live.next();
+    const closes = scoped.next().then(({ done }) => done, (error) => {
+      assert.equal(error.status, 404);
+      return true;
+    });
+    await owner.removeGroupMember(room.id, "user", member.id);
+    await owner.addGroupMember(otherRoom.id, "user", member.id);
+    await owner.postGroupMessage(room.id, { input: "No longer visible", mentionedBotIds: [bot.id] }, randomUUID());
+    const { runs: [visible] } = await owner.postGroupMessage(otherRoom.id, { input: "Still visible", mentionedBotIds: [bot.id] }, randomUUID());
+    assert.equal((await next).value.runId, visible.id);
+    // A filtered connection either closes after revocation or is refused if revocation wins the request race.
+    assert.equal(await closes, true);
+    await assert.rejects(reader.runEvents({ conversationId: room.id }, cursor).next(),
+      { status: 404, code: "conversation_not_found" });
+  } finally {
+    await live.return();
+    await scoped.return();
+  }
 });
