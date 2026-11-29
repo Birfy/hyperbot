@@ -877,3 +877,14 @@ export function migrateScheduleCreationRequests(db: Sqlite): void {
     PRAGMA user_version = 48;
   `));
 }
+
+export function migrateWebhookCreationRequests(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS webhook_creation_requests (
+      owner_id TEXT NOT NULL, application_scope TEXT NOT NULL, request_key TEXT NOT NULL,
+      request_hash TEXT NOT NULL, webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+      PRIMARY KEY (owner_id, application_scope, request_key)
+    ) STRICT;
+    PRAGMA user_version = 49;
+  `));
+}

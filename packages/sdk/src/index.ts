@@ -7,7 +7,7 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolu
   ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
   GroupChatPage, GroupDeliveryEvent, GroupDispatch, GroupEvent, GroupMember, GroupRunContext, GroupMembershipEvent, GroupMessage, GroupMessageInput, IssuedApplicationCredential, LocalUser,
   MemberKind, Message, MessageDispatch, MessageEvent, ServicePrincipal } from "@hyperbot/contracts";
-import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { AutomationDelivery, AutomationDestinations, AutomationRegistrations, AutomationSource, AutomationSpecs, WebhookCreation, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { AcceptedWorkspaceInvitation, IssuedWorkspaceInvitation, Schedule, ScheduleOccurrence, ScheduleSpec,
   Workspace, WorkspaceInvitation, WorkspaceMember, WorkspaceProfile, WorkspaceRole } from "@hyperbot/contracts";
 
@@ -189,8 +189,9 @@ export class HyperbotClient {
   }
 
   createAutomation(source: "schedule", spec: ScheduleSpec, key?: string): Promise<Schedule>;
+  createAutomation(source: "webhook", spec: WebhookSpec, key: string): Promise<WebhookCreation>;
   createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source]): Promise<AutomationRegistrations[Source]>;
-  createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source], key?: string): Promise<AutomationRegistrations[Source]> {
+  createAutomation<Source extends AutomationSource>(source: Source, spec: AutomationSpecs[Source], key?: string): Promise<AutomationRegistrations[Source] | WebhookCreation> {
     return this.request("/v1/automations", { source, spec }, key);
   }
 
@@ -202,8 +203,10 @@ export class HyperbotClient {
     await this.fetch(`/v1/connector-triggers/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
-  createWebhook(spec: WebhookSpec): Promise<WebhookRegistration> {
-    return this.request("/v1/webhooks", spec);
+  createWebhook(spec: WebhookSpec): Promise<WebhookRegistration>;
+  createWebhook(spec: WebhookSpec, key: string | undefined): Promise<WebhookCreation>;
+  createWebhook(spec: WebhookSpec, key?: string): Promise<WebhookCreation> {
+    return this.request("/v1/webhooks", spec, key);
   }
 
   listWebhooks(options?: { includeLatest?: boolean }): Promise<WebhookRule[]> {

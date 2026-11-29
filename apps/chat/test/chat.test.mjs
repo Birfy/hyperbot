@@ -397,6 +397,34 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   assert.deepEqual(await (await deliver(rotated)).json(), { runId: receipt.runId, duplicate: true });
   await automations.getByRole("button", { name: "关闭" }).click();
   await page.locator("[data-webhook-receipt] input").first().waitFor({ state: "detached" });
+
+  await page.getByRole("button", { name: "自动化" }).click();
+  await automations.getByText("新建 Webhook", { exact: true }).click();
+  await hookForm.getByLabel("名称", { exact: true }).fill("恢复通知");
+  await hookForm.getByLabel("执行 Bot").selectOption({ label: "Field Scout" });
+  await hookForm.getByLabel("任务指令").fill("处理恢复通知");
+  const lostWebhook = Promise.withResolvers();
+  await page.route(webhookList, async (route) => {
+    const accepted = await route.fetch();
+    assert(accepted.ok());
+    const { rule } = await accepted.json();
+    await route.abort();
+    lostWebhook.resolve(rule);
+  }, { times: 1 });
+  await hookForm.getByRole("button", { name: "创建 Webhook" }).click();
+  const recoveredRule = await lostWebhook.promise;
+  await hookForm.getByRole("button", { name: "创建 Webhook" }).click();
+  await automations.getByRole("heading", { name: "已找回 Webhook" }).waitFor();
+  assert.equal(await automations.getByLabel("接收路径").inputValue(), `/v1/hooks/${recoveredRule.id}`);
+  assert.equal(await automations.getByLabel("访问令牌，仅显示一次").count(), 0);
+  assert.deepEqual((await sdk.listWebhooks()).filter(({ name }) => name === recoveredRule.name), [recoveredRule]);
+  const recoveredRow = automations.getByRole("listitem").filter({ hasText: recoveredRule.name });
+  await recoveredRow.getByText("轮换访问令牌", { exact: true }).click();
+  await recoveredRow.getByRole("button", { name: "轮换并停用旧密钥" }).click();
+  await automations.getByRole("heading", { name: "Webhook 密钥已轮换" }).waitFor();
+  assert.match(await automations.getByLabel("访问令牌，仅显示一次").inputValue(), /^[a-f0-9]{64}$/);
+  await automations.getByRole("button", { name: "关闭" }).click();
+
   const dispatchPath = `**/api/conversations/${conversation.id}/dispatch`;
   await page.route(dispatchPath, async (route) => {
     const accepted = await route.fetch();

@@ -62,7 +62,7 @@ test("previous and installed SDKs and independently built extensions work with t
   assert(sdkFile.startsWith(consumerModules));
   assert((await realpath(resolveInstalled("@hyperbot/contracts/worker-protocol-v1.json"))).startsWith(consumerModules));
   await writeFile(join(consumer, "client.mts"), `
-    import type { ConversationRunSnapshot, Run, Schedule, ScheduleSpec, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
+    import type { ConversationRunSnapshot, Run, Schedule, ScheduleSpec, WebhookCreation, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
     import { HyperbotClient } from "@hyperbot/sdk";
     export const readRun = (url: string, token: string, id: string): Promise<Run> =>
       new HyperbotClient(url, token).getRun(id);
@@ -72,6 +72,8 @@ test("previous and installed SDKs and independently built extensions work with t
       client.createAutomation("schedule", spec);
     export const createWebhook = (client: HyperbotClient, spec: WebhookSpec): Promise<WebhookRegistration> =>
       client.createAutomation("webhook", spec);
+    export const createRetryableWebhook = (client: HyperbotClient, spec: WebhookSpec, key: string): Promise<WebhookCreation> =>
+      client.createAutomation("webhook", spec, key);
   `);
   const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
   await runCommand(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", "client.mts"], {
@@ -186,6 +188,10 @@ test("previous and installed SDKs and independently built extensions work with t
   };
   const schedule = await installed.createAutomation("schedule", scheduleSpec, scheduleKey);
   assert.equal((await client.listSchedules()).find(({ id }) => id === schedule.id)?.conversationId, created.id);
+  const webhookKey = randomUUID();
+  const webhookSpec = { name: "Headless Webhook", botId: "legacy-bot", conversationId: created.id, instruction: "Record the event." };
+  const webhook = await installed.createWebhook(webhookSpec, webhookKey);
+  assert.match(webhook.secret, /^[a-f0-9]{64}$/);
   const computer = await client.botComputer("legacy-bot");
   await client.setBotTool("legacy-bot", "save_text_artifact", true);
   const key = randomUUID();
@@ -234,6 +240,7 @@ test("previous and installed SDKs and independently built extensions work with t
   installed = new InstalledClient(host.address, token);
   assert.equal((await installed.capabilities()).apiVersion, 1);
   assert.deepEqual(await installed.createSchedule(scheduleSpec, scheduleKey), schedule);
+  assert.deepEqual(await installed.createAutomation("webhook", webhookSpec, webhookKey), { rule: webhook.rule, replayed: true });
   assert.deepEqual(await installed.createBot("Candidate Bot", "Stay available after restoration.", { idempotencyKey: botCreationKey }), createdBot);
   assert.deepEqual(await installed.botComputer(createdBot.id), createdComputer);
   assert.equal((await installed.getRun(final.id)).output, final.output);

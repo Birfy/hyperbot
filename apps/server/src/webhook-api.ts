@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { WebhookIngress } from "@hyperbot/core";
-import { field, issue, value } from "./http.js";
+import { field, issue, requestKey, value } from "./http.js";
 import type { Store } from "./store.js";
 import { featureUnavailable } from "./features.js";
 import { parseAutomationDestination } from "./automation-destination.js";
@@ -29,8 +29,10 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
     return store.automationDeliveries("webhook", params.id, principal);
   });
 
-  async function create({ body, principal }: Pick<FastifyRequest, "body" | "principal">, reply: FastifyReply) {
+  async function create({ body, principal, headers }: Pick<FastifyRequest, "body" | "principal" | "headers">, reply: FastifyReply) {
     if (!principal.scopes.includes("bots")) return issue(reply, 403, "scope_required");
+    const key = headers["idempotency-key"];
+    if (key !== undefined && !requestKey(key)) return issue(reply, 400, "invalid_idempotency_key");
     const botId = field(body, "botId", 64);
     const name = field(body, "name", 100);
     const instruction = field(body, "instruction", 8_000);
@@ -49,9 +51,11 @@ export function registerWebhookApi(app: FastifyInstance, store: Store, wake: () 
       return issue(reply, 404, "automation_destination_unavailable");
     }
     if (authentication === "bearer" && !verifier.verifyBearer) return issue(reply, 503, "webhook_authentication_unavailable");
-    return reply.code(201).send(webhooks.create({
+    const registration = webhooks.register({
       name, botId, instruction, authentication, payloadFields: [...new Set(payloadFields)], ...target,
-    }, principal));
+    }, principal, key);
+    if (registration === "conflict") return issue(reply, 409, "idempotency_conflict");
+    return reply.code("replayed" in registration ? 200 : 201).send(registration);
   }
   app.post("/v1/webhooks", create);
 

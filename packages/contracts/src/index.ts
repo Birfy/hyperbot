@@ -175,6 +175,7 @@ export interface WebhookRule extends SavedAutomationDestination {
   latestResult?: AutomationLatestResult | null;
 }
 export interface WebhookRegistration { rule: WebhookRule; secret: string }
+export type WebhookCreation = WebhookRegistration | { rule: WebhookRule; replayed: true };
 export interface WebhookReceipt { runId: string; duplicate: boolean }
 export interface AutomationDelivery {
   eventId: string;

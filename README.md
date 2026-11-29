@@ -426,6 +426,8 @@ SDK 可用 `createAutomation(source, spec)` 创建规则，对应 `POST /v1/auto
 
 应用用 `createWebhook` 固定 Bot、任务指令和允许注入的顶层 JSON 字段。用 `conversationId` 把结果送回该 Bot 的指定私聊，或用 `groupId` 投递到群。指定群时还可配置一位同群接手 Bot。创建和轮换时返回该规则的独立密钥。接收地址是 `POST /v1/hooks/{id}`。对外接入时仅将接收路径通过 HTTPS 转发到基座。
 
+支持 `webhook-creation-idempotency` 的基座可用 `createWebhook(spec, key)` 或 `createAutomation("webhook", spec, key)` 重试创建。HTTP 请求使用 `Idempotency-Key`。同一用户和应用使用同一键重试相同配置时，返回 `200`、原规则和 `replayed: true`。密钥只在首次创建的 `201` 回执中返回。首次回执丢失时，可在原规则上轮换密钥。同一键用于不同配置时返回 `409`。
+
 调用方发送 `application/json` 和 `X-Hyperbot-Event-Id`。重试沿用同一个事件 ID。查询 `/v1/capabilities` 时，`webhook-bearer` 表示当前部署支持 Bearer 模式。
 
 - `authentication: "bearer"` 规则使用 `Authorization: Bearer <secret>`。基座只保存令牌的 SHA-256 摘要。支持该模式时，聊天插件默认用 Bearer 创建规则。

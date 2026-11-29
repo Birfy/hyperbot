@@ -159,6 +159,50 @@ test("signed webhook enqueues exactly once and delivers through the original gro
   assert.equal(requests.length, 4);
 });
 
+test("keyed Webhook creation replays the rule and never reissues a credential", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-webhook-creation-"));
+  const database = join(directory, "base.sqlite");
+  const token = "webhook-creation-owner-token1";
+  let app;
+  t.after(async () => { try { await app?.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
+  async function open() {
+    const store = new Store(database);
+    app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      runtime: { async execute({ runId }) { return { protocol: 1, runId, output: "Recorded" }; } } });
+    const origin = await app.listen({ port: 0, host: "127.0.0.1" });
+    return { client: new HyperbotClient(origin, token), origin };
+  }
+  let { client } = await open();
+  const bot = await client.createBot("Reporter", "Write a report");
+  const spec = { name: "Incoming report", botId: bot.id, instruction: "Record the report", authentication: "bearer" };
+  const key = "initial-webhook";
+  const receipts = await Promise.all([client.createWebhook(spec, key), client.createAutomation("webhook", spec, key)]);
+  const created = receipts.find((receipt) => "secret" in receipt);
+  assert.match(created.secret, /^[a-f0-9]{64}$/);
+  assert.deepEqual(receipts.find((receipt) => "replayed" in receipt), { rule: created.rule, replayed: true });
+  assert.deepEqual(await client.listWebhooks(), [created.rule]);
+  await assert.rejects(client.createWebhook({ ...spec, authentication: "hmac-sha256" }, key), { status: 409, code: "idempotency_conflict" });
+  await app.close();
+  const restarted = await open();
+  client = restarted.client;
+  assert.deepEqual(await client.createWebhook(spec, key), { rule: created.rule, replayed: true });
+  const send = (secret) => fetch(new URL(`/v1/hooks/${created.rule.id}`, restarted.origin), {
+    method: "POST", body: "{}", headers: { "content-type": "application/json", authorization: `Bearer ${secret}`,
+      "x-hyperbot-event-id": "webhook-verify-rotation" },
+  });
+  const accepted = await send(created.secret);
+  assert.equal(accepted.status, 202);
+  const { runId } = await accepted.json();
+  assert.equal((await client.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).output, "Recorded");
+  const replacement = await client.rotateWebhookSecret(created.rule.id);
+  assert.equal((await send(created.secret)).status, 401);
+  const replay = await send(replacement);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { runId, duplicate: true });
+  await client.disableWebhook(created.rule.id);
+  assert.deepEqual(await client.createWebhook(spec, key), { rule: { ...created.rule, enabled: false }, replayed: true });
+});
+
 test("Bearer Webhooks authenticate by rule, store only a digest and preserve accepted events through migration and rotation", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-webhook-auth-"));
   const database = join(directory, "hyperbot.sqlite");

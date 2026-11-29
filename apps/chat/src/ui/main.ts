@@ -1,6 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, ConversationRunSnapshot, Group, GroupChatPage, GroupDispatch,
   GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
-  RunSummary, ScheduleOccurrence } from "@hyperbot/contracts";
+  RunSummary, ScheduleOccurrence, WebhookCreation } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, failure, failureStageName, openArtifactPreview } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { automations } from "./automation-settings.js";
@@ -1098,6 +1098,13 @@ async function perform(button: HTMLButtonElement) {
       }
       break;
     case "automations": return automations(ownedBots(), overview.groups, overview.features, {
+      async createWebhook(spec, reveal) {
+        const pending = has("webhook-creation-idempotency")
+          ? await pendingDispatches.prepare([overview.user.id, "create-webhook", spec]) : undefined;
+        const registration = await api<WebhookCreation>("/api/webhooks", { ...spec, key: pending?.key });
+        await reveal(registration);
+        if (pending) pendingDispatches.complete(pending);
+      },
       async createSchedule(spec, reload) {
         const pending = has("schedule-creation-idempotency")
           ? await pendingDispatches.prepare([overview.user.id, "create-schedule", spec]) : undefined;

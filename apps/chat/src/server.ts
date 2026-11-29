@@ -101,7 +101,10 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   app.put<WithBody<{ enabled: boolean }>>("/api/schedules/:id", ({ params, body, localClient: client }) => client.setScheduleEnabled(params.id, body.enabled));
   app.post<WithBody<Key>>("/api/schedules/:id/run", ({ params, body, localClient: client }) => client.runScheduleNow(params.id, body.key));
   app.get("/api/webhooks", ({ localClient: client }) => client.listWebhooks({ includeLatest: true }));
-  app.post<{ Body: WebhookSpec }>("/api/webhooks", ({ body, localClient: client }) => client.createWebhook(body));
+  app.post<{ Body: WebhookSpec & { key?: string } }>("/api/webhooks", ({ body: { key, ...spec }, localClient: client }, reply) => {
+    if (key !== undefined && !validKey(key)) return reply.code(400).send({ error: "invalid_idempotency_key" });
+    return client.createWebhook(spec, key);
+  });
   app.get<Id>("/api/webhooks/:id/history", ({ params, localClient: client }) => client.webhookHistory(params.id));
   app.post<Id>("/api/webhooks/:id/rotate-secret", async ({ params, localClient: client }) => ({ secret: await client.rotateWebhookSecret(params.id) }));
   app.delete<Id>("/api/webhooks/:id", async ({ params, localClient: client }, reply) => {

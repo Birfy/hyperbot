@@ -1,18 +1,24 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { withDeadline } from "./async.js";
-import type { WebhookAuthentication, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
+import type { WebhookAuthentication, WebhookCreation, WebhookRegistration, WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import type { WebhookIngress } from "@hyperbot/core";
 import type { Principal } from "./access.js";
 import type { Sqlite } from "./database.js";
 
 export type WebhookRecord = WebhookRule & { userId: string; appId: string | null; credential: string; authentication: WebhookAuthentication };
 type RuleRow = Omit<WebhookRecord, "payloadFields" | "enabled"> & { payloadFields: string; enabled: number };
-const ruleColumns = `id, owner_id AS userId, application_id AS appId, name, bot_id AS botId,
+type PublicRuleRow = Omit<RuleRow, "userId" | "appId" | "credential">;
+const publicRuleColumns = `id, name, bot_id AS botId,
   conversation_id AS conversationId, group_id AS groupId, handoff_bot_id AS handoffBotId, instruction, payload_fields AS payloadFields,
-  secret AS credential, authentication, enabled`;
+  authentication, enabled`;
+const ruleColumns = `${publicRuleColumns}, owner_id AS userId, application_id AS appId, secret AS credential`;
 
 interface Delivery { runId: string; payloadHash: string }
+
+function publicRule({ enabled, payloadFields, ...rule }: PublicRuleRow): WebhookRule {
+  return { ...rule, enabled: !!enabled, payloadFields: JSON.parse(payloadFields) as string[] };
+}
 
 export class WebhookStore {
   constructor(private db: Sqlite) {}
@@ -34,6 +40,28 @@ export class WebhookStore {
     return { rule, secret };
   }
 
+  register(spec: WebhookSpec, principal: Principal, key?: string): WebhookCreation | "conflict" {
+    if (key === undefined) return this.create(spec, principal);
+    const scope = principal.appId ?? "";
+    const hash = createHash("sha256").update(JSON.stringify([spec.name, spec.botId, spec.instruction, spec.conversationId,
+      spec.groupId, spec.handoffBotId, spec.payloadFields ?? [], spec.authentication ?? "hmac-sha256"])).digest("hex");
+    return this.db.transaction(() => {
+      const receipt = this.db.get<{ webhookId: string; hash: string }>(`
+        SELECT webhook_id AS webhookId, request_hash AS hash FROM webhook_creation_requests
+        WHERE owner_id = ? AND application_scope = ? AND request_key = ?
+      `, principal.userId, scope, key);
+      if (receipt) {
+        if (receipt.hash !== hash) return "conflict";
+        const row = this.db.get<PublicRuleRow>(`SELECT ${publicRuleColumns} FROM webhooks WHERE id = ?`, receipt.webhookId)!;
+        return { rule: publicRule(row), replayed: true };
+      }
+      const registration = this.create(spec, principal);
+      this.db.prepare(`INSERT INTO webhook_creation_requests (owner_id, application_scope, request_key, request_hash, webhook_id)
+        VALUES (?, ?, ?, ?, ?)`).run(principal.userId, scope, key, hash, registration.rule.id);
+      return registration;
+    });
+  }
+
   get(id: string): WebhookRecord | undefined {
     const row = this.db.get<RuleRow>(`SELECT ${ruleColumns} FROM webhooks WHERE id = ? AND enabled = 1`, id);
     return row && this.decode(row);
@@ -45,13 +73,9 @@ export class WebhookStore {
   }
 
   list(userId: string, allowGroups: boolean): WebhookRule[] {
-    return this.db.all<RuleRow>(`
-      SELECT ${ruleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid
-    `, userId, Number(allowGroups))
-      .map((row) => {
-        const { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled, authentication } = this.decode(row);
-        return { id, name, botId, instruction, payloadFields, conversationId, groupId, handoffBotId, enabled, authentication };
-      });
+    return this.db.all<PublicRuleRow>(`
+      SELECT ${publicRuleColumns} FROM webhooks WHERE owner_id = ? AND (? = 1 OR group_id IS NULL) ORDER BY rowid
+    `, userId, Number(allowGroups)).map(publicRule);
   }
 
   disable(id: string, userId: string, allowGroups: boolean): boolean {

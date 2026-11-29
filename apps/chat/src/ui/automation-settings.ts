@@ -1,26 +1,31 @@
 import type { AppConnection, AutomationDelivery, AutomationDestination, AutomationDestinations, AutomationLatestResult, Bot, ConnectorToolkit, ConnectorTrigger, Conversation,
-  Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, ScheduleSpec, WebhookAuthentication, WebhookRegistration,
-  WebhookRule } from "@hyperbot/contracts";
+  Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, ScheduleSpec, WebhookAuthentication, WebhookCreation,
+  WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
 
-type IssuedWebhook = { id: string; secret: string; authentication?: WebhookAuthentication; rotated?: true };
+type WebhookDialogReceipt = { id: string; authentication?: WebhookAuthentication } &
+  ({ secret: string; rotated?: true } | { replayed: true; enabled: boolean });
 type AutomationActions = {
   createSchedule(spec: ScheduleSpec, reload: () => Promise<void>): Promise<void>;
   runSchedule(id: string): Promise<ScheduleOccurrence>;
+  createWebhook(spec: WebhookSpec, reveal: (result: WebhookCreation) => Promise<void>): Promise<void>;
 };
 
-function webhookReceipt(issued: IssuedWebhook) {
-  return `<section class="action-card"><h3 tabindex="-1">${issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建"}</h3>
+function webhookReceipt(issued: WebhookDialogReceipt) {
+  const replayed = "replayed" in issued;
+  const heading = replayed ? "已找回 Webhook" : issued.rotated ? "Webhook 密钥已轮换" : "Webhook 已创建";
+  return `<section class="action-card"><h3 tabindex="-1">${heading}</h3>
     <label>接收路径<input value="/v1/hooks/${h(issued.id)}" readonly></label>
+    ${replayed ? `<p>${issued.enabled ? "如果未收到原凭据，可在此规则中轮换密钥。旧凭据将失效。" : "此规则已停用。"}</p>` : `
     <label>${issued.authentication === "bearer" ? "访问令牌" : "签名密钥"}，仅显示一次<input value="${h(issued.secret)}" readonly></label>
-    ${issued.authentication === "bearer" ? "<p>在 Authorization 请求头中发送 Bearer 和令牌，并填写 X-Hyperbot-Event-Id。</p>" : ""}
-    <div data-rule-list-error hidden><p role="status">凭据已签发。暂时无法刷新规则列表。</p>
+    ${issued.authentication === "bearer" ? "<p>在 Authorization 请求头中发送 Bearer 和令牌，并填写 X-Hyperbot-Event-Id。</p>" : ""}`}
+    <div data-rule-list-error hidden><p role="status">${replayed ? "已找回规则。暂时无法刷新规则列表。" : "凭据已签发。暂时无法刷新规则列表。"}</p>
       <button type="button" data-refresh-rules>刷新自动化列表</button></div></section>`;
 }
 
 export async function automations(bots: Bot[], groups: Group[], features: readonly string[],
-                                  actions: AutomationActions, issued?: IssuedWebhook,
+                                  actions: AutomationActions, issued?: WebhookDialogReceipt,
                                   previousView?: HTMLElement): Promise<void> {
   const schedulesEnabled = features.includes("schedules");
   const webhooksEnabled = features.includes("webhooks");
@@ -110,7 +115,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   const view = $("[data-automation-view]", dialog);
   const receipt = $("[data-webhook-receipt]", view);
   const active = () => dialog.open && view.isConnected;
-  const reload = (webhook?: IssuedWebhook) => automations(bots, groups, features, actions, webhook, view);
+  const reload = (webhook?: WebhookDialogReceipt) => automations(bots, groups, features, actions, webhook, view);
   dialog.onclose = () => {
     if (dialog.open) return;
     receipt.replaceChildren();
@@ -118,7 +123,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
   };
   if (issued) $("h3", receipt).focus();
 
-  async function revealWebhook(webhook: IssuedWebhook) {
+  async function revealWebhook(webhook: WebhookDialogReceipt) {
     if (!active()) return;
     receipt.innerHTML = webhookReceipt(webhook);
     receipt.hidden = false;
@@ -241,14 +246,18 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     event.preventDefault();
     void submitted(hookForm, async () => {
       const value = formValues(hookForm);
-      const result = await api<WebhookRegistration>("/api/webhooks", {
+      const authentication = value("authentication") as WebhookAuthentication;
+      await actions.createWebhook({
         ...inputFields(value), payloadFields: payloadFields(value("payload")),
-        ...(bearerEnabled ? { authentication: value("authentication") } : {}),
+        ...(bearerEnabled ? { authentication } : {}),
+      }, async (result) => {
+        hookForm.reset();
+        const creation = hookForm.closest("details");
+        if (creation) creation.open = false;
+        const { id, authentication, enabled } = result.rule;
+        await revealWebhook("replayed" in result ? { id, authentication, replayed: true, enabled }
+          : { id, authentication, secret: result.secret });
       });
-      hookForm.reset();
-      const creation = hookForm.closest("details");
-      if (creation) creation.open = false;
-      await revealWebhook({ id: result.rule.id, secret: result.secret, authentication: result.rule.authentication });
     });
   };
   const triggerForm = dialog.querySelector<HTMLFormElement>("#new-trigger");
