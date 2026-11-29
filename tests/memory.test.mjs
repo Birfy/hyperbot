@@ -48,9 +48,9 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
     app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
       compressor: new RecentTurns(), memories: store, retriever });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
-    return { base, admin: new HyperbotClient(base, key) };
+    return { base, admin: new HyperbotClient(base, key), store };
   }
-  let { base, admin } = await open(new KeywordMemories());
+  let { base, admin, store } = await open(new KeywordMemories());
   const bot = await admin.createBot("Writer", "Write requested text.");
   const otherBot = await admin.createBot("Analyst", "Analyze numbers.");
   const user = await admin.currentUser();
@@ -92,7 +92,7 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   await app.close();
   const postRestartCandidates = [];
   const keywords = new KeywordMemories();
-  ({ base, admin } = await open({ retrieve(input, candidates) {
+  ({ base, admin, store } = await open({ retrieve(input, candidates) {
     postRestartCandidates.push(candidates);
     if (input === "检索器替换验证") return candidates.filter(({ id }) => id === edited.id).map(({ text }) => text);
     if (input.startsWith("记住：")) return [edited.text, ...keywords.retrieve(input, candidates)];
@@ -148,6 +148,20 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.equal((await finish(await send(chat, "请按简报格式撰写"))).state, "succeeded");
   assert.deepEqual(requests.at(-1).bot_notes, [shared.text]);
   assert.deepEqual(requests.at(-1).prior_turns, []);
+
+  const oldShared = await admin.addMemory(bot.id, "旧的交付格式", { visibility: "shared", tags: ["珊瑚档案"] });
+  const oldPrivate = await admin.addMemory(bot.id, "旧的私有备注", { tags: ["珊瑚档案"] });
+  await admin.addMemory(otherBot.id, "其他 Bot 的交付格式", { visibility: "shared", tags: ["珊瑚档案"] });
+  for (let index = 0; index < 105; index++) store.addMemory(bot.id, `Placeholder ${index}`, { visibility: "shared" });
+  store.addMemory(bot.id, oldShared.text, { visibility: "shared" });
+  assert(!store.listMemories(bot.id, 100).some(({ id }) => id === oldShared.id || id === oldPrivate.id));
+  assert.equal((await finish(await send(newChat, "请按珊瑚档案处理"))).state, "succeeded");
+  assert.deepEqual(new Set(requests.at(-1).bot_notes), new Set([shared.text, oldShared.text, oldPrivate.text]));
+  const olderGroup = await peer.postGroupMessage(group.id, { input: "请按珊瑚档案回应", mentionedBotIds: [bot.id] }, randomUUID());
+  assert.equal((await finish(olderGroup.runs[0])).state, "succeeded");
+  assert.deepEqual(requests.at(-1).bot_notes, [shared.text, oldShared.text]);
+  assert(postRestartCandidates.at(-1).some(({ id }) => id === oldShared.id));
+  assert(!postRestartCandidates.at(-1).some(({ id }) => id === oldPrivate.id));
 });
 
 test("revoked Bot memory interrupts paused work and asynchronous recall before the next model call", { timeout: 55_000 }, async (t) => {

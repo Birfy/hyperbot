@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryEdit, MemoryRevision, MemorySettings, MemorySource, MemoryVisibility } from "@hyperbot/contracts";
-import type { PortableMemoryStore, StoredMemory } from "@hyperbot/core";
+import { memoryKeywordMatcher, type PortableMemoryStore, type StoredMemory } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
 type MemoryRow = Omit<Memory, "tags" | "pinned" | "createdFrom" | "updatedFrom"> & {
@@ -30,6 +30,23 @@ export class SqliteMemories implements PortableMemoryStore {
     return this.db.all<MemoryRow>(`${select} WHERE m.bot_id = ? AND m.deleted_at IS NULL
       ${visibility ? "AND m.visibility = ?" : ""} ORDER BY m.pinned DESC, m.rowid DESC LIMIT ?`,
       ...(visibility ? [botId, visibility, limit] : [botId, limit])).map(decode);
+  }
+
+  recallCandidates(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility): Memory[] {
+    const matches = memoryKeywordMatcher(input);
+    const candidates: Memory[] = [];
+    const matchedTexts = new Set<string>();
+    const rows = this.db.prepare(`${select} WHERE m.bot_id = ? AND m.deleted_at IS NULL
+      ${visibility ? "AND m.visibility = ?" : ""} ORDER BY m.pinned DESC, m.rowid DESC`)
+      .iterate(...(visibility ? [botId, visibility] : [botId])) as Iterable<MemoryRow>;
+    for (const row of rows) {
+      const related = !matchedTexts.has(row.text) && matches({ text: row.text, tags: JSON.parse(row.tags) as string[] });
+      if (candidates.length >= recentLimit && !related) continue;
+      candidates.push(decode(row));
+      if (related) matchedTexts.add(row.text);
+      if (candidates.length >= recentLimit + 5) break;
+    }
+    return candidates;
   }
 
   findMemories(botId: string, exactTextOrId: string): Memory[] {

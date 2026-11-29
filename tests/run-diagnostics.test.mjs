@@ -112,7 +112,7 @@ test("context failure reports its stage without invoking Agent Core", async (t) 
   const client = new HyperbotClient(origin, token);
   const bot = await client.createBot("Context bot", "Use notes");
   await client.addMemory(bot.id, "An existing note");
-  t.mock.method(store, "listMemories", () => { throw new Error("Memory storage is unavailable"); });
+  t.mock.method(store, "recallCandidates", () => { throw new Error("Memory storage is unavailable"); });
   const run = await client.createRun(bot.id, "Invoke the context adapter", randomUUID());
   await client.waitForRun(run.id, undefined, AbortSignal.timeout(5_000));
   assert.equal((await client.runSummary(run.id)).failureStage, "context");

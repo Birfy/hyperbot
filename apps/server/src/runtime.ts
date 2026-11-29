@@ -502,8 +502,10 @@ export class Queue {
     const { delegatedInput, ...context } = this.store.executionContext(run.id);
     const input = delegatedInput ?? run.input;
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
-    const candidates = this.memories?.listMemories(bot.id, 100, sharedOnly ? "shared" : undefined)
-      .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared")) ?? [];
+    const visibility = sharedOnly ? "shared" : undefined;
+    const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
+      ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
+      .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared"));
     let notes = new Map<string, string>();
     if (candidates.length) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);

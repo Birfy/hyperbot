@@ -111,6 +111,8 @@ export interface ComputerBackend {
 
 export interface MemoryStore {
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
+  /** Include relevant older entries alongside the recent candidates for the same Bot and visibility. */
+  recallCandidates?(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility): Memory[];
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource): Memory;
   updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource): Memory | "conflict" | undefined;
   deleteMemory(botId: string, memoryId: string, source?: MemorySource): boolean;
@@ -126,6 +128,22 @@ export interface MemoryRetriever {
   retrieveIds?(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 }
 
+export function memoryKeywordMatcher(input: string): (entry: Pick<Memory, "text" | "tags">) => boolean {
+  const normalizedInput = input.toLocaleLowerCase();
+  const words = normalizedInput.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]{2,}/gu) ?? [];
+  const terms = new Set(words.slice(0, 128));
+  for (const [, pair] of normalizedInput.matchAll(/(?=(\p{Script=Han}{2}))/gu)) {
+    if (terms.size >= 128) break;
+    if (pair) terms.add(pair);
+  }
+  const keywords = [...terms];
+  return ({ text, tags }) => {
+    const note = text.toLocaleLowerCase();
+    const haystack = [note, ...tags.map((tag) => tag.toLocaleLowerCase())].join(" ");
+    return keywords.some((term) => haystack.includes(term)) || (note.length >= 2 && normalizedInput.includes(note));
+  };
+}
+
 export class KeywordMemories implements MemoryRetriever {
   readonly implementation = { id: "keyword", version: "1" };
 
@@ -138,21 +156,9 @@ export class KeywordMemories implements MemoryRetriever {
   }
 
   private rank(input: string, candidates: readonly Memory[]): Memory[] {
-    const normalizedInput = input.toLocaleLowerCase();
-    const words = normalizedInput.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]{2,}/gu) ?? [];
-    const terms = new Set(words.slice(0, 128));
-    for (const [, pair] of normalizedInput.matchAll(/(?=(\p{Script=Han}{2}))/gu)) {
-      if (terms.size >= 128) break;
-      if (pair) terms.add(pair);
-    }
-    const keywords = [...terms];
+    const matches = memoryKeywordMatcher(input);
     const pinned = candidates.filter(({ pinned }) => pinned).slice(0, 2);
-    const relevant = candidates.filter((item) => {
-      if (pinned.includes(item)) return false;
-      const note = item.text.toLocaleLowerCase();
-      const haystack = [note, ...item.tags.map((tag) => tag.toLocaleLowerCase())].join(" ");
-      return keywords.some((term) => haystack.includes(term)) || (note.length >= 2 && normalizedInput.includes(note));
-    });
+    const relevant = candidates.filter((item) => !pinned.includes(item) && matches(item));
     return [...pinned, ...relevant];
   }
 }

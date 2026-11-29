@@ -1743,6 +1743,10 @@ export class Store implements MemoryStore {
     return this.memories.listMemories(botId, limit, visibility);
   }
 
+  recallCandidates(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility) {
+    return this.memories.recallCandidates(botId, input, recentLimit, visibility);
+  }
+
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource) {
     return this.memories.addMemory(botId, text, settings, source);
   }
