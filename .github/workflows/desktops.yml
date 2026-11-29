@@ -40,4 +40,6 @@ jobs:
           path: |
             desktop-results.xml
             test-results/performance/desktops.json
+            test-results/diagnostics/desktop-isolation.json
+            test-results/diagnostics/desktop-group-fixture.json
           if-no-files-found: ignore

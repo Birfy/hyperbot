@@ -581,7 +581,7 @@ docker build -t hyperbot-desktop:test apps/computer-image
 pnpm test:desktops
 ```
 
-桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。晨报验收使用真实 Agent Core Worker、本地模型端点和 Composio 传输替身。Composio 签名由官方 SDK 校验。两名真人、两名 Bot 在同一群中完成签名触发、Chromium 下载、受限附件交接、浏览器登录挑战、人工交还和按 Bot 记忆生成 Markdown。另一位群成员从保存的 SSE 游标回放，确认回复只发布一次，随后下载并引用明确版本的附件。测试两次重投原事件，并用工作日日程和通用 Webhook 验证同一链路。GitHub Actions 用独立任务执行这套测试并保留报告。
+桌面测试在两台真实 Linux 容器上检查截图、鼠标键盘、容器网络、文件以及浏览器会话在休眠后恢复。晨报验收使用真实 Agent Core Worker、本地模型端点和 Composio 传输替身。Composio 签名由官方 SDK 校验。两名真人、两名 Bot 在同一群中完成签名触发、Chromium 下载、受限附件交接、浏览器登录挑战、人工交还和按 Bot 记忆生成 Markdown。另一位群成员从保存的 SSE 游标回放，确认回复只发布一次，随后下载并引用明确版本的附件。测试两次重投原事件，并用工作日日程和通用 Webhook 验证同一链路。GitHub Actions 保留测试结果、性能报告及 `test-results/diagnostics` 下的桌面诊断。诊断在测试失败时也会写入，包含最后到达的阶段和已提交的运行事件。
 
 ```sh
 pnpm --filter @hyperbot/chat exec playwright install chromium

@@ -38,7 +38,8 @@ const liveBriefing = process.env.HYPERBOT_LIVE_GROUP_ACCEPTANCE === "1";
 const liveConnectorRead = process.env.HYPERBOT_LIVE_GROUP_CONNECTOR_READ === "1";
 if (liveBriefing && liveConnectorRead) throw new Error("Select either the GitHub commit test or the read-only group test");
 const liveModel = liveBriefing || liveConnectorRead || process.env.HYPERBOT_LIVE_GROUP_MODEL === "1";
-const groupReportName = liveBriefing ? "live-group" : liveConnectorRead ? "model-connector-read-group" : "model-group";
+const groupReportName = liveBriefing ? "live-group" : liveConnectorRead ? "model-connector-read-group"
+  : liveModel ? "model-group" : "desktop-group-fixture";
 if (liveModel && existsSync(".env")) process.loadEnvFile();
 const githubEnvironment = { HYPERBOT_GITHUB_ACCEPTANCE_TOKEN: process.env.HYPERBOT_GITHUB_ACCEPTANCE_TOKEN,
   GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY };
@@ -146,7 +147,18 @@ function screenshot(response) {
   });
 }
 
+function desktopDiagnostics(t, name) {
+  let stage = "setup";
+  const runs = [];
+  t.after(() => writePerformanceReport(`test-results/diagnostics/${name}.json`, { stage, runs }));
+  return {
+    stage(value) { stage = value; },
+    observe(store) { store.observeRuns((run) => runs.push(run)); },
+  };
+}
+
 test("two real Linux desktops isolate files and login through host restart, sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
+  const diagnostics = desktopDiagnostics(t, "desktop-isolation");
   await docker("image", "inspect", image);
   const directory = await mkdtemp("/tmp/hb-desktop-backup-");
   const database = join(directory, "source.sqlite");
@@ -182,6 +194,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
     runtime,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
+  diagnostics.observe(store);
   t.after(async () => {
     finishSecondMove.resolve();
     try { await app?.close(); }
@@ -194,6 +207,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   const beta = await client.createBot("Beta", "Operate the second desktop.");
   const identities = await Promise.all([alpha, beta].map(({ id }) => client.botComputer(id)));
   names.push(...identities.map(({ id }) => `hyperbot-computer-${id}`));
+  diagnostics.stage("verify-desktop-isolation");
   const firstWake = performance.now();
   const readyMs = [];
   try {
@@ -257,6 +271,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await client.returnComputer(beta.id, leaseB.token);
   assert.equal(await docker("exec", first, "xclip", "-out", "-selection", "clipboard"), "");
 
+  diagnostics.stage("recover-desktop-host");
   const oldLease = await client.takeOverComputer(alpha.id);
   const previousStart = await docker("inspect", first, "--format", "{{.State.StartedAt}}");
   const beforeRestart = await pointer(first);
@@ -276,6 +291,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   await saw(first, "/host-restarted fixture=alpha");
   await client.returnComputer(alpha.id, reconnected.token);
 
+  diagnostics.stage("verify-takeover-and-cancellation");
   await client.setBotTool(alpha.id, "computer_request_takeover", true);
   await client.setBotTool(beta.id, "computer_input", true);
   for (const bot of [alpha, beta]) await client.setBotTool(bot.id, "computer_browser_read", true);
@@ -317,6 +333,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   assert(alphaTabs.some(({ url }) => url === `${fixtureUrl}/host-restarted`));
   assert(!alphaTabs.some(({ url }) => url === `${fixtureUrl}/read`));
 
+  diagnostics.stage("verify-sleep-and-wake");
   const sleepStarted = performance.now();
   assert.equal((await client.sleepComputer(alpha.id)).state, "sleeping");
   const sleepMs = Math.round(performance.now() - sleepStarted);
@@ -354,6 +371,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
   const bundle = join(directory, "bundle");
   const restoredDatabase = join(directory, "restored", "hyperbot.sqlite");
   const archives = new DockerDesktopArchives(image, cli);
+  diagnostics.stage("verify-backup-and-restore");
   await assert.rejects(createBackup(database, bundle, archives), /Sleep the computer/);
   await Promise.all([alpha, beta].map(({ id }) => client.sleepComputer(id)));
   await app.close();
@@ -395,12 +413,14 @@ test("two real Linux desktops isolate files and login through host restart, slee
       HYPERBOT_WORKER_TOKEN: "backup-desktop-test-worker-token", HYPERBOT_PORT: "0" }, timeout: 5_000,
   }), { stderr: /restore is unfinished/ });
   assert.deepEqual(await restoreBackup(bundle, restoredDatabase, archives), { artifacts: 1, desktopProfiles: 2 });
+  diagnostics.stage("verify-restored-profiles");
   const recovered = new Store(restoredDatabase);
   app = createApi({
     store: recovered, token: accessToken, computers: new ComputerManager(recovered, backend), memories: recovered,
     artifacts: new FileArtifactStore(join(directory, "restored", "artifacts")),
     runtime, compressor: new RecentTurns(), retriever: new KeywordMemories(),
   });
+  diagnostics.observe(recovered);
   const restored = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), accessToken);
   const restoredArtifact = join(directory, "restored", "artifacts", legacyArtifactId);
   assert.deepEqual(Buffer.from(await (await restored.downloadArtifact(legacyArtifactId)).arrayBuffer()), legacyBytes);
@@ -426,6 +446,7 @@ test("two real Linux desktops isolate files and login through host restart, slee
     image, hostPlatform: process.platform, hostArch: process.arch, coldStartToReadyMs: distribution(readyMs),
     twoColdStartsToBothFramesMs: bothFramesMs, oneStopMs: sleepMs, oneWakeWithProfileMs: wakeMs,
   });
+  diagnostics.stage("complete");
 });
 
 test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
@@ -433,6 +454,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   : liveModel ? "Huawei Cloud and a signed fixture event deliver a reviewed briefing through two desktops"
     : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
   { timeout: liveModel ? 900_000 : 150_000 }, async (t) => {
+  const diagnostics = desktopDiagnostics(t, groupReportName);
   const startedAt = performance.now();
   const cloud = liveModel ? modelArtsSettings() : undefined;
   const connection = liveBriefing || liveConnectorRead ? composioSettings() : undefined;
@@ -577,8 +599,6 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   seed.close();
   reviewerId = reviewer.id;
   const store = new Store(database);
-  const diagnosticRecords = [];
-  if (cloud) t.after(() => writePerformanceReport(`test-results/diagnostics/${groupReportName}.json`, { runs: diagnosticRecords }));
   const socket = join(directory, "host.sock");
   const desktopToken = randomBytes(32).toString("hex");
   await desktopHost(t, socket, desktopToken);
@@ -625,11 +645,8 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     computers: new ComputerManager(store, backend), memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
     connector, clock: () => now, schedulePollMs: 25, artifacts: new FileArtifactStore(join(directory, "artifacts")),
     persistentAgent: true,
-    logger: cloud ? { level: "info", stream: { write(line) {
-      const record = JSON.parse(line);
-      if (["run.state_changed", "run.issue", "run.delivery"].includes(record.event)) diagnosticRecords.push(record);
-    } } } : undefined,
   });
+  diagnostics.observe(store);
   const names = [];
   t.after(async () => {
     try { await api.close(); }
@@ -656,6 +673,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   const [alpha, beta] = await Promise.all([scout, reviewer].map(({ id }) => owner.botComputer(id)));
   names.push(...[alpha, beta].map(({ id }) => `hyperbot-computer-${id}`));
   const [first, second] = names;
+  diagnostics.stage("start-group-desktops");
   await Promise.all([scout, reviewer].map(({ id }) => owner.wakeComputer(id)));
   await Promise.all([first, second].map(startFixture));
   const group = await owner.createGroup("晨报群");
@@ -697,6 +715,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
   });
   const webhook = await owner.createWebhook({ ...target("webhook-download", "webhook-report.bin"),
     name: "通用晨报 Webhook", authentication: "bearer", payloadFields: ["message"] });
+  diagnostics.stage("deliver-connector-event");
   const triggerStartedAt = performance.now();
   const triggerReceipt = liveBriefing ? await receiveGithubCommit(connection, remoteTriggerId, pushToken, {
     signal: AbortSignal.any([t.signal, AbortSignal.timeout(240_000)]),
@@ -863,6 +882,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     return { final, briefing };
   }
 
+  diagnostics.stage("review-briefing-with-takeover");
   const { briefing } = await acceptReport(parent.id, childId, artifact, true);
   const reviewReceipt = requests.map((body) => toolResponse(body, "computer_browser_input", (content) => content.includes('"tab_id"'))).find(Boolean);
   const { tab_id: reviewTab } = JSON.parse(reviewReceipt.content);
@@ -920,6 +940,7 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     (content) => content.includes("The user handed the computer back") && content.includes("computer_read_window")));
   assert(handback, "The Worker did not resume the Agent Core execution after handback");
   assert.doesNotMatch(JSON.stringify(handback.messages), /data:image\/png;base64,/);
+  diagnostics.stage("deliver-weekday-briefing");
   download = { path: "scheduled-download", name: "scheduled-report.bin" };
   now += 60_000;
   let occurrence;
@@ -943,6 +964,7 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
   }
   const nextChild = await completeRerun(occurrence.runId, "schedule");
 
+  diagnostics.stage("deliver-webhook-briefing");
   download = { path: "webhook-download", name: "webhook-report.bin" };
   const webhookBody = JSON.stringify({ message: "Report available from a generic webhook" });
   const genericId = "fixture-generic-report";
@@ -986,6 +1008,7 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
       completedMs: Math.round(performance.now() - startedAt),
     });
   } else {
+    diagnostics.stage("verify-standalone-artifact-input");
     assert.deepEqual(repositoryReads, [repository.repo, repository.repo, repository.repo]);
     const standalone = await owner.createRun(reviewer.id, standaloneInput, randomUUID(), { artifactIds: [artifact.id] });
     assert.deepEqual([standalone.conversationId, standalone.groupId], [null, null]);
@@ -999,4 +1022,5 @@ Path("/home/desktop/Downloads/report.crdownload").write_text("unfinished")`);
     assert.equal(await docker("exec", second, "stat", "-c", "%a", stagedPath), "400");
     await assert.rejects(docker("exec", first, "test", "-e", stagedPath));
   }
+  diagnostics.stage("complete");
 });
