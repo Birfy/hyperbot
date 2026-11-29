@@ -28,9 +28,14 @@ function hasMethods(value: unknown, required: readonly string[]): boolean {
   return value !== null && typeof value === "object" && required.every((key) => typeof Reflect.get(value, key) === "function");
 }
 
-function hasIdentity(value: object): boolean {
+function hasIdentity(value: unknown): value is { id: string; version: string } {
+  if (!value || typeof value !== "object") return false;
   const { id, version } = value as { id?: unknown; version?: unknown };
   return typeof id === "string" && typeof version === "string" && componentId.test(id) && componentId.test(version);
+}
+
+function extensionTools(extension: ServerExtensionV1): ToolProvider[] {
+  return [...(extension.localTools ? [extension.localTools] : []), ...(extension.toolProviders ?? [])];
 }
 
 export async function loadServerExtension(path?: string): Promise<ServerExtensionV1 | undefined> {
@@ -48,13 +53,23 @@ export async function loadServerExtension(path?: string): Promise<ServerExtensio
   for (const [key, required] of Object.entries(methods)) {
     const component: unknown = Reflect.get(loaded, key);
     if (component !== undefined && (!hasMethods(component, required)
-      || (versioned.has(key) && !hasIdentity(component as object)))) {
+      || (versioned.has(key) && !hasIdentity(component)))) {
       throw new Error(`Invalid server extension component: ${key}`);
     }
   }
   if (loaded.toolProviders !== undefined && (!Array.isArray(loaded.toolProviders)
     || loaded.toolProviders.some((provider) => !hasMethods(provider, methods.localTools)))) {
     throw new Error("Invalid server extension component: toolProviders");
+  }
+  const providerIds = new Set<string>();
+  for (const provider of extensionTools(loaded)) {
+    const implementation = provider.implementation;
+    if (implementation === undefined) continue;
+    if (!hasIdentity(implementation)) throw new Error("Versioned tool providers require a stable ID and version");
+    if (providerIds.has(implementation.id)) {
+      throw new Error(`Duplicate tool provider ID in extension ${loaded.id}: ${implementation.id}`);
+    }
+    providerIds.add(implementation.id);
   }
   const computer = loaded.computerBackend;
   if (computer && (![computer.width, computer.height].every((size) => Number.isSafeInteger(size) && size > 0)
@@ -110,9 +125,13 @@ export async function loadServerExtensions(env: NodeJS.ProcessEnv = process.env)
       Object.assign(components, { [slot]: component });
     }
     toolProviders.push(...extension.toolProviders ?? []);
-    const toolBinding = JSON.stringify(["extension", extension.id, extension.version]);
-    for (const provider of extension.toolProviders ?? []) toolProviderBindings.set(provider, toolBinding);
-    if (extension.localTools) toolProviderBindings.set(extension.localTools, toolBinding);
+    for (const provider of extensionTools(extension)) {
+      const implementation = provider.implementation;
+      const identity = implementation
+        ? ["extension-tool", extension.id, implementation.id, implementation.version]
+        : ["extension", extension.id, extension.version];
+      toolProviderBindings.set(provider, JSON.stringify(identity));
+    }
   }
   if (toolProviders.length) Object.assign(components, { toolProviders });
   const backendOwner = owners.get("computerBackend");

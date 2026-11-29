@@ -34,6 +34,19 @@ test("an incompatible extension prevents the normal server entry point from acce
   }, "Hyperbot API listening at "), /requires apiVersion 1/);
   await writeFile(path + ".mjs", 'export default { apiVersion: 1, id: "test-module", version: "1", authorization: {} };');
   await assert.rejects(loadServerExtension(path + ".mjs"), /Invalid server extension component: authorization/);
+  const partialProvider = join(directory, "partial-tool.mjs");
+  await writeFile(partialProvider, `
+    export default { apiVersion: 1, id: "incomplete", version: "1",
+      localTools: { implementation: { id: "custom-provider" }, definitions: () => [], execute() {} } };
+  `);
+  await assert.rejects(loadServerExtension(partialProvider), /Versioned tool providers require a stable ID and version/);
+  const duplicateProviders = join(directory, "duplicate-tools.mjs");
+  await writeFile(duplicateProviders, `
+    const provider = { implementation: { id: "same-provider", version: "1" }, definitions: () => [], execute() {} };
+    export default { apiVersion: 1, id: "duplicate", version: "1", localTools: provider,
+      toolProviders: [{ ...provider, implementation: { id: "same-provider", version: "2" } }] };
+  `);
+  await assert.rejects(loadServerExtension(duplicateProviders), /Duplicate tool provider ID in extension duplicate: same-provider/);
   const first = join(directory, "one .mjs");
   const next = join(directory, "two.mjs");
   await writeFile(first, 'export default { apiVersion: 1, id: "one", version: "1", identity: { resolve() {} } };');
@@ -204,15 +217,20 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal((await restored.runContext(custom.id)).strategy.id, "custom-summary");
   assert(!(await restored.listBotTools(bot.id)).some(({ name }) => name === "read_fixture"));
 
-  async function writeExtension(version, revisedSchema = false) {
+  async function writeExtension(version, revisedSchema = false, providerVersions) {
     const extension = join(directory, `approval-tools-${version}${revisedSchema ? "-revised" : ""}.mjs`);
     await writeFile(extension, `
-      const tool = (name, parameters = { type: "object", additionalProperties: false }) => ({
-        definitions: () => [{ name, version: "1", description: "Save an approval fixture.", effect: "write",
-          parameters }],
-        async execute() { return { content: "Saved by module ${version}.",
-          artifact: { name: "module.txt", mediaType: "text/plain", text: "${version}" } }; },
-      });
+      const providerVersions = ${JSON.stringify(providerVersions ?? {})};
+      const tool = (name, parameters = { type: "object", additionalProperties: false }) => {
+        const version = providerVersions[name];
+        const implementation = version ?? "${version}";
+        return {
+          ...(version ? { implementation: { id: name, version } } : {}),
+          definitions: () => [{ name, version: "1", description: "Save an approval fixture.", effect: "write", parameters }],
+          async execute() { return { content: "Saved by module " + implementation + ".",
+            artifact: { name: "module.txt", mediaType: "text/plain", text: implementation } }; },
+        };
+      };
       export default { apiVersion: 1, id: "approval-fixture", version: "${version}",
         localTools: tool("save_text_artifact", { type: "object", properties: {
           name: { type: "string" }, text: { type: "string" }, format: { const: "text" },
@@ -316,4 +334,27 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.deepEqual([unbound.state, unbound.error], ["interrupted", "continuation_unavailable"]);
   await assert.rejects(admin.resolveAction(unidentified.action.id, { decision: "approve" }), { status: 409 });
   assert.deepEqual(await admin.listArtifacts(unidentified.run.id), []);
+
+  await stop(host.child);
+  const stableProvider = "save_text_artifact";
+  const updatedProvider = "save_extra_extension";
+  host = await launch(await writeExtension("bundle-v1", false, { [stableProvider]: "1", [updatedProvider]: "1" }));
+  admin = new HyperbotClient(host.address, apiToken);
+  const [stable, updated] = await Promise.all([startApproval("local"), startApproval("additional")]);
+  await stop(host.child);
+  host = await launch(await writeExtension("bundle-v2", false, { [stableProvider]: "1", [updatedProvider]: "2" }));
+  admin = new HyperbotClient(host.address, apiToken);
+  assert.deepEqual(await admin.listActions(stable.run.id), [stable.action]);
+  assert.equal((await admin.getRun(updated.run.id)).state, "interrupted");
+  await assert.rejects(admin.resolveAction(updated.action.id, { decision: "approve" }), { status: 409 });
+  assert.deepEqual(await admin.listArtifacts(updated.run.id), []);
+  await admin.resolveAction(stable.action.id, { decision: "approve" });
+  assert.equal((await finish(admin, stable.run.id)).state, "succeeded");
+  const [stableFile] = await admin.listArtifacts(stable.run.id);
+  assert.equal(await (await admin.downloadArtifact(stableFile.id)).text(), "1");
+  const newProvider = await startApproval("additional");
+  await admin.resolveAction(newProvider.action.id, { decision: "approve" });
+  assert.equal((await finish(admin, newProvider.run.id)).state, "succeeded");
+  const [newProviderFile] = await admin.listArtifacts(newProvider.run.id);
+  assert.equal(await (await admin.downloadArtifact(newProviderFile.id)).text(), "2");
 });

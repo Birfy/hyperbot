@@ -50,6 +50,8 @@ export interface ToolResult {
 }
 
 export interface ToolProvider {
+  /** Stable identity of this implementation within its server extension. */
+  readonly implementation?: Readonly<{ id: string; version: string }>;
   definitions(): readonly ToolDefinition[];
   supports?(name: string): boolean;
   available?(name: string, scope: ToolScope): boolean;
