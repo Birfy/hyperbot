@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryEdit, MemoryRevision, MemorySettings, MemorySource, MemoryVisibility } from "@hyperbot/contracts";
-import { memoryKeywordMatcher, type PortableMemoryStore, type StoredMemory } from "@hyperbot/core";
+import { memoryKeywordMatcher, type CapturedMemoryChange, type PortableMemoryStore, type StoredMemory } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
 type MemoryRow = Omit<Memory, "tags" | "pinned" | "createdFrom" | "updatedFrom"> & {
@@ -19,6 +19,11 @@ const select = `SELECT m.id, m.bot_id AS botId, m.text, m.tags, m.visibility, m.
 function decode({ tags, pinned, createdFrom, updatedFrom, ...row }: MemoryRow): Memory {
   return { ...row, tags: JSON.parse(tags) as string[], pinned: pinned === 1,
     createdFrom: JSON.parse(createdFrom) as MemorySource, updatedFrom: JSON.parse(updatedFrom) as MemorySource };
+}
+
+function captureDigest(text: string): string {
+  const normalized = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+  return createHash("sha256").update(normalized).digest("hex");
 }
 
 type StoredMemoryRow = Omit<StoredMemory, "tags" | "pinned" | "revisions"> & { tags: string; pinned: number };
@@ -61,14 +66,31 @@ export class SqliteMemories implements PortableMemoryStore {
   }
 
   captureMemories(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void {
+    this.reconcileCapturedMemories(botId, texts.map((text) => ({ text })), source);
+  }
+
+  reconcileCapturedMemories(botId: string, changes: readonly CapturedMemoryChange[], source: MemorySource & { runId: string }): void {
     this.db.transaction(() => {
       if (!this.db.prepare("INSERT OR IGNORE INTO memory_capture_receipts VALUES (?)").run(source.runId).changes) return;
       const fingerprint = this.db.prepare("INSERT OR IGNORE INTO memory_capture_fingerprints VALUES (?, ?)");
-      for (const text of texts) {
-        const normalized = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
-        const digest = createHash("sha256").update(normalized).digest("hex");
-        if (!fingerprint.run(botId, digest).changes || this.findMemories(botId, text).length) continue;
-        this.insert(botId, text, { tags: ["captured"] }, source);
+      for (const { text, replace } of changes) {
+        const previous = replace && this.get(botId, replace.id);
+        if (replace && (!previous || previous.version !== replace.version || previous.visibility !== "private" || previous.pinned
+          || [previous.createdFrom, previous.updatedFrom].some((origin) => origin.kind !== "agent" || !origin.runId
+            || origin.userId !== source.userId || origin.actionId !== null))) continue;
+        if (previous && !this.db.get(`
+          SELECT 1 FROM runs incoming JOIN runs last ON last.id = ?
+          WHERE incoming.id = ? AND incoming.bot_id = ? AND last.bot_id = incoming.bot_id
+          AND incoming.rowid > last.rowid
+        `, previous.updatedFrom.runId, source.runId, botId)) continue;
+        if (!fingerprint.run(botId, captureDigest(text)).changes || this.findMemories(botId, text).length) continue;
+        if (previous) {
+          this.revise(previous, { text }, source);
+          this.db.prepare("DELETE FROM memory_capture_fingerprints WHERE bot_id = ? AND digest = ?")
+            .run(botId, captureDigest(previous.text));
+        } else {
+          this.insert(botId, text, { tags: ["captured"] }, source);
+        }
       }
     });
   }
@@ -78,18 +100,22 @@ export class SqliteMemories implements PortableMemoryStore {
       const before = this.get(botId, id);
       if (!before) return undefined;
       if (edit.expectedVersion !== undefined && edit.expectedVersion !== before.version) return "conflict";
-      const text = edit.text ?? before.text;
-      const tags = edit.tags ?? before.tags;
-      const visibility = edit.visibility ?? before.visibility;
-      const pinned = edit.pinned ?? before.pinned;
-      if (before.text === text && before.visibility === visibility && before.pinned === pinned
-        && JSON.stringify(before.tags) === JSON.stringify(tags)) return before;
-      const version = before.version + 1;
-      this.db.prepare("UPDATE memories SET text = ?, tags = ?, visibility = ?, pinned = ?, version = ? WHERE id = ? AND bot_id = ?")
-        .run(text, JSON.stringify(tags), visibility, Number(pinned), version, id, botId);
-      this.record(id, version, "updated", source);
-      return this.get(botId, id)!;
+      return this.revise(before, edit, source);
     });
+  }
+
+  private revise(before: Memory, edit: MemoryEdit, source: MemorySource): Memory {
+    const text = edit.text ?? before.text;
+    const tags = edit.tags ?? before.tags;
+    const visibility = edit.visibility ?? before.visibility;
+    const pinned = edit.pinned ?? before.pinned;
+    if (before.text === text && before.visibility === visibility && before.pinned === pinned
+      && JSON.stringify(before.tags) === JSON.stringify(tags)) return before;
+    const version = before.version + 1;
+    this.db.prepare("UPDATE memories SET text = ?, tags = ?, visibility = ?, pinned = ?, version = ? WHERE id = ? AND bot_id = ?")
+      .run(text, JSON.stringify(tags), visibility, Number(pinned), version, before.id, before.botId);
+    this.record(before.id, version, "updated", source);
+    return this.get(before.botId, before.id)!;
   }
 
   deleteMemory(botId: string, id: string, source: MemorySource = manual): boolean {

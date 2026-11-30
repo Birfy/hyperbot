@@ -28,7 +28,7 @@ configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_ou
 from persistent import CheckpointUnavailable, persistent_spec, run_persistent, validate_persistent
 from worker_protocol import (
     AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
-    MemoryExtractionReply, MemoryExtractionRequest, MemoryRecallReply, MemoryRecallRequest,
+    MemoryExtractionReply, MemoryExtractionRequest, MemoryRecallReply, MemoryRecallRequest, MemoryReviewReply, MemoryReviewRequest,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection,
     ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
     McpResourceDiscoverRequest, McpResourceDiscoverReply, McpResourceReadRequest,
@@ -366,6 +366,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/execute": (ExecutionRequest, self.runtime.execute),
             "/internal/v1/compact-context": (CompactContextRequest, None),
             "/internal/v1/extract-memory": (MemoryExtractionRequest, None),
+            "/internal/v1/review-memory": (MemoryReviewRequest, None),
             "/internal/v1/recall-memory": (MemoryRecallRequest, None),
             "/internal/v1/load-skill": (SkillLoadRequest, None),
             "/internal/v1/read-attachment": (AttachmentReadRequest, None),
@@ -414,6 +415,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 operation = extract_preferences(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)
                 indices = self.await_worker(asyncio.wait_for(operation, timeout=25), 26)
                 response = MemoryExtractionReply(protocol=1, runId=request.runId, indices=indices)
+            elif isinstance(request, MemoryReviewRequest):
+                from memory_extraction import review_preference
+                operation = review_preference(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)
+                outcome = self.await_worker(asyncio.wait_for(operation, timeout=18), 19)
+                response = MemoryReviewReply(protocol=1, runId=request.runId, **outcome)
             elif isinstance(request, MemoryRecallRequest):
                 from openjiuwen.core.context_engine.processor.forked.compressor.recall import BM25Index
                 scores = BM25Index.build(request.documents).scores(request.query)
@@ -465,7 +471,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             status, code = self.execution_error(error, request.runId, execution_id)
             self.send_error_reply(status, code)
             return
-        self.send_json(200, response.model_dump(exclude_unset=isinstance(response, SkillLoadReply)))
+        self.send_json(200, response.model_dump(exclude_unset=isinstance(response, (SkillLoadReply, MemoryReviewReply))))
 
     def await_worker(self, operation, timeout):
         pending = asyncio.run_coroutine_threadsafe(operation, self.loop)

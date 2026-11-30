@@ -6,7 +6,11 @@ export class AgentCoreMemoryCapture implements MemoryCapture {
   readonly id = "agent-core-memory-capture";
   readonly version = "1";
 
-  constructor(private runtime: Pick<AgentCoreRuntime, "extractMemory">) {}
+  constructor(private runtime: Pick<AgentCoreRuntime, "extractMemory" | "reviewMemory">) {
+    this.review = runtime.reviewMemory?.bind(runtime);
+  }
+
+  readonly review?: MemoryCapture["review"];
 
   async extract(message: string, signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<string[]> {
     const statements = message.split("\n");

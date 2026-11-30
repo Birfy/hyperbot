@@ -1,8 +1,8 @@
-import { agentServices, type MemoryCapture, type MemoryStore, type ModelBudgetGrant } from "@hyperbot/core";
+import { agentServices, type CapturedMemoryChange, type MemoryCapture, type MemoryStore, type ModelBudgetGrant } from "@hyperbot/core";
 import { pluginService, withDeadline, type BackgroundRunner, type HyperbotPlugin } from "@hyperbot/runtime";
 import { isContextStrategy } from "./context.js";
 import type { MemoryCaptureJob, RuntimeStore } from "@hyperbot/persistence";
-import { eligibleStatements } from "@hyperbot/persistence/memory-eligibility";
+import { eligibleStatements, safeMemoryReviewText } from "@hyperbot/persistence/memory-eligibility";
 import { persistenceServices } from "@hyperbot/persistence";
 import { agentStateChannelService } from "./agent-channel.js";
 
@@ -79,17 +79,49 @@ class MemoryCaptureQueue implements BackgroundRunner {
       const source = this.store.memoryCaptureSource(job.runId);
       const eligible = source ? eligibleStatements(source.message) : [];
       if (source && eligible.length) {
-        const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)]);
+        const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(39_000)]);
         const budget = this.options.openBudget?.(job);
-        const extracted = await withDeadline(Promise.resolve().then(() => this.capture.extract(eligible.join("\n"), signal,
-          this.store.runModel(job.runId), budget?.grant)), signal).finally(() => budget?.close());
-        signal.throwIfAborted();
-        if (!Array.isArray(extracted)) throw new Error("Invalid memory capture result");
-        const exact = eligible.filter((text) => extracted.includes(text)).slice(0, 3);
-        if (exact.length && this.store.ownsMemoryCapture(job) && this.store.memoryCaptureSource(job.runId)) {
-          this.memories.captureMemories!(source.botId, exact, {
-            kind: "agent", userId: source.userId, runId: job.runId, actionId: null,
-          });
+        try {
+          const model = this.store.runModel(job.runId);
+          const extracted = await withDeadline(Promise.resolve().then(() =>
+            this.capture.extract(eligible.join("\n"), signal, model, budget?.grant)), signal);
+          if (!Array.isArray(extracted)) throw new Error("Invalid memory capture result");
+          const exact = [...new Set(eligible.filter((text) => extracted.includes(text)))].slice(0, 3);
+          const provenance = { kind: "agent", userId: source.userId, runId: job.runId, actionId: null } as const;
+          const mayWrite = () => this.store.ownsMemoryCapture(job) && !!this.store.memoryCaptureSource(job.runId);
+          if (exact.length && mayWrite()) {
+            const review = this.capture.review?.bind(this.capture);
+            if (review && this.memories.reconcileCapturedMemories) {
+              const changes: CapturedMemoryChange[] = [];
+              for (const text of exact) {
+                signal.throwIfAborted();
+                if (!mayWrite()) break;
+                if (this.memories.findMemories(source.botId, text).length) continue;
+                const notes = (this.memories.recallCandidates?.(source.botId, text, 4, "private")
+                  ?? this.memories.listMemories(source.botId, 8, "private"))
+                  .filter((note) => note.botId === source.botId && note.visibility === "private"
+                    && note.text.length <= 400 && safeMemoryReviewText(note.text)).slice(0, 8);
+                if (!notes.length) {
+                  changes.push({ text });
+                  continue;
+                }
+                const result = await withDeadline(review(text, notes.map((note) => note.text), signal, model, budget?.grant), signal);
+                if (result.kind === "add") changes.push({ text });
+                if (result.kind === "replace") {
+                  const candidate = notes[result.index];
+                  if (!candidate) throw new Error("Invalid memory review target");
+                  changes.push({ text, replace: { id: candidate.id, version: candidate.version } });
+                }
+              }
+              signal.throwIfAborted();
+              if (changes.length && mayWrite()) this.memories.reconcileCapturedMemories(source.botId, changes, provenance);
+            } else {
+              signal.throwIfAborted();
+              this.memories.captureMemories!(source.botId, exact, provenance);
+            }
+          }
+        } finally {
+          budget?.close();
         }
       }
       this.store.finishMemoryCapture(job);

@@ -8,6 +8,7 @@ const REQUEST_SCHEMA = {
   execute: "ExecutionRequest",
   "compact-context": "CompactContextRequest",
   "extract-memory": "MemoryExtractionRequest",
+  "review-memory": "MemoryReviewRequest",
   "recall-memory": "MemoryRecallRequest",
   "load-skill": "SkillLoadRequest",
   "read-attachment": "AttachmentReadRequest",
@@ -93,6 +94,23 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (!isWorkerMessage("MemoryExtractionReply", result) || result.runId !== runId
       || result.indices.some((index) => index >= statements.length)) throw new Error("Invalid Agent Core memory extraction reply");
     return result.indices;
+  }
+
+  async reviewMemory(text: string, existing: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant) {
+    const runId = randomUUID();
+    const response = await this.send("review-memory", { protocol: 1, runId, text, existing,
+      ...(model && { model }), ...(usageHost && { usageHost }) }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("MemoryReviewReply", result) || result.runId !== runId) {
+      throw new Error("Invalid Agent Core memory review reply");
+    }
+    if (result.kind === "replace") {
+      if (result.index === undefined || result.index >= existing.length) throw new Error("Invalid Agent Core memory review target");
+      return { kind: result.kind, index: result.index };
+    }
+    if (result.index !== undefined) throw new Error("Unexpected Agent Core memory review target");
+    return { kind: result.kind };
   }
 
   async rankMemory(query: string, documents: string[], signal?: AbortSignal): Promise<number[]> {

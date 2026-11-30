@@ -119,6 +119,18 @@ class MemoryExtractionReply(RunRequest):
     indices: list[Annotated[int, Field(ge=0, le=4)]] = Field(max_length=5)
 
 
+class MemoryReviewRequest(RunRequest):
+    model: ModelSelection | None = None
+    usageHost: ModelBudgetGrant | None = None
+    text: str = Field(min_length=1, max_length=400)
+    existing: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(min_length=1, max_length=8)
+
+
+class MemoryReviewReply(RunRequest):
+    kind: Literal["add", "skip", "replace"]
+    index: int | None = Field(default=None, ge=0, le=7)
+
+
 class MemoryRecallRequest(RunRequest):
     query: str = Field(max_length=8_192)
     documents: list[Annotated[str, Field(max_length=1_536)]] = Field(min_length=1, max_length=128)
@@ -583,7 +595,7 @@ HOST_REPLIES = {
 
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
-    MemoryExtractionRequest, MemoryExtractionReply, MemoryRecallRequest, MemoryRecallReply,
+    MemoryExtractionRequest, MemoryExtractionReply, MemoryReviewRequest, MemoryReviewReply, MemoryRecallRequest, MemoryRecallReply,
     SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,
     McpResourceDiscoverReply, McpResourceReadRequest, WorkerAnswer,

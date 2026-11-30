@@ -90,6 +90,8 @@ Private chats pass authorized turns from that conversation. Group history stops 
 
 Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. The host selects eligible notes and promotes pinned entries. Agent Core ranks the remaining notes and their tags in memory with BM25. Selected notes travel with the current request as background data, following OpenMausBot's per-turn recall pattern. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running. Native compaction and background preference extraction use the model recorded on the source run. [OpenMausBot recall design](https://github.com/milind-soni/OpenMausBot/blob/main/docs/memory.md#recall-before-each-turn)
 
+When an owner opts into automatic preference capture, Agent Core checks a bounded set of that Bot's private notes for semantic duplicates and conflicts. A clear conflict can revise one previously auto-captured note in place. The store records the source run and checks the previous version before writing. Notes edited or pinned by a person, shared notes, and manually approved proposals are protected from automatic revision. New notes and revisions retain the owner's original wording.
+
 ## Execution and recovery
 
 Jiuwen Agent Core PersistentAgent runs every Bot task. It keeps a stable session for each conversation and Bot, with a checkpoint per execution. Desktop tools return accessibility text, browser structure and screenshots. Image-capable models see tool images in their next model call. The host stores image data for the duration of the run so a paused task can resume after a restart.

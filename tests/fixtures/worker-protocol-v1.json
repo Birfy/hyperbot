@@ -19,6 +19,18 @@
   {"name": "native memory recall rejects an empty corpus", "schema": "MemoryRecallRequest", "value": {"protocol": 1, "runId": "memory-2", "query": "delivery template", "documents": []}, "valid": false},
   {"name": "native memory recall rejects an out of bounds index", "schema": "MemoryRecallReply", "value": {"protocol": 1, "runId": "memory-2", "indices": [128]}, "valid": false},
   {
+    "name": "memory review request",
+    "schema": "MemoryReviewRequest",
+    "valid": true,
+    "value": {"protocol": 1, "runId": "memory-1", "text": "I prefer numbered steps.", "existing": ["I prefer bullets."]}
+  },
+  {
+    "name": "memory review proposes a replacement",
+    "schema": "MemoryReviewReply",
+    "valid": true,
+    "value": {"protocol": 1, "runId": "memory-1", "kind": "replace", "index": 0}
+  },
+  {
     "name": "native compaction input",
     "schema": "CompactContextRequest",
     "value": {

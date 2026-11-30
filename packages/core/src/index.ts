@@ -75,6 +75,8 @@ export type SkillResource = { path: string; content: string };
 export interface AgentCoreRuntime extends AgentRuntime {
   compactContext: SummarizeContext;
   extractMemory(statements: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<number[]>;
+  reviewMemory?(text: string, existing: string[], signal?: AbortSignal, model?: BotModel,
+                usageHost?: ModelBudgetGrant): Promise<MemoryReview>;
   rankMemory?(query: string, documents: string[], signal?: AbortSignal): Promise<number[]>;
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
@@ -263,6 +265,9 @@ export interface ComputerBackend {
                  bytes: Uint8Array, signal?: AbortSignal): Promise<string>;
 }
 
+export type MemoryReview = { kind: "add" | "skip" } | { kind: "replace"; index: number };
+export type CapturedMemoryChange = { text: string; replace?: Pick<Memory, "id" | "version"> };
+
 export interface MemoryStore {
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
   /** Include relevant older entries alongside the recent candidates for the same Bot and visibility. */
@@ -275,11 +280,16 @@ export interface MemoryStore {
   memoryHistory(botId: string, memoryId: string): MemoryRevision[];
   /** Apply a background capture batch once, even if its caller loses the completion receipt. */
   captureMemories?(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void;
+  /** Commit suggestions against same-Bot versions and write the capture receipt atomically. */
+  reconcileCapturedMemories?(botId: string, changes: readonly CapturedMemoryChange[],
+                             source: MemorySource & { runId: string }): void;
 }
 
 export interface MemoryCapture extends ContextStrategy {
   /** Return verbatim statements from the owner's message. The host validates the evidence before saving it. */
   extract(message: string, signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): readonly string[] | Promise<readonly string[]>;
+  /** Review one grounded statement against a bounded list of eligible private preferences. */
+  review?(text: string, existing: string[], signal?: AbortSignal, model?: BotModel, usageHost?: ModelBudgetGrant): Promise<MemoryReview>;
 }
 
 export interface MemoryRetriever {

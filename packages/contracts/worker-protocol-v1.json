@@ -2787,6 +2787,115 @@
       "title": "MemoryRecallRequest",
       "type": "object"
     },
+    "MemoryReviewReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "add",
+            "skip",
+            "replace"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "index": {
+          "anyOf": [
+            {
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Index"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "kind"
+      ],
+      "title": "MemoryReviewReply",
+      "type": "object"
+    },
+    "MemoryReviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "usageHost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelBudgetGrant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "existing": {
+          "items": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Existing",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "text",
+        "existing"
+      ],
+      "title": "MemoryReviewRequest",
+      "type": "object"
+    },
     "MessageQuote": {
       "additionalProperties": false,
       "properties": {

@@ -279,6 +279,134 @@ test("Bot memory preserves provenance, scopes recall, and gates Agent Core propo
   assert.deepEqual(await runtime.extractMemory(["I prefer titles.", "I prefer red.", "I prefer short replies."]), [0]);
 });
 
+test("Agent Core reconciles evolving private Bot preferences without changing manual notes or other Bots", { timeout: 35_000 }, async (t) => {
+  const token = "memory-review-owner-token";
+  const workerToken = "memory-review-worker-token";
+  const previous = "I always prefer English for daily briefings.";
+  const current = "Actually, I now prefer Chinese for daily briefings.";
+  const duplicate = "I usually prefer short answers.";
+  const manual = "I use JSON for release summaries.";
+  const other = "I use Markdown for daily briefings.";
+  const reviewInputs = [];
+  const delayed = "I now prefer Portuguese for daily briefings.";
+  const reviewStarted = Promise.withResolvers();
+  const releaseReview = Promise.withResolvers();
+  let reuseNotes;
+  const model = createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    const input = body.messages.findLast(({ role }) => role === "user")?.content ?? "";
+    let content = "Done.";
+    if (input.includes("[HX-1]")) {
+      content = JSON.stringify({ user_profile: ["[HX-1]"] });
+    } else if (input.includes("## 新信息\nnew: ")) {
+      const [, text] = input.split("## 新信息\nnew: ");
+      const existing = Object.fromEntries(input.split("## 旧信息\n").at(-1).split("\n")
+        .flatMap((line) => {
+          const match = line.match(/^(\d+): (.+)$/);
+          return match ? [[match[1], match[2]]] : [];
+        }));
+      reviewInputs.push({ text, existing });
+      if (text === delayed) {
+        reviewStarted.resolve();
+        await releaseReview.promise;
+      }
+      const duplicateOf = text === "I prefer brief answers." ? duplicate : undefined;
+      const conflict = text === current || text === delayed ? previous : text === previous ? current
+        : text === "From now on, I prefer YAML for release summaries." ? manual : undefined;
+      const entry = Object.entries(existing).find(([, old]) => old === (duplicateOf ?? conflict));
+      const result = entry ? duplicateOf ? "redundant" : "conflicting" : "none";
+      content = JSON.stringify([{ info_id: "new", info_text: text, result, related_infos: entry ? Object.fromEntries([entry]) : {} }]);
+    }
+    if (input.startsWith("{")) {
+      const context = JSON.parse(input);
+      if (context.current_request === "daily briefings") reuseNotes = context.bot_notes;
+    }
+    modelReply(response, body, { role: "assistant", content }, { id: randomUUID(), model: "memory-review-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "memory-review-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
+  const native = await activatePlugins(agentPlugins(() => runtime));
+  t.after(() => native.close());
+  const store = new Store(":memory:");
+  const app = createApi({ store, token, runtime, compressor: new RecentTurns(), memories: store,
+    retriever: native.require(agentServices.memoryRecall), memoryCapture: native.require(agentServices.memoryCapture), logger: false });
+  t.after(() => app.close());
+  const client = new HyperbotClient(await app.listen({ host: "127.0.0.1", port: 0 }), token);
+  const bot = await client.createBot("Briefings", "Assist with briefings.");
+  const separate = await client.createBot("Separate", "Use a separate memory.");
+  await client.setMemoryCapture(bot.id, true);
+  const chat = await client.createConversation(bot.id);
+  await client.addMemory(separate.id, other);
+  await client.addMemory(bot.id, manual, { pinned: true });
+  const shared = "Use PDF for public reports.";
+  await client.addMemory(bot.id, shared, { visibility: "shared" });
+  const send = async (text) => {
+    const run = await client.sendMessage(chat.id, text, randomUUID());
+    assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
+    return run;
+  };
+  const until = async (read) => {
+    const signal = AbortSignal.timeout(8_000);
+    for (;;) {
+      const value = await read();
+      if (value) return value;
+      await sleep(25, undefined, { signal });
+    }
+  };
+  const find = async (text) => (await client.listMemories(bot.id)).find((note) => note.text === text);
+  await send(previous);
+  const initial = await until(() => find(previous));
+  const update = await send(current);
+  const latest = await until(() => find(current));
+  assert.equal(latest.id, initial.id);
+  assert.equal(latest.version, 2);
+  assert.equal(latest.updatedFrom.runId, update.id);
+  assert.equal(await find(previous), undefined);
+  assert.deepEqual((await client.memoryHistory(bot.id, initial.id)).map(({ operation }) => operation), ["created", "updated"]);
+
+  const newChat = await client.createConversation(bot.id);
+  const reuse = await client.sendMessage(newChat.id, "daily briefings", randomUUID());
+  assert.equal((await client.waitForRun(reuse.id, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
+  assert(reuseNotes?.includes(current));
+  assert(!reuseNotes.includes(previous));
+  assert(!reuseNotes.includes(other));
+
+  await send("From now on, I prefer YAML for release summaries.");
+  await send(duplicate);
+  await until(() => find(duplicate));
+  await send("I prefer brief answers.");
+  await send(previous);
+  const reversed = await until(() => find(previous));
+  assert.equal(reversed.id, initial.id);
+  assert.equal(reversed.version, 3);
+  assert.equal(await find(current), undefined);
+  assert.equal(await find("I prefer brief answers."), undefined);
+  assert.equal(await find("From now on, I prefer YAML for release summaries."), undefined);
+  assert.equal((await find(manual)).version, 1);
+  assert.deepEqual((await client.listMemories(separate.id)).map(({ text }) => text), [other]);
+  await send(delayed);
+  const changedByOwner = "Send the next daily briefing in Japanese.";
+  try {
+    await Promise.race([reviewStarted.promise, sleep(6_000, undefined, { ref: false }).then(() => assert.fail("Memory review did not start"))]);
+    await client.updateMemory(bot.id, initial.id, { text: changedByOwner, expectedVersion: 3 });
+  } finally {
+    releaseReview.resolve();
+  }
+  const next = "I prefer CSV for dataset exports.";
+  await send(next);
+  await until(() => find(next));
+  assert.equal((await find(changedByOwner)).version, 4);
+  assert.equal(await find(delayed), undefined);
+
+  assert(reviewInputs.some(({ text }) => text === "I prefer brief answers."));
+  assert(reviewInputs.every(({ existing }) => !Object.values(existing).includes(other) && !Object.values(existing).includes(shared)));
+});
+
 test("revoked Bot memory interrupts paused work and asynchronous recall before the next model call", { timeout: 55_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-memory-resume-"));
   const database = join(folder, "hyperbot.sqlite");

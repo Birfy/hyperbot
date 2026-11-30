@@ -15,7 +15,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
   migrateOneTimeFollowUps } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
-import { maxRollingSummarySources, type ArtifactStore, type ContextSummary } from "@hyperbot/core";
+import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
@@ -1567,10 +1567,16 @@ export class Store implements MemoryStore {
     const now = Date.now();
     return this.db.get<MemoryCaptureJob>(`
       UPDATE memory_capture_jobs SET lease = ?, attempts = attempts + 1, available_at = ?
-      WHERE run_id = (SELECT run_id FROM memory_capture_jobs WHERE implementation = ? AND available_at <= ?
-        ORDER BY available_at, rowid LIMIT 1)
+      WHERE run_id = (
+        SELECT candidate.run_id FROM memory_capture_jobs candidate JOIN runs run ON run.id = candidate.run_id
+        WHERE candidate.implementation = ? AND candidate.available_at <= ? AND NOT EXISTS (
+          SELECT 1 FROM memory_capture_jobs active JOIN runs owner ON owner.id = active.run_id
+          WHERE owner.bot_id = run.bot_id AND active.lease IS NOT NULL AND active.available_at > ?
+        )
+        ORDER BY candidate.available_at, candidate.rowid LIMIT 1
+      )
       RETURNING run_id AS runId, lease, attempts
-    `, randomUUID(), now + 45_000, this.memoryCaptureImplementation, now);
+    `, randomUUID(), now + 45_000, this.memoryCaptureImplementation, now, now);
   }
 
   memoryCaptureSource(runId: string) {
@@ -2083,6 +2089,10 @@ export class Store implements MemoryStore {
 
   captureMemories(botId: string, texts: readonly string[], source: MemorySource & { runId: string }): void {
     this.memories.captureMemories(botId, texts, source);
+  }
+
+  reconcileCapturedMemories(botId: string, changes: readonly CapturedMemoryChange[], source: MemorySource & { runId: string }): void {
+    this.memories.reconcileCapturedMemories(botId, changes, source);
   }
 
   updateMemory(botId: string, memoryId: string, edit: MemoryEdit, source?: MemorySource) {

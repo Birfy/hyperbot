@@ -51,4 +51,6 @@ The minimal embedded deployment runs without the optional desktop host, Composio
 
 The server and embedded runtime share the `personal` default. Operators choose the `application` profile for group chat and shared workspaces. Profile switching retains the stored conversations and group records.
 
-Bot memory uses the native Agent Core extractor and its in-memory BM25 ranker. Hyperbot stores revision and visibility metadata and supplies only eligible Bot memories to recall. Profiles can replace storage, recall, and capture independently.
+Bot memory uses Agent Core's long-term memory extractor, semantic conflict checker, and in-memory BM25 ranker. Hyperbot keeps each Bot's memory in SQLite and owns eligibility, authorization, provenance, and version-checked writes. Profiles can replace storage, recall, and capture independently. The default profile has no project memory or separate memory service.
+
+Reuse Agent Core components for memory processing when they preserve the Bot's authority boundary and fit the default profile. Keep the Worker adapter responsible for passing the already authorized notes to the current execution. Evaluate a native memory rail or backend as an optional provider if it can apply the same recall scope, opt-in capture, and write rules.
