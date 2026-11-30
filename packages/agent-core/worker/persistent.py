@@ -28,6 +28,9 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
+from conversation_followup import (
+    FOLLOWUP_RAIL, ConversationFollowupRail, followup_text, is_conversation_followup,
+)
 from persistent_group import HostGroupChat, native_message
 from reply_pacing import REPLY_PACING, ReplyPacingRail, fast_model_config, needs_deep_reply, supports_thinking_switch
 from run_hooks import RUN_HOOK, build_run_hooks
@@ -116,6 +119,7 @@ def build_host_gate(params, context):
 
 
 register_rail_provider(HOST_GATE, build_host_gate)
+register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -265,7 +269,7 @@ class HostWindowStore(BaseKVStore):
         return BasedKVStorePipeline(execute)
 
 
-def persistent_spec(request, system, model_name, api_base, api_key):
+def persistent_spec(request, system, model_name, api_base, api_key, native_group):
     paced = request.replyPacing == "adaptive-v1" and supports_thinking_switch(model_name) and not request.triggerSource
     card = AgentCard(id=request.bot.id, name=request.bot.name, description="Hyperbot task")
     model = TeamModelConfig(
@@ -282,6 +286,8 @@ def persistent_spec(request, system, model_name, api_base, api_key):
         rails.append(RailSpec(type=RUN_STEERING, params={"revision": request.steeringRevision}))
     if request.runHooks:
         rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
+    if is_conversation_followup(request, native_group):
+        rails.append(RailSpec(type=FOLLOWUP_RAIL, params={}))
     window = {}
     if request.nativeWindowTokens is not None:
         rails.append(RailSpec(type=RESUME_WINDOW, params={}))
@@ -370,6 +376,7 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
             ports=PersistentPorts(commit=host, budget=host, window_backend=window, group_chat=group),
             extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
                     REPLY_PACING: (request, spec.model, host, progress, confirmation is not None),
+                    FOLLOWUP_RAIL: (request, query),
                     RESUME_WINDOW: confirmation is not None},
         )
         if confirmation is None:
@@ -380,7 +387,8 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
                 source = DirectMessageSource(message_id=request.runId, sender_id=grant.principalId, sender_name=grant.principalName,
                                              received_at=datetime.fromisoformat(grant.receivedAt))
                 kind = "direct_message"
-            task = RequestInput(kind=kind, text=query, source=source, reply_target=grant.groupId or request.runId,
+            task = RequestInput(kind=kind, text=followup_text(request) if is_conversation_followup(request, group is not None) else query,
+                                source=source, reply_target=grant.groupId or request.runId,
                                 attachment_refs=tuple(item.id for item in request.inputArtifacts))
             events = execute_persistent_request(spec, context, task)
         else:

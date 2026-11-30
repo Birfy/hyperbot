@@ -264,8 +264,8 @@ class JiuwenRuntime:
             query = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         return system, query
 
-    def native_spec(self, request: ExecutionRequest, system: str):
-        return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key)
+    def native_spec(self, request: ExecutionRequest, system: str, native_group: bool):
+        return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key, native_group)
 
     def selected_name(self, model: ModelSelection | None) -> str:
         return model.id if model else self.model_name
@@ -276,14 +276,14 @@ class JiuwenRuntime:
     async def execute(self, request: ExecutionRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         grant = request.agentHost
         system, query = self.agent_inputs(request, bool(grant.groupId))
-        return await run_persistent(request, self.native_spec(request, system), query, grant, progress,
+        return await run_persistent(request, self.native_spec(request, system, bool(grant.groupId)), query, grant, progress,
                                     self.supports_images(request), control)
 
     async def resume(self, request: ResumeRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         native = request.persistent
         system, query = self.agent_inputs(native.request, bool(native.agentHost.groupId))
         try:
-            return await run_persistent(native.request, self.native_spec(native.request, system), query,
+            return await run_persistent(native.request, self.native_spec(native.request, system, bool(native.agentHost.groupId)), query,
                                         native.agentHost, progress, self.supports_images(native.request), control,
                                         native.previousExecutionId, request.replies)
         except (CheckpointUnavailable, ValueError) as error:
@@ -296,7 +296,7 @@ class JiuwenRuntime:
         native = request.persistent
         system, _ = self.agent_inputs(native.request, bool(native.agentHost.groupId))
         try:
-            await validate_persistent(native.request, self.native_spec(native.request, system),
+            await validate_persistent(native.request, self.native_spec(native.request, system, bool(native.agentHost.groupId)),
                                       native.agentHost, native.previousExecutionId)
         except (CheckpointUnavailable, ValueError) as error:
             raise ContinuationUnavailable() from error

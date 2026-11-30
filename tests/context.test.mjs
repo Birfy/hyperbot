@@ -293,3 +293,68 @@ test("rolling summaries carry validated private sources beyond the raw window an
   complete(bot.id, isolated.id, "Isolated chat");
   assert.equal((await ask(isolated.id)).modelHistory.historySummaries, undefined);
 });
+
+
+test("a short private reply follows the preceding assistant turn across a native tool continuation", { timeout: 40_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-followup-"));
+  const calls = [];
+  const upstream = createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    calls.push(body.messages);
+    const current = body.messages.findLast(({ role }) => role === "user")?.content;
+    const previous = body.messages.at(-2);
+    const accepted = current?.startsWith("好\n\n[Hyperbot dialogue context:");
+    const toolResult = body.messages.findLast(({ role }) => role === "tool");
+    let message = { role: "assistant", content: "已收到。" };
+    if (current === "我想知道现在几点" || (typeof current === "string" && current.includes('"current_request":"我想知道现在几点"'))) {
+      message.content = "要我查一下当前 UTC 时间吗？";
+    } else if (accepted && toolResult) {
+      message.content = "已经查到 UTC 时间。";
+    } else if (accepted && previous?.content === "要我查一下当前 UTC 时间吗？") {
+      message.content = null;
+      message.tool_calls = [{ id: "get-utc", type: "function", function: { name: "get_utc_time", arguments: "{}" } }];
+    }
+    modelReply(response, body, message, { id: `followup-${calls.length}`, model: "followup-fixture" });
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const workerToken = "followup-worker-token-local";
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "followup-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${upstream.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const token = "followup-owner-token-local";
+  const store = new Store(join(directory, "state.sqlite"));
+  const api = createApi({ store, token, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    runtime: new WorkerRuntime(new URL(worker.address), workerToken) });
+  t.after(async () => {
+    await api.close();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const client = new HyperbotClient(await api.listen({ port: 0, host: "127.0.0.1" }), token);
+  const bot = await client.createBot("Guide", "Answer naturally.");
+  await client.setBotTool(bot.id, "get_utc_time", true);
+  const conversation = await client.createConversation(bot.id);
+  const isolated = await client.createConversation(bot.id);
+  const send = async (chat, text) => {
+    const run = await client.sendMessage(chat.id, text, randomUUID());
+    const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
+    assert.equal(result.state, "succeeded", worker.diagnostics());
+    return result.output;
+  };
+
+  assert.equal(await send(conversation, "之前的事项已经完成"), "已收到。");
+  assert.equal(await send(conversation, "我想知道现在几点"), "要我查一下当前 UTC 时间吗？");
+  assert.equal(await send(conversation, "好"), "已经查到 UTC 时间。");
+  assert.deepEqual(calls[2].slice(-3, -1).map(({ role, content }) => [role, content]), [
+    ["user", "我想知道现在几点"], ["assistant", "要我查一下当前 UTC 时间吗？"],
+  ]);
+  assert.match(calls[2].at(-1).content, /^好\n\n.*Continue that offer/);
+  assert(!calls[2].some(message => String(message.content).includes("之前的事项已经完成")));
+  assert.match(calls[2][0].content, /immediately preceding assistant message/);
+  assert.equal(calls[3].filter(message => message.content === "要我查一下当前 UTC 时间吗？").length, 1);
+  assert(calls[3].some(({ role }) => role === "tool"));
+  assert.equal(await send(isolated, "好"), "已收到。");
+  assert(!calls[4].some(message => message.content === "要我查一下当前 UTC 时间吗？"));
+});
