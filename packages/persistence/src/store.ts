@@ -1806,10 +1806,11 @@ export class Store implements MemoryStore {
                       steering = false): unknown {
     return this.db.transaction(() => {
       const run = this.runRecord(claim.id);
-      if (!run || (run.state !== "running" && run.state !== "waiting_computer" && run.state !== "waiting_user")
-        || !this.authorized(run)
+      if (!run || !this.authorized(run)
         || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", claim.id, claim.leaseId)) return undefined;
       if (!isWorkerMessage("HostRequest", body)) throw new InvalidAgentState();
+      if (run.state === "cancelled") return this.agentState.settleCancelled?.(claim, body);
+      if (run.state !== "running" && run.state !== "waiting_computer" && run.state !== "waiting_user") return undefined;
       // The previous checkpoint can only be read before a queued desktop tool starts.
       if (run.state === "waiting_computer" && body.operation !== "get") return undefined;
       if (run.state === "waiting_user" && body.operation !== "pause") return undefined;

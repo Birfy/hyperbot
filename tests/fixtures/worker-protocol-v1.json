@@ -64,6 +64,8 @@
     },
     "valid": true
   },
+  {"name":"native rollover accepts a model context window","schema":"ExecutionRequest","value":{"protocol":1,"runId":"window-1","bot":{"id":"bot-001","name":"Scout","instructions":"Investigate."},"input":"Find a result","history":[],"memories":[],"nativeWindowTokens":3072},"valid":true},
+  {"name":"native rollover rejects a zero window","schema":"ExecutionRequest","value":{"protocol":1,"runId":"window-1","bot":{"id":"bot-001","name":"Scout","instructions":"Investigate."},"input":"Find a result","history":[],"memories":[],"nativeWindowTokens":0},"valid":false},
   {
     "name": "minimal execution",
     "schema": "ExecutionRequest",

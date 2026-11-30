@@ -69,7 +69,7 @@ export class Queue {
   private workerRetry?: ReturnType<typeof setTimeout>;
   private computerRetry?: ReturnType<typeof setTimeout>;
   private readonly offered = new Map<string, PreparedContext>();
-  private readonly active = new Map<string, { control: AbortController; done: Promise<void>; run: ClaimedRun }>();
+  private readonly active = new Map<string, { control: AbortController; done: Promise<void>; run: ClaimedRun; workerStop?: Promise<void> }>();
   private readonly controls = new Set<Promise<void>>();
   private readonly memoryStrategy?: ContextStrategy;
 
@@ -88,6 +88,7 @@ export class Queue {
     private resolveRunHooks?: ResolveRunHooks,
     private steeringPolicy?: SteeringPolicy,
     private replyPacing?: ExecutionRequest["replyPacing"],
+    private nativeWindowTokens?: number,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -163,13 +164,13 @@ export class Queue {
       if (error !== grace.reason) throw error;
     }
     const cancelExecution = this.runtime.cancelExecution?.bind(this.runtime);
-    for (const { control, run } of this.active.values()) {
-      if (control.signal.aborted) continue;
-      control.abort();
+    for (const active of this.active.values()) {
+      if (active.control.signal.aborted) continue;
       if (cancelExecution) {
-        const stoppingWorker = Promise.resolve().then(() => cancelExecution(run.id, run.leaseId, run.workerId));
-        this.trackControl(run.id, withDeadline(stoppingWorker, AbortSignal.timeout(5_000)));
+        const { run } = active;
+        active.workerStop = this.stopWorker(run.id, () => cancelExecution(run.id, run.leaseId, run.workerId));
       }
+      active.control.abort();
     }
     await running;
     await Promise.all(this.controls);
@@ -183,27 +184,36 @@ export class Queue {
 
   cancel(runId: string, pause?: ToolPause): void {
     const active = this.active.get(runId);
-    active?.control.abort();
     this.offered.delete(runId);
     const workerId = active?.run.workerId ?? pause?.workerId ?? undefined;
     const executionId = active?.run.leaseId ?? pause?.nativeExecutionId;
     // Revoked work may be retried with the same run ID after authorization is restored.
-    if (executionId && this.runtime.cancelExecution) {
-      this.trackControl(runId, this.runtime.cancelExecution(runId, executionId, workerId));
+    const cancelExecution = this.runtime.cancelExecution?.bind(this.runtime);
+    const cancel = this.runtime.cancel?.bind(this.runtime);
+    if (executionId && cancelExecution) {
+      const stop = active?.workerStop ?? this.stopWorker(runId, () => cancelExecution(runId, executionId, workerId));
+      if (active) active.workerStop = stop;
       if (pause && !pause.nativeExecutionId) {
         this.trackControl(runId, this.discard(runId, pause.continuation, pause.workerId ?? undefined));
       }
-    } else if (this.runtime.cancel && (active || (pause && !this.runtime.discard))) {
-      this.trackControl(runId, this.runtime.cancel(runId, workerId));
+    } else if (cancel && (active || (pause && !this.runtime.discard))) {
+      const stop = active?.workerStop ?? this.stopWorker(runId, () => cancel(runId, workerId));
+      if (active) active.workerStop = stop;
     } else if (pause) {
       this.trackControl(runId, this.discard(runId, pause.continuation, workerId));
     }
+    active?.control.abort();
     this.wake();
   }
 
-  private trackControl(runId: string, work: Promise<void>): void {
+  private stopWorker(runId: string, stop: () => Promise<void>): Promise<void> {
+    return this.trackControl(runId, withDeadline(Promise.resolve().then(stop), AbortSignal.timeout(5_000)));
+  }
+
+  private trackControl(runId: string, work: Promise<void>): Promise<void> {
     const pending = work.catch((error: unknown) => this.report(error, runId)).finally(() => { this.controls.delete(pending); });
     this.controls.add(pending);
+    return pending;
   }
 
   private async dispatch(): Promise<void> {
@@ -444,6 +454,7 @@ export class Queue {
       protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
       ...(this.replyPacing && { replyPacing: this.replyPacing }),
+      ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
@@ -475,6 +486,7 @@ export class Queue {
       const result = await withDeadline(this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target), signal);
       return this.durableResult(run, result);
     } finally {
+      await this.active.get(run.id)?.workerStop;
       connection.close();
     }
   }
@@ -564,7 +576,10 @@ export class Queue {
         this.restoreToolOffers(run, snapshot);
         const result = await this.continueTools(run, pause, control, nativeTarget, enterExecution);
         return result && this.durableResult(run, result);
-      } finally { connection.close(); }
+      } finally {
+        await this.active.get(run.id)?.workerStop;
+        connection.close();
+      }
     }
     if (!this.runtime.resume || !this.offered.has(run.id) || (pause.workerId && pause.workerId !== target.workerId)) {
       throw new ContinuationUnavailable();

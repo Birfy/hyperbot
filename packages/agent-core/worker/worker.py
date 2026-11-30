@@ -25,7 +25,7 @@ from openjiuwen.core.common.logging.log_config import configure_log_config
 # Configure this before importing Agent Core modules that initialize their loggers.
 configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_output": [], "performance_output": []})
 
-from persistent import CheckpointUnavailable, persistent_spec, run_persistent, validate_persistent
+from persistent import CheckpointUnavailable, PersistentControl, persistent_spec, run_persistent, validate_persistent
 from worker_protocol import (
     AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     MemoryExtractionReply, MemoryExtractionRequest, MemoryRecallReply, MemoryRecallRequest, MemoryReviewReply, MemoryReviewRequest,
@@ -78,6 +78,8 @@ class ExecutionReceipt:
     fingerprint: bytes
     task: asyncio.Task
     output: StepOutput
+    control: PersistentControl
+    stopping: asyncio.Task | None = None
     expires_at: float = float("inf")
 
     async def read(self, offset: int):
@@ -93,6 +95,26 @@ class ExecutionReceipt:
     async def result(self):
         return await asyncio.shield(self.task)
 
+    async def cancel(self):
+        if self.task.done():
+            return
+        if self.stopping is None:
+            self.stopping = asyncio.create_task(self.stop())
+        await asyncio.shield(self.stopping)
+
+    async def stop(self):
+        if self.control.context is not None:
+            try:
+                async with asyncio.timeout(3):
+                    await self.control.cancel()
+                    await asyncio.wait({self.task})
+                    return
+            except Exception:
+                # Native shutdown is bounded because the model or host can be disconnected.
+                pass
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+
 
 class JiuwenRuntime:
     def __init__(self, model_name: str, api_base: str, api_key: str, accepts_images: bool = True):
@@ -107,7 +129,7 @@ class JiuwenRuntime:
         self.model_catalog_lock = asyncio.Lock()
         self.model_catalog_cache: tuple[float, ModelCatalogReply] | None = None
         self.worker_id = uuid4().hex
-        self.active: dict[str, asyncio.Task] = {}
+        self.active: dict[str, ExecutionReceipt] = {}
         self.cancelled: dict[str, float] = {}
         self.cancelled_executions: dict[str, tuple[str, float]] = {}
         self.receipts: dict[str, ExecutionReceipt] = {}
@@ -178,14 +200,16 @@ class JiuwenRuntime:
         if execution_id and len(self.receipts) >= 512:
             raise WorkerBusy()
         output = StepOutput()
-        task = asyncio.create_task(asyncio.wait_for(handler(request, output if streaming else None), timeout=90))
-        self.active[run_id] = task
-        receipt = ExecutionReceipt(run_id, fingerprint, task, output)
+        control = PersistentControl()
+        task = asyncio.create_task(asyncio.wait_for(handler(request, output if streaming else None, control), timeout=90))
+        receipt = ExecutionReceipt(run_id, fingerprint, task, output, control)
+        self.active[run_id] = receipt
         if execution_id:
             self.receipts[execution_id] = receipt
 
         def completed(finished: asyncio.Task):
-            if self.active.get(run_id) is finished:
+            control.context = None
+            if self.active.get(run_id) is receipt:
                 del self.active[run_id]
             receipt.expires_at = monotonic() + EXECUTION_REPLAY_SECONDS
             output.updated.set()
@@ -249,18 +273,18 @@ class JiuwenRuntime:
     def supports_images(self, request: ExecutionRequest) -> bool:
         return request.model.acceptsImages if request.model else self.accepts_images
 
-    async def execute(self, request: ExecutionRequest, progress: StepOutput | None = None) -> dict:
+    async def execute(self, request: ExecutionRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         grant = request.agentHost
         system, query = self.agent_inputs(request, bool(grant.groupId))
         return await run_persistent(request, self.native_spec(request, system), query, grant, progress,
-                                    self.supports_images(request))
+                                    self.supports_images(request), control)
 
-    async def resume(self, request: ResumeRequest, progress: StepOutput | None = None) -> dict:
+    async def resume(self, request: ResumeRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         native = request.persistent
         system, query = self.agent_inputs(native.request, bool(native.agentHost.groupId))
         try:
             return await run_persistent(native.request, self.native_spec(native.request, system), query,
-                                        native.agentHost, progress, self.supports_images(native.request),
+                                        native.agentHost, progress, self.supports_images(native.request), control,
                                         native.previousExecutionId, request.replies)
         except (CheckpointUnavailable, ValueError) as error:
             raise ContinuationUnavailable() from error
@@ -285,9 +309,7 @@ class JiuwenRuntime:
         self.cancelled[run_id] = monotonic() + 120
         current = self.active.get(run_id)
         if current:
-            current.cancel()
-        if current:
-            await asyncio.gather(current, return_exceptions=True)
+            await current.cancel()
         return {}
 
     async def cancel_execution(self, request: RunRequest, execution_id: str) -> dict:
@@ -301,8 +323,7 @@ class JiuwenRuntime:
             del self.cancelled_executions[next(iter(self.cancelled_executions))]
         self.cancelled_executions[execution_id] = (run_id, monotonic() + EXECUTION_REPLAY_SECONDS)
         if receipt:
-            receipt.task.cancel()
-            await asyncio.gather(receipt.task, return_exceptions=True)
+            await receipt.cancel()
         return {}
 
     async def prune(self):

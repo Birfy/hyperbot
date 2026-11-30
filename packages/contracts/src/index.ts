@@ -520,6 +520,7 @@ export interface ExecutionRequest extends ContextModelInput {
   agentHost?: AgentHostGrant;
   steeringRevision?: string;
   replyPacing?: "adaptive-v1";
+  nativeWindowTokens?: number;
 }
 
 export interface WorkerToolCall {

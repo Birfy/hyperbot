@@ -46,6 +46,25 @@ export default {
 
 Declare new services with `pluginService<T>(id)` from `@hyperbot/runtime`. Import capability helpers from the owning `@hyperbot/*` package. See [the development goal](development-goal.md) for the remaining migrations and verification requirements.
 
+### Native execution windows
+
+Add `nativeWindowPlugin` from `@hyperbot/agent-core` to a profile extension to let PersistentAgent manage the active context during a long run. Set the window size to the context capacity of the models used by that profile. The plugin records the selected size in the execution snapshot so a waiting run can resume with the same configuration.
+
+`agent-core-reply-pacing` enables adaptive replies for DeepSeek V4 chats. Short requests use thinking off. Standalone greetings in private chats select a small recent history window so they can answer without waiting for context compaction. Longer requests may show a model-written opening while PersistentAgent works with thinking enabled. The opening uses the run's model budget and expires when the answer starts or the turn ends. A profile can replace the `replyPacing` service from `@hyperbot/agent-core` with `"off"`.
+
+```js
+import { nativeWindowPlugin } from "@hyperbot/agent-core";
+
+export default {
+  apiVersion: 1,
+  id: "long-running-bots",
+  version: "1",
+  plugins: [nativeWindowPlugin(65_536)],
+};
+```
+
+Agent Core checks the prompt at safe tool boundaries and can archive an old window when the request goes over 80% of capacity. It preserves required context and can stop if that context cannot fit a replacement window. The installed version classifies unknown tool names conservatively, so it can retain their results as evidence. The pre-run history compressor still prepares authorized history for each new run. The built-in profiles leave execution-window management off until a profile includes the plugin.
+
 ### Access and group providers
 
 Add a plugin in the profile for each service you supply. Use the exported `accessServices` and `groupServices` keys from `@hyperbot/core`. Give each provider its own plugin ID so feature selection can omit it independently.

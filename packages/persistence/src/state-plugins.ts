@@ -7,7 +7,8 @@ import type { Sqlite } from "./database.js";
 export interface StateFactories {
   conversation: (database: Sqlite) => Pick<ConversationStore, keyof ConversationStore>;
   approvals: (database: Sqlite) => Pick<ActionInbox, keyof ActionInbox>;
-  agentSession: (database: Sqlite) => Pick<AgentState, keyof AgentState>;
+  agentSession: (database: Sqlite) => Omit<Pick<AgentState, keyof AgentState>, "settleCancelled">
+    & Partial<Pick<AgentState, "settleCancelled">>;
 }
 
 export const stateServices = Object.freeze({

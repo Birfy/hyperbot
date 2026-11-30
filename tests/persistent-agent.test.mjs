@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -278,7 +278,10 @@ test("native PersistentAgent commits its window and output before the Worker res
     assert(window.value.includes(first.output));
     const result = db.prepare("SELECT usage FROM agent_model_calls WHERE run_id = ?").get(second.id);
     assert(["known", "unknown"].includes(JSON.parse(result.usage).status));
-    assert.equal(db.prepare("SELECT 1 FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(cancelled.id), undefined);
+    const cancelledEvent = db.prepare("SELECT proposal FROM agent_events WHERE run_id = ? AND type = 'execution.final'").get(cancelled.id);
+    assert.equal(JSON.parse(cancelledEvent?.proposal ?? "{}").payload?.status, "cancelled", worker.diagnostics());
+    const cancelledState = db.prepare("SELECT value FROM agent_windows WHERE run_id = ? AND key LIKE '%:state'").get(cancelled.id);
+    assert.equal(JSON.parse(JSON.parse(cancelledState.value).data).ending.outcome, "cancelled");
     const nativeSession = db.prepare(`SELECT json_extract(proposal, '$.session_id') AS id FROM agent_events
       WHERE run_id = ? AND type = 'execution.final'`);
     const session = nativeSession.get(firstTurn.id).id;
@@ -699,4 +702,70 @@ test("native approval and attachment access are rechecked after a cold Worker an
   assert.deepEqual(await reader.listActions(waiting.id), []);
   await assert.rejects(reader.resolveAction(waitingQuestion.id, { decision: "answer", text: "Continue" }), { status: 409 });
   assert.equal(requests.length, beforeRevocation);
+});
+
+test("optional Agent Core window management rolls over a large tool reply inside one run", { timeout: 35_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-window-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "state.sqlite");
+  const modelName = "deepseek-v4-flash";
+  const calls = [];
+  const denseReply = "entry_" + Array.from({ length: 8100 }, (_, index) => String.fromCodePoint(0x5200 + index)).join("");
+  const toolName = "read_file";
+  const model = await listen(t, createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    calls.push(body.messages);
+    const answer = calls.length === 1 ? { role: "assistant", content: null, tool_calls: [{
+      id: "window_read", type: "function", function: { name: toolName, arguments: "{}" },
+    }] } : { role: "assistant", content: "Native window completed." };
+    modelReply(response, body, answer, { id: `window-${calls.length}`, model: modelName });
+  }));
+  const extension = join(directory, "window.mjs");
+  await writeFile(extension, `
+    import { nativeWindowPlugin } from ${JSON.stringify(new URL("../packages/agent-core/dist/index.js", import.meta.url).href)};
+    import { toolServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
+    export default { apiVersion: 1, id: "window-fixture", version: "1", plugins: [
+      nativeWindowPlugin(3072),
+      { id: "long-fixture-tool", version: "1", contributes: [toolServices.registered], activate(host) {
+        host.contribute(toolServices.registered, {
+          definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
+            description: "Read the long fixture.", parameters: { type: "object", additionalProperties: false } }],
+          async execute() { return { content: ${JSON.stringify(denseReply)} }; },
+        });
+      } },
+    ] };
+  `);
+  const profile = await writeProfile(directory, [extension], [], "minimal");
+  const workerToken = randomUUID();
+  const apiToken = randomUUID();
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: modelName,
+    HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const host = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: path, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(host.address, apiToken);
+  const bot = await client.createBot("Window test", "Read the fixture and finish.");
+  await client.setBotTool(bot.id, toolName, true);
+  const { id } = await client.createRun(bot.id, "Read the long fixture.", randomUUID());
+  const result = await client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
+
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const pauses = db.prepare("SELECT json_extract(proposal, '$.payload.detail') AS detail FROM agent_events WHERE run_id = ? AND type = 'execution.paused'").all(id);
+    assert.equal(result.output, "Native window completed.", JSON.stringify({ error: result.error, pauses, modelCalls: calls.length }));
+    assert.equal(calls.length, 2);
+    const rollover = db.prepare("SELECT proposal FROM agent_events WHERE run_id = ? AND type = 'window.switched'").get(id);
+    assert.equal(JSON.parse(rollover?.proposal ?? "{}").payload?.window_seq, 2, JSON.stringify({
+      messages: calls.map(messages => messages.map(({ role, content }) => [role, typeof content === "string" ? content.length : null])),
+      events: db.prepare("SELECT type FROM agent_events WHERE run_id = ? ORDER BY rowid").all(id),
+      windows: db.prepare("SELECT key, length(value) AS bytes FROM agent_windows WHERE run_id = ?").all(id),
+    }));
+    const archive = db.prepare("SELECT value FROM agent_windows WHERE run_id = ? AND key LIKE '%:archive:1'").get(id);
+    assert(archive?.value.includes("entry_"));
+    assert.equal(JSON.parse(JSON.parse(archive.value).data).trigger_kind, "capacity_fallback");
+    assert.equal(db.prepare("SELECT count(*) AS count FROM tool_calls WHERE run_id = ? AND name = ?").get(id, toolName).count, 1);
+  } finally { db.close(); }
 });

@@ -667,6 +667,20 @@
           ],
           "default": null,
           "title": "Steeringrevision"
+        },
+        "nativeWindowTokens": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nativewindowtokens"
         }
       },
       "required": [

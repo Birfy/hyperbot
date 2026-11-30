@@ -28,6 +28,25 @@ export class AgentState {
     }
   }
 
+  // User cancellation closes tool and model permissions before the native execution can settle.
+  settleCancelled(run: ClaimedRun, request: AgentHostRequest): true | null | undefined {
+    if (request.operation === "record" && request.event.event_type === "execution.final"
+      && request.event.payload.status === "cancelled" && request.event.payload.output_refs?.length === 0) {
+      return this.record(run, request.event);
+    }
+    if (request.operation !== "put" || request.key !== `pa:${run.botId}:${this.sessionId(run)}:state`
+      || request.data.encoding !== "text" || request.expiresIn != null) return undefined;
+    let checkpoint: unknown;
+    try { checkpoint = JSON.parse(request.data.data); } catch { throw new InvalidAgentState(); }
+    const ending = value(checkpoint, "ending");
+    if (value(checkpoint, "agent_id") !== run.botId || value(checkpoint, "session_id") !== this.sessionId(run)
+      || value(ending, "request_id") !== run.id || value(ending, "execution_id") !== run.leaseId
+      || value(ending, "outcome") !== "cancelled" || value(checkpoint, "interruption") !== null
+      || !isDeepStrictEqual(value(ending, "output_refs"), [])) return undefined;
+    this.window(run, request);
+    return true;
+  }
+
   completedReply(run: Pick<ClaimedRun, "id" | "groupId">, executionId: string): string | undefined {
     const ending = this.db.get<{ proposal: string }>(`
       SELECT proposal FROM agent_events WHERE run_id = ? AND execution_id = ? AND type = 'execution.final'

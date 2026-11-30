@@ -1,6 +1,8 @@
 """Agent Core PersistentAgent adapter for executions backed by the Hyperbot host."""
 
+from asyncio import CancelledError
 from base64 import b64decode, b64encode
+from contextlib import aclosing
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -17,10 +19,12 @@ from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind, InterruptRequest
 from openjiuwen.harness.persistent_agent import (
     BudgetAdmission, BudgetReport, ConfirmReply, DirectMessageSource, ExecutionContext, InvocationRef, PermissionResponse,
-    PersistentAgentSpec, PersistentBuildContext, PersistentPorts, RequestInput, execute_persistent_request, resume_persistent_request,
+    PersistentAgentSpec, PersistentBuildContext, PersistentPorts, RequestInput, abort_persistent_request,
+    execute_persistent_request, resume_persistent_request,
 )
 from openjiuwen.harness.persistent_agent.schema.events import AgentEvent
 from openjiuwen.harness.persistent_agent.schema.session_record import SessionStateRecord, decode_interruption
+from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
@@ -32,11 +36,23 @@ from worker_protocol import HOST_REPLIES, HostRequest
 
 
 HOST_GATE = "hyperbot_host_tools"
+RESUME_WINDOW = "hyperbot_resume_window"
 IMAGE_REFERENCE = re.compile(r"hyperbot-tool-image:([a-zA-Z0-9_-]+):([0-9a-f]{64})")
 
 
 class CheckpointUnavailable(Exception):
     pass
+
+
+class PersistentControl:
+    """The native invocation context belongs to one Worker step."""
+
+    def __init__(self):
+        self.context: PersistentBuildContext | None = None
+
+    async def cancel(self):
+        if self.context is not None:
+            await abort_persistent_request(self.context, reason="cancel")
 
 
 class HostToolGate(BaseInterruptRail):
@@ -76,11 +92,31 @@ class HostToolGate(BaseInterruptRail):
             content=content, tool_call_id=tool_call.id))
 
 
+class ResumeWindowRail(DeepAgentRail):
+    def __init__(self, context):
+        super().__init__()
+        self.control = context.binding.control
+        self.resumed = context.extras[RESUME_WINDOW]
+
+    async def before_model_call(self, ctx):
+        if not self.resumed:
+            return
+        self.resumed = False
+        manager = self.control.window_switch_manager
+        iteration = ctx.extra.get("_react_iteration", 0)
+        if manager is not None and iteration > 1:
+            # v0.1.21 resumes the confirmed tool batch before entering the next
+            # iteration, so it does not emit AFTER_REACT_ITERATION for that batch.
+            self.control.pending_iteration_seq = iteration - 1
+            await manager.after_react_iteration(self.control)
+
+
 def build_host_gate(params, context):
     return HostToolGate(params["names"], *context.extras[HOST_GATE])
 
 
 register_rail_provider(HOST_GATE, build_host_gate)
+register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
 register_rail_provider(RUN_STEERING, build_host_steering)
@@ -246,9 +282,16 @@ def persistent_spec(request, system, model_name, api_base, api_key):
         rails.append(RailSpec(type=RUN_STEERING, params={"revision": request.steeringRevision}))
     if request.runHooks:
         rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
+    window = {}
+    if request.nativeWindowTokens is not None:
+        rails.append(RailSpec(type=RESUME_WINDOW, params={}))
+        window = {
+            "enabled_features": {"construction", "window_management"},
+            "context_engine_config": {"context_window_tokens": request.nativeWindowTokens},
+        }
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
-                               max_iterations=12 if tools else 4, tools=tools, rails=rails or None)
+                               max_iterations=12 if tools else 4, tools=tools, rails=rails or None, **window)
 
 
 def host_client(grant):
@@ -298,7 +341,7 @@ async def validate_persistent(request, spec, grant, previous_execution_id):
                            request.runId, spec, previous_execution_id)
 
 
-async def run_persistent(request, spec, query, grant, progress, accepts_images, previous_execution_id=None, replies=None):
+async def run_persistent(request, spec, query, grant, progress, accepts_images, control, previous_execution_id=None, replies=None):
     execution = ExecutionContext(
         namespace_id="hyperbot", agent_id=request.bot.id, session_id=grant.sessionId or request.runId, request_id=request.runId,
         execution_id=grant.executionId, source_ref=request.runId, principal_ref=grant.principalId,
@@ -321,11 +364,14 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
             confirmation = ConfirmReply(responses=tuple(
                 PermissionResponse(tool_call_id=call_id, choice="approve" if result.ok else "reject")
                 for call_id, result in results.items()))
-        context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
-                                         card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=window, group_chat=group),
-                                         extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
-                                                 REPLY_PACING: (request, spec.model, host, progress, confirmation is not None)})
+        context = PersistentBuildContext(
+            execution=execution,
+            session=create_agent_session(session_id=execution.session_id, card=spec.card, checkpointer=NoopCheckpointer()),
+            ports=PersistentPorts(commit=host, budget=host, window_backend=window, group_chat=group),
+            extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
+                    REPLY_PACING: (request, spec.model, host, progress, confirmation is not None),
+                    RESUME_WINDOW: confirmation is not None},
+        )
         if confirmation is None:
             if group is not None:
                 source = native_message((await group.snapshot())["source"])
@@ -339,19 +385,26 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
             events = execute_persistent_request(spec, context, task)
         else:
             events = resume_persistent_request(spec, context, confirmation)
+        control.context = context
         candidates = {}
         output_refs = None
         paused = False
-        async for event in events:
-            if event.event_type == "reply.delta" and progress is not None:
-                progress.append(event.payload.text)
-            elif event.event_type == "output.proposed" and event.payload.share_mode == "message":
-                candidates[event.payload.output_id] = event.payload.text
-            elif event.event_type == "execution.final" and event.payload.status == "completed":
-                output_refs = event.payload.output_refs
-            elif event.event_type == "execution.paused" and event.payload.reason == "awaiting_confirmation":
-                paused = True
+        cancelled = False
+        async with aclosing(events):
+            async for event in events:
+                if event.event_type == "reply.delta" and progress is not None:
+                    progress.append(event.payload.text)
+                elif event.event_type == "output.proposed" and event.payload.share_mode == "message":
+                    candidates[event.payload.output_id] = event.payload.text
+                elif event.event_type == "execution.final":
+                    cancelled = event.payload.status == "cancelled"
+                    if event.payload.status == "completed":
+                        output_refs = event.payload.output_refs
+                elif event.event_type == "execution.paused" and event.payload.reason == "awaiting_confirmation":
+                    paused = True
 
+        if cancelled:
+            raise CancelledError()
         if paused:
             if host.pause_calls is None:
                 raise CheckpointUnavailable()
