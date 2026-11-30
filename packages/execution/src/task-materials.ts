@@ -1,15 +1,14 @@
-import { isArtifactImage, type ToolDefinition } from "@hyperbot/contracts";
+import { isArtifactImage, maxUploadBytes, type ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, AttachmentTextReader, BoundTool, ScopedToolProvider, ToolContext, ToolResult, ToolScope } from "@hyperbot/core";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
-import { maxComputerFrameBytes } from "@hyperbot/computer-protocol";
 
 const artifactId = { type: "string", pattern: "^[a-f0-9-]{36}$" };
 const maxOffset = 100_000;
 const pageSize = 1_000;
 const readArtifact = {
   name: "read_artifact", version: "1", effect: "read",
-  description: "Read an explicitly attached text file or image by ID. If next_offset is set, call again at that offset. For other binary attachments use computer_stage_artifact when available.",
+  description: "Inspect an explicitly attached image or read an attached text file by ID. Use this before opening the attachment on the desktop. If next_offset is set, call again at that offset. For other binary attachments use computer_stage_artifact when available.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
     properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: maxOffset } } },
 } satisfies ToolDefinition;
@@ -50,7 +49,7 @@ export class AttachmentTools implements ScopedToolProvider {
     if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];
     return [this.reader ? {
       binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
-      definition: { ...readArtifact, description: "Read an explicitly attached file by ID. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
+      definition: { ...readArtifact, description: "Inspect an explicitly attached image or extract text from an attached file by ID. Use this before opening the attachment on the desktop. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
     } : { binding: "read-input-artifact", definition: readArtifact }];
   }
 
@@ -80,7 +79,7 @@ export class AttachmentTools implements ScopedToolProvider {
     }
     if (isArtifactImage(file.mediaType)) {
       if (imageMediaType(bytes) !== file.mediaType) throw new Error("Invalid image content");
-      if (bytes.byteLength > maxComputerFrameBytes) return { content: "This image is too large for direct model inspection. Use computer_stage_artifact if available or ask for a smaller image." };
+      if (bytes.byteLength > maxUploadBytes) return { content: "This image exceeds the 8 MiB inspection limit. Ask the user for a smaller image." };
       return { content: `Attached image: ${file.name}`, image: bytes };
     }
     const characters = Array.from(new TextDecoder().decode(bytes));

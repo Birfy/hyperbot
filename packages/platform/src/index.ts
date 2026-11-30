@@ -1,4 +1,4 @@
-import { agentPlugins, WorkerRuntime } from "@hyperbot/agent-core";
+import { agentPlugins, nativeAttachmentReaderPlugin, WorkerRuntime } from "@hyperbot/agent-core";
 import { accessServices, agentServices, automationServices, groupServices, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
@@ -48,6 +48,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl.hostname)
       || workerUrl.username || workerUrl.password) throw new Error("Worker URL must be a loopback HTTP URL without credentials");
     builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
+    if (features.enabled("local-tools")) replaceable.push(nativeAttachmentReaderPlugin());
     replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])], database),
       localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
     if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,

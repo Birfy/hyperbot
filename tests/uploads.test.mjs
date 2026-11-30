@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "./support/profiles.mjs";
+import { maxUploadBytes } from "../packages/contracts/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { rgbPng } from "./support/png.mjs";
@@ -118,9 +119,10 @@ test("uploaded text, images and plugin-read files reach Agent Core with attachme
 
 test("a large image tool result survives a cold PersistentAgent restart", { timeout: 40_000 }, async (t) => {
   const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
-  const image = rgbPng(640, 640, randomBytes(640 * 640 * 3));
+  const side = 1650;
+  const image = rgbPng(side, side, randomBytes(side * side * 3));
   const dataUrl = `data:image/png;base64,${image.toString("base64")}`;
-  assert(dataUrl.length > 1_500_000 && dataUrl.length < 2_000_000);
+  assert(image.length > 7 * 1024 * 1024 && image.length <= maxUploadBytes);
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-image-restart-"));
   const database = join(folder, "state.sqlite");
   t.after(() => rm(folder, { recursive: true, force: true }));

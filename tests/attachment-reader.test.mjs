@@ -9,8 +9,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
-import { attachmentReaderProfile, pdfWithText } from "./support/attachment-reader.mjs";
+import { pdfWithText } from "./support/attachment-reader.mjs";
 import { modelReply } from "./support/openai.mjs";
+import { rgbPng } from "./support/png.mjs";
 import { start } from "./support/process.mjs";
 
 function toolPage(content) {
@@ -21,7 +22,7 @@ function toolPage(content) {
   }
 }
 
-test("Agent Core reads only authorized PDF, DOCX and XLSX attachments and paginates text", { timeout: 45_000 }, async (t) => {
+test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 45_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-native-documents-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
@@ -41,10 +42,10 @@ book.active.append(['Name', 'Amount'])
 book.active.append(['Budget', 147])
 book.save(folder / 'book.xlsx')
 `, folder]);
-  const profile = await attachmentReaderProfile(folder);
   const tools = [];
   const upstream = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    assert(!body.messages.some(({ content }) => Array.isArray(content) && content.some(({ type }) => type === "image_url")));
     const replies = body.messages.filter(({ role }) => role === "tool");
     const request = body.messages.findLast(({ role, content }) => role === "user" && typeof content === "string")?.content ?? "";
     const id = /Read ([a-f0-9-]{36})/.exec(request)?.[1];
@@ -65,11 +66,12 @@ book.save(folder / 'book.xlsx')
   const workerToken = "hyperbot-native-attachment-worker";
   const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "attachment-fixture",
+    HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${upstream.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
-    HYPERBOT_DB: join(folder, "state.sqlite"), HYPERBOT_PROFILE: profile,
+    HYPERBOT_DB: join(folder, "state.sqlite"), HYPERBOT_PROFILE: "personal",
   }, "Hyperbot API listening at ");
   const client = new HyperbotClient(server.address, token);
   const bot = await client.createBot("Reader", "Read the authorized attachment.");
@@ -99,5 +101,8 @@ book.save(folder / 'book.xlsx')
   await read(xlsx);
   assert.deepEqual(tools.splice(0), [{ text: "Sheet: Planning\nName: Budget, Amount: 147", next_offset: null }]);
   await read(invalid);
-  assert.match(tools[0].text, /Unable to extract text/);
+  assert.match(tools.shift().text, /Unable to extract text/);
+  const png = await client.uploadArtifact("sample.png", new Blob([rgbPng(1, 1, Buffer.from([255, 0, 0]))]), randomUUID());
+  await read(png);
+  assert.match(tools.shift().text, /select a model that supports images/);
 });

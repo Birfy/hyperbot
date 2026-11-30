@@ -482,7 +482,8 @@ class HostToolImage(ProtocolModel):
 
 
 class HostToolImageReply(ProtocolModel):
-    value: Annotated[str, Field(max_length=2_000_000, pattern=r"^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")] | None
+    # Base64 encoding of an attachment up to the 8 MiB upload limit.
+    value: Annotated[str, Field(max_length=11_184_812, pattern=r"^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")] | None
 
 
 class HostSteeringPull(ProtocolModel):

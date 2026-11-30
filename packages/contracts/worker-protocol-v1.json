@@ -2011,7 +2011,7 @@
         "value": {
           "anyOf": [
             {
-              "maxLength": 2000000,
+              "maxLength": 11184812,
               "pattern": "^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$",
               "type": "string"
             },

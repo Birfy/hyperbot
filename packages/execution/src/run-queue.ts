@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isArtifactImage, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
+import { isArtifactImage, maxUploadBytes, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
@@ -9,7 +9,7 @@ import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
 import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
-import { maxComputerFrameBytes, validComputerFrame } from "@hyperbot/computer-protocol";
+import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
 import { ComputerBackendChanged, type ComputerService } from "./computers.js";
@@ -641,9 +641,9 @@ export class Queue {
       let content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
       const attachmentImage = call.name === "read_artifact" && result.image;
       const textOnly = (this.store.runModel(run.id)?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
-      if (attachmentImage && textOnly) content = "This model cannot read image pixels. Use computer_stage_artifact if available or ask for a text description.";
+      if (attachmentImage && textOnly) content = "The selected model cannot see this image. Tell the user to select a model that supports images or provide a text description.";
       const image = result.image && (attachmentImage
-        ? !textOnly && result.image.byteLength <= maxComputerFrameBytes && imageMediaType(result.image)
+        ? !textOnly && result.image.byteLength <= maxUploadBytes && imageMediaType(result.image)
         : !textOnly && validComputerFrame(result.image))
         ? Buffer.from(result.image).toString("base64") : undefined;
       this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);

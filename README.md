@@ -43,7 +43,7 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 
 | Package | Responsibility |
 | --- | --- |
-| `@hyperbot/agent-core` | Persistent Agent Core runs, model selection, context compaction, Bot memory recall and preference extraction |
+| `@hyperbot/agent-core` | Persistent Agent Core runs, model selection, context compaction, Bot memory, and local PDF, Word, and Excel reading |
 | `@hyperbot/execution` | Durable task queue and recovery, local tools, attachment access, and handoff tools |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
@@ -53,13 +53,12 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 | `@hyperbot/http` | API and resumable SSE for clients, including the optional `@hyperbot/chat` and `@hyperbot/local-app` interfaces |
 
 <details>
-<summary><strong>Optional extensions</strong> · MCP, skills, document parsing, hooks, steering, and usage caps</summary>
+<summary><strong>Optional extensions</strong> · MCP, skills, hooks, steering, and usage caps</summary>
 
 | Package | Plugin | Responsibility |
 | --- | --- | --- |
 | `@hyperbot/mcp` | `mcpPlugin` | Tools and resources from configured MCP servers |
 | `@hyperbot/skills` | `nativeSkillsPlugin` | Grant-scoped Markdown skills and resources |
-| `@hyperbot/agent-core` | `nativeAttachmentReaderPlugin` | Text extraction from PDF, Word, and Excel attachments |
 | `@hyperbot/hooks` | `nativeRunHooksPlugin` | Scoped model guidance and tool restrictions |
 | `@hyperbot/steering` | `nativeSteeringPlugin` | Operator instructions during an active run |
 | `@hyperbot/usage` | `modelCapsPlugin` | Server and Bot limits on model calls and tokens |
