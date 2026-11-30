@@ -45,7 +45,7 @@ a { color: var(--accent-hover); text-underline-offset: 3px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .icon-button { border: 0; padding: 4px; min-width: 34px; min-height: 34px; background: transparent; color: inherit; font-size: 1.15rem; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 1.22rem; letter-spacing: -.045em; }
-.mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; color: white; background: var(--accent); font-size: 1rem; font-weight: 850; }
+.brand-mark { display: block; width: 34px; height: 34px; flex: none; }
 .avatar {
   width: 33px; height: 33px; flex: 0 0 33px;
   display: inline-grid; place-items: center; border-radius: 10px;

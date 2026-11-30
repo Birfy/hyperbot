@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="250" viewBox="0 0 960 250" role="img" aria-labelledby="title">
+  <title id="title">Hyperbot</title>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#10102a"/>
+      <stop offset="1" stop-color="#080b18"/>
+    </linearGradient>
+    <radialGradient id="violet">
+      <stop stop-color="#6c50eb" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#6c50eb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mint">
+      <stop stop-color="#41e8b1" stop-opacity=".23"/>
+      <stop offset="1" stop-color="#41e8b1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="signal" x2="1" y2="1">
+      <stop stop-color="#a798ff"/>
+      <stop offset="1" stop-color="#65f5bf"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0v24" fill="none" stroke="#a2a5dc" stroke-opacity=".11"/>
+    </pattern>
+    <clipPath id="frame">
+      <rect width="960" height="250" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path d="M0 0h960v250H0z" fill="url(#background)"/>
+    <ellipse cx="670" cy="105" rx="430" ry="250" fill="url(#violet)"/>
+    <ellipse cx="885" cy="235" rx="260" ry="230" fill="url(#mint)"/>
+    <path d="M468 0h492v250H468z" fill="url(#grid)"/>
+    <path d="M57 78h38" stroke="#78f3c4" stroke-width="3" stroke-linecap="round"/>
+    <text x="52" y="168" font-family="system-ui, sans-serif" font-size="96" font-weight="760" letter-spacing="-6" fill="#f5f3ff">Hyper<tspan fill="#8bf4cb">bot</tspan></text>
+
+    <g fill="none" stroke-linejoin="round">
+      <path d="M664 116h47l34-34h87l43-43m-211 93h78l38 38h87l36 36m-239-60h39l49 49" stroke="url(#signal)" stroke-opacity=".37" stroke-width="1.4"/>
+      <path d="M664 108h32l57-57h46m-135 89h29l33 33m-62-16h15l54 54h101" stroke="#a99afb" stroke-opacity=".21" stroke-dasharray="3 5"/>
+      <path d="m567 108 49-28 49 28v56l-49 28-49-28z" fill="#151832" stroke="url(#signal)" stroke-width="1.6"/>
+      <path d="m567 108 49 28 49-28m-49 28v56" stroke="url(#signal)" stroke-width="1.5"/>
+      <path d="m616 80 25 14-49 28-25-14z" fill="#b19bff" fill-opacity=".18"/>
+      <path d="m616 136 49-28v56l-49 28z" fill="#6bf1ba" fill-opacity=".11"/>
+    </g>
+    <g fill="#9d8bff"><circle cx="746" cy="82" r="4"/><circle cx="752" cy="195" r="4"/><circle cx="799" cy="51" r="3"/></g>
+    <g fill="#7df2c5"><circle cx="875" cy="39" r="4"/><circle cx="780" cy="170" r="4"/><circle cx="903" cy="206" r="4"/><circle cx="834" cy="211" r="3"/></g>
+  </g>
+  <rect x=".5" y=".5" width="959" height="249" rx="19.5" fill="none" stroke="#a89bff" stroke-opacity=".28"/>
+</svg>

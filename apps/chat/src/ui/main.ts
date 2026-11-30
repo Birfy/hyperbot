@@ -29,6 +29,7 @@ type Thread = Selection & {
 };
 
 const root = $("#app");
+const brand = '<div class="brand"><img class="brand-mark" src="/hyperbot-icon.png" width="34" height="34" alt=""><strong>Hyperbot</strong></div>';
 let overview: Overview;
 let thread: Thread | undefined;
 let inbox: ActionRequest[] = [];
@@ -71,7 +72,7 @@ function profileChanged(bot: Bot) {
 
 function signIn() {
   resetConnectorCatalog();
-  root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
+  root.innerHTML = `<main class="sign-in"><section>${brand}
     <h1>Sign in to chat</h1><form id="sign-in"><label>Access key<input type="password" name="key" required autofocus autocomplete="current-password"></label>
     <button class="primary" type="submit">Continue</button></form></section></main>`;
   root.setAttribute("aria-busy", "false");
@@ -89,7 +90,7 @@ async function start() {
   try { overview = await api<Overview>("/api/overview"); }
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
-    root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
+    root.innerHTML = `<main class="sign-in"><section>${brand}
       <h1>Could not open chat</h1><p>${h(error instanceof Error ? error.message : error)}</p><button data-cmd="reload" type="button">Retry</button></section></main>`;
     root.setAttribute("aria-busy", "false");
     return;
@@ -97,7 +98,7 @@ async function start() {
   if (has("app-connections")) void loadConnectorCatalog().catch(() => {});
   root.innerHTML = `<div class="layout">
     <aside class="navigation" id="navigation" aria-label="Workspace navigation">
-      <div class="nav-brand"><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
+      <div class="nav-brand">${brand}
         <button class="icon-button drawer-close" type="button" aria-label="Close menu" data-cmd="navigation">×</button></div>
       <label class="nav-search"><span class="sr-only">Find a Bot or group</span>
         <input id="navigation-search" type="search" placeholder="Find a Bot or group" autocomplete="off"></label>

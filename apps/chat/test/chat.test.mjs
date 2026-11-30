@@ -109,8 +109,16 @@ test("the chat composer uploads files and shows images in the sent message", { t
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(website);
+  const icon = page.locator('link[rel="icon"]');
+  const iconPath = await icon.getAttribute("href");
+  assert.ok(iconPath);
+  const iconResponse = await page.request.get(new URL(iconPath, website).href);
+  assert.equal(iconResponse.status(), 200);
+  assert.match(iconResponse.headers()["content-type"], /^image\/png\b/);
+  await page.locator(".sign-in .brand-mark").evaluate((image) => image.decode());
   await page.getByLabel("Access key").fill(accessKey);
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.locator(".navigation .brand-mark").evaluate((image) => image.decode());
   await addBot(page, "Reader", "Review attached files.");
   const choose = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Attach files" }).click();

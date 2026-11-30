@@ -7,6 +7,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   mountAssets(app, {
     "/": [new URL("../public/index.html", import.meta.url), "text/html; charset=utf-8"],
     "/chat.css": [new URL("../public/chat.css", import.meta.url), "text/css; charset=utf-8"],
+    "/hyperbot-icon.png": [new URL("../public/hyperbot-icon.png", import.meta.url), "image/png"],
     "/main.js": [new URL("./ui/main.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/panel-tabs.js": [new URL("./ui/panel-tabs.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/steering.js": [new URL("./ui/steering.js", import.meta.url), "text/javascript; charset=utf-8"],
