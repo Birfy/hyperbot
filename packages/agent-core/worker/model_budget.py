@@ -14,14 +14,15 @@ class HelperBudgetDenied(Exception):
 
 
 class MeteredModel(Model):
-    def __init__(self, client_config, request_config, budget):
+    def __init__(self, client_config, request_config, budget, admission_options=None):
         super().__init__(client_config, request_config)
         self.budget = budget
         self.denied = False
+        self.admission_options = admission_options or {}
 
     async def invoke(self, *args, **kwargs):
         call_id = f"mc_{uuid4().hex}"
-        if self.denied or not await self.budget.call("admit", modelCallId=call_id):
+        if self.denied or not await self.budget.call("admit", modelCallId=call_id, **self.admission_options):
             self.denied = True
             raise HelperBudgetDenied()
         try:

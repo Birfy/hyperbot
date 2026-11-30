@@ -279,6 +279,7 @@ class ExecutionRequest(RunRequest):
     quotedMessage: MessageQuote | None = None
     tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
     agentHost: AgentHostGrant | None = None
+    replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
@@ -347,6 +348,7 @@ class PauseFrame(WorkerPause):
 
 class OutputFrame(ProtocolModel):
     type: Literal["output"]
+    opening: Literal[True] | None = None
     text: str = Field(min_length=1, max_length=64_000)
 
 
@@ -450,6 +452,7 @@ class HostRead(ProtocolModel):
 class HostAdmit(ProtocolModel):
     operation: Literal["admit"]
     modelCallId: HostIdentifier
+    auxiliary: Literal["reply_opening"] | None = None
 
 
 class HostMeasuredUsage(ProtocolModel):

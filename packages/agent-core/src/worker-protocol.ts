@@ -37,7 +37,7 @@ export type AgentHostRequest =
   | { operation: "record"; event: AgentHostEvent }
   | { operation: "pause"; event: Extract<AgentHostEvent, { event_type: "execution.paused" }>; tools: WorkerToolCall[] }
   | { operation: "read"; executionId: string }
-  | { operation: "admit"; modelCallId: string }
+  | { operation: "admit"; modelCallId: string; auxiliary?: "reply_opening" | null }
   | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
   | { operation: "group" }
   | { operation: "toolImage"; digest: string }
@@ -98,7 +98,7 @@ export interface WorkerMessages {
   WorkerError: WorkerError;
   AnswerFrame: Answer & { type: "result" };
   PauseFrame: Pause & { type: "result" };
-  OutputFrame: { type: "output"; text: string };
+  OutputFrame: { type: "output"; text: string; opening?: true | null };
   ErrorFrame: WorkerError & { type: "error"; status: 409 | 410 | 502 | 503 | 504 };
   HostRequest: AgentHostRequest;
   HostToolImageReply: { value: string | null };

@@ -1,4 +1,4 @@
-import { agentPlugins, nativeAttachmentReaderPlugin, WorkerRuntime } from "@hyperbot/agent-core";
+import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, WorkerRuntime } from "@hyperbot/agent-core";
 import { accessServices, agentServices, automationServices, groupServices, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
@@ -48,6 +48,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl.hostname)
       || workerUrl.username || workerUrl.password) throw new Error("Worker URL must be a loopback HTTP URL without credentials");
     builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
+    replaceable.push(nativeReplyPacingPlugin);
     if (features.enabled("local-tools")) replaceable.push(nativeAttachmentReaderPlugin());
     replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])], database),
       localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
@@ -130,6 +131,7 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
     const execution = {
       store, memories, artifacts, runtime: host.require(agentServices.runtime),
       queueFactory: host.require(executionServices.queue),
+      replyPacing: host.get(replyPacing),
       agentStateChannel: host.require(executionServices.agentStateChannel),
       memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
       compressor: host.require(agentServices.context),

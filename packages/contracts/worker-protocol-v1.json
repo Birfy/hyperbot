@@ -642,6 +642,19 @@
           ],
           "default": null
         },
+        "replyPacing": {
+          "anyOf": [
+            {
+              "const": "adaptive-v1",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replypacing"
+        },
         "steeringRevision": {
           "anyOf": [
             {
@@ -755,6 +768,19 @@
           "pattern": "^[A-Za-z0-9_.:\\-]{1,128}$",
           "title": "Modelcallid",
           "type": "string"
+        },
+        "auxiliary": {
+          "anyOf": [
+            {
+              "const": "reply_opening",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auxiliary"
         }
       },
       "required": [
@@ -3023,6 +3049,19 @@
           "const": "output",
           "title": "Type",
           "type": "string"
+        },
+        "opening": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Opening"
         },
         "text": {
           "maxLength": 64000,

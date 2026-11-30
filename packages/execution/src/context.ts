@@ -6,6 +6,11 @@ import type { ContextSnapshot } from "@hyperbot/persistence";
 
 const fallback = new RecentTurns();
 const strategyPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const standaloneGreeting = /^(?:hi|hello|hey|hi there|hello there|good (?:morning|afternoon|evening)|你好(?:呀|啊|哈|～)?|您好|嗨|哈[啰喽]|早上好|下午好|晚上好)[\s.!。！～~]*$/iu;
+
+export function isStandaloneGreeting(input: string): boolean {
+  return standaloneGreeting.test(input.trim());
+}
 
 export function isContextStrategy(value: unknown): value is ContextStrategy {
   if (!value || typeof value !== "object") return false;
@@ -30,6 +35,11 @@ export class ContextBuilder {
 
   get rollingStrategy(): ContextStrategy | undefined {
     return this.tokenBudget && this.compressor.reuseSummary === true ? this.strategy : undefined;
+  }
+
+  recentForGreeting(sources: ContextSource[]) {
+    const selection = fallback.compact(sources.slice(-2), Math.min(this.tokenBudget, 1_800));
+    return this.select(sources, selection, { id: fallback.id, version: fallback.version });
   }
 
   async build(sources: ContextSource[], signal: AbortSignal, onFallback: (cause: unknown) => void, previous?: ContextSummary, model?: BotModel, usageHost?: ModelBudgetGrant) {

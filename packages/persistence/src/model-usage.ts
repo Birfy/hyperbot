@@ -28,7 +28,7 @@ function validModelUsageLimit(limit: ModelUsageLimit): boolean {
 export class ModelUsageStore {
   constructor(private db: Sqlite, private policy?: ModelUsagePolicy) {}
 
-  admit(scope: ModelUsageScope, executionId: string, callId: string, now = Date.now()): boolean {
+  admit(scope: ModelUsageScope, executionId: string, callId: string, now = Date.now(), auxiliary = false): boolean {
     const identity = [scope.runId, executionId, callId] as const;
     const prior = this.db.get<{ denied: number }>(
       "SELECT denied FROM agent_model_calls WHERE run_id = ? AND execution_id = ? AND call_id = ?", ...identity);
@@ -40,14 +40,16 @@ export class ModelUsageStore {
     if (!Array.isArray(limits) || limits.length > 24 || limits.some((limit) => !validModelUsageLimit(limit))) {
       throw new Error("Model usage policy returned invalid limits");
     }
-    const denied = calls >= 12 || limits.some((limit) => this.exceeded(scope, limit, now));
+    const denied = calls >= (auxiliary ? 11 : 12) || limits.some((limit) => this.exceeded(scope, limit, now, auxiliary));
+    if (auxiliary && denied) return false;
     this.db.prepare(`INSERT INTO agent_model_calls
       (run_id, execution_id, call_id, attempt, purpose, model_id, started_at, denied)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(...identity, scope.attempt, scope.purpose, scope.modelId, now, Number(denied));
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(...identity, scope.attempt, auxiliary ? "reply_opening" : scope.purpose, scope.modelId, now, Number(denied));
     return !denied;
   }
 
-  private exceeded(scope: ModelUsageScope, limit: ModelUsageLimit, now: number): boolean {
+  private exceeded(scope: ModelUsageScope, limit: ModelUsageLimit, now: number, auxiliary: boolean): boolean {
+    if (auxiliary && limit.tokens !== undefined) return true;
     let counts: UsageCounts;
     if (limit.period === "attempt") {
       counts = this.db.get<UsageCounts>(`SELECT ${counters} FROM agent_model_calls WHERE run_id = ? AND attempt = ?`,
@@ -59,7 +61,7 @@ export class ModelUsageStore {
         WHERE c.started_at >= ? AND (? IS NULL OR r.bot_id = ?)`,
         start, limit.scope === "bot" ? scope.botId : null, scope.botId)!;
     }
-    return (limit.calls !== undefined && counts.calls >= limit.calls)
+    return (limit.calls !== undefined && counts.calls + Number(auxiliary) >= limit.calls)
       || (limit.tokens !== undefined && counts.inputTokens + counts.outputTokens >= limit.tokens);
   }
 

@@ -43,7 +43,7 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 
 | Package | Responsibility |
 | --- | --- |
-| `@hyperbot/agent-core` | Persistent Agent Core runs, model selection, context compaction, Bot memory, and local PDF, Word, and Excel reading |
+| `@hyperbot/agent-core` | Persistent Agent Core runs, adaptive replies, model selection, context compaction, Bot memory, and local PDF, Word, and Excel reading |
 | `@hyperbot/execution` | Durable task queue and recovery, local tools, attachment access, and handoff tools |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |

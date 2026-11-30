@@ -25,6 +25,7 @@ from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail, RejectResult
 from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig, register_rail_provider
 from persistent_group import HostGroupChat, native_message
+from reply_pacing import REPLY_PACING, ReplyPacingRail, fast_model_config, needs_deep_reply, supports_thinking_switch
 from run_hooks import RUN_HOOK, build_run_hooks
 from run_steering import RUN_STEERING, build_host_steering
 from worker_protocol import HOST_REPLIES, HostRequest
@@ -81,6 +82,7 @@ def build_host_gate(params, context):
 
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(RUN_HOOK, build_run_hooks)
+register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
 register_rail_provider(RUN_STEERING, build_host_steering)
 
 
@@ -228,15 +230,18 @@ class HostWindowStore(BaseKVStore):
 
 
 def persistent_spec(request, system, model_name, api_base, api_key):
+    paced = request.replyPacing == "adaptive-v1" and supports_thinking_switch(model_name) and not request.triggerSource
     card = AgentCard(id=request.bot.id, name=request.bot.name, description="Hyperbot task")
     model = TeamModelConfig(
         model_client_config=ModelClientConfig(client_id=f"hyperbot-{request.bot.id}", client_provider="OpenAI",
                                               api_key=api_key, api_base=api_base, verify_ssl=True),
-        model_request_config=ModelRequestConfig(model_name=model_name),
+        model_request_config=fast_model_config(model_name) if paced else ModelRequestConfig(model_name=model_name),
     )
     tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
                       input_params=tool.parameters, execution="client", stateless=True, parallel_safe=False) for tool in request.tools]
     rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else []
+    if paced:
+        rails.append(RailSpec(type=REPLY_PACING, params={"deep": needs_deep_reply(request)}))
     if request.steeringRevision:
         rails.append(RailSpec(type=RUN_STEERING, params={"revision": request.steeringRevision}))
     if request.runHooks:
@@ -318,7 +323,9 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
                 for call_id, result in results.items()))
         context = PersistentBuildContext(execution=execution, session=create_agent_session(session_id=execution.session_id,
                                          card=spec.card, checkpointer=NoopCheckpointer()), ports=PersistentPorts(
-                                             commit=host, budget=host, window_backend=window, group_chat=group), extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host})
+                                             commit=host, budget=host, window_backend=window, group_chat=group),
+                                         extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
+                                                 REPLY_PACING: (request, spec.model, host, progress, confirmation is not None)})
         if confirmation is None:
             if group is not None:
                 source = native_message((await group.snapshot())["source"])

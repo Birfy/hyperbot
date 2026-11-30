@@ -44,6 +44,11 @@ test("native PersistentAgent commits its window and output before the Worker res
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.messages.some(({ role, content }) => role === "system"
+      && typeof content === "string" && content.startsWith("Write a brief opening line"))) {
+      modelReply(response, body, { role: "assistant", content: "" }, { id: "persistent-opening", model: modelName });
+      return;
+    }
     requests.push(body);
     const user = body.messages.findLast(({ role }) => role === "user")?.content;
     if (typeof user === "string" && user.includes("Recover paused artifact")

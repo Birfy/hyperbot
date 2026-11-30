@@ -18,7 +18,7 @@ export interface ExecutionTarget {
   workerId?: string;
   signal?: AbortSignal;
   nativeResume?: NativeToolResume;
-  onOutput?(text: string): void;
+  onOutput?(text: string, phase?: "opening"): void;
 }
 
 export interface AgentRuntime {

@@ -1,5 +1,5 @@
 export { WorkerRuntime, ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "./worker-runtime.js";
 export { agentHostReplySchemas, isWorkerMessage, type AgentHostEvent, type AgentHostRequest,
   type AgentHostWindowData, type AgentHostWindowRequest, type WorkerMessages } from "./worker-protocol.js";
-export { agentPlugins } from "./plugins.js";
+export { agentPlugins, nativeReplyPacingPlugin, replyPacing } from "./plugins.js";
 export { nativeAttachmentReaderPlugin } from "./attachment-reader.js";

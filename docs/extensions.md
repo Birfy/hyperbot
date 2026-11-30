@@ -22,6 +22,8 @@ Resolve extension paths relative to the profile file. The same profile can be us
 
 Core profiles load `agent-core`, `agent-native-services`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer`, `connector-composio`, `automation-schedule`, and `automation-webhook`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. Declare an optional dependency in `optional` and read it using `host.get(service)`. The provider starts first when installed. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
 
+`agent-core-reply-pacing` enables adaptive replies for DeepSeek V4 chats. Short requests use thinking off. Standalone greetings in private chats select a small recent history window so they can answer without waiting for context compaction. Longer requests may show a model-written opening while PersistentAgent works with thinking enabled. The opening uses the run's model budget and expires when the answer starts or the turn ends. A profile can replace the `replyPacing` service from `@hyperbot/agent-core` with `"off"`.
+
 ```ts
 import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";
 

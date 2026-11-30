@@ -1794,10 +1794,12 @@ export class Store implements MemoryStore {
   private applyModelBudget(run: RunRecord, executionId: string, purpose: ModelCallPurpose,
                            body: Extract<AgentHostRequest, { operation: "admit" | "report" }>): boolean | null {
     if (body.operation === "report") return this.modelUsage.report(run.id, executionId, body.modelCallId, body.usage);
+    const auxiliary = body.auxiliary === "reply_opening";
+    if (auxiliary && purpose !== "agent") return false;
     return this.modelUsage.admit({ runId: run.id, attempt: run.attempt ?? 0, botId: run.botId,
       userId: run.ownerId, appId: run.appId, modelId: this.runModel(run.id)?.id ?? null, purpose,
       automated: !!run.triggerSource || !!run.parentRunId || purpose === "memory_capture",
-    }, executionId, body.modelCallId);
+    }, executionId, body.modelCallId, Date.now(), auxiliary);
   }
 
   agentStateOperation(claim: ClaimedRun, body: unknown, preparePause: (tools: WorkerToolCall[]) => PreparedCall[],
@@ -1926,15 +1928,19 @@ export class Store implements MemoryStore {
       modelHistory: materializeContext(history, saved.fragments) };
   }
 
-  appendRunOutput(claim: ClaimedRun, text: string): void {
+  appendRunOutput(claim: ClaimedRun, text: string, phase?: "opening" | "replace"): void {
     this.db.transaction(() => {
       const run = this.runRecord(claim.id);
-      if (!run || run.state !== "running" || run.handoffBotId || !this.authorized(run)
+      if (!run || run.state !== "running" || (run.handoffBotId && phase !== "opening") || !this.authorized(run)
         || !this.db.get(`SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?
           AND NOT EXISTS (SELECT 1 FROM agent_pause_receipts WHERE execution_id = run_leases.id)`, claim.id, claim.leaseId)) return;
-      const preview = run.outputPreview ?? "";
-      const delta = text.slice(0, 64_000 - preview.length).toWellFormed();
-      if (delta) this.writeRunOutput(run.id, run, (run.outputRevision ?? 0) + 1, preview + delta, delta);
+      if (phase === "opening" && run.outputPreview) return;
+      const preview = phase === "replace" ? "" : run.outputPreview ?? "";
+      const delta = text.slice(0, phase === "opening" ? 220 : 64_000 - preview.length).toWellFormed();
+      if (!delta) return;
+      let revision = run.outputRevision ?? 0;
+      if (phase === "replace" && run.outputPreview) this.writeRunOutput(run.id, run, ++revision, null, null);
+      this.writeRunOutput(run.id, run, revision + 1, preview + delta, delta);
     });
   }
 

@@ -55,15 +55,20 @@ class WorkerBusy(Exception):
 
 class StepOutput:
     def __init__(self):
-        self.parts: list[str] = []
+        self.parts: list[tuple[str, bool]] = []
         self.length = 0
         self.updated = asyncio.Event()
 
     def append(self, text: str):
         piece = text[:64_000 - self.length]
         if piece:
-            self.parts.append(piece)
+            self.parts.append((piece, False))
             self.length += len(piece)
+            self.updated.set()
+
+    def opening(self, text: str):
+        if not self.parts:
+            self.parts.append((text, True))
             self.updated.set()
 
 
@@ -82,7 +87,8 @@ class ExecutionReceipt:
         if offset and not self.task.done():
             await asyncio.sleep(0.045)
         parts = self.output.parts[offset:]
-        return offset + len(parts), "".join(parts), self.task.done()
+        opening = parts[0][0] if parts and parts[0][1] else None
+        return offset + len(parts), opening, "".join(text for text, first in parts if not first), self.task.done()
 
     async def result(self):
         return await asyncio.shield(self.task)
@@ -508,7 +514,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
 
     def send_stream(self, receipt: ExecutionReceipt, run_id: str, execution_id: str | None):
         def send(frame):
-            self.wfile.write((frame.model_dump_json() + "\n").encode())
+            self.wfile.write((frame.model_dump_json(exclude_unset=True) + "\n").encode())
 
         try:
             self.send_response(200)
@@ -518,7 +524,9 @@ class WorkerHandler(BaseHTTPRequestHandler):
             offset = 0
             try:
                 while True:
-                    offset, text, done = self.await_worker(receipt.read(offset), 95)
+                    offset, opening, text, done = self.await_worker(receipt.read(offset), 95)
+                    if opening:
+                        send(OutputFrame(type="output", text=opening, opening=True))
                     if text:
                         send(OutputFrame(type="output", text=text))
                     if done:

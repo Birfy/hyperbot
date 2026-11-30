@@ -21,6 +21,7 @@ export interface ExecutionSessionOptions extends RunToolOptions {
   agentStateChannel?: AgentStateChannelFactory;
   resolveRunHooks?: ResolveRunHooks;
   steeringPolicy?: SteeringPolicy;
+  replyPacing?: "adaptive-v1" | "off";
   store: RuntimeStore;
   runtime: AgentRuntime;
   compressor: ContextCompressor;
@@ -46,7 +47,7 @@ export interface ExecutionReports {
 }
 
 export function createExecutionSession({ store, queueFactory = createQueue, agentStateChannel, runtime, compressor, memories, retriever,
-  memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
+  memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, replyPacing, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
   shutdownDrainMs = 5_000, maxActiveRuns, connector, computers: installedComputers, artifacts = new MemoryArtifactStore(),
   ...toolOptions }: ExecutionSessionOptions, reports: ExecutionReports = {}) {
   const features = store.features;
@@ -68,7 +69,8 @@ export function createExecutionSession({ store, queueFactory = createQueue, agen
     memoryEnabled ? memories : undefined, retriever, (error, runId, code, stage) => {
       if (runId) store.recordRunDiagnostic(runId, { event: "run.issue", code, failureStage: code ? failureStage(code, stage) : stage });
       else reports.queueError?.(error, code, stage);
-    }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined);
+    }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined,
+    agentState && replyPacing === "adaptive-v1" ? replyPacing : undefined);
 
   let schedules: BackgroundRunner | undefined;
   let preparation: Promise<void> | undefined;

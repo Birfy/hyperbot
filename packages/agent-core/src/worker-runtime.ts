@@ -294,7 +294,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
             throw new Error(`Accepted Worker execution failed with status ${frame.status}`);
           }
           if (!isWorkerMessage("OutputFrame", frame)) throw new Error("Invalid Worker stream record");
-          onOutput?.(frame.text);
+          onOutput?.(frame.text, frame.opening ? "opening" : undefined);
         }
       }
     } finally {

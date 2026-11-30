@@ -4,7 +4,7 @@ import { isArtifactImage, maxUploadBytes, type ContextStrategy, type ExecutionRe
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
 import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
-import { isContextStrategy, type ContextBuilder } from "./context.js";
+import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./context.js";
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
@@ -87,6 +87,7 @@ export class Queue {
     private desktopTools?: DesktopToolProvider,
     private resolveRunHooks?: ResolveRunHooks,
     private steeringPolicy?: SteeringPolicy,
+    private replyPacing?: ExecutionRequest["replyPacing"],
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -261,10 +262,13 @@ export class Queue {
 
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
     const pause = this.store.tools.pause(run.id);
+    let openingVisible = false;
     const target: ExecutionTarget = {
       executionId: run.leaseId, workerId: run.workerId, signal,
-      onOutput: (text) => {
-        if (!signal.aborted) this.store.appendRunOutput(run, text);
+      onOutput: (text, phase) => {
+        if (signal.aborted) return;
+        this.store.appendRunOutput(run, text, phase ?? (openingVisible ? "replace" : undefined));
+        openingVisible = phase === "opening";
       },
     };
     let continuation = pause?.continuation;
@@ -391,19 +395,22 @@ export class Queue {
     const runSteeringRevision = steeringRevision(this.steeringPolicy, scope);
     const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
-    const rolling = this.contexts.rollingStrategy;
-    const { history, previous } = this.store.features.enabled("context-history")
-      ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
-      : { history: [] };
-    const budget = this.agentState?.openBudget({ claim: run });
-    const { modelHistory, snapshot } = await this.contexts.build(history, signal,
-      (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
-      .finally(() => budget?.close());
-    if (model) snapshot.model = model;
-    signal.throwIfAborted();
     const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);
     if (missingInputArtifacts) throw new InputArtifactContextUnavailable();
     const input = delegatedInput ?? run.input;
+    const greeting = this.replyPacing === "adaptive-v1" && !run.groupId && !run.triggerSource
+      && !context.quotedMessage && !context.inputArtifacts?.length && isStandaloneGreeting(input);
+    const rolling = greeting ? undefined : this.contexts.rollingStrategy;
+    const { history, previous } = this.store.features.enabled("context-history")
+      ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
+      : { history: [] };
+    const budget = greeting ? undefined : this.agentState?.openBudget({ claim: run });
+    const { modelHistory, snapshot } = greeting ? this.contexts.recentForGreeting(history)
+      : await this.contexts.build(history, signal,
+        (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
+        .finally(() => budget?.close());
+    if (model) snapshot.model = model;
+    signal.throwIfAborted();
     const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const visibility = sharedOnly ? "shared" : undefined;
     const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
@@ -436,6 +443,7 @@ export class Queue {
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
+      ...(this.replyPacing && { replyPacing: this.replyPacing }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,

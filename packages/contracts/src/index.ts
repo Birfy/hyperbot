@@ -519,6 +519,7 @@ export interface ExecutionRequest extends ContextModelInput {
   tools?: ToolDefinition[];
   agentHost?: AgentHostGrant;
   steeringRevision?: string;
+  replyPacing?: "adaptive-v1";
 }
 
 export interface WorkerToolCall {
@@ -549,7 +550,7 @@ export type ExecutionResult = {
 export const isTerminal = (state: RunState): boolean =>
   state === "succeeded" || state === "failed" || state === "interrupted" || state === "cancelled";
 
-export type ModelCallPurpose = "agent" | "context_compaction" | "memory_capture";
+export type ModelCallPurpose = "agent" | "context_compaction" | "memory_capture" | "reply_opening";
 export type UsageDimension = "bot" | "model" | "purpose" | "day";
 export interface UsageCounts {
   calls: number;

@@ -1,4 +1,4 @@
-import type { HyperbotPlugin } from "@hyperbot/runtime";
+import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { agentServices, RollingSummary, type AgentCoreRuntime } from "@hyperbot/core";
 import { AgentCoreMemoryCapture } from "./memory-capture.js";
 import { AgentCoreMemoryRecall } from "./memory-recall.js";
@@ -26,3 +26,10 @@ export function agentPlugins(createRuntime: () => AgentCoreRuntime): readonly Hy
     } },
   ];
 }
+
+export const replyPacing = pluginService<"adaptive-v1" | "off">("agent-core-reply-pacing");
+
+export const nativeReplyPacingPlugin: HyperbotPlugin = {
+  id: replyPacing.id, version: "1", provides: [replyPacing],
+  activate(host) { host.provide(replyPacing, "adaptive-v1"); },
+};

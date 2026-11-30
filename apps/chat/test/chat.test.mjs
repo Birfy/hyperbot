@@ -34,12 +34,19 @@ function tool(id, name, args) {
 
 function fixtureModel(t) {
   const requests = [];
+  const modes = [];
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     const { messages } = body;
     requests.push(messages);
+    if (messages.some(({ role, content }) => role === "system" && typeof content === "string" && content.includes("Respond with TEXT ONLY"))) {
+      modes.push({ type: "compaction" });
+      modelReply(response, body, { role: "assistant", content: "<summary>Earlier project discussion.</summary>" },
+        { id: "context-compaction", model: body.model });
+      return;
+    }
     if (messages.some(({ content }) => typeof content === "string" && content.includes('"decision":"ignore|respond|intervene"'))) {
       modelReply(response, body, { role: "assistant", content: JSON.stringify({ decision: "respond", effort: "quick", reason: "fixture" }) },
         { id: "group-participation", model: "chat-fixture" });
@@ -51,6 +58,16 @@ function fixtureModel(t) {
       try { prompt = JSON.parse(current).current_request ?? current; } catch { /* plain text */ }
     }
     const system = messages.find(({ role }) => role === "system")?.content ?? "";
+    if (system.startsWith("Write a brief opening line")) {
+      assert.equal(body.thinking?.type, "disabled");
+      assert(!body.tools?.length);
+      const task = JSON.parse(current).request;
+      modes.push({ prompt: task, type: "opening" });
+      modelReply(response, body, { role: "assistant", content: task.startsWith("Review this poem:")
+        ? "我先看意象和节奏，再给出一条修改建议。" : "" }, { id: "task-opening", model: body.model });
+      return;
+    }
+    modes.push({ prompt, type: body.thinking?.type });
     const used = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
     let text = "Ready to continue.";
     let result;
@@ -62,6 +79,8 @@ function fixtureModel(t) {
       if (!used.has("schedule")) result = tool("schedule", "schedule_follow_up", { name: "Review draft", instruction: "Ask for the current draft.",
         startAtLocal: new Date(Date.now() + 3_600_000).toISOString().slice(0, 16), timeZone: "UTC", cadence: "once" });
       else text = "Review scheduled.";
+    } else if (prompt.startsWith("Review this poem:")) {
+      text = "The poem sets a quiet scene.";
     } else if (prompt === "Start a group handoff") {
       text = system.includes("Quill") ? "Quill I took over and finished publishing." : "Atlas The first stage is complete.";
     } else if (prompt === "Write a morning briefing") {
@@ -77,7 +96,7 @@ function fixtureModel(t) {
   });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () =>
-    resolve({ base: `http://127.0.0.1:${server.address().port}/v1`, requests })));
+    resolve({ base: `http://127.0.0.1:${server.address().port}/v1`, requests, modes })));
 }
 
 async function addBot(page, name, instruction) {
@@ -139,6 +158,45 @@ test("the chat composer uploads files and shows images in the sent message", { t
   const [conversation] = await admin.listConversations(bot.id);
   const [userMessage] = await admin.conversationMessages(conversation.id);
   assert.deepEqual(new Set(userMessage.artifacts.map(({ name }) => name)), new Set(["sample.png", "notes.txt"]));
+});
+
+test("an adaptive reply answers a greeting directly and streams a distinct opening for longer work", { timeout: 30_000 }, async (t) => {
+  const model = await fixtureModel(t);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "deepseek-v4-flash",
+    HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: adminToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: ":memory:", HYPERBOT_PROFILE: "application",
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(server.address, adminToken);
+  const bot = await client.createBot("Atlas", "Answer the current message.");
+  const conversation = await client.createConversation(bot.id);
+  async function send(text) {
+    const run = await client.sendMessage(conversation.id, text, randomUUID());
+    assert.equal((await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
+    return client.runContext(run.id);
+  }
+  for (let index = 0; index < 9; index++) await send(`Project note ${index}`);
+  const before = model.modes.length;
+  const greeting = await send("你好！");
+  assert.deepEqual(model.modes.slice(before), [{ prompt: "你好！", type: "disabled" }]);
+  assert.equal(greeting.strategy.id, "recent-turns");
+  assert.deepEqual(greeting.modelHistory.history.map(({ input }) => input), ["Project note 7", "Project note 8"]);
+  const request = "Review this poem: Moonlight crosses the quiet river.";
+  const followup = await send(request);
+  const changes = [];
+  for await (const event of client.events(followup.runId, 0, AbortSignal.timeout(8_000))) {
+    if (event.type === "run.output_changed") changes.push(event.change.delta);
+    if (event.type === "run.state_changed" && event.state === "succeeded") break;
+  }
+  assert.deepEqual(model.modes.filter(({ prompt }) => prompt === request).map(({ type }) => type), ["opening", "enabled"]);
+  assert.equal(changes[0], "我先看意象和节奏，再给出一条修改建议。");
+  assert.equal(changes[1], null);
+  assert.equal((await client.getRun(followup.runId)).output, "The poem sets a quiet scene.");
+  assert.equal(followup.strategy.id, "agent-core-full-compact");
+  assert(model.modes.slice(before + 1).some(({ type }) => type === "compaction"));
 });
 
 test("Chat previews and approves a follow-up proposed in a conversation", { timeout: 32_000 }, async (t) => {
