@@ -34,13 +34,36 @@ In a second terminal from the same checkout, run `pnpm bot "Help me prioritize t
 
 ## Plugins
 
-**Everything is a plugin.** A profile selects replaceable providers for tools and skills, context and memory, files, Bot desktops, Composio, group chat and handoff, schedules, and webhooks. Enable MCP tools through the same profile. [Plugin interfaces and examples](docs/extensions.md)
+**Everything is a plugin.** The deployment profile selects the providers that an application uses. The packages below ship with Hyperbot.
+
+| Package | What it provides | Availability |
+| --- | --- | --- |
+| `@hyperbot/agent-core` | Runs `PersistentAgent`, selects models, compacts conversation history, retrieves Bot memory, and extracts durable preferences through Agent Core. | All profiles. Automatic memory capture is enabled per Bot. |
+| `@hyperbot/execution` | Runs the durable task queue and checkpoints. Provides local tools, attachment access, memory tools, group handoff tools, and desktop tools. | Core providers in all profiles. Handoff and desktop tools follow feature settings. |
+| `@hyperbot/persistence` | Stores conversations, approvals, Agent Core sessions, Bot memory, and files with SQLite and local file storage. Exposes ports for group routing, delivery, and handoff policy. | Storage in all profiles. Groups and handoff in `application`. |
+| `@hyperbot/events` | Notifies consumers after state changes so clients can follow runs and conversations. | All profiles. |
+| `@hyperbot/computer` | Supplies an isolated desktop for each Bot, with screen viewing, browser and desktop input, and file transfer. | `personal` and `application` with a Docker image or desktop host configured. |
+| `@hyperbot/composio` | Lists connected apps, manages account authorization, exposes authorized app tools to Bots, and handles app triggers. Caches the app catalog locally. | `personal` and `application` with a Composio API key. |
+| `@hyperbot/automation` | Dispatches scheduled runs and verifies inbound webhooks. An optional provider lets approved Bots create schedules from chat. | `personal` and `application`. In-chat schedule creation requires a profile extension. |
+
+Add these bundled extensions to a profile when the application needs them.
+
+| Package | Plugin | What it adds |
+| --- | --- | --- |
+| `@hyperbot/mcp` | `mcpPlugin` | Tools and resources from configured MCP servers. |
+| `@hyperbot/skills` | `nativeSkillsPlugin` | Authorized Markdown skills and their resources through Agent Core. |
+| `@hyperbot/agent-core` | `nativeAttachmentReaderPlugin` | Local text extraction from attached PDF, Word, and Excel files. |
+| `@hyperbot/hooks` | `nativeRunHooksPlugin` | Scoped guidance before model calls and tool restrictions before execution. |
+| `@hyperbot/steering` | `nativeSteeringPlugin` | Lets authorized operators add instructions to an in-flight run. |
+| `@hyperbot/usage` | `modelCapsPlugin` | Per-server and per-Bot model call and token caps. |
+
+`@hyperbot/http` adds the HTTP API and resumable SSE. `@hyperbot/chat` and `@hyperbot/local-app` provide the optional Chat and Task Workbench interfaces. [Plugin IDs, interfaces, and examples](docs/extensions.md)
 
 | Profile | Use |
 | --- | --- |
-| `personal` | Default single-user Bot with private conversations |
+| `personal` | Default single-user profile with private conversations and optional integrations |
 | `minimal` | Private Agent Core execution with memory, files, and local tools |
-| `application` | Groups, automation, and optional desktop and Composio providers |
+| `application` | Adds group members, multiple Bots in a conversation, and Bot-to-Bot handoff |
 
 To extend Hyperbot, list an extension module in a JSON profile and start the server with `HYPERBOT_PROFILE` pointing to that file. [Write a tool](docs/extensions.md#example-tool) · [Replace a provider](docs/extensions.md#replace-a-plugin)
 
