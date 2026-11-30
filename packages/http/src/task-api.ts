@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { isArtifactImage, maxUploadBytes } from "@hyperbot/contracts";
+import { gmailSearchTool, isArtifactImage, maxUploadBytes } from "@hyperbot/contracts";
 import type { ActionRequest, ActionResolution, Artifact, ArtifactPreview } from "@hyperbot/contracts";
 import type { ArtifactStore } from "@hyperbot/core";
 import { field, issue, requestKey, value } from "./http.js";
-import type { RuntimeStore } from "@hyperbot/persistence";
+import type { ConnectorGateway, RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 import type { ToolRegistry } from "@hyperbot/execution/tools";
 import { featureUnavailable } from "./features.js";
@@ -26,8 +26,9 @@ function getResolution(action: ActionRequest, body: unknown): ActionResolution |
 export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, registry: ToolRegistry,
                                 artifacts: ArtifactStore, wake: () => void,
                                 authorize: (request: FastifyRequest) => Principal | undefined,
-                                stop: (id: string, pause?: ToolPause) => void) {
+                                stop: (id: string, pause?: ToolPause) => void, connector?: ConnectorGateway) {
   const { actions, tools } = store;
+  const gmailInFlight = new Set<string>();
   const usable = (principal: Principal, runId: string) =>
     !!store.visibleRun(runId, principal) && store.canManageRun(runId, principal.userId);
   const human = (principal: Principal | undefined): principal is Principal =>
@@ -126,6 +127,41 @@ export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, regis
     if (!action || !usable(request.principal, action.runId)) return issue(reply, 404, "action_not_found");
     if (!store.access.isHuman(request.principal.userId)) return issue(reply, 403, "human_action_required");
     if (action.kind === "takeover") return issue(reply, 409, "computer_handback_required");
+    if (action.toolName === gmailSearchTool) {
+      const { principal } = request;
+      const decision = value(request.body, "decision");
+      const connectionId = field(request.body, "connectionId", 64);
+      const query = field(action.parameters, "query", 500);
+      const authorized = () => {
+        const scope = store.toolScope(action.runId);
+        return !!scope && scope.userId === principal.userId && scope.appId === principal.appId
+          && store.access.canUsePrincipal(principal, "connections") && !!connector?.canSearchGmail?.(scope)
+          && actions.get(action.id)?.status === "pending" && Date.parse(action.expiresAt) > Date.now() && store.canExecute(action.runId);
+      };
+      if (!authorized()) return issue(reply, 409, "action_unavailable");
+      if (gmailInFlight.has(action.id)) return issue(reply, 409, "gmail_search_in_progress");
+      const finish = (text: string) => {
+        const updated = store.resolveAction(action, { decision: "answer", text }, { id: principal.userId });
+        wake();
+        return updated;
+      };
+      if (decision === "deny") return finish("The user declined this Gmail search.");
+      if (decision !== "search_gmail" || !connectionId || !query) return issue(reply, 400, "invalid_action_response");
+      const account = store.connections.account(connectionId);
+      if (account?.userId !== principal.userId || account.toolkit !== "gmail" || account.status !== "active"
+        || !connector?.searchGmail) return issue(reply, 404, "connection_not_found");
+      const stillAuthorized = () => authorized() && store.connections.account(account.id)?.status === "active";
+      gmailInFlight.add(action.id);
+      try {
+        const text = await connector.searchGmail(account, query, AbortSignal.timeout(30_000), stillAuthorized);
+        if (!stillAuthorized()) return issue(reply, 409, "action_unavailable");
+        return finish(text);
+      } catch {
+        return issue(reply, 502, "gmail_search_unavailable");
+      } finally {
+        gmailInFlight.delete(action.id);
+      }
+    }
     const resolution = getResolution(action, request.body);
     if (!resolution) return issue(reply, 400, "invalid_action_response");
     if (action.status !== "pending") {

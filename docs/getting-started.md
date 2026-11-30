@@ -63,6 +63,10 @@ Export `.env` in the terminal that starts each app, as shown above.
 
 In Chat, create a bot or group, use `@` to mention bots, and open **Needs attention** for approvals, questions, and computer requests. In the Workbench, create a standalone task or link it to a private conversation, inspect its execution history, and download delivered files. Two apps authorized for the same user can work on the same task.
 
+**Connected apps** is available by default in the personal and application profiles for Chat credentials with the `connections` scope. Set `HYPERBOT_COMPOSIO_API_KEY` on the Hyperbot server using a key from your own Composio project to load its app catalog. Each user authorizes their own connected accounts in Chat. Connect an app, then search its authorized tool list and grant selected tools to a Bot. A grant can apply to private conversations or a selected group. Discovered tools require approval for each execution. Toolkits that require custom authentication need a Composio project auth configuration before they can be connected. [Server settings](operations.md#configuration)
+
+For a private Gmail lookup, ask your Bot to search for specific messages. The conversation shows the query and opens Composio authorization if the Gmail account needs to be connected. Choose **Search once** to run that query and continue the existing task.
+
 ### Multiple users
 
 The reference apps default to a single access key. To allow multiple users, issue each user an application credential and generate an independent access key. Put the entries below in a server-side JSON file and set its absolute path as `HYPERBOT_CHAT_ACCOUNTS_FILE` or `HYPERBOT_TASK_ACCOUNTS_FILE`.

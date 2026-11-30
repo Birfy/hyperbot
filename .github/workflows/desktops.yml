@@ -26,19 +26,23 @@ jobs:
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
+      - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
       - run: docker build -t hyperbot-desktop:test apps/computer-image
       - run: pnpm build
+      - run: pnpm build:chat
       - run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=desktop-results.xml tests/live/desktops.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_BROWSER_RECORDINGS: test-results/desktops
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
           name: desktop-test-results
           path: |
             desktop-results.xml
+            test-results/desktops/
             test-results/performance/desktops.json
             test-results/diagnostics/desktop-isolation.json
             test-results/diagnostics/desktop-group-fixture.json

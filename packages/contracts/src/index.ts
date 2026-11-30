@@ -88,7 +88,7 @@ export function parseApplicationOrigin(value: unknown): string | undefined {
   try { return new URL(value).origin; } catch { return undefined; }
 }
 
-export interface ConnectorToolkit { slug: string; tools: string[]; triggers: string[] }
+export interface ConnectorToolkit { slug: string; name?: string; tools: string[]; triggers: string[] }
 export interface AppConnection {
   id: string; toolkit: string; status: "active" | "revoked"; connectedAt: string;
   remoteRevocation?: "pending" | "confirmed";
@@ -385,6 +385,8 @@ export interface ActionRequest {
   resolvedBy?: string;
   resolvedAt?: string;
 }
+export const gmailSearchTool = "request_gmail_search";
+export type ActionSubmission = ActionResolution | { decision: "search_gmail"; connectionId: string };
 export type ActionResolution = { decision: "approve" | "deny" } | { decision: "answer"; text: string };
 export interface ActionInboxSnapshot { items: ActionRequest[]; eventCursor: number }
 type ActionInboxEventKind = "action.required" | "action.resolved" | "action.expired";

@@ -20,7 +20,7 @@ export function computerBackendPlugin(env: NodeJS.ProcessEnv, apiCredentials?: r
 }
 
 export function platformPlugins(env: NodeJS.ProcessEnv, features: FeatureSwitches,
-                                apiCredentials: readonly string[]): HyperbotPlugin[] {
+                                apiCredentials: readonly string[], database: string): HyperbotPlugin[] {
   const plugins: HyperbotPlugin[] = [];
   if (features.enabled("desktop-cua")) plugins.push(computerBackendPlugin(env, apiCredentials));
   if (features.enabled("app-connections")) {
@@ -28,7 +28,8 @@ export function platformPlugins(env: NodeJS.ProcessEnv, features: FeatureSwitche
     plugins.push({ id: "connector-composio", version: "1", provides: [service], async activate(host) {
       if (env.HYPERBOT_COMPOSIO_API_KEY) {
         const { ComposioSdkTransport } = await import("@hyperbot/composio");
-        host.provide(service, new ComposioSdkTransport(env.HYPERBOT_COMPOSIO_API_KEY));
+        const catalogPath = database === ":memory:" ? undefined : `${database}.composio-catalog.json`;
+        host.provide(service, new ComposioSdkTransport(env.HYPERBOT_COMPOSIO_API_KEY, { catalogPath }));
       } else host.provide(service, null);
     } });
   }

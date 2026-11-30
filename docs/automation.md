@@ -67,7 +67,7 @@ Use `rotateWebhookSecret(id, { idempotencyKey, replacement })` for retryable rot
 
 ## Composio
 
-Set `HYPERBOT_COMPOSIO_API_KEY`, `HYPERBOT_PUBLIC_URL`, and the toolkit policy on the API process. Expose `/v1/connections/callback` for account linking. To receive events, register `/v1/hooks/composio` in Composio and set `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`. Use the authorization config ID from your Composio project.
+Set `HYPERBOT_COMPOSIO_API_KEY` and `HYPERBOT_PUBLIC_URL` on the API process. Add a toolkit policy to pin allowed tools or configure event subscriptions. Expose `/v1/connections/callback` for account linking. To receive events, register `/v1/hooks/composio` in Composio and set `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`. Use the authorization config ID from your Composio project.
 
 ```sh
 export HYPERBOT_PUBLIC_URL='https://hyperbot.example.com'

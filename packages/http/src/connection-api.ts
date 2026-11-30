@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ConnectorGateway, RuntimeStore } from "@hyperbot/persistence";
 import { field, isObject, issue, value } from "./http.js";
 import { featureUnavailable } from "./features.js";
+import { publicConnectorAuthConfigId } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
 
 declare module "fastify" {
@@ -25,9 +26,19 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
         && store.groups.hasMember(groupId, "bot", botId)));
   }
 
-  app.get("/v1/connectors", async (request, reply) => {
+  app.get<{ Querystring: { fresh?: string } }>("/v1/connectors", async (request, reply) => {
     if (!canAccess(request)) return issue(reply, 403, "scope_required");
-    return connector.toolkits();
+    try { return await connector.toolkits({ fresh: request.query.fresh === "1" }); }
+    catch { return issue(reply, 502, "connector_catalog_unavailable"); }
+  });
+
+  app.get<{ Params: { id: string } }>("/v1/connections/:id/tools", async (request, reply) => {
+    const account = owned(request, request.params.id);
+    if (!account || account.status !== "active") return issue(reply, 404, "connection_not_found");
+    try {
+      return await (connector.toolkitTools?.(account)
+        ?? Object.keys(connector.policy.get(account.toolkit)?.tools ?? {}));
+    } catch { return issue(reply, 502, "connector_catalog_unavailable"); }
   });
 
   app.get("/v1/connections", async (request, reply) => {
@@ -42,20 +53,31 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
 
   app.post("/v1/connections/link", async (request, reply) => {
     if (!canAccess(request)) return issue(reply, 403, "scope_required");
-    const toolkit = field(request.body, "toolkit", 32);
-    const config = toolkit && connector.policy.get(toolkit);
-    if (!toolkit || !config) return issue(reply, 404, "connector_toolkit_not_found");
+    const toolkit = field(request.body, "toolkit", 64);
+    if (!toolkit || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(toolkit)) return issue(reply, 404, "connector_toolkit_not_found");
     const id = randomUUID();
     const state = randomBytes(32).toString("base64url");
     const callback = new URL("/v1/connections/callback", connector.publicUrl);
     callback.searchParams.set("hb_state", state);
     try {
-      const result = await connector.transport.link(request.principal.userId, config.authConfigId, callback.href);
+      const authConfigId = await (connector.resolveToolkitAuth?.(toolkit) ?? connector.policy.get(toolkit)?.authConfigId);
+      if (!authConfigId) return issue(reply, 409, "connector_auth_config_required");
+      const expiry = Date.now() + 15 * 60_000;
+      if (!store.access.canUsePrincipal(request.principal, "connections")) return issue(reply, 403, "scope_revoked");
+      if (authConfigId === publicConnectorAuthConfigId) {
+        const active = connections.list(request.principal.userId).find((account) => account.toolkit === toolkit && account.status === "active");
+        const linked = active && connections.account(active.id);
+        const remoteId = linked?.authConfigId === publicConnectorAuthConfigId ? linked.remoteId : `public-${id}`;
+        connections.saveLink(id, state, request.principal, toolkit, authConfigId, remoteId, expiry);
+        const pending = connections.link(state);
+        if (!pending || !connections.activateLink(pending)) return issue(reply, 409, "connector_account_unavailable");
+        return reply.code(201).send({ id, url: "", expiresAt: new Date(expiry).toISOString() });
+      }
+      const result = await connector.transport.link(request.principal.userId, authConfigId, callback.href);
       const link = new URL(result.url);
       if (link.protocol !== "https:" || link.username || link.password || !result.remoteId) throw new Error("Invalid Connect Link");
       if (!store.access.canUsePrincipal(request.principal, "connections")) return issue(reply, 403, "scope_revoked");
-      const expiry = Date.now() + 15 * 60_000;
-      connections.saveLink(id, state, request.principal, toolkit, config.authConfigId, result.remoteId, expiry);
+      connections.saveLink(id, state, request.principal, toolkit, authConfigId, result.remoteId, expiry);
       return reply.code(201).send({ id, url: link.href, expiresAt: new Date(expiry).toISOString() });
     } catch {
       return issue(reply, 502, "connector_link_unavailable");
@@ -68,7 +90,8 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
       const { hb_state: state, status, connected_account_id: remoteId } = query;
       const link = typeof state === "string" && /^[A-Za-z0-9_-]{43}$/.test(state) ? connections.link(state) : undefined;
       if (status !== "success" || !link || link.expiresAt <= Date.now() || remoteId !== link.remoteId
-        || !store.access.canUsePrincipal(link, "connections") || connector.policy.get(link.toolkit)?.authConfigId !== link.authConfigId) {
+        || !store.access.canUsePrincipal(link, "connections") || link.authConfigId === publicConnectorAuthConfigId
+        || !(connector.acceptsToolkitAuth?.(link.toolkit, link.authConfigId) ?? (connector.policy.get(link.toolkit)?.authConfigId === link.authConfigId))) {
         return issue(reply, 400, "invalid_connection_callback");
       }
       if (!link.completedAt) {
@@ -92,6 +115,10 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
       for (const { runId, pause } of store.revokeConnection(account.id)) stop(runId, pause);
     }
     if (connections.remoteRevocationConfirmed(account.id)) return reply.code(204).send();
+    if (account.authConfigId === publicConnectorAuthConfigId) {
+      connections.confirmRemoteRevocation(account.id);
+      return reply.code(204).send();
+    }
     let pending = remoteRevocations.get(account.id);
     if (!pending) {
       pending = Promise.resolve()
@@ -118,7 +145,7 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
     if (!account || account.status !== "active") return issue(reply, 404, "connection_not_found");
     const botId = field(request.body, "botId", 64);
     const groupId = field(request.body, "groupId", 64) ?? null;
-    const tool = field(request.body, "tool", 64);
+    const tool = field(request.body, "tool", 256);
     const fixed = value(request.body, "fixedArguments") ?? {};
     if (!botId || !tool || (value(request.body, "groupId") !== undefined && !groupId) || !fixedArguments(fixed)) {
       return issue(reply, 400, "invalid_connection_grant");
@@ -134,7 +161,7 @@ export function registerConnectionApi(app: FastifyInstance, store: RuntimeStore,
     if (!definition) return issue(reply, 400, "connector_tool_or_arguments_not_allowed");
     if (!store.access.canUsePrincipal(request.principal, "connections") || owned(request, account.id)?.status !== "active"
       || !canGrant(request, botId, groupId)) return issue(reply, 409, "connection_grant_unavailable");
-    const grant = connections.registerGrant(account.id, botId, groupId, definition, fixed);
+    const grant = connections.registerGrant(account.id, botId, groupId, definition, fixed, tool);
     return grant ? reply.code(201).send(grant) : issue(reply, 409, "connection_grant_conflict");
   });
 

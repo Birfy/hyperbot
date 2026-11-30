@@ -73,6 +73,9 @@ export interface VerifiedTriggerEvent {
 }
 
 export interface ConnectorTransport {
+  listToolkits?(options?: { fresh?: boolean }): Promise<{ slug: string; name: string; noAuth: boolean }[]>;
+  listToolkitTools?(toolkit: string, authConfigId?: string): Promise<string[]>;
+  resolveToolkitAuth?(toolkit: string): Promise<string | undefined>;
   /** Stable receipt binding when the provider can resume an uncertain trigger upsert. */
   readonly triggerUpsertBinding?: string;
   link(userId: string, authConfigId: string, callbackUrl: string): Promise<{ remoteId: string; url: string }>;

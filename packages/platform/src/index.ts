@@ -48,7 +48,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (workerUrl.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(workerUrl.hostname)
       || workerUrl.username || workerUrl.password) throw new Error("Worker URL must be a loopback HTTP URL without credentials");
     builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
-    replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])]),
+    replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])], database),
       localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
     if (features.enabled("desktop-cua")) replaceable.push(computerManagerPlugin({ external,
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
@@ -57,7 +57,8 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     if (features.enabled("app-connections") && !provides(connectorGateway)
       && (env.HYPERBOT_COMPOSIO_TOOLKITS || env.HYPERBOT_COMPOSIO_API_KEY || provides(platformServices.connectorTransport))) {
       const { composioGatewayPlugin } = await import("@hyperbot/composio/gateway");
-      replaceable.push(composioGatewayPlugin({ policy: env.HYPERBOT_COMPOSIO_TOOLKITS, publicUrl: env.HYPERBOT_PUBLIC_URL,
+      replaceable.push(composioGatewayPlugin({ policy: env.HYPERBOT_COMPOSIO_TOOLKITS,
+        publicUrl: env.HYPERBOT_PUBLIC_URL || `http://127.0.0.1:${env.HYPERBOT_PORT || 8701}`,
         webhookSecret: env.HYPERBOT_COMPOSIO_WEBHOOK_SECRET, configured: !!env.HYPERBOT_COMPOSIO_API_KEY, external }));
     }
     if (features.enabled("bot-memory")) replaceable.push(memoryCaptureRunnerPlugin);

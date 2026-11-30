@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { promisify } from "node:util";
+import { recordedContext } from "../support/browser-recording.mjs";
 import { createDesktopTestApi } from "../support/computer-lifecycle.mjs";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { createBackup, restoreBackup } from "../../packages/persistence/dist/backup.js";
@@ -157,6 +158,76 @@ function desktopDiagnostics(t, name) {
     observe(store) { store.observeRuns((run) => runs.push(run)); },
   };
 }
+
+test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 75_000 }, async (t) => {
+  const { chromium } = await import("../../apps/chat/node_modules/playwright/index.mjs");
+  const { createChatApp } = await import("../../apps/chat/dist/server.js");
+  await docker("image", "inspect", image);
+  const directory = await mkdtemp("/tmp/hb-desktop-chat-");
+  const store = new Store(join(directory, "state.sqlite"));
+  const socket = join(directory, "host.sock");
+  const desktopToken = randomBytes(32).toString("hex");
+  let api, chat, browser, container, recording;
+  t.after(async () => {
+    try { await recording?.close(); } finally { await browser?.close(); }
+    await chat?.close();
+    await api?.close();
+    if (container) await cleanDesktop(container);
+    await rm(directory, { recursive: true, force: true });
+  });
+  await desktopHost(t, socket, desktopToken);
+  const runtime = {
+    async execute({ runId }) {
+      return { protocol: 1, runId, continuation: "desktop-browser-takeover", tools: [{
+        interruptId: "takeover", callId: "takeover", name: "computer_request_takeover", parameters: { reason: "Open the review form" },
+      }] };
+    },
+    async resume(runId) { return { protocol: 1, runId, output: "Desktop returned to the Bot." }; },
+  };
+  api = await createDesktopTestApi({
+    store, token: accessToken, computers: new ComputerManager(store, new RemoteComputerBackend(socket, desktopToken)),
+    memories: store, runtime, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+  });
+  const address = await api.listen({ host: "127.0.0.1", port: 0 });
+  const client = new HyperbotClient(address, accessToken);
+  const bot = await client.createBot("Desktop reviewer", "Request human input for the review.");
+  await client.setBotTool(bot.id, "computer_request_takeover", true);
+  container = `hyperbot-computer-${(await client.botComputer(bot.id)).id}`;
+  assert.equal((await client.wakeComputer(bot.id)).state, "ready");
+  await startFixture(container);
+
+  const accessKey = randomUUID();
+  chat = createChatApp({ baseUrl: address, credential: accessToken, accessKey });
+  browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  recording = await recordedContext(browser, "real-linux-desktop");
+  const page = await recording.context.newPage();
+  await page.goto(await chat.listen({ host: "127.0.0.1", port: 0 }));
+  await page.getByLabel("Access key").fill(accessKey);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("heading", { name: bot.name, exact: true, level: 1 }).waitFor();
+  await page.getByRole("textbox", { name: "Message" }).fill("Open the review form.");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  const card = page.getByRole("region", { name: "Computer takeover needed" });
+  await card.getByRole("button", { name: "Open computer and take over" }).click();
+  const dialog = page.getByRole("dialog", { name: `${bot.name}'s computer` });
+  await dialog.getByRole("button", { name: "Take over", exact: true }).click();
+  const frame = dialog.getByRole("img", { name: "Bot computer screen" });
+  await frame.waitFor();
+  await page.waitForFunction(() => document.querySelector("#desktop-frame").naturalWidth === 1024);
+  const marker = `Chromium-${randomUUID()}`;
+  const observed = (needle) => eventually(`Desktop browser did not report ${needle}`,
+    () => docker("exec", container, "cat", "/home/desktop/browser-observed").then((log) => log.includes(needle), () => false));
+  await dialog.getByRole("textbox", { name: "URL to open" }).fill(`${fixtureUrl}/set`);
+  await dialog.getByRole("button", { name: "Open URL" }).click();
+  await observed("/set [empty]");
+  await dialog.getByRole("textbox", { name: "Send text to computer" }).fill(marker);
+  await dialog.getByRole("button", { name: "Input", exact: true }).click();
+  await observed(`/typed?value=${marker} fixture=alpha`);
+  await dialog.getByRole("button", { name: "Return computer" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByText("Desktop returned to the Bot.", { exact: true }).waitFor();
+  assert.equal((await client.botComputer(bot.id)).state, "ready");
+});
 
 test("two real Linux desktops isolate files and login through host restart, sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
   const diagnostics = desktopDiagnostics(t, "desktop-isolation");

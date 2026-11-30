@@ -1,8 +1,15 @@
-import type { ActionRequest, Artifact, ArtifactPreview, ArtifactReference, RunFailureStage } from "@hyperbot/contracts";
+import { gmailSearchTool, type ActionRequest, type Artifact, type ArtifactPreview, type ArtifactReference, type RunFailureStage } from "@hyperbot/contracts";
 import { desktopButton } from "./desktop.js";
 import { $, ChatError, controls, h, request, segment } from "./view.js";
 
-export function actionCard(action: ActionRequest, botName: string) {
+export function actionCard(action: ActionRequest, botName: string, { reviewGmail = false } = {}) {
+  if (action.toolName === gmailSearchTool) return `<section class="action-card" data-action-id="${h(action.id)}"
+    aria-label="Gmail search request" tabindex="-1"><h3>Gmail search request</h3>
+    <p>${h(botName)} wants to search Gmail through Composio.</p><pre>${h(action.parameters.query)}</pre>
+    <div class="actions">${reviewGmail
+      ? `<button class="primary" type="button" data-cmd="gmail-search" data-id="${h(action.id)}" data-query="${h(action.parameters.query)}">Review Gmail access</button>`
+      : "<p>Open this conversation in Chat to review Gmail access.</p>"}
+    <button type="button" data-cmd="resolve" data-id="${h(action.id)}" data-decision="deny">Decline</button></div></section>`;
   const options = Array.isArray(action.parameters.options) ? action.parameters.options.filter((x): x is string => typeof x === "string") : [];
   const schedule = action.kind === "approval" && action.toolName === "schedule_follow_up";
   const title = schedule ? "Schedule follow-up" : action.kind === "approval" ? "Approval required"

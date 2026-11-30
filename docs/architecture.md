@@ -51,6 +51,29 @@ flowchart TB
 | [apps/chat](../apps/chat) and [examples/task-app](../examples/task-app) | Optional local interfaces |
 | [apps/computer-image](../apps/computer-image) | Linux desktop image and browser-control bridge |
 
+## Embed the standard runtime
+
+Start the Python Worker, then open the profile in your TypeScript application. The embedded entry point defaults to the single-user `personal` profile and accepts the same named profiles and local JSON profile files as the server.
+
+```ts
+import { openHyperbot } from "@hyperbot/platform";
+
+const platform = await openHyperbot({
+  database: "./data/hyperbot.sqlite",
+  worker: { url: "http://127.0.0.1:8702", token: workerToken },
+});
+
+try {
+  await runApplication(platform);
+} finally {
+  await platform.close();
+}
+```
+
+The profile starts execution, scheduled work, and Bot memory capture where enabled. The embedding is trusted code and owns the authorization boundary for its users. Use the HTTP adapter and SDK for clients outside the host process.
+
+Deploy `@hyperbot/platform` with `pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy DESTINATION` and select the `minimal` profile to omit the desktop host, Composio SDK, public HTTP API, and reference applications from an embedded installation. The Python Agent Core Worker remains required. A deployment using the built-in desktop or Composio backend includes the corresponding optional package.
+
 ## Run lifecycle
 
 1. An authorized client or trigger submits a task. The API records its identity, destination, input, bot profile version, and idempotency key before it schedules execution.

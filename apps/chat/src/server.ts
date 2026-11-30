@@ -8,7 +8,9 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     "/": [new URL("../public/index.html", import.meta.url), "text/html; charset=utf-8"],
     "/chat.css": [new URL("../public/chat.css", import.meta.url), "text/css; charset=utf-8"],
     "/main.js": [new URL("./ui/main.js", import.meta.url), "text/javascript; charset=utf-8"],
+    "/panel-tabs.js": [new URL("./ui/panel-tabs.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/steering.js": [new URL("./ui/steering.js", import.meta.url), "text/javascript; charset=utf-8"],
+    "/gmail.js": [new URL("./ui/gmail.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/settings.js": [new URL("./ui/settings.js", import.meta.url), "text/javascript; charset=utf-8"],
     "/automation-settings.js": [new URL("./ui/automation-settings.js", import.meta.url), "text/javascript; charset=utf-8"],
   });
@@ -124,7 +126,8 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
     await client.disableWebhook(params.id);
     return reply.code(204).send();
   });
-  app.get("/api/connectors", ({ localClient: client }) => client.connectorToolkits());
+  app.get<{ Querystring: { fresh?: string } }>("/api/connectors",
+    ({ localClient: client, query }) => client.connectorToolkits({ fresh: query.fresh === "1" }));
   app.get("/api/connector-triggers", ({ localClient: client }) => client.listConnectorTriggers({ includeLatest: true }));
   app.post<{ Body: ConnectorTriggerSpec & { key?: string } }>("/api/connector-triggers", ({ body: { key, ...spec }, localClient: client }, reply) => {
     if (key !== undefined && !validKey(key)) return reply.code(400).send({ error: "invalid_idempotency_key" });
@@ -139,6 +142,7 @@ export function createChatApp(options: LocalAppOptions): LocalApp {
   app.post<{ Body: { toolkit: string } }>("/api/connections", ({ body, localClient: client }) => client.connectToolkit(body.toolkit));
   app.get<Id>("/api/connections/link/:id", ({ params, localClient: client }) => client.connectionLinkStatus(params.id));
   app.get<Id>("/api/connections/:id/grants", ({ params, localClient: client }) => client.listConnectionGrants(params.id));
+  app.get<Id>("/api/connections/:id/tools", ({ params, localClient: client }) => client.listConnectionTools(params.id));
   app.post<WithBody<ConnectionGrantSpec>>("/api/connections/:id/grants", ({ params, body, localClient: client }) => client.grantConnection(params.id, body));
   app.delete<{ Params: { id: string; grantId: string } }>("/api/connections/:id/grants/:grantId", async ({ params, localClient: client }, reply) => {
     await client.removeConnectionGrant(params.id, params.grantId);

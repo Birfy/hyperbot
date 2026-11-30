@@ -4,6 +4,8 @@ import type { AppConnection, AutomationDelivery, AutomationDestination, Automati
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
 import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
 
+import { bindPanelTabs, panelTabBar } from "./panel-tabs.js";
+
 type WebhookDialogReceipt = { id: string; authentication?: WebhookAuthentication } &
   ({ secret: string; rotated?: true } | { replayed: true; enabled: boolean });
 type AutomationActions = {
@@ -66,21 +68,26 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     <label>Task instructions<textarea name="instruction" rows="3" required maxlength="4000"></textarea></label>`;
   const payload = '<label>Allowed payload fields, comma-separated<input name="payload" placeholder="event, title, url"></label>';
   const dialog = controls("Automations", `<div class="sheet-body" data-automation-view>
+    ${panelTabBar("Automation types", [
+      ...(schedulesEnabled ? [{ id: "schedule-panel", label: "Schedules" }] : []),
+      ...(webhooksEnabled ? [{ id: "webhook-panel", label: "Webhooks" }] : []),
+      ...(connectorsEnabled ? [{ id: "app-events-panel", label: "App events" }] : []),
+    ])}
     <div data-webhook-receipt ${issued ? "" : "hidden"}>${issued ? webhookReceipt(issued) : ""}</div>
-    ${schedulesEnabled ? `<section class="settings-section"><h3>Schedules</h3>
-    ${schedules.length ? `<ul class="settings-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
+    ${schedulesEnabled ? `<section class="settings-section panel-section" id="schedule-panel"><h3>Schedules</h3>
+    ${schedules.length ? `<ul class="settings-list panel-list">${schedules.map((schedule) => `<li class="stacked"><strong>${h(schedule.name)}</strong>
       <small>${h(botName(schedule.botId))} · ${h(destination(schedule))} · ${schedule.enabled ? h(localSchedule(schedule)) : "Paused"}</small>
       ${latestSummary(schedule.latestResult)}
       <div class="actions"><button type="button" data-schedule="${h(schedule.id)}" data-mode="toggle" data-enabled="${schedule.enabled}">
         ${schedule.enabled ? "Pause" : "Resume"}</button><button type="button" data-schedule="${h(schedule.id)}" data-mode="run">Run now</button>
         <button type="button" data-schedule="${h(schedule.id)}" data-mode="history">Run history</button>${privateLink(schedule)}</div>
-      <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">No schedules yet.</p>'}
-    ${bots.length ? `<details><summary>New schedule</summary><form id="new-schedule">${common}
+      <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="panel-empty">No schedules yet.</p>'}
+    ${bots.length ? `<details class="panel-disclosure"><summary>New schedule</summary><form id="new-schedule">${common}
       <div class="form-row"><label>Start time<input name="startAtLocal" type="datetime-local" required></label>
       <label>Time zone<input name="timeZone" required value="${h(Intl.DateTimeFormat().resolvedOptions().timeZone)}"></label></div>
       <label>Repeat<select name="cadence"><option value="once">Once</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option>
         <option value="weekly">Weekly</option></select></label><button type="submit" class="primary">Create schedule</button></form></details>` : ""}</section>` : ""}
-    ${webhooksEnabled ? `<section class="settings-section"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list">${hooks.map((hook) => `<li class="stacked">
+    ${webhooksEnabled ? `<section class="settings-section panel-section" id="webhook-panel"><h3>Webhook</h3>${hooks.length ? `<ul class="settings-list panel-list">${hooks.map((hook) => `<li class="stacked">
       <strong>${h(hook.name)}</strong><small>${h(botName(hook.botId))} · ${h(destination(hook))} · ${hook.authentication === "bearer" ? "Bearer" : "HMAC"} · ${hook.enabled ? "Enabled" : "Disabled"}</small>
       <code>/v1/hooks/${h(hook.id)}</code>${latestSummary(hook.latestResult)}<div class="actions">
         <button type="button" data-event-history="webhooks" data-id="${h(hook.id)}">Run history</button>${privateLink(hook)}
@@ -89,21 +96,21 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         <p>${hook.authentication === "bearer" ? "After rotation, send the new token in the Authorization header." : "Sign requests with the new secret after rotation."}</p>
         <button type="button" data-rotate-hook="${h(hook.id)}">Rotate and revoke old secret</button></details>` : ""}
       <div class="history" hidden></div></li>`).join("")}</ul>`
-      : '<p class="muted">No webhooks yet.</p>'}
-      ${bots.length ? `<details><summary>New Webhook</summary><form id="new-hook">${common}${payload}
+      : '<p class="panel-empty">No webhooks yet.</p>'}
+      ${bots.length ? `<details class="panel-disclosure"><summary>New Webhook</summary><form id="new-hook">${common}${payload}
         ${bearerEnabled ? `<label>Authentication<select name="authentication"><option value="bearer">Bearer token</option>
           <option value="hmac-sha256">HMAC-SHA256 signature</option></select></label>` : ""}
         <button type="submit" class="primary">Create Webhook</button></form></details>` : ""}</section>` : ""}
-    ${connectorsEnabled ? `<section class="settings-section"><h3>Composio app events</h3>
-      ${triggers.length ? `<ul class="settings-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
+    ${connectorsEnabled ? `<section class="settings-section panel-section" id="app-events-panel"><h3>Composio app events</h3>
+      ${triggers.length ? `<ul class="settings-list panel-list">${triggers.map((trigger) => `<li class="stacked"><strong>${h(trigger.name)}</strong>
         <small>${h(botName(trigger.botId))} · ${h(destination(trigger))} · ${trigger.enabled ? "Enabled" : "Disabled"}</small><code>${h(trigger.trigger)}</code>
         ${latestSummary(trigger.latestResult)}
         <div class="actions"><button type="button" data-event-history="connector-triggers" data-id="${h(trigger.id)}">Run history</button>${privateLink(trigger)}
           ${trigger.enabled || trigger.remoteDisable === "pending" ? `<button type="button" data-disable-event="connector-triggers"
             data-id="${h(trigger.id)}">${trigger.enabled ? "Disable" : "Retry remote disable"}</button>` : ""}</div>
         ${trigger.remoteDisable === "pending" ? '<small>Disabled locally. Waiting for Composio confirmation.</small>' : ""}
-        <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="muted">No app event rules yet.</p>'}
-      ${triggerAccounts.length && bots.length ? `<details><summary>Subscribe to app events</summary><form id="new-trigger">
+        <div class="history" hidden></div></li>`).join("")}</ul>` : '<p class="panel-empty">No app event rules yet.</p>'}
+      ${triggerAccounts.length && bots.length ? `<details class="panel-disclosure"><summary>Subscribe to app events</summary><form id="new-trigger">
         <label>Connected account<select name="connectionId" required>${choiceOptions(triggerAccounts.map(({ id, toolkit }) => ({
           id, name: `${toolkit} · ${id.slice(0, 8)}`,
         })), '<option value="">Select an account</option>')}</select></label>
@@ -114,6 +121,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
     </div>`);
 
   const view = $("[data-automation-view]", dialog);
+  bindPanelTabs(view, issued ? "webhook-panel" : previousView?.dataset.activePanel);
   const receipt = $("[data-webhook-receipt]", view);
   const active = () => dialog.open && view.isConnected;
   const reload = (webhook?: WebhookDialogReceipt) => automations(bots, groups, features, actions, webhook, view);

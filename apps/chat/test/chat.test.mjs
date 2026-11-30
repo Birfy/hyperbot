@@ -407,8 +407,8 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await addBot(page, "Scout", "Reply to the user.");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Scout settings" });
-  await settings.getByRole("heading", { name: "Tools" }).waitFor();
-  assert.equal(await settings.getByRole("heading", { name: "Bot Memory" }).count(), 0);
+  await settings.getByRole("tab", { name: "Tools", exact: true }).waitFor();
+  assert.equal(await settings.getByRole("tab", { name: "Memory", exact: true }).count(), 0);
   await settings.getByLabel("Display name").fill("Field Scout");
   await settings.getByLabel("Bot instructions").fill("Reply to the user and include the requested format.");
   await settings.getByLabel("Model", { exact: true }).selectOption("fast-chat");
@@ -473,7 +473,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const picker = page.getByLabel("Private chat history");
   await picker.selectOption(alternate.id);
   await page.waitForURL("**/#bot/" + scout.id + "/" + alternate.id);
-  await page.getByText("Organize release notes", { exact: true }).waitFor();
+  await page.getByLabel("Chat history", { exact: true }).getByText("Organize release notes", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Automations" }).click();
   const ruleRow = automations.getByRole("listitem").filter({ hasText: "Private notification" });
   await ruleRow.getByText(/Private chat · Review customer tickets/).waitFor();
@@ -564,6 +564,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await message(page, "Continue the private chat");
   assert.notEqual((await (await nextReceipt).json()).runs[0].id, originalTurn.id);
   await page.getByRole("button", { name: "Automations" }).click();
+  await automations.getByRole("tab", { name: "App events", exact: true }).click();
   await automations.getByText("Subscribe to app events", { exact: true }).click();
   const triggerForm = automations.locator("#new-trigger");
   const [account] = await sdk.listConnections();
@@ -612,6 +613,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   assert.equal((await sdk.waitForRun(runId, undefined, AbortSignal.timeout(5_000))).state, "failed");
   await automations.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Automations" }).click();
+  await automations.getByRole("tab", { name: "App events", exact: true }).click();
   await triggerRow.getByText(/^Latest result · Execution failed ·/).waitFor();
   for (let index = 1; index <= 11; index++) await sendCommit("msg_newer_commit_" + index);
   await triggerRow.getByRole("button", { name: "Run history" }).click();
@@ -643,11 +645,13 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   await finished.getByText("The conversation can still run.", { exact: true }).waitFor();
   await finished.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Automations" }).click();
+  await automations.getByRole("tab", { name: "App events", exact: true }).click();
   await triggerRow.getByRole("button", { name: "Disable" }).click();
   await triggerRow.getByText(/· Disabled$/).waitFor();
   await triggerRow.getByText("Disabled locally. Waiting for Composio confirmation.", { exact: true }).waitFor();
   await automations.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Automations" }).click();
+  await automations.getByRole("tab", { name: "App events", exact: true }).click();
   const retryDisable = triggerRow.getByRole("button", { name: "Retry remote disable", exact: true });
   await retryDisable.click();
   await retryDisable.waitFor({ state: "hidden" });
@@ -806,9 +810,11 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   steeringGrant = { botId: atlas.id, userId: user.id, appId: appEntry.id };
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Atlas settings" });
+  await settings.getByRole("tab", { name: "Tools", exact: true }).click();
   for (const toolName of ["Ask the user", "Deliver a text file", "Request human takeover"]) {
     await settings.getByRole("checkbox", { name: new RegExp(toolName) }).check();
   }
+  await settings.getByRole("tab", { name: "Memory", exact: true }).click();
   await settings.getByLabel("New memory").fill("Start with a summary");
   await settings.getByRole("button", { name: "Save memory" }).click();
   await settings.getByText("Start with a summary", { exact: true }).waitFor();
@@ -915,6 +921,7 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   const recalled = await userClient.sendMessage(conversation.id, "Remember: verify the sources before delivery", randomUUID());
   assert.equal((await userClient.waitForRun(recalled.id, undefined, AbortSignal.timeout(8_000))).output, "Saved to private memory.");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await settings.getByRole("tab", { name: "Memory", exact: true }).click();
   await settings.getByRole("button", { name: "Revision history", exact: true }).click();
   await settings.getByText("Create · Private chat instruction", { exact: true }).waitFor();
   await settings.getByRole("button", { name: "Open source task", exact: true }).click();

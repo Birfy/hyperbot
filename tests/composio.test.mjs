@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,12 +12,112 @@ import { createApi } from "../packages/http/dist/api.js";
 import { ComposioProvider, readConnectorPolicy } from "../packages/composio/dist/gateway.js";
 import { ComposioSdkTransport } from "../packages/composio/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
+import { publicConnectorAuthConfigId } from "../packages/persistence/dist/index.js";
 
 const read = "GITHUB_GET_A_REPOSITORY";
 const write = "GITHUB_CREATE_AN_ISSUE";
 const commit = "GITHUB_COMMIT_EVENT";
 const secret = "test-signing-key-for-project-events";
 const ownerToken = "connector-owner-token-only-for-tests";
+
+test("Composio discovers apps and exposes linked tools with scoped approval", async (t) => {
+  const store = new Store(":memory:");
+  const slug = "PUBLIC_" + "LONG_OPERATION_".repeat(6) + "LOOKUP";
+  let offered;
+  let called = false;
+  const transport = {
+    async listToolkits() { return [{ slug: "public", name: "Public Tools", noAuth: true }, { slug: "custom", name: "Custom App", noAuth: false }]; },
+    async resolveToolkitAuth(toolkit) { return toolkit === "public" ? publicConnectorAuthConfigId : undefined; },
+    async listToolkitTools(toolkit, config) {
+      assert.deepEqual([toolkit, config], ["public", publicConnectorAuthConfigId]);
+      return [slug];
+    },
+    async loadTool(tool) {
+      assert.equal(tool, slug);
+      return { toolkit: "public", description: "Fixture tool", parameters: { type: "object", properties: {} } };
+    },
+    async execute(account, tool) {
+      assert.equal(account.authConfigId, publicConnectorAuthConfigId);
+      assert.equal(tool, slug);
+      called = true;
+      return "done";
+    },
+  };
+  const gateway = new ComposioProvider(store, transport, new Map(), new URL("http://127.0.0.1"), undefined, undefined, true);
+  const app = createApi({ store, token: ownerToken, connector: gateway, memories: store, retriever: new KeywordMemories(), compressor: new RecentTurns(),
+    runtime: {
+      async execute({ runId, tools }) {
+        offered = tools?.find(({ name }) => name.startsWith("PUBLIC_"));
+        return offered ? { protocol: 1, runId, continuation: "fixture", tools: [{ interruptId: "lookup", callId: "lookup-call",
+          name: offered.name, parameters: {} }] }
+          : { protocol: 1, runId, output: "No grant" };
+      },
+      async resume(runId) { return { protocol: 1, runId, output: "Completed" }; },
+    } });
+  t.after(() => app.close());
+  const client = new HyperbotClient(await app.listen({ port: 0, host: "127.0.0.1" }), ownerToken);
+  assert.deepEqual((await client.connectorToolkits()).map(({ name }) => name), ["Public Tools", "Custom App"]);
+  await assert.rejects(client.connectToolkit("custom"), { status: 409, code: "connector_auth_config_required" });
+  const link = await client.connectToolkit("public");
+  assert.equal(link.url, "");
+  const state = await client.connectionLinkStatus(link.id);
+  assert.equal(state.status, "active");
+  assert.deepEqual(await client.listConnectionTools(state.connectionId), [slug]);
+  const bot = await client.createBot("Connector Bot", "Use available tools.");
+  const unrelated = await client.createBot("Unrelated Bot", "No connector.");
+  await assert.rejects(client.grantConnection(state.connectionId, { botId: bot.id, tool: "PUBLIC_UNAVAILABLE" }),
+    { status: 400, code: "connector_tool_or_arguments_not_allowed" });
+  assert.equal((await client.grantConnection(state.connectionId, { botId: bot.id, tool: slug })).effect, "write");
+  const signal = AbortSignal.timeout(5_000);
+  const outside = await client.createRun(unrelated.id, "Try the lookup", randomUUID());
+  assert.equal((await client.waitForRun(outside.id, undefined, signal)).output, "No grant");
+  const run = await client.createRun(bot.id, "Do the lookup", randomUUID());
+  let action;
+  while (!(action = (await client.listActions(run.id))[0])) await sleep(25, undefined, { signal });
+  assert.equal(offered.name.length, 63);
+  assert.equal(action.kind, "approval");
+  assert.equal(called, false);
+  await client.resolveAction(action.id, { decision: "approve" });
+  assert.equal((await client.waitForRun(run.id, undefined, signal)).output, "Completed");
+  assert.equal(called, true);
+  await client.revokeConnection(state.connectionId);
+  assert.equal((await client.listConnections())[0].status, "revoked");
+});
+
+test("Composio restores the project catalog, refreshes it once, and survives a failed refresh", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-composio-catalog-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const catalogPath = join(directory, "catalog.json");
+  const apiKey = "fixture-catalog-key";
+  const initial = [{ slug: "gmail", name: "Gmail", no_auth: false }];
+  const updated = [...initial, { slug: "github", name: "GitHub", no_auth: false }];
+  function transport(key, list) {
+    const result = new ComposioSdkTransport(key, { catalogPath });
+    t.mock.method(result.client, "getClient", () => ({ toolkits: { list } }));
+    return result;
+  }
+
+  const first = transport(apiKey, async () => ({ items: initial }));
+  assert.deepEqual((await first.listToolkits()).map(({ slug }) => slug), ["gmail"]);
+  assert.equal((await stat(catalogPath)).mode & 0o777, 0o600);
+  assert(!((await readFile(catalogPath, "utf8")).includes(apiKey)));
+
+  const gate = Promise.withResolvers();
+  const list = t.mock.fn(async () => { await gate.promise; return { items: updated }; });
+  const restarted = transport(apiKey, list);
+  const beforeRefresh = await Promise.all([restarted.listToolkits(), restarted.listToolkits()]);
+  assert.deepEqual(beforeRefresh.map((items) => items.map(({ slug }) => slug)), [["gmail"], ["gmail"]]);
+  assert.equal(list.mock.callCount(), 1);
+  gate.resolve();
+  assert.deepEqual((await restarted.listToolkits({ fresh: true })).map(({ slug }) => slug), ["gmail", "github"]);
+
+  const unavailable = transport(apiKey, async () => { throw new Error("connector unavailable"); });
+  assert.deepEqual((await unavailable.listToolkits()).map(({ slug }) => slug), ["gmail", "github"]);
+  await assert.rejects(unavailable.listToolkits({ fresh: true }), /connector unavailable/);
+  assert.deepEqual((await unavailable.listToolkits()).map(({ slug }) => slug), ["gmail", "github"]);
+  const different = transport("different-project", async () => ({ items: [{ slug: "slack", name: "Slack", no_auth: false }] }));
+  assert.deepEqual((await different.listToolkits()).map(({ slug }) => slug), ["slack"]);
+});
 
 test("Composio executes through the pinned account on single-account projects", async (t) => {
   const transport = new ComposioSdkTransport("test-project-key");

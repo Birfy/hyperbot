@@ -1,7 +1,7 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
   type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary, type UsageQuery, type UsageReport } from "@hyperbot/contracts";
-import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionResolution, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
+import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionSubmission, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotModelCatalog, BotShare, BotTool,
   ComputerInput, ComputerLease, ComputerTakeoverTarget, ConnectionGrant, ConnectionGrantSpec, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, ConnectorTrigger, ConnectorTriggerSpec,
   ConversationDetails, ConversationMember, ConversationPage, ConversationRunSnapshot, Group,
@@ -144,8 +144,8 @@ export class HyperbotClient {
     await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}`, { method: "DELETE" });
   }
 
-  connectorToolkits(): Promise<ConnectorToolkit[]> {
-    return this.request("/v1/connectors");
+  connectorToolkits({ fresh = false }: { fresh?: boolean } = {}): Promise<ConnectorToolkit[]> {
+    return this.request(fresh ? "/v1/connectors?fresh=1" : "/v1/connectors");
   }
 
   listConnections(): Promise<AppConnection[]> {
@@ -166,6 +166,10 @@ export class HyperbotClient {
 
   listConnectionGrants(id: string): Promise<ConnectionGrant[]> {
     return this.request(`/v1/connections/${encodeURIComponent(id)}/grants`);
+  }
+
+  listConnectionTools(id: string): Promise<string[]> {
+    return this.request(`/v1/connections/${encodeURIComponent(id)}/tools`);
   }
 
   grantConnection(id: string, spec: ConnectionGrantSpec): Promise<ConnectionGrant> {
@@ -402,7 +406,7 @@ export class HyperbotClient {
     return this.stream("/v1/actions/events", cursor, signal);
   }
 
-  resolveAction(id: string, resolution: ActionResolution): Promise<ActionRequest> {
+  resolveAction(id: string, resolution: ActionSubmission): Promise<ActionRequest> {
     return this.request(`/v1/actions/${encodeURIComponent(id)}/resolve`, resolution);
   }
 

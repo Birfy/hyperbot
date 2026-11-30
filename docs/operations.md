@@ -14,6 +14,12 @@ Use [.env.example](../.env.example) as a starting point. Keep secrets in the ser
 | Connectors | `HYPERBOT_COMPOSIO_API_KEY`, `HYPERBOT_COMPOSIO_TOOLKITS`, `HYPERBOT_COMPOSIO_WEBHOOK_SECRET`, `HYPERBOT_PUBLIC_URL` |
 | Customization | `HYPERBOT_PROFILE` |
 
+Create or select a Composio project for your deployment and set its key as a server-side secret in `HYPERBOT_COMPOSIO_API_KEY`. The example environment leaves it blank. Each Chat user links their own account through the deployment’s Composio project.
+
+For discovered toolkits, Hyperbot saves the last successful catalog beside the database as `<database>.composio-catalog.json`. A restart can display that project’s catalog while the API refreshes it in the background. The cache contains app metadata and a project fingerprint. OAuth credentials stay with Composio. Hyperbot stores tool grants in its runtime database.
+
+With a Composio project key and no `HYPERBOT_COMPOSIO_TOOLKITS` policy, the built-in connector discovers the project's apps and loads available tools for each linked account. An explicit toolkit policy restricts the catalog and can designate known read-only tools or configure trigger subscriptions. Hosted authorization sends the user back to `HYPERBOT_PUBLIC_URL`, which defaults to the local API address.
+
 Keep the worker on loopback. Stop the API before stopping the worker so active work has time to checkpoint. The standalone API gives in-flight work five seconds to drain. The personal launcher allows 25 seconds and manages shutdown order. After the drain window, the API asks the worker to stop remaining executions by execution ID. The [backup CLI](../apps/server/src/backup-cli.ts) and [server entry point](../apps/server/src/main.ts) are also included in the headless candidate.
 
 The execution plugin opens its own ephemeral loopback listener for Agent Core callbacks. Keep the TypeScript runtime and Python worker in the same network namespace so the Worker can reach that listener.

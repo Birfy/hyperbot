@@ -76,7 +76,7 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
     HYPERBOT_DESKTOP_SOCKET: "/unused", HYPERBOT_COMPOSIO_API_KEY: "unused" });
   const solo = new HyperbotClient(minimal.address, token);
   const caps = await solo.capabilities();
-  for (const feature of ["desktop-cua", "app-connections", "group-chat", "webhooks", "schedules"]) assert(!caps.features.includes(feature));
+  for (const feature of ["desktop-cua", "app-connections", "connection-settings", "group-chat", "webhooks", "schedules"]) assert(!caps.features.includes(feature));
   const bot = await solo.createBot("Profile test", "Answer plainly.");
   const computer = await solo.botComputer(bot.id);
   assert.equal(computer.state, "disabled");
@@ -97,6 +97,8 @@ export default { apiVersion: 1, id: "fixture-desktop", version: "1", plugins: [{
   assert.equal(callback.status, 404);
   const installed = await full.capabilities();
   assert(installed.features.includes("group-chat"));
+  assert(installed.features.includes("connection-settings"));
+  assert(!installed.features.includes("app-connections"));
   assert(installed.features.includes("desktop-cua"));
   assert(!installed.features.includes("webhooks"));
   const awake = await full.wakeComputer(bot.id);

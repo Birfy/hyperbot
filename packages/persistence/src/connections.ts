@@ -121,8 +121,8 @@ export class ConnectionStore {
   }
 
   registerGrant(connectionId: string, botId: string, groupId: string | null, definition: ToolDefinition,
-                fixedArguments: Record<string, string>): ConnectionGrant | undefined {
-    const grant = { id: randomUUID(), connectionId, botId, groupId, tool: definition.name,
+                fixedArguments: Record<string, string>, remoteTool = definition.name): ConnectionGrant | undefined {
+    const grant = { id: randomUUID(), connectionId, botId, groupId, tool: remoteTool,
       effect: definition.effect as ConnectionGrant["effect"], fixedArguments };
     const write = this.db.prepare(`
       INSERT INTO connector_grants (id, connection_id, bot_id, group_id, tool_slug, definition, fixed_arguments)

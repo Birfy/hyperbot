@@ -120,7 +120,7 @@ export function createApi(options: Options) {
   registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
   else registerUnavailable(app, "group-chat", "/v1/groups");
-  registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
+  registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause), connector);
   if (resumable) registerUsageApi(app, store);
   if (steeringPolicy && resumable) registerSteeringApi(app, store, (run) => queue.canSteer(run));
   registerComputerApi(app, store, computers, () => queue.wake());
@@ -221,6 +221,7 @@ export function createApi(options: Options) {
       ...(principal.scopes.includes("computers") && computers?.canUseBrowser ? ["desktop-browser"] : []),
       ...(principal.scopes.includes("computers") && computers?.canExportFiles ? ["desktop-artifact-export"] : []),
       ...(principal.scopes.includes("computers") && computers?.canStageArtifacts ? ["desktop-artifact-input"] : []),
+      ...(features.enabled("app-connections") && principal.scopes.includes("connections") ? ["connection-settings"] : []),
       ...(connector && principal.scopes.includes("connections") ? ["app-connections"] : []),
       ...(connectorTriggersEnabled && principal.scopes.includes("connections") && principal.scopes.includes("bots")
         ? ["connector-triggers"] : []),

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import type { ActionResolution, ComputerInput, ComputerTakeoverTarget, MemberKind } from "@hyperbot/contracts";
+import type { ActionSubmission, ComputerInput, ComputerTakeoverTarget, MemberKind } from "@hyperbot/contracts";
 import { maxUploadBytes } from "@hyperbot/contracts";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 
@@ -23,7 +23,7 @@ const maxAge = 12 * 60 * 60;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const imports = JSON.stringify({ imports: {
   "@hyperbot/local-app/view": "/shared/view.js", "@hyperbot/local-app/desktop": "/shared/desktop.js",
-  "@hyperbot/local-app/actions": "/shared/actions.js",
+  "@hyperbot/local-app/actions": "/shared/actions.js", "@hyperbot/contracts": "/shared/contracts.js",
 } });
 const importsHash = createHash("sha256").update(imports).digest("base64");
 
@@ -134,6 +134,8 @@ export function mountAssets(app: FastifyInstance, assets: Record<string, [URL, s
         .replace("<!-- shared-imports -->", `<script type="importmap">${imports}</script>`) : data);
     });
   }
+  const contracts = new URL(import.meta.resolve("@hyperbot/contracts"));
+  app.get("/shared/contracts.js", async (_request, reply) => reply.type("text/javascript; charset=utf-8").send(await readFile(contracts)));
   for (const name of ["view", "desktop", "actions"]) {
     const file = new URL(`./ui/${name}.js`, import.meta.url);
     app.get(`/shared/${name}.js`, async (_request, reply) => reply.type("text/javascript; charset=utf-8").send(await readFile(file)));
@@ -182,7 +184,7 @@ export function mountActions(app: FastifyInstance) {
   app.get("/api/actions/inbox", ({ localClient }) => localClient.actionInbox());
   app.get<Cursor>("/api/actions/events", (request, reply) =>
     stream(request, reply, (cursor, signal) => request.localClient.actionEvents(cursor, signal)));
-  app.post<WithBody<ActionResolution>>("/api/actions/:id", ({ params, body, localClient }) => localClient.resolveAction(params.id, body));
+  app.post<WithBody<ActionSubmission>>("/api/actions/:id", ({ params, body, localClient }) => localClient.resolveAction(params.id, body));
   app.post<Id>("/api/artifacts/:id/publish", ({ params, localClient }) => localClient.publishArtifact(params.id));
   app.get<Id>("/api/artifacts/:id/preview", ({ params, localClient }) => localClient.previewArtifact(params.id));
   app.get<Id>("/api/artifacts/:id/image", async ({ params, localClient }, reply) => bytes(reply, await localClient.artifactImage(params.id)));

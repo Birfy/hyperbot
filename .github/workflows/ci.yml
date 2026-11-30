@@ -88,6 +88,7 @@ jobs:
       - run: pnpm test:chat
         env:
           HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_BROWSER_RECORDINGS: test-results/chat/recorded
       - run: pnpm test:task
         env:
           HYPERBOT_TEST_PYTHON: python

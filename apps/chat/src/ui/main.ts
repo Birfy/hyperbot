@@ -4,11 +4,12 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Ar
 import { actionCard, artifactLink, artifactPreviewButton, artifactThumbnail, failure, failureStageName, openArtifactPreview,
   uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
+import { reviewGmail } from "./gmail.js";
 import { automations } from "./automation-settings.js";
-import { botAvatarUrl, botSettings, connections } from "./settings.js";
+import { botAvatarUrl, botSettings, connections, loadConnectorCatalog, resetConnectorCatalog } from "./settings.js";
 import { addRunInstruction, clearSteeringSubmissions } from "./steering.js";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
-  PendingSubmissions, privateConversationLabel, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+  PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
 type Overview = { user: LocalUser; features: string[]; bots: Bot[]; groups: Group[] };
@@ -36,6 +37,7 @@ let inboxRefresh: ReturnType<typeof setTimeout> | undefined;
 let inboxVersion = 0;
 let generation = 0;
 const drafts = new Map<string, Draft>();
+const workspaceHeaders = new WeakMap<HTMLElement, string>();
 const pendingDispatches = new PendingSubmissions("hyperbot.pending-chat-dispatches");
 const pendingBotCreations = new PendingSubmissions("hyperbot.pending-bot-creations");
 const has = (feature: string) => overview.features.includes(feature);
@@ -68,6 +70,7 @@ function profileChanged(bot: Bot) {
 }
 
 function signIn() {
+  resetConnectorCatalog();
   root.innerHTML = `<main class="sign-in"><section><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
     <h1>Sign in to chat</h1><form id="sign-in"><label>Access key<input type="password" name="key" required autofocus autocomplete="current-password"></label>
     <button class="primary" type="submit">Continue</button></form></section></main>`;
@@ -91,10 +94,15 @@ async function start() {
     root.setAttribute("aria-busy", "false");
     return;
   }
+  if (has("app-connections")) void loadConnectorCatalog().catch(() => {});
   root.innerHTML = `<div class="layout">
     <aside class="navigation" id="navigation" aria-label="Workspace navigation">
-      <div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
+      <div class="nav-brand"><div class="brand"><span class="mark">H</span><strong>Hyperbot</strong></div>
+        <button class="icon-button drawer-close" type="button" aria-label="Close menu" data-cmd="navigation">×</button></div>
+      <label class="nav-search"><span class="sr-only">Find a Bot or group</span>
+        <input id="navigation-search" type="search" placeholder="Find a Bot or group" autocomplete="off"></label>
       <div class="nav-body" id="nav-items"></div>
+      <div class="nav-utilities" id="nav-utilities"></div>
       <div class="profile"><div>${avatar(overview.user.name, "user")}<span>${h(overview.user.name)}</span></div>
         <button class="icon-button" type="button" aria-label="Sign out" data-cmd="sign-out">↪</button></div>
     </aside>
@@ -102,6 +110,13 @@ async function start() {
     <main id="workspace" aria-label="Chat"></main>
   </div>`;
   root.setAttribute("aria-busy", "false");
+  const search = $<HTMLInputElement>("#navigation-search");
+  search.oninput = filterNavigation;
+  search.onkeydown = (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    const matches = document.querySelectorAll<HTMLButtonElement>('#nav-items button[data-cmd="select"]:not([hidden])');
+    if (matches.length === 1) matches[0].click();
+  };
   drawNav();
   const initial = selectionFromHash() ?? defaultSelection();
   if (initial) await select(initial);
@@ -122,27 +137,65 @@ function selectionFromHash(): Selection | undefined {
   if (list.some(({ id }) => id === match[2])) return { kind, id: match[2], conversationId: match[3] };
 }
 
+function filterNavigation() {
+  const query = $<HTMLInputElement>("#navigation-search").value.trim().toLocaleLowerCase();
+  const sections = document.querySelectorAll<HTMLElement>("#nav-items section");
+  let matches = 0;
+  for (const section of sections) {
+    let count = 0;
+    for (const button of section.querySelectorAll<HTMLButtonElement>('button[data-cmd="select"]')) {
+      const name = button.querySelector("[title]")?.getAttribute("title") ?? "";
+      button.hidden = !!query && !name.toLocaleLowerCase().includes(query);
+      if (!button.hidden) count++;
+    }
+    section.hidden = !!query && count === 0;
+    matches += count;
+  }
+  $("#navigation-no-match").hidden = !query || matches > 0;
+}
+
+function setNavigationOpen(open: boolean, returnFocus = false) {
+  $(".layout").classList.toggle("nav-open", open);
+  $("#workspace").inert = open;
+  const toggle = document.querySelector<HTMLButtonElement>(".mobile-nav");
+  toggle?.setAttribute("aria-expanded", String(open));
+  if (open) {
+    const target = document.querySelector<HTMLElement>('#nav-items [aria-current="page"]');
+    (target && !target.hidden ? target : $("#navigation-search")).focus({ preventScroll: true });
+  } else if (returnFocus) toggle?.focus({ preventScroll: true });
+}
+
 function drawNav() {
+  const focused = document.activeElement instanceof HTMLButtonElement && document.activeElement.closest("#navigation")
+    ? { ...document.activeElement.dataset } : undefined;
   const collection = (items: Pick<Bot, "id" | "name" | "hasAvatar" | "profileVersion">[], kind: Selection["kind"]) => items.map((item) => `
     <button class="nav-item" type="button" data-cmd="select" data-kind="${kind}" data-id="${h(item.id)}"
-        aria-current="${thread?.id === item.id ? "page" : "false"}">${avatar(item.name, kind, botAvatarUrl(item))}<span>${h(item.name)}</span></button>
+        aria-current="${thread?.id === item.id ? "page" : "false"}">${avatar(item.name, kind, botAvatarUrl(item))}<span title="${h(item.name)}">${h(item.name)}</span></button>
   `).join("");
   $("#nav-items").innerHTML = `
-    <button class="nav-item utility" type="button" data-cmd="inbox"><span aria-hidden="true">◉</span><span>Needs attention</span>
-      ${inbox.length ? `<span class="badge">${inbox.length}</span>` : ""}</button>
     ${has("direct-runs") ? `<section><div class="nav-title"><h2>Bot</h2>
       <button class="icon-button" type="button" data-cmd="new-bot" aria-label="New Bot">+</button></div>${collection(overview.bots, "bot")}</section>` : ""}
     ${has("group-chat") ? `<section><div class="nav-title"><h2>Group chat</h2>
       <button class="icon-button" type="button" data-cmd="new-group" aria-label="New group">+</button></div>${collection(overview.groups, "group")}</section>` : ""}
-    <div class="nav-utilities">
+    <p class="nav-no-match" id="navigation-no-match" role="status" hidden>No matching Bots or groups.</p>`;
+  $("#nav-utilities").innerHTML = `
+    <button class="nav-item utility" type="button" data-cmd="inbox"><span aria-hidden="true">◉</span><span>Needs attention</span>
+      ${inbox.length ? `<span class="badge">${inbox.length}</span>` : ""}</button>
       ${has("schedules") || has("webhooks") || has("connector-triggers") ? `<button class="nav-item utility" data-cmd="automations" type="button"><span aria-hidden="true">◷</span>Automations</button>` : ""}
       ${has("model-usage") ? '<button class="nav-item utility" data-cmd="usage" type="button"><span aria-hidden="true">∑</span>Model usage</button>' : ""}
-      ${has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>Connected apps</button>` : ""}
-    </div>`;
+      ${has("connection-settings") || has("app-connections") ? `<button class="nav-item utility" data-cmd="connections" type="button"><span aria-hidden="true">⎋</span>Connected apps</button>` : ""}
+    `;
+  filterNavigation();
+  if (focused?.cmd) {
+    const replacement = [...document.querySelectorAll<HTMLButtonElement>("#navigation button[data-cmd]")]
+      .find((button) => !button.hidden && button.dataset.cmd === focused.cmd && button.dataset.id === focused.id
+        && button.dataset.kind === focused.kind);
+    replacement?.focus({ preventScroll: true });
+  }
 }
 
 function emptyWorkspace() {
-  $("#workspace").innerHTML = `<header class="workspace-heading"><button class="icon-button mobile-nav" data-cmd="navigation" aria-label="Open navigation">☰</button><h1>Chat</h1></header>
+  $("#workspace").innerHTML = `<header class="workspace-heading"><button class="icon-button mobile-nav" data-cmd="navigation" aria-label="Open navigation" aria-controls="navigation" aria-expanded="false">☰</button><h1>Chat</h1></header>
     <div class="empty"><h2>Start a conversation</h2>${has("direct-runs") ? '<button class="primary" type="button" data-cmd="new-bot">New Bot</button>' : ""}</div>`;
 }
 
@@ -166,9 +219,11 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     refreshingRuns: new Set(), retryableHandoffs: new Set(), references: new Map(), privateRefresh: 0,
   };
   thread = current;
-  root.querySelector(".layout")?.classList.remove("nav-open");
+  const mobileSelection = $(".layout").classList.contains("nav-open");
+  setNavigationOpen(false);
   drawNav();
   drawWorkspace(current);
+  if (mobileSelection) document.querySelector<HTMLButtonElement>(".mobile-nav")?.focus({ preventScroll: true });
   $("#chat-log").innerHTML = `<div class="empty">Loading conversation…</div>`;
   try {
     if (current.kind === "bot") {
@@ -209,7 +264,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     }
     if (thread === current) {
       $<HTMLTextAreaElement>("#message-text").disabled = false;
-      $<HTMLButtonElement>("#send-message").disabled = false;
+      updateSendButton(current);
       const attach = document.querySelector<HTMLButtonElement>("#attach-files");
       if (attach) attach.disabled = false;
     }
@@ -230,8 +285,8 @@ function applyHistory(current: Thread, mode: "push" | "replace") {
 
 function drawWorkspace(current: Thread) {
   $("#workspace").innerHTML = `<header class="workspace-heading"><div class="workspace-name">
-    <button class="icon-button mobile-nav" type="button" data-cmd="navigation" aria-label="Open navigation">☰</button>
-    ${threadAvatar(current)}<div><h1>${h(current.name)}</h1><span id="connection-state" class="muted">Connecting</span></div></div>
+    <button class="icon-button mobile-nav" type="button" data-cmd="navigation" aria-label="Open navigation" aria-controls="navigation" aria-expanded="false">☰</button>
+    ${threadAvatar(current)}<div class="workspace-title"><h1 title="${h(current.name)}">${h(current.name)}</h1><span id="connection-state" class="muted" data-status="reconnecting">Connecting</span></div></div>
     <div id="workspace-controls" class="actions"></div></header>
     <div id="chat-log" class="chat-log" aria-label="Chat history"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
@@ -245,14 +300,29 @@ function drawWorkspace(current: Thread) {
       </div></form></footer>`;
   drawHeader(current);
   const composer = $<HTMLFormElement>("#composer");
-  composer.onsubmit = (event) => { event.preventDefault(); void submitted(composer, () => send(current)); };
   const input = $<HTMLTextAreaElement>("#message-text");
+  async function runComposerOperation(operation: () => Promise<void>) {
+    if (composer.getAttribute("aria-busy") === "true") return;
+    composer.setAttribute("aria-busy", "true");
+    updateSendButton(current);
+    try { await operation(); }
+    catch (error) { if (thread === current) notice(error); }
+    finally {
+      composer.removeAttribute("aria-busy");
+      updateSendButton(current);
+    }
+  }
+  composer.onsubmit = (event) => {
+    event.preventDefault();
+    if (!$<HTMLButtonElement>("#send-message", composer).disabled) void runComposerOperation(() => send(current));
+  };
+  input.oninput = () => updateSendButton(current);
   const picker = composer.querySelector<HTMLInputElement>("#attachment-picker");
   if (picker) {
     const button = $<HTMLButtonElement>("#attach-files", composer);
     const addFiles = (files: File[]) => {
       if (!files.length || button.disabled) return;
-      void submitted(composer, async () => {
+      void runComposerOperation(async () => {
         const upload = current.upload = new AbortController();
         button.disabled = true;
         button.textContent = "Uploading…";
@@ -305,18 +375,22 @@ function drawWorkspace(current: Thread) {
 
 function drawHeader(current: Thread) {
   const node = $("#workspace-controls");
-  if (current.kind === "group") {
-    node.innerHTML = `<button type="button" data-cmd="group-files">Group files</button>
-      <button type="button" data-cmd="members">Members${current.members.length ? ` · ${current.members.length}` : ""}</button>`;
-    return;
-  }
   const shared = overview.bots.find(({ id }) => id === current.id)?.shared;
-  node.innerHTML = `
-    ${current.conversations.length > 1 ? `<select id="conversation-picker" aria-label="Private chat history">${current.conversations.map(({ id, preview }) =>
-      `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>${h(privateConversationLabel(id, preview))}</option>`).join("")}</select>` : ""}
-    <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>New conversation</button>
-    ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
-    ${shared ? '<span class="status">Shared Bot</span>' : '<button type="button" data-cmd="bot-settings">Settings</button>'}`;
+  const history = current.conversations.length > 1 ? current.conversations.map(({ id, preview }, index) => {
+    const title = preview?.trim() || `Conversation ${current.conversations.length - index}`;
+    const label = title.length > 54 ? title.slice(0, 54).toWellFormed() + "…" : title;
+    return `<option value="${h(id)}" ${id === current.conversationId ? "selected" : ""}>${h(label)}</option>`;
+  }).join("") : "";
+  const markup = current.kind === "group"
+    ? `<button type="button" data-cmd="group-files">Group files</button>
+      <button type="button" data-cmd="members">Members${current.members.length ? ` · ${current.members.length}` : ""}</button>`
+    : `${history ? `<select id="conversation-picker" aria-label="Private chat history">${history}</select>` : ""}
+      <button type="button" data-cmd="new-conversation"${current.conversationId ? "" : " disabled"}>New conversation</button>
+      ${!shared && has("bot-computer") ? desktopButton(current.id, current.name) : ""}
+      ${shared ? '<span class="status">Shared Bot</span>' : '<button type="button" data-cmd="bot-settings">Settings</button>'}`;
+  if (workspaceHeaders.get(node) === markup) return;
+  workspaceHeaders.set(node, markup);
+  node.innerHTML = markup;
   const picker = node.querySelector<HTMLSelectElement>("#conversation-picker");
   if (picker) picker.onchange = () => void select({ kind: "bot", id: current.id, conversationId: picker.value }, "push");
 }
@@ -353,6 +427,14 @@ function drawMentions(current: Thread) {
   }
 }
 
+function updateSendButton(current: Thread) {
+  if (thread !== current) return;
+  const composer = $<HTMLFormElement>("#composer");
+  const field = $<HTMLTextAreaElement>("#message-text", composer);
+  $<HTMLButtonElement>("#send-message", composer).disabled = field.disabled
+    || composer.getAttribute("aria-busy") === "true" || (!field.value.trim() && !current.references.size);
+}
+
 function drawReferences(current: Thread) {
   const preview = $("#composer-quote");
   preview.hidden = !current.quote;
@@ -362,6 +444,7 @@ function drawReferences(current: Thread) {
   list.hidden = !current.references.size;
   list.innerHTML = [...current.references.values()].map((file) => `<button type="button" data-cmd="remove-file-reference"
     data-id="${h(file.id)}" aria-label="Remove reference ${h(file.name)}">${h(file.name)} ×</button>`).join("");
+  updateSendButton(current);
 }
 
 function saveDraft(current: Thread, input: string) {
@@ -414,12 +497,26 @@ async function send(current: Thread) {
   pendingDispatches.complete(pending);
   for (const id of artifactIds) current.references.delete(id);
   if (current.quote?.messageId === replyToMessageId) current.quote = undefined;
-  drafts.delete(draftId(current));
+  const keyForDraft = draftId(current);
   if (current === thread) {
     if (field.value.trim() === input) field.value = "";
+    if (field.value || current.references.size || current.quote) saveDraft(current, field.value);
+    else drafts.delete(keyForDraft);
+    drawReferences(current);
     drawMentions(current);
     drawLog(current, true);
     field.focus();
+  } else {
+    const draft = drafts.get(keyForDraft);
+    if (!draft) return;
+    const remaining = {
+      ...draft,
+      input: draft.input.trim() === input ? "" : draft.input,
+      references: draft.references.filter(({ id }) => !artifactIds.includes(id)),
+      quote: draft.quote?.messageId === replyToMessageId ? undefined : draft.quote,
+    };
+    if (remaining.input || remaining.references.length || remaining.quote) drafts.set(keyForDraft, remaining);
+    else drafts.delete(keyForDraft);
   }
 }
 
@@ -546,7 +643,9 @@ function subscribe(current: Thread, path: string, cursor = 0) {
   }, (status, reconnected) => {
     if (thread !== current) return;
     const captions = { connected: "Connected", reconnecting: "Reconnecting…", offline: "Disconnected", unavailable: "Conversation temporarily unavailable" };
-    $("#connection-state").textContent = captions[status];
+    const indicator = $("#connection-state");
+    indicator.textContent = captions[status];
+    indicator.dataset.status = status;
     if (reconnected) {
       reload();
       if (current.kind === "group") {
@@ -748,7 +847,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
           ${artifactId ? `aria-label="${h(`Retry delivery ${label}`)}"` : ""}>Retry delivery</button></div>`;
     }).join("")}
     ${run.error && run.state !== "cancelled" ? `<p class="muted">${h(failure(run.error))}</p>` : ""}
-    ${action.map((item) => actionCard(item, nameOf(item.botId))).join("")}
+    ${action.map((item) => actionCard(item, nameOf(item.botId), { reviewGmail: true })).join("")}
     ${artifacts.map((item) => current.kind === "bot" ? fileLink(item, has("run-input-artifacts"))
       : artifactLink(item, { canPublish: owned && !pending.some(({ artifactId }) => artifactId === item.id),
         canPreview: has("artifact-preview") })).join("")}</section>`;
@@ -899,9 +998,9 @@ function referenceArtifact(current: Thread, { id, name, size, mediaType }: Artif
 async function showGroupFiles(current: Thread) {
   const files = await api<Artifact[]>(`/api/groups/${segment(current.id)}/artifacts`);
   if (thread !== current) return;
-  const dialog = controls("Group files", `<div class="sheet-body">${files.length ? `<ul class="settings-list">${files.map((file) =>
+  const dialog = controls("Group files", `<div class="sheet-body">${files.length ? `<ul class="settings-list panel-list">${files.map((file) =>
     `<li>${fileLink(file)}<button type="button" data-reference="${h(file.id)}" aria-label="Reference ${h(file.name)}">Reference</button></li>`).join("")}</ul>`
-    : '<p class="muted">No shared files in this group yet.</p>'}</div>`);
+    : '<p class="panel-empty">No shared files in this group yet.</p>'}</div>`);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-reference]")) button.onclick = () => {
     const file = files.find(({ id }) => id === button.dataset.reference);
     if (!file || thread !== current || !referenceArtifact(current, file)) return;
@@ -948,12 +1047,13 @@ function showMembers(current: Thread) {
   const owner = ownerId === overview.user.id;
   const remaining = ownedBots().filter((bot) => !current.members.some(({ id }) => id === bot.id));
   const dialog = controls("Group members", `<div class="sheet-body">
-    <ul class="member-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
+    <ul class="member-list panel-list">${current.members.map((member) => `<li>${avatar(member.name, member.kind, memberAvatarUrl(current, member.id))}<div><strong>${h(member.name)}</strong>
       <small>${member.kind === "bot" ? "Bot" : `${member.subjectKind ? "Service principal" : "Person"}${member.id === ownerId ? " · Group owner" : ""}`}</small></div>
       ${owner && member.id !== ownerId ? `<button type="button" data-member-id="${h(member.id)}" data-kind="${member.kind}" aria-label="Remove ${h(member.name)}">Remove</button>` : ""}</li>`).join("")}</ul>
-    ${owner ? `<form id="add-bot" class="inline-form"><label>Add Bot<select name="memberId" required>
-        ${choiceOptions(remaining, '<option value="">Select a Bot</option>')}</select></label><button type="submit" ${remaining.length ? "" : "disabled"}>Add</button></form>
-      <form id="add-human" class="inline-form"><label>Person or service principal ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">Add</button></form>` : ""}
+    ${owner ? `<section class="settings-section panel-section"><h3>Add members</h3>
+      ${remaining.length ? `<form id="add-bot" class="inline-form"><label>Add Bot<select name="memberId" required>
+        ${choiceOptions(remaining, '<option value="">Select a Bot</option>')}</select></label><button type="submit">Add</button></form>` : ""}
+      <form id="add-human" class="inline-form"><label>Person or service principal ID<input name="memberId" required maxlength="64" autocomplete="off"></label><button type="submit">Add</button></form></section>` : ""}
   </div>`);
   const path = `/api/groups/${segment(current.id)}/members`;
   async function updated() {
@@ -984,10 +1084,10 @@ async function showInbox() {
 }
 
 function drawInbox(element: HTMLElement) {
-  const html = inbox.length ? inbox.map((action) => `<article class="inbox-entry">
+  const html = inbox.length ? inbox.map((action) => `<article class="inbox-entry panel-row">
     <div><strong>${h(nameOf(action.botId))}</strong><p>${h(action.parameters.question ?? action.parameters.reason ?? action.toolName)}</p></div>
     <button type="button" data-cmd="open-action" data-id="${h(action.runId)}" data-action="${h(action.id)}">Open task</button></article>`).join("")
-    : '<p class="muted">Nothing needs your attention.</p>';
+    : '<p class="panel-empty">Nothing needs your attention.</p>';
   if (element.innerHTML === html) return;
   const focused = document.activeElement;
   const active = focused instanceof HTMLElement && element.contains(focused) ? focused.dataset.action : undefined;
@@ -1041,12 +1141,16 @@ async function openAction(id: string) {
   let previousMarkup = "";
   function render({ run: current, failureStage }: RunSummary, actions: ActionRequest[], files: Artifact[]) {
     const output = current.output ?? current.outputPreview;
-    const markup = `<p>${h(current.input)}</p><span class="status">${h(labels[current.state])}</span>
-      ${output ? `<div class="message-text">${h(output)}</div>` : ""}
+    const markup = `<section class="panel-section settings-section">
+      <div class="panel-heading"><h3>Request</h3><span class="status" data-state="${h(current.state)}">${h(labels[current.state])}</span></div>
+      <p class="panel-text">${h(current.input)}</p>
       ${failureStage ? `<p class="muted">${h(failureStageName[failureStage])}</p>` : ""}
       ${current.error && current.state !== "cancelled" ? `<p class="muted">${h(failure(current.error))}</p>` : ""}
-      ${actions.map((item) => actionCard(item, botName)).join("")}
-      ${files.map((item) => artifactLink(item, { canPreview: has("artifact-preview") })).join("")}`;
+      </section>
+      ${actions.map((item) => actionCard(item, botName, { reviewGmail: true })).join("")}
+      ${output ? `<section class="panel-section settings-section"><h3>Result</h3><p class="panel-text">${h(output)}</p></section>` : ""}
+      ${files.length ? `<section class="panel-section settings-section"><h3>Files</h3>
+        ${files.map((item) => artifactLink(item, { canPreview: has("artifact-preview") })).join("")}</section>` : ""}`;
     if (previousMarkup !== markup) {
       detail.innerHTML = markup;
       previousMarkup = markup;
@@ -1091,6 +1195,10 @@ async function openAction(id: string) {
 
 async function resolveAction(id: string, decision: string, text?: string) {
   await api(`/api/actions/${segment(id)}`, { decision, text });
+  await refreshActions();
+}
+
+async function refreshActions() {
   await refreshInbox();
   if (thread?.kind === "bot") await refreshPrivate(thread);
 }
@@ -1123,7 +1231,11 @@ async function perform(button: HTMLButtonElement) {
   const current = thread;
   switch (cmd) {
     case "reload": return start();
-    case "navigation": return root.querySelector(".layout")?.classList.toggle("nav-open");
+    case "navigation": {
+      const open = !$(".layout").classList.contains("nav-open");
+      setNavigationOpen(open, !open);
+      return;
+    }
     case "sign-out":
       current?.upload?.abort();
       await api("/api/sign-out", {});
@@ -1228,7 +1340,10 @@ async function perform(button: HTMLButtonElement) {
         return receipt;
       },
     });
-    case "connections": return connections(ownedBots(), overview.groups);
+    case "connections": return has("app-connections")
+      ? connections(ownedBots(), overview.groups)
+      : controls("Connected apps", `<div class="sheet-body"><p>No connector provider is configured.</p>
+        <p>Set <code>HYPERBOT_COMPOSIO_API_KEY</code> on the Hyperbot server using a key from your Composio project. Then return here to connect your accounts and choose which tools a Bot can use.</p></div>`);
     case "done-mentions":
       $<HTMLDetailsElement>("#mentions").open = false;
       $("#message-text").focus();
@@ -1248,6 +1363,7 @@ async function perform(button: HTMLButtonElement) {
       botId: id, name: button.dataset.name ?? nameOf(id), runId: button.dataset.run || undefined, actionId: button.dataset.action || undefined,
       expectedAttempt: button.dataset.attempt ? Number(button.dataset.attempt) : undefined,
     }, () => void refreshInbox());
+    case "gmail-search": return reviewGmail(id, button.dataset.query ?? "", refreshActions);
     case "resolve": return resolveAction(id, button.dataset.decision ?? "", button.dataset.answer);
     case "steer": return addRunInstruction(id, overview.user.id);
     case "cancel": {
@@ -1333,6 +1449,15 @@ document.addEventListener("click", (event) => {
   if (!button || button.disabled) return;
   button.disabled = button.dataset.cmd !== "preview-artifact";
   void perform(button).catch(notice).finally(() => { button.disabled = false; });
+});
+matchMedia("(max-width: 730px)").addEventListener("change", ({ matches }) => {
+  if (!matches && root.querySelector(".layout.nav-open")) setNavigationOpen(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+  if (!root.querySelector(".layout.nav-open")) return;
+  event.preventDefault();
+  setNavigationOpen(false, true);
 });
 document.addEventListener("submit", (event) => {
   if (!(event.target instanceof HTMLFormElement) || !event.target.matches(".answer-form")) return;
