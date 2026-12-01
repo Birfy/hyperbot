@@ -1,0 +1,93 @@
+name: Hyperbot GAIA nightly
+
+on:
+  schedule:
+    - cron: '40 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hyperbot-gaia-validation
+  cancel-in-progress: false
+
+jobs:
+  gaia:
+    name: GAIA 2023 validation with DeepSeek and Chromium
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      HYPERBOT_GAIA_MODEL_MODE: live
+      HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL || 'deepseek-flash' }}
+      HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
+      HYPERBOT_GAIA_OFFICIAL_CONCURRENCY: "10"
+      HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/web-research-plugin.mjs
+      HYPERBOT_TEST_PYTHON: python
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set the protected evaluation directory
+        run: printf 'HYPERBOT_GAIA_OFFICIAL_DIR=%s/gaia-private\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Require authorized evaluation credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
+        run: |
+          for requirement in HF_TOKEN HYPERBOT_GAIA_MODEL_KEY DEEPSEEK_API_KEY; do
+            if [ -z "${!requirement}" ]; then
+              echo "::error::Missing repository secret for $requirement"
+              exit 1
+            fi
+          done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            packages/agent-core/worker/requirements.txt
+            tests/support/gaia-requirements.txt
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt -r tests/support/gaia-requirements.txt
+      - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
+      - run: pnpm build && pnpm build:chat
+      - name: Prepare the pinned authorized validation split and official scorer
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          umask 077
+          python tests/support/download-gaia.py "$HYPERBOT_GAIA_OFFICIAL_DIR"
+          python tests/support/gaia-official.py prepare "$HYPERBOT_GAIA_OFFICIAL_DIR"
+      - name: Run all 165 questions through the browser with the real model
+        env:
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
+        run: |
+          umask 077
+          if ! node --test apps/chat/test/gaia-official.browser.mjs > "$HYPERBOT_GAIA_OFFICIAL_DIR/browser.log" 2>&1; then
+            echo "::error::GAIA browser execution failed. Protected browser logs remain on the runner."
+            exit 1
+          fi
+      - name: Publish aggregate metrics and enforce the score gate
+        env:
+          HYPERBOT_GAIA_MIN_CORRECT: ${{ vars.HYPERBOT_GAIA_MIN_CORRECT }}
+        run: |
+          python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
+          python tests/support/check-gaia-gate.py "$HYPERBOT_GAIA_OFFICIAL_DIR/summary.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: gaia-validation-aggregate
+          path: ${{ runner.temp }}/gaia-private/summary.json
+          if-no-files-found: ignore
+      - name: Remove protected GAIA files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/gaia-private"

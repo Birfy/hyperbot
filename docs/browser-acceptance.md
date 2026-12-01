@@ -31,3 +31,20 @@ python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
 Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case receipts. The scorer publishes aggregate results and per-task status without including question text, answers or attachment contents.
 
 Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress against the default snippet search profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
+
+## CI coverage
+
+Every PR runs the headless unit and SDK suite, Chromium Chat and reference app system tests, real Linux desktop tests, and an isolated Docker sandbox job. The required-check gate waits for all four jobs. CI artifacts contain JUnit reports, the Node V8 coverage report, and synthetic browser recordings.
+
+| Capability | Deterministic coverage | End-to-end evidence |
+| --- | --- | --- |
+| Native search and public webpage reading | Fixture provider, denied addresses, budget, cancellation and repeated evidence | Agent Core model/tool round trip in `tests/web-search.test.mjs` |
+| Isolated computation and output | Missing files, invalid input, limits, timeout and no artifact on failure | Real Docker, CSV computation, non-root and network isolation, symlink rejection in `tests/sandbox.test.mjs` |
+| Attachment reading | Invalid documents, scoped artifact IDs, bounded pages and archive traversal | SDK/Agent Core PPTX, ZIP and audio-provider contract in `tests/attachment-reader.test.mjs` |
+| Conversation basics and recovery | Context, memory, approval, steering, failure codes and durable state | `tests/persistent-agent.test.mjs`, `tests/agent-run-limit.test.mjs`, and the numbered Chromium scenarios |
+| Groups and handoff | Routing permissions, child retries and delivery receipts | `tests/handoff.test.mjs`, `apps/chat/test/group-routing.test.mjs` and the reference Chat suite |
+| CUA, Composio and automation | Lifecycle, authorization, retries and failure handling | Real Linux desktops, reference Chat, and the trusted connection and group workflows |
+
+The feature matrix tracks behavioral coverage. The V8 report measures exercised JavaScript lines and branches. The live GAIA benchmark measures answer accuracy independently.
+
+The dedicated `Hyperbot GAIA nightly` workflow runs the pinned 165-question validation split at 18:40 UTC. Set repository secrets `HF_TOKEN` with approved GAIA dataset access and `HYPERBOT_GAIA_MODEL_KEY` for DeepSeek. A separate `DEEPSEEK_API_KEY` may be supplied for search. The workflow fails on missing credentials, incomplete runs, missing model usage, browser harness errors, or a score below `HYPERBOT_GAIA_MIN_CORRECT` if configured. The public workflow publishes the aggregate JSON only. Gated questions, per-question answers, logs and recordings stay in the runner's private directory.
