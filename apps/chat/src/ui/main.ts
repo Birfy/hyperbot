@@ -975,6 +975,8 @@ function renderGroup(current: Thread, messages: Iterable<Message | GroupMessage>
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
         ${message.artifacts?.map((file) => fileLink(file, has("group-artifacts"))).join("") ?? ""}
         ${quoteAction(message)}
+        ${message.routing?.kind === "quiet" && mine ? '<small class="byline">No Bot assigned</small>' : ""}
+        ${message.routing?.kind === "coordinator" ? `<small class="byline">Coordinator · ${h(nameOf(message.routing.botIds[0]))}</small>` : ""}
         ${runs.map((run) => runCard(current, run, mine)).join("")}</div></div></article>`;
   }).join("");
 }

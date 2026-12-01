@@ -1,28 +1,29 @@
 import { randomUUID } from "node:crypto";
-import type { ArtifactReference, Conversation, ConversationDetails, ConversationMember, Group, MemberKind,
+import type { ArtifactReference, Conversation, ConversationDetails, ConversationMember, Group, GroupRouteDecision, MemberKind,
   Message, MessageEvent, MessageQuote } from "@hyperbot/contracts";
 import type { Sqlite } from "./database.js";
 
-type MessageRow = Omit<Message, "mentionedBotIds" | "artifacts" | "authorSubjectKind" | "replyTo"> & {
-  mentionedBotIds: string; attachments: string; authorIsService: number; quote: string | null;
+type MessageRow = Omit<Message, "mentionedBotIds" | "artifacts" | "authorSubjectKind" | "replyTo" | "routing"> & {
+  mentionedBotIds: string; attachments: string; authorIsService: number; quote: string | null; routeDecision: string | null;
 };
 type MessageInput = Pick<Message, "conversationId" | "authorKind" | "authorId" | "authorName" | "text">
   & { mentionedBotIds?: string[]; key?: string | null; runId?: string | null;
-    source?: Message["source"]; artifacts?: ArtifactReference[]; replyToMessageId?: string };
+    source?: Message["source"]; artifacts?: ArtifactReference[]; replyToMessageId?: string; routing?: GroupRouteDecision };
 
 const messageColumns = `id, conversation_id AS conversationId, author_kind AS authorKind, author_id AS authorId,
-  author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId, attachments,
+  author_name AS authorName, source, text, mentions AS mentionedBotIds, at, run_id AS runId, attachments, group_route AS routeDecision,
   author_kind = 'user' AND EXISTS (SELECT 1 FROM users
     WHERE id = messages.author_id AND principal_kind = 'service') AS authorIsService,
   (SELECT json_object('messageId', q.id, 'authorName', q.author_name, 'text', substr(q.text, 1, 480))
     FROM messages q WHERE q.id = messages.reply_to_id AND q.conversation_id = messages.conversation_id
       AND q.sequence < messages.sequence) AS quote`;
 
-function decode({ attachments, mentionedBotIds, authorIsService, quote, ...row }: MessageRow): Message {
+function decode({ attachments, mentionedBotIds, authorIsService, quote, routeDecision, ...row }: MessageRow): Message {
   const artifacts = JSON.parse(attachments) as ArtifactReference[];
   return { ...row, mentionedBotIds: JSON.parse(mentionedBotIds) as string[],
     ...(authorIsService ? { authorSubjectKind: "service" } : {}), ...(artifacts.length ? { artifacts } : {}),
-    ...(quote ? { replyTo: JSON.parse(quote) as MessageQuote } : {}) };
+    ...(quote ? { replyTo: JSON.parse(quote) as MessageQuote } : {}),
+    ...(routeDecision ? { routing: JSON.parse(routeDecision) as GroupRouteDecision } : {}) };
 }
 
 const privateConversations = `SELECT id, bot_id AS botId FROM conversations WHERE kind = 'private' AND bot_id = ?
@@ -146,12 +147,12 @@ export class ConversationStore {
   }
 
   insert({ conversationId, authorKind, authorId, authorName, text, mentionedBotIds = [], key = null, runId = null,
-    source = "chat", artifacts = [], replyToMessageId }: MessageInput): Message {
+    source = "chat", artifacts = [], replyToMessageId, routing }: MessageInput): Message {
     const row = this.db.get<MessageRow>(`
-      INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments, reply_to_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${messageColumns}
+      INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, text, mentions, at, request_key, run_id, source, attachments, reply_to_id, group_route)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${messageColumns}
     `, randomUUID(), conversationId, authorKind, authorId, authorName, text, JSON.stringify(mentionedBotIds), new Date().toISOString(),
-    key, runId, source, JSON.stringify(artifacts), replyToMessageId ?? null)!;
+    key, runId, source, JSON.stringify(artifacts), replyToMessageId ?? null, routing ? JSON.stringify(routing) : null)!;
     this.db.eventChanged(`messages:${conversationId}`);
     return decode(row);
   }

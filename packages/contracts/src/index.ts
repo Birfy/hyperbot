@@ -243,6 +243,9 @@ export type ComputerInput =
   | { type: "key"; keys: string[] }
   | { type: "text"; text: string }
   | { type: "open_url"; url: string };
+export type GroupRouteDecision =
+  | { kind: "quiet"; botIds: [] }
+  | { kind: "respond" | "multiple" | "coordinator"; botIds: string[] };
 export interface MessageQuote { messageId: string; authorName: string; text: string }
 export interface Message {
   id: string;
@@ -254,6 +257,7 @@ export interface Message {
   source?: "chat" | "webhook" | "schedule" | "composio" | "artifact";
   text: string;
   mentionedBotIds: string[];
+  routing?: GroupRouteDecision;
   replyTo?: MessageQuote;
   artifacts?: ArtifactReference[];
   at: string;

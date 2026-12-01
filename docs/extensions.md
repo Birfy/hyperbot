@@ -324,3 +324,9 @@ Set the profile’s `disableFeatures` array. Supported values are `group-chat`, 
 The [web research extension](../examples/web-research-plugin.mjs) combines a replaceable search provider with Agent Core's webpage text extraction. Enable `web_search` and `fetch_webpage` for the Bot. The worker accepts public HTTP or HTTPS pages and verifies each redirect and DNS connection before reading text. The tool supplies the final source URL and marks the extracted content as untrusted evidence.
 
 Enable the variant with `webSearchToolPlugin({ nativeReader: true })`. Set `searchQueries` and `fetchedPages` in the profile to adjust the independent research budgets. The plugin deduplicates results within an active run and reports new sources and remaining retrieval opportunities. Other tool categories keep their regular behavior.
+
+### Group routing
+
+Add `examples/group-routing-plugin.mjs` to an application profile to route unmentioned human group messages. It replies through the quoted Bot when it is still a member, or picks the first Bot in group order. Pass `fallback: "quiet"` to require a quote or a match in your policy.
+
+`groupRoutingPlugin({ select })` lets an extension choose silence, one Bot, several Bots, or one coordinator. Its callback is synchronous and receives the message and current Bot names and IDs. Each selected Bot runs through the normal Agent Core execution path. A coordinator selection designates one initial recipient. The decision is stored with the message and survives retries and restarts. Explicit mentions take precedence and go directly to the named group members.

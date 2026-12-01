@@ -1,4 +1,4 @@
-import type { ArtifactReference, Group, GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, MemberKind, Message } from "@hyperbot/contracts";
+import type { ArtifactReference, Group, GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRouteDecision, MemberKind, Message } from "@hyperbot/contracts";
 import type { ConversationStore } from "./conversations.js";
 import type { Sqlite } from "./database.js";
 
@@ -96,9 +96,9 @@ export class GroupStore {
 
   insert(groupId: string, authorKind: MemberKind, authorId: string, authorName: string, text: string,
          mentionedBotIds: string[], key: string | null, runId: string | null, source: GroupMessage["source"] = "chat",
-         artifacts: ArtifactReference[] = [], replyToMessageId?: string): GroupMessage {
+         artifacts: ArtifactReference[] = [], replyToMessageId?: string, routing?: GroupRouteDecision): GroupMessage {
     const message = groupMessage(this.conversations.insert({ conversationId: groupId, authorKind, authorId, authorName,
-      text, mentionedBotIds, key, runId, source, artifacts, replyToMessageId }));
+      text, mentionedBotIds, key, runId, source, artifacts, replyToMessageId, routing }));
     this.addEvent(groupId, { type: "group.message.created", message }, message.at);
     return message;
   }
