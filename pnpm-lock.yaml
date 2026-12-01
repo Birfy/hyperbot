@@ -311,6 +311,21 @@ importers:
 
   packages/runtime: {}
 
+  packages/sandbox:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/sdk:
     dependencies:
       '@hyperbot/contracts':
