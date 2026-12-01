@@ -37,9 +37,17 @@ jobs:
           node --test tests/release/minimal-install.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
-      - run: |
-          node --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=base-results.xml tests/*.test.mjs
+      - name: Run Python boundary unit tests
+        run: |
+          python tests/support/check-gaia-gate.test.py
+          python tests/support/worker-readers.test.py
+      - name: Run unit and SDK system tests with V8 coverage
+        run: |
+          set -o pipefail
+          node --experimental-test-coverage --test-coverage-include="packages/**/dist/**/*.js" \
+            --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=base-results.xml tests/*.test.mjs \
+            | tee unit-sdk-coverage.txt
         env:
           HYPERBOT_TEST_PYTHON: python
       - name: Verify latency on the headless baseline
@@ -50,7 +58,9 @@ jobs:
         if: ${{ always() }}
         with:
           name: base-test-results
-          path: base-results.xml
+          path: |
+            base-results.xml
+            unit-sdk-coverage.txt
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
@@ -85,11 +95,17 @@ jobs:
       - run: pnpm build
       - run: pnpm build:chat
       - run: pnpm build:task
-      - run: pnpm test:chat
+      - name: Record Chat system tests
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=chat-results.xml apps/chat/test/*.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/chat/recorded
-      - run: pnpm test:task
+      - name: Run reference Task application system tests
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=task-results.xml examples/task-app/test/*.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -97,21 +113,52 @@ jobs:
         with:
           name: reference-application-browser-evidence
           path: |
+            chat-results.xml
+            task-results.xml
             test-results/chat/
             test-results/task/
+          if-no-files-found: ignore
+
+  sandbox:
+    name: Python sandbox system tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: docker pull python:3.12-slim-bookworm
+      - run: pnpm build
+      - name: Verify sandbox against real Docker
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=sandbox-results.xml tests/sandbox.test.mjs
+        env:
+          HYPERBOT_TEST_REAL_SANDBOX: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: sandbox-system-test-results
+          path: sandbox-results.xml
           if-no-files-found: ignore
 
   required-checks:
     name: Hyperbot required checks
     runs-on: ubuntu-latest
-    needs: [base, desktops, reference-chat]
+    needs: [base, desktops, reference-chat, sandbox]
     if: ${{ always() }}
     steps:
       - env:
           BASE: ${{ needs.base.result }}
           DESKTOPS: ${{ needs.desktops.result }}
           REFERENCE: ${{ needs.reference-chat.result }}
+          SANDBOX: ${{ needs.sandbox.result }}
         run: |
-          printf '| Check | Result |\n| --- | --- |\n| Base | %s |\n| Desktop | %s |\n| Reference apps | %s |\n' \
-            "$BASE" "$DESKTOPS" "$REFERENCE" >> "$GITHUB_STEP_SUMMARY"
-          test "$BASE" = success && test "$DESKTOPS" = success && test "$REFERENCE" = success
+          printf '| Check | Result |\n| --- | --- |\n| Base | %s |\n| Desktop | %s |\n| Reference apps | %s |\n| Isolated sandbox | %s |\n' \
+            "$BASE" "$DESKTOPS" "$REFERENCE" "$SANDBOX" >> "$GITHUB_STEP_SUMMARY"
+          test "$BASE" = success && test "$DESKTOPS" = success && test "$REFERENCE" = success && test "$SANDBOX" = success

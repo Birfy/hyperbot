@@ -1,0 +1,64 @@
+"""Unit tests for native-reader boundaries without networking or credentials."""
+
+import asyncio
+from io import BytesIO
+from pathlib import Path
+import socket
+import stat
+import sys
+import unittest
+from unittest.mock import AsyncMock, patch
+from zipfile import ZipFile, ZipInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
+from attachment_parser import readable_member, read_zip
+from webpage_reader import PublicResolver, public_address, public_url
+
+
+class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_dns_answers_are_rejected(self):
+        loop = asyncio.get_running_loop()
+        good = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))
+        private = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("10.0.0.1", 443))
+        resolver = PublicResolver()
+        with patch.object(loop, "getaddrinfo", new=AsyncMock(return_value=[good, private])):
+            with self.assertRaisesRegex(OSError, "Non-public DNS"):
+                await resolver.resolve("example.com", 443)
+        with patch.object(loop, "getaddrinfo", new=AsyncMock(return_value=[good])):
+            result = await resolver.resolve("example.com", 443)
+        self.assertEqual([(item["host"], item["port"]) for item in result], [("8.8.8.8", 443)])
+
+    def test_unsafe_targets_are_rejected_before_fetching(self):
+        for address in ("127.0.0.1", "169.254.169.254", "224.0.0.9", "fe80::1", "::ffff:192.168.10.2"):
+            with self.subTest(address=address):
+                self.assertFalse(public_address(address))
+        for url in ("file:///etc/hosts", "http://localhost:81", "https://abc@example.com",
+                    "https://127.0.0.1", "https://[::ffff:127.0.0.1]", "https://example.com/with space"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                public_url(url)
+        public_url("https://example.com/")
+        public_url("http://8.8.8.8:80")
+
+    async def test_archive_selection_has_strict_paths_and_allowed_formats(self):
+        raw = BytesIO()
+        with ZipFile(raw, "w") as archive:
+            archive.writestr("records/deck.txt", "expected")
+            archive.writestr("records/binary.bin", b"private input")
+            archive.writestr("../outside.txt", "unavailable")
+            alias = ZipInfo("records/alias.txt")
+            alias.create_system = 3
+            alias.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(alias, "/etc/hosts")
+        self.assertIn("records/deck.txt", await read_zip(raw.getvalue(), None))
+        self.assertNotIn("records/alias.txt", await read_zip(raw.getvalue(), None))
+        self.assertEqual(await read_zip(raw.getvalue(), "records/deck.txt"), "expected")
+        self.assertIn("unavailable", await read_zip(raw.getvalue(), "../outside.txt"))
+        self.assertIn("unavailable", await read_zip(raw.getvalue(), "records/alias.txt"))
+        self.assertIn("unsupported format", await read_zip(raw.getvalue(), "records/binary.bin"))
+        for path in ("a//b.txt", "folder/./a.txt", "C:/file.txt", "folder\\file.txt", "/etc/hosts", "x\nfile.txt"):
+            with self.subTest(path=path):
+                self.assertFalse(readable_member(ZipInfo(path)))
+
+
+if __name__ == "__main__":
+    unittest.main()

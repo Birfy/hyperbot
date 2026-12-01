@@ -58,6 +58,44 @@ test("sandbox tools stage only authorized input, and file delivery uses a write 
   assert.equal(Buffer.from(exported.artifact.bytes).toString(), "answer");
 });
 
+test("sandbox rejects malformed input and never publishes failed, missing or excessive output", async t => {
+  const calls = [];
+  const runner = {
+    id: "sandbox-limit-fixture", version: "1", provides: [sandboxRunnerService],
+    activate(host) {
+      host.provide(sandboxRunnerService, {
+        id: "sandbox-limit-fixture",
+        async run({ code }) {
+          calls.push(code);
+          if (code === "unavailable") throw new Error("backend failed");
+          const failed = code === "failed";
+          const file = code === "excessive" ? Buffer.alloc(256 * 1024 + 1).toString("base64") : undefined;
+          return { status: code === "timeout" ? "timed_out" : "completed",
+            exitCode: failed ? 1 : code === "timeout" ? null : 0, stdout: "", stderr: "", file };
+        },
+      });
+    },
+  };
+  const tools = await provider(t, runner);
+  const check = async (name, params, expected) => {
+    const result = await tools.execute(name, params, scope);
+    assert.equal(JSON.parse(result.content).status, expected);
+    assert.equal(result.artifact, undefined);
+  };
+  await check("sandbox_python", { code: 123 }, "invalid_request");
+  await check("sandbox_python", { code: "x".repeat(12_001) }, "invalid_request");
+  await check("sandbox_python", { code: "x", artifact_ids: [input, input] }, "invalid_artifact_ids");
+  await check("sandbox_python_file", { code: "x", filename: "../out" }, "invalid_request");
+  assert.deepEqual(calls, []);
+  for (const [code, status] of [["failed", "completed"], ["missing", "output_unavailable"], ["excessive", "output_unavailable"],
+    ["timeout", "timed_out"], ["unavailable", "sandbox_unavailable"]]) {
+    await check("sandbox_python_file", { code, filename: "result.txt" }, status);
+  }
+  await assert.rejects(() => tools.execute("sandbox_python", { code: "must not run" },
+    { ...scope, signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert(!calls.includes("must not run"));
+});
+
 test("a real isolated Python container calculates from an uploaded CSV and returns a file", {
   timeout: 55_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
 }, async t => {
@@ -74,4 +112,12 @@ test("a real isolated Python container calculates from an uploaded CSV and retur
   ].join("\n") }, { ...scope, signal: AbortSignal.timeout(40_000) });
   assert.equal(JSON.parse(result.content).stdout.trim(), "10");
   assert.equal(Buffer.from(result.artifact.bytes).toString(), "10");
+  const noFile = await tools.execute("sandbox_python_file", { filename: "report.txt", code: [
+    "from pathlib import Path", "import os",
+    "assert os.geteuid() != 0",
+    "assert set(os.listdir('/sys/class/net')) <= {'lo'}",
+    "Path('output/report.txt').symlink_to('/etc/hostname')",
+  ].join("\n") }, { ...scope, signal: AbortSignal.timeout(40_000) });
+  assert.equal(noFile.artifact, undefined);
+  assert.notEqual(JSON.parse(noFile.content).status, "sandbox_unavailable");
 });
