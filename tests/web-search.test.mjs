@@ -7,10 +7,69 @@ import { join } from "node:path";
 import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
-import { deepSeekSearchPlugin, webSearchService } from "../packages/web-search/dist/index.js";
+import { agentServices, toolServices } from "../packages/core/dist/index.js";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { deepSeekSearchPlugin, webSearchService, webSearchToolPlugin } from "../packages/web-search/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 import { writeProfile } from "./support/profiles.mjs";
+
+test("native research reuses a run's evidence and gives search and reading separate limits", async t => {
+  const firstUrl = "https://example.net/research";
+  let queried = 0;
+  let read = 0;
+  const fixtures = {
+    id: "research-fixtures", version: "1", provides: [agentServices.runtime, webSearchService],
+    activate(host) {
+      host.provide(agentServices.runtime, {
+        async readWebpage(url) {
+          read++;
+          return { status: "ok", url, title: "Source", text: "Evidence", truncated: false };
+        },
+      });
+      host.provide(webSearchService, {
+        id: "fixture",
+        async search() {
+          queried++;
+          return { status: "ok", sources: [{ url: firstUrl, title: "Source", snippet: "Excerpt", date: "" }] };
+        },
+      });
+    },
+  };
+  const host = await activatePlugins([fixtures, webSearchToolPlugin({ nativeReader: true, searchQueries: 1, fetchedPages: 1 })]);
+  t.after(() => host.close());
+  const [{ value: provider }] = host.collect(toolServices.registered);
+  const context = { runId: randomUUID(), signal: AbortSignal.timeout(3_000) };
+  const execute = async (name, input, active = context) => JSON.parse((await provider.execute(name, input, active)).content);
+  const first = await execute("web_search", { queries: ["Find the source"] });
+  assert.equal(first.research.newSources, 1);
+  const repeat = await execute("web_search", { queries: ["find  the source"] });
+  assert.equal(repeat.research.reusedQueries, 1);
+  assert.equal(repeat.research.newSources, 0);
+  assert.equal((await execute("web_search", { queries: ["Another query"] })).status, "retrieval_budget_exhausted");
+  assert.equal(queried, 1);
+  assert.equal((await execute("fetch_webpage", { url: firstUrl })).untrustedPage.text, "Evidence");
+  assert.equal((await execute("fetch_webpage", { url: firstUrl + "#section" })).reused, true);
+  assert.equal((await execute("fetch_webpage", { url: "https://example.com" })).status, "retrieval_budget_exhausted");
+  assert.equal(read, 1);
+  await execute("web_search", { queries: ["Find the source"] }, { ...context, runId: randomUUID() });
+  assert.equal(queried, 2);
+});
+
+test("native webpage reader refuses non-public URLs before extraction", { timeout: 15_000 }, async t => {
+  const token = randomUUID();
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: token, HYPERBOT_MODEL: "fixture",
+    HYPERBOT_MODEL_URL: "https://example.com", HYPERBOT_MODEL_KEY: "fixture",
+  }, "Hyperbot worker listening at ");
+  const reader = new WorkerRuntime(new URL(worker.address), token);
+  const signal = AbortSignal.timeout(3_000);
+  for (const url of ["http://127.0.0.1/", "http://localhost/", "https://user:pass@example.com/"]) {
+    const result = await reader.readWebpage(url, signal);
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.text, "");
+  }
+});
 
 test("DeepSeek search uses the configured endpoint and current credential", async (t) => {
   const sent = [];

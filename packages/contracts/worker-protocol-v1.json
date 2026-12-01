@@ -3462,6 +3462,88 @@
       "title": "Turn",
       "type": "object"
     },
+    "WebpageReadReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "title": "Url",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 160,
+          "title": "Title",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 7000,
+          "title": "Text",
+          "type": "string"
+        },
+        "truncated": {
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "status",
+        "url",
+        "title",
+        "text",
+        "truncated"
+      ],
+      "title": "WebpageReadReply",
+      "type": "object"
+    },
+    "WebpageReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "url"
+      ],
+      "title": "WebpageReadRequest",
+      "type": "object"
+    },
     "WorkerAnswer": {
       "additionalProperties": false,
       "properties": {

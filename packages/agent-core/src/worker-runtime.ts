@@ -12,6 +12,7 @@ const REQUEST_SCHEMA = {
   "recall-memory": "MemoryRecallRequest",
   "load-skill": "SkillLoadRequest",
   "read-attachment": "AttachmentReadRequest",
+  "read-webpage": "WebpageReadRequest",
   "mcp-discover": "McpDiscoverRequest",
   "mcp-call": "McpCallRequest",
   "mcp-discover-resources": "McpResourceDiscoverRequest",
@@ -132,6 +133,17 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const result: unknown = await response.json();
     if (!isWorkerMessage("SkillLoadReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core Skill reply");
     return { description: result.description, content: result.content, ...(result.resources && { resources: result.resources }) };
+  }
+
+  async readWebpage(url: string, signal: AbortSignal) {
+    const runId = randomUUID();
+    const response = await this.send("read-webpage", { protocol: 1, runId, url }, undefined, undefined, false, signal);
+    const reply: unknown = await response.json();
+    if (!response.ok || !isWorkerMessage("WebpageReadReply", reply) || reply.runId !== runId) {
+      throw new Error("Invalid Agent Core webpage reply");
+    }
+    const { status, url: source, title, text, truncated } = reply;
+    return { status, url: source, title, text, truncated };
   }
 
   async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal) {
@@ -312,7 +324,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
     const deadline = AbortSignal.timeout(path === "execute" || path === "resume" ? this.timeout
-      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
+      : path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 15_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
         : path === "mcp-call" || path === "mcp-read-resource" ? 23_000
         : path === "mcp-discover" || path === "mcp-discover-resources" ? 13_000
         : path === "continuation" && executionId ? 8_000 : 2_000);

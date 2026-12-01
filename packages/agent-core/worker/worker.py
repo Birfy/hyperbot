@@ -32,7 +32,7 @@ from worker_protocol import (
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection,
     ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
     McpResourceDiscoverRequest, McpResourceDiscoverReply, McpResourceReadRequest,
-    WorkerAnswer, WorkerError, WorkerPause,
+    WebpageReadReply, WebpageReadRequest, WorkerAnswer, WorkerError, WorkerPause,
 )
 
 LOGGER = logging.getLogger("hyperbot.worker")
@@ -397,6 +397,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/recall-memory": (MemoryRecallRequest, None),
             "/internal/v1/load-skill": (SkillLoadRequest, None),
             "/internal/v1/read-attachment": (AttachmentReadRequest, None),
+            "/internal/v1/read-webpage": (WebpageReadRequest, None),
             "/internal/v1/mcp-discover": (McpDiscoverRequest, None),
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/mcp-discover-resources": (McpResourceDiscoverRequest, None),
@@ -461,6 +462,10 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     self.send_error_reply(400, "invalid_skill")
                     return
                 response = SkillLoadReply(protocol=1, runId=request.runId, **result)
+            elif isinstance(request, WebpageReadRequest):
+                from webpage_reader import read_webpage
+                page = self.await_worker(read_webpage(request.url), 13)
+                response = WebpageReadReply(protocol=1, runId=request.runId, **page)
             elif isinstance(request, AttachmentReadRequest):
                 from attachment_parser import read_attachment
                 page = self.await_worker(asyncio.wait_for(read_attachment(request), timeout=18), 19)

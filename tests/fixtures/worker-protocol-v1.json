@@ -1,4 +1,6 @@
 [
+  {"name":"native webpage request","schema":"WebpageReadRequest","value":{"protocol":1,"runId":"web-1","url":"https://example.com/"},"valid":true},
+  {"name":"native webpage reports empty unavailability","schema":"WebpageReadReply","value":{"protocol":1,"runId":"web-1","status":"unavailable","url":"https://example.com/","title":"","text":"","truncated":false},"valid":true},
   {"name":"MCP stdio endpoint carries explicit command arguments","schema":"McpDiscoverRequest","value":{"protocol":1,"runId":"stdio-1","server":{"name":"local","transport":"stdio","command":"/usr/bin/node","args":["server.mjs"],"env":{"MODE":"fixture"}},"names":["read"]},"valid":true},
   {"name":"MCP stdio endpoint rejects HTTP authorization","schema":"McpDiscoverRequest","value":{"protocol":1,"runId":"stdio-1","server":{"name":"local","transport":"stdio","command":"/usr/bin/node","authorization":"private"},"names":["read"]},"valid":false},
   {"name":"SSE resource listing request","schema":"McpResourceDiscoverRequest","value":{"protocol":1,"runId":"resources-1","server":{"name":"notes","transport":"sse","url":"https://example.com/sse"},"uris":["memo://fixture/notes"]},"valid":true},
