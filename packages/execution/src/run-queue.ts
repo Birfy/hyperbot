@@ -89,6 +89,7 @@ export class Queue {
     private steeringPolicy?: SteeringPolicy,
     private replyPacing?: ExecutionRequest["replyPacing"],
     private nativeWindowTokens?: number,
+    private nativeFinalization?: "final_answer",
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -366,7 +367,8 @@ export class Queue {
         : error instanceof RunHooksChanged ? "run_hooks_changed"
         : error instanceof SteeringUnavailable ? "steering_unavailable"
         : error instanceof UnknownToolOutcome ? "tool_outcome_unknown" : error instanceof ContinuationUnavailable
-        ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code : "execution_failed";
+        ? "continuation_unavailable" : error instanceof WorkerInterrupted || error instanceof ComputerBackendChanged ? error.code
+        : this.store.nativeAgentFailure(run) ?? "execution_failed";
       this.report(error, run.id, code, stage);
       this.offered.delete(run.id);
       if (error instanceof WorkerInterrupted) {
@@ -455,6 +457,7 @@ export class Queue {
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
       ...(this.replyPacing && { replyPacing: this.replyPacing }),
       ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
+      ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,

@@ -1880,6 +1880,10 @@ export class Store implements MemoryStore {
     return this.agentState.completedReply(claim, claim.leaseId);
   }
 
+  nativeAgentFailure(claim: ClaimedRun) {
+    return this.agentState.failure(claim, claim.leaseId);
+  }
+
   hasNativePause(run: Run, executionId: string): boolean {
     return this.agentState.hasPause(run, executionId);
   }

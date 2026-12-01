@@ -7,8 +7,9 @@ export function failureStage(error: string, fallback: RunFailureStage = "executi
     case "execution_authorization_revoked": return "authorization";
     case "action_expired": return "human_input";
     case "tool_outcome_unknown": return "tool";
+    case "agent_iteration_limit": return "execution";
     case "handoff_invalid": case "handoff_bot_unavailable": case "handoff_policy_denied": return "handoff";
-    case "context_compressor_fallback": case "memory_retriever_fallback":
+    case "agent_context_unfit": case "context_compressor_fallback": case "memory_retriever_fallback":
     case "memory_context_unavailable": case "input_artifact_context_unavailable": case "run_hooks_changed": return "context";
     case "computer_backend_changed": return "tool";
     case "host_restarted": case "worker_disconnected": case "worker_timeout": case "worker_unavailable":

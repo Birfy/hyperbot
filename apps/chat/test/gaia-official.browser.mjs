@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { awaitOfficialRun, evidenceOutcomes } from "../../../tests/support/gaia-run-evidence.mjs";
 import test from "node:test";
 import { chromium } from "playwright";
 import { maxUploadBytes } from "../../../packages/contracts/dist/index.js";
@@ -16,31 +17,15 @@ import { createChatApp } from "../dist/server.js";
 
 const root = resolve(process.env.HYPERBOT_GAIA_OFFICIAL_DIR || "test-results/gaia-official");
 process.env.HYPERBOT_BROWSER_RECORDINGS = join(root, "browser");
-const terminals = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
-
-async function awaitRun(client, id) {
-  const signal = AbortSignal.timeout(115_000);
-  while (!signal.aborted) {
-    const run = await client.getRun(id);
-    if (terminals.has(run.state)) return run;
-    if (run.state === "waiting_user" || run.state === "waiting_computer") {
-      await client.cancelRun(id, run.attempt);
-      throw new Error(run.state);
-    }
-    await sleep(500);
-  }
-  await client.cancelRun(id).catch(() => {});
-  throw new Error("run_deadline");
-}
-
 async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, dbPath }) {
-  const recording = await recordedContext(browser, entry.id);
-  const page = await recording.context.newPage();
-  page.setDefaultTimeout(15_000);
+  let recording;
   const result = { id: entry.id, level: entry.level, state: "harness_error", answer: null, attachment: Boolean(entry.file) };
   const started = Date.now();
   let stage = "open_chat";
   try {
+    recording = await recordedContext(browser, entry.id);
+    const page = await recording.context.newPage();
+    page.setDefaultTimeout(15_000);
     const conversation = await client.createConversation(botId);
     await page.goto(`${chatUrl}/#bot/${botId}/${conversation.id}`);
     await page.getByLabel("Access key").fill(accessKey);
@@ -67,14 +52,14 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
     assert.equal(runs.length, 1, "unexpected_dispatch_count");
     result.runId = runs[0].id;
     stage = "wait_for_run";
-    const run = await awaitRun(client, result.runId);
+    const run = await awaitOfficialRun(client, result.runId);
     result.state = run.state;
     result.answer = run.output;
     result.error = run.error;
     if (run.state === "succeeded") {
       const reply = page.locator(`[data-run-anchor="${run.id}"] .line.answer .message-text:not([data-stream-output])`);
       const rendered = await reply.first().textContent({ timeout: 7_000 }).catch(() => null);
-      result.browserVerified = rendered?.trim() === run.output?.trim();
+      result.browserVerified = typeof rendered === "string" && rendered.trim() === run.output?.trim();
       await sleep(650);
     }
   } catch (error) {
@@ -85,13 +70,19 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
   } finally {
     if (result.runId) {
       result.usage = (await client.runUsage(result.runId).catch(() => undefined))?.totals;
-      const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        result.tools = db.prepare("SELECT name, status FROM tool_calls WHERE run_id = ? ORDER BY rowid").all(result.runId);
-      } finally { db.close(); }
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const receipts = db.prepare("SELECT name, status, content FROM tool_calls WHERE run_id = ? ORDER BY rowid").all(result.runId);
+          result.tools = receipts.map(({ name, status }) => ({ name, status }));
+          result.evidence = evidenceOutcomes(result, receipts);
+        } finally { db.close(); }
+      } catch {
+        result.evidenceError = "receipt_store_unavailable";
+      }
     }
     result.elapsedMs = Date.now() - started;
-    await recording.close().catch(error => { result.recordingError = error.name; });
+    await recording?.close().catch(error => { result.recordingError = error.name; });
   }
   const filename = join(root, "outcomes", `${entry.id}.json`);
   await writeFile(filename + ".tmp", JSON.stringify(result));

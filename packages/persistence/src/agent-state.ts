@@ -56,6 +56,26 @@ export class AgentState {
     return value(payload, "status") === "completed" ? this.replyForOutputs(run, executionId, value(payload, "output_refs")) : undefined;
   }
 
+  failure(run: Pick<ClaimedRun, "id">, executionId: string): "agent_context_unfit" | "agent_iteration_limit" | undefined {
+    const ending = this.db.get<{ proposal: string }>(`
+      SELECT proposal FROM agent_events WHERE run_id = ? AND execution_id = ?
+        AND type IN ('execution.paused', 'execution.final')
+      ORDER BY local_seq DESC LIMIT 1`, run.id, executionId);
+    if (!ending) return undefined;
+    const event: unknown = JSON.parse(ending.proposal);
+    const payload = value(event, "payload");
+    if (value(event, "event_type") === "execution.paused") {
+      const reason = value(payload, "reason");
+      if (reason === "context_unfit") return "agent_context_unfit";
+      if (reason === "error" && value(payload, "detail") === "Max iterations reached without completion") {
+        return "agent_iteration_limit";
+      }
+    } else if (value(payload, "status") === "failed"
+      && value(payload, "reason") === "Max iterations reached without completion") {
+      return "agent_iteration_limit";
+    }
+  }
+
   sessionId(run: Pick<ClaimedRun, "id" | "attempt">): string {
     const saved = this.db.get<{ session_id: string | null }>(
       "SELECT session_id FROM agent_requests WHERE run_id = ? AND attempt = ?", run.id, run.attempt ?? 0);

@@ -687,6 +687,19 @@
           "default": null,
           "title": "Steeringrevision"
         },
+        "nativeFinalization": {
+          "anyOf": [
+            {
+              "const": "final_answer",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nativefinalization"
+        },
         "nativeWindowTokens": {
           "anyOf": [
             {

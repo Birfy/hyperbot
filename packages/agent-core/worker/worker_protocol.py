@@ -294,6 +294,7 @@ class ExecutionRequest(RunRequest):
     agentHost: AgentHostGrant | None = None
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    nativeFinalization: Literal["final_answer"] | None = None
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
 
 

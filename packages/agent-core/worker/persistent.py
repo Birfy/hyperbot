@@ -40,6 +40,7 @@ from worker_protocol import HOST_REPLIES, HostRequest
 
 HOST_GATE = "hyperbot_host_tools"
 RESUME_WINDOW = "hyperbot_resume_window"
+EVIDENCE_FINALIZATION = "hyperbot_evidence_finalization"
 IMAGE_REFERENCE = re.compile(r"hyperbot-tool-image:([a-zA-Z0-9_-]+):([0-9a-f]{64})")
 
 
@@ -114,12 +115,22 @@ class ResumeWindowRail(DeepAgentRail):
             await manager.after_react_iteration(self.control)
 
 
+class EvidenceFinalizationRail(DeepAgentRail):
+    def init(self, agent):
+        # The published rail is part of the PersistentAgent fingerprint. Configure
+        # Agent Core's own final model call in both the current and derived config.
+        agent.deep_config.on_max_iterations = "final_answer"
+        if agent.react_agent is not None:
+            agent.react_agent.config.on_max_iterations = "final_answer"
+
+
 def build_host_gate(params, context):
     return HostToolGate(params["names"], *context.extras[HOST_GATE])
 
 
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
+register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -295,6 +306,8 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
             "enabled_features": {"construction", "window_management"},
             "context_engine_config": {"context_window_tokens": request.nativeWindowTokens},
         }
+    if tools and request.nativeFinalization == "final_answer":
+        rails.append(RailSpec(type=EVIDENCE_FINALIZATION, params={}))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
                                max_iterations=12 if tools else 4, tools=tools, rails=rails or None, **window)
