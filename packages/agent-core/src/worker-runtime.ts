@@ -146,10 +146,10 @@ export class WorkerRuntime implements AgentCoreRuntime {
     return { status, url: source, title, text, truncated };
   }
 
-  async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal) {
+  async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string) {
     const runId = randomUUID();
     const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-    const response = await this.send("read-attachment", { protocol: 1, runId, format, data, offset }, undefined, undefined, false, signal);
+    const response = await this.send("read-attachment", { protocol: 1, runId, format, data, offset, ...(member === undefined ? {} : { member }) }, undefined, undefined, false, signal);
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("AttachmentReadReply", result) || result.runId !== runId

@@ -49,7 +49,12 @@ export class AttachmentTools implements ScopedToolProvider {
     if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];
     return [this.reader ? {
       binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
-      definition: { ...readArtifact, description: "Inspect an explicitly attached image or extract text from an attached file by ID. Use this before opening the attachment on the desktop. If next_offset is set, call again at that offset. Use computer_stage_artifact when available for unsupported binary files." },
+      definition: { ...readArtifact,
+        description: "Inspect an attached image or read a file by ID, including PDF, DOCX, XLSX, PPTX, ZIP, MP3, and WAV. A ZIP lists its entries by default. To read one supported ZIP file, pass its exact path as member. If next_offset is set, continue at that offset with the same member. Use the desktop for unsupported files.",
+        parameters: { ...readArtifact.parameters, properties: { ...readArtifact.parameters.properties,
+          member: { type: "string", minLength: 1, maxLength: 512, pattern: "^[^\\x00-\\x1f\\x7f]+$" },
+        } },
+      },
     } : { binding: "read-input-artifact", definition: readArtifact }];
   }
 
@@ -61,6 +66,10 @@ export class AttachmentTools implements ScopedToolProvider {
     const { id, name, size, mediaType } = file;
     const reference = Object.freeze({ id, name, size, mediaType });
     const reader = !isArtifactImage(mediaType) && this.reader?.supports(reference) ? this.reader : undefined;
+    const member = parameters.member as string | undefined;
+    if (member !== undefined && (!reader || !name.toLowerCase().endsWith(".zip"))) {
+      return { content: "The member parameter requires a supported ZIP attachment." };
+    }
     if (!reader && mediaType === "application/octet-stream") return { content: JSON.stringify({
       media_type: file.mediaType, size: file.size, message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop.",
     }) };
@@ -68,7 +77,7 @@ export class AttachmentTools implements ScopedToolProvider {
     const bytes = this.store.tools.readContent(this.artifacts, file);
     if (!bytes) throw new Error("The artifact file could not be read");
     if (reader) {
-      const page = await reader.read(reference, bytes, offset, context.signal);
+      const page = await reader.read(reference, bytes, offset, context.signal, member);
       context.signal.throwIfAborted();
       if (!this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
       if (typeof page?.text !== "string" || page.text.length > 2 * pageSize || Array.from(page.text).length > pageSize

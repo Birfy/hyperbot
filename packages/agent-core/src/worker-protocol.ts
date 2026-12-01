@@ -92,7 +92,7 @@ export interface WorkerMessages {
   McpResourceReadRequest: RunEnvelope & { server: McpConnection; uri: string; revision: string };
   SkillLoadRequest: RunEnvelope & { name: string; markdown: string; resources?: readonly SkillResource[] };
   SkillLoadReply: RunEnvelope & { description: string; content: string; resources?: SkillResource[] };
-  AttachmentReadRequest: RunEnvelope & { format: "pdf" | "docx" | "xlsx"; data: string; offset: number };
+  AttachmentReadRequest: RunEnvelope & { format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav"; data: string; offset: number; member?: string };
   AttachmentReadReply: RunEnvelope & { text: string; nextOffset: number | null };
   CompactContextReply: Answer & { processor: "FullCompactProcessor" };
   WorkerAnswer: Answer;

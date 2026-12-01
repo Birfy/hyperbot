@@ -22,7 +22,7 @@ function toolPage(content) {
   }
 }
 
-test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 45_000 }, async (t) => {
+test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 60_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-native-documents-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
@@ -30,7 +30,10 @@ test("the default profile reads authorized documents and reports images to a tex
 from pathlib import Path
 from docx import Document
 from openpyxl import Workbook
+from pptx import Presentation
+from zipfile import ZipFile
 import sys
+import wave
 folder = Path(sys.argv[1])
 doc = Document()
 doc.add_heading('Native Word heading', level=1)
@@ -41,20 +44,43 @@ book.active.title = 'Planning'
 book.active.append(['Name', 'Amount'])
 book.active.append(['Budget', 147])
 book.save(folder / 'book.xlsx')
+deck = Presentation()
+slide = deck.slides.add_slide(deck.slide_layouts[0])
+slide.shapes.title.text = 'Native slide title'
+slide.notes_slide.notes_text_frame.text = 'Slide note code PPT-492'
+deck.save(folder / 'deck.pptx')
+with wave.open(str(folder / 'speech.wav'), 'wb') as audio:
+    audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+    audio.writeframes(b'\\0' * 1600)
+with ZipFile(folder / 'materials.zip', 'w') as archive:
+    archive.writestr('folder/report.txt', 'ZIP-MEMBER-931')
+    archive.writestr('../outside.txt', 'must never be exposed')
+    archive.write(folder / 'deck.pptx', 'folder/deck.pptx')
 `, folder]);
   const tools = [];
+  let transcriptionCalls = 0;
   const upstream = createServer(async (req, res) => {
-    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    const raw = Buffer.concat(await Array.fromAsync(req));
+    if (req.url === "/v1/audio/transcriptions") {
+      transcriptionCalls++;
+      assert.equal(req.headers.authorization, "Bearer fixture-audio");
+      assert.match(req.headers["content-type"], /^multipart\/form-data;/);
+      assert.match(raw.toString("utf8"), /whisper-1/);
+      assert(raw.includes(Buffer.from("WAVE")));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ text: "Audio transcription code WAV-137" }));
+    }
+    const body = JSON.parse(raw);
     assert(!body.messages.some(({ content }) => Array.isArray(content) && content.some(({ type }) => type === "image_url")));
     const replies = body.messages.filter(({ role }) => role === "tool");
     const request = body.messages.findLast(({ role, content }) => role === "user" && typeof content === "string")?.content ?? "";
-    const id = /Read ([a-f0-9-]{36})/.exec(request)?.[1];
+    const [, id, member] = /Read ([a-f0-9-]{36})(?: member ([a-zA-Z0-9_./-]+))?/.exec(request) ?? [];
     const available = !!body.tools?.some(({ function: fn }) => fn.name === "read_artifact");
     const options = { model: "attachment-fixture", id: randomUUID() };
     const nextOffset = replies.length ? toolPage(replies.at(-1).content).next_offset : 0;
     if (available && id && nextOffset !== null && nextOffset !== undefined) {
       return modelReply(res, body, { role: "assistant", content: null, tool_calls: [{ id: randomUUID(), type: "function",
-        function: { name: "read_artifact", arguments: JSON.stringify({ artifact_id: id, offset: nextOffset }) } }] }, options);
+        function: { name: "read_artifact", arguments: JSON.stringify({ artifact_id: id, offset: nextOffset, ...(member === undefined ? {} : { member }) }) } }] }, options);
     }
     tools.push(...replies.map(({ content }) => toolPage(content)));
     return modelReply(res, body, { role: "assistant", content: replies.length ? "Read the attachment." : "No attachment available." }, options);
@@ -67,6 +93,8 @@ book.save(folder / 'book.xlsx')
   const worker = await start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "attachment-fixture",
     HYPERBOT_MODEL_ACCEPTS_IMAGES: "0",
+    AUDIO_API_KEY: "fixture-audio", AUDIO_TRANSCRIPTION_MODEL: "whisper-1",
+    AUDIO_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${upstream.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
@@ -79,8 +107,10 @@ book.save(folder / 'book.xlsx')
   const docx = await client.uploadArtifact("word.docx", new Blob([await readFile(join(folder, "word.docx"))]), randomUUID());
   const xlsx = await client.uploadArtifact("book.xlsx", new Blob([await readFile(join(folder, "book.xlsx"))]), randomUUID());
   const invalid = await client.uploadArtifact("invalid.xlsx", new Blob(["not a workbook"]), randomUUID());
-  const read = async (file, artifactIds = [file.id]) => {
-    const run = await client.createRun(bot.id, `Read ${file.id}`, randomUUID(), { artifactIds });
+  const deck = await client.uploadArtifact("deck.pptx", new Blob([await readFile(join(folder, "deck.pptx"))]), randomUUID());
+  const zip = await client.uploadArtifact("materials.zip", new Blob([await readFile(join(folder, "materials.zip"))]), randomUUID());
+  const read = async (file, artifactIds = [file.id], member) => {
+    const run = await client.createRun(bot.id, `Read ${file.id}${member ? ` member ${member}` : ""}`, randomUUID(), { artifactIds });
     const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(13_000));
     assert.equal(result.state, "succeeded", `${server.diagnostics()}\n${worker.diagnostics()}`);
     return result.output;
@@ -100,6 +130,22 @@ book.save(folder / 'book.xlsx')
   assert.equal([...first.text].length, 1000);
   await read(xlsx);
   assert.deepEqual(tools.splice(0), [{ text: "Sheet: Planning\nName: Budget, Amount: 147", next_offset: null }]);
+  await read(deck);
+  assert.match(tools.shift().text, /Native slide title[\s\S]*Slide note code PPT-492/);
+  await read(zip);
+  const index = tools.shift().text;
+  assert.match(index, /folder\/report\.txt/);
+  assert.doesNotMatch(index, /outside/);
+  await read(zip, [zip.id], "folder/report.txt");
+  assert.equal(tools.shift().text, "ZIP-MEMBER-931");
+  await read(zip, [zip.id], "folder/deck.pptx");
+  assert.match(tools.shift().text, /PPT-492/);
+  await read(zip, [zip.id], "../outside.txt");
+  assert.equal(tools.shift().text, "The selected ZIP member is unavailable.");
+  const audio = await client.uploadArtifact("speech.wav", new Blob([await readFile(join(folder, "speech.wav"))]), randomUUID());
+  await read(audio);
+  assert.equal(tools.shift().text, "Audio transcription code WAV-137");
+  assert.equal(transcriptionCalls, 1);
   await read(invalid);
   assert.match(tools.shift().text, /Unable to extract text/);
   const png = await client.uploadArtifact("sample.png", new Blob([rgbPng(1, 1, Buffer.from([255, 0, 0]))]), randomUUID());
