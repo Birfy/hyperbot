@@ -18,13 +18,14 @@ test("native research reuses a run's evidence and gives search and reading separ
   const firstUrl = "https://example.net/research";
   let queried = 0;
   let read = 0;
+  const longText = "Evidence ".repeat(11000) + "Later source passage";
   const fixtures = {
     id: "research-fixtures", version: "1", provides: [agentServices.runtime, webSearchService],
     activate(host) {
       host.provide(agentServices.runtime, {
         async readWebpage(url) {
           read++;
-          return { status: "ok", url, title: "Source", text: "Evidence", truncated: false };
+          return { status: "ok", url, title: "Source", text: longText, truncated: false };
         },
       });
       host.provide(webSearchService, {
@@ -39,7 +40,7 @@ test("native research reuses a run's evidence and gives search and reading separ
   const host = await activatePlugins([fixtures, webSearchToolPlugin({ nativeReader: true, searchQueries: 1, fetchedPages: 1 })]);
   t.after(() => host.close());
   const [{ value: provider }] = host.collect(toolServices.registered);
-  const context = { runId: randomUUID(), signal: AbortSignal.timeout(3_000) };
+  const context = { runId: randomUUID(), callId: randomUUID(), signal: AbortSignal.timeout(3_000) };
   const execute = async (name, input, active = context) => JSON.parse((await provider.execute(name, input, active)).content);
   const first = await execute("web_search", { queries: ["Find the source"] });
   assert.equal(first.research.newSources, 1);
@@ -48,8 +49,11 @@ test("native research reuses a run's evidence and gives search and reading separ
   assert.equal(repeat.research.newSources, 0);
   assert.equal((await execute("web_search", { queries: ["Another query"] })).status, "retrieval_budget_exhausted");
   assert.equal(queried, 1);
-  assert.equal((await execute("fetch_webpage", { url: firstUrl })).untrustedPage.text, "Evidence");
-  assert.equal((await execute("fetch_webpage", { url: firstUrl + "#section" })).reused, true);
+  assert.equal((await execute("fetch_webpage", { url: firstUrl })).untrustedPage.text, longText);
+  const repeated = await execute("fetch_webpage", { url: firstUrl + "#section" }, { ...context, callId: randomUUID() });
+  assert.equal(repeated.reused, true);
+  assert.equal(repeated.result_id, context.callId);
+  assert.equal(repeated.untrustedPage.text, longText.slice(0, 7000));
   assert.equal((await execute("fetch_webpage", { url: "https://example.com" })).status, "retrieval_budget_exhausted");
   assert.equal(read, 1);
   await execute("web_search", { queries: ["Find the source"] }, { ...context, runId: randomUUID() });

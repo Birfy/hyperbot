@@ -11,6 +11,8 @@ from openjiuwen.harness.tools.web._decode import _decode_response_text
 from openjiuwen.harness.tools.web._quality import challenge_reason
 from openjiuwen.harness.tools.web.fetch_webpage import WebFetchWebpageTool, _require_text_response
 
+from worker_protocol import MAX_WEBPAGE_TEXT
+
 
 _REDIRECT = {301, 302, 303, 307, 308}
 _LIMIT = 2 * 1024 * 1024
@@ -92,7 +94,7 @@ async def read_webpage(url):
                             break
                     title, content = extract_page(bytes(body[:_LIMIT]), content_type, url, response.status)
                     return {"status": "ok", "url": str(response.url), "title": title[:160],
-                            "text": content[:7000], "truncated": len(body) >= _LIMIT or len(content) > 7000}
+                            "text": content[:MAX_WEBPAGE_TEXT], "truncated": len(body) >= _LIMIT or len(content) > MAX_WEBPAGE_TEXT}
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError):
         pass
     return {"status": "unavailable", "url": original, "title": "", "text": "", "truncated": False}

@@ -3609,7 +3609,7 @@
           "type": "string"
         },
         "text": {
-          "maxLength": 7000,
+          "maxLength": 120000,
           "title": "Text",
           "type": "string"
         },

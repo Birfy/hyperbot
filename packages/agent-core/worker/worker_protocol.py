@@ -161,11 +161,14 @@ class WebpageReadRequest(RunRequest):
     url: str = Field(max_length=2048)
 
 
+MAX_WEBPAGE_TEXT = 120_000
+
+
 class WebpageReadReply(RunRequest):
     status: Literal["ok", "unavailable"]
     url: str = Field(max_length=2048)
     title: str = Field(max_length=160)
-    text: str = Field(max_length=7000)
+    text: str = Field(max_length=MAX_WEBPAGE_TEXT)
     truncated: bool
 
 

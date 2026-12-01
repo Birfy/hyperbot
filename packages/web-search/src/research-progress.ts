@@ -5,7 +5,7 @@ const maxRuns = 256;
 
 export interface ResearchProgress {
   searches: Map<string, Promise<WebSearchReply>>;
-  pages: Map<string, Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>>;
+  pages: Map<string, Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean; resultId?: string }>>;
   sources: Set<string>;
   updatedAt: number;
 }
