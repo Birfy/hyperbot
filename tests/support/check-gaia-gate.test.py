@@ -10,7 +10,7 @@ check = runpy.run_path(str(Path(__file__).with_name("check-gaia-gate.py")))["che
 
 class OfficialGaiaGateTest(unittest.TestCase):
     def setUp(self):
-        self.summary = {"total": 165, "finished": 165, "with_model_calls": 155,
+        self.summary = {"total": 165, "finished": 165, "with_model_calls": 165,
                         "states": {"succeeded": 155, "timed_out": 10}, "correct": 100}
 
     def test_complete_real_evaluation_can_pass_a_floor(self):
@@ -20,9 +20,10 @@ class OfficialGaiaGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "all 165 questions"):
             check(dict(self.summary, finished=164), 0)
 
-    def test_fixture_only_run_fails(self):
-        with self.assertRaisesRegex(ValueError, "no model usage"):
-            check(dict(self.summary, with_model_calls=0), 0)
+    def test_missing_model_usage_fails(self):
+        for calls in [0, 164]:
+            with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, "real model usage for all 165"):
+                check(dict(self.summary, with_model_calls=calls), 0)
 
     def test_browser_harness_failure_fails_even_with_a_passing_score(self):
         with self.assertRaisesRegex(ValueError, "browser harness"):

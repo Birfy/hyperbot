@@ -37,7 +37,10 @@ jobs:
           node --test tests/release/minimal-install.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
-      - run: python tests/support/check-gaia-gate.test.py
+      - name: Run Python boundary unit tests
+        run: |
+          python tests/support/check-gaia-gate.test.py
+          python tests/support/worker-readers.test.py
       - name: Run unit and SDK system tests with V8 coverage
         run: |
           set -o pipefail

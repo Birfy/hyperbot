@@ -9,8 +9,8 @@ import sys
 def check(summary, floor):
     if summary["total"] != 165 or summary["finished"] != 165:
         raise ValueError("GAIA did not finish all 165 questions")
-    if summary["with_model_calls"] < 1:
-        raise ValueError("GAIA recorded no model usage")
+    if summary["with_model_calls"] != 165:
+        raise ValueError("GAIA did not record real model usage for all 165 questions")
     if summary["states"].get("harness_error", 0):
         raise ValueError("The GAIA browser harness recorded errors")
     if not 0 <= floor <= 165:
