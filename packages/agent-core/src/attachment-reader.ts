@@ -19,10 +19,10 @@ export function nativeAttachmentReaderPlugin(): HyperbotPlugin {
       host.provide(toolServices.attachmentReader, {
         id: "agent-core-attachment-reader", version: "2",
         supports: ({ name, mediaType }) => mediaType === "application/octet-stream" && !!formatOf(name),
-        read({ name }, bytes, offset, signal, member) {
+        read({ name }, bytes, offset, signal, member, scope) {
           const format = formatOf(name);
           if (!format) throw new Error("Unsupported document format");
-          return readAttachment(format, bytes, offset, signal, member);
+          return readAttachment(format, bytes, offset, signal, member, scope);
         },
       });
     },
