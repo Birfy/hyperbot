@@ -68,7 +68,7 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
       assert.match(raw.toString("utf8"), /whisper-1/);
       assert(raw.includes(Buffer.from("WAVE")));
       res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ text: "Audio transcription code WAV-137" }));
+      return res.end(JSON.stringify({ text: "Audio transcription code WAV-137 " + "🐬".repeat(1000) + "ASR-END" }));
     }
     const body = JSON.parse(raw);
     assert(!body.messages.some(({ content }) => Array.isArray(content) && content.some(({ type }) => type === "image_url")));
@@ -144,8 +144,15 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   assert.equal(tools.shift().text, "The selected ZIP member is unavailable.");
   const audio = await client.uploadArtifact("speech.wav", new Blob([await readFile(join(folder, "speech.wav"))]), randomUUID());
   await read(audio);
-  assert.equal(tools.shift().text, "Audio transcription code WAV-137");
+  const [audioFirst, audioLast] = tools.splice(0);
+  assert.match(audioFirst.text, /^Audio transcription code WAV-137/);
+  assert.equal(audioFirst.next_offset, 1000);
+  assert.match(audioLast.text, /ASR-END$/);
+  assert.equal(audioLast.next_offset, null);
   assert.equal(transcriptionCalls, 1);
+  await read(audio);
+  assert.equal(transcriptionCalls, 2, "A separate run has a separate cache scope");
+  tools.splice(0);
   await read(invalid);
   assert.match(tools.shift().text, /Unable to extract text/);
   const png = await client.uploadArtifact("sample.png", new Blob([rgbPng(1, 1, Buffer.from([255, 0, 0]))]), randomUUID());

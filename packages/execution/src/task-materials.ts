@@ -87,7 +87,7 @@ export class AttachmentTools implements ScopedToolProvider {
     const bytes = this.store.tools.readContent(this.artifacts, file);
     if (!bytes) throw new Error("The artifact file could not be read");
     if (reader) {
-      const page = await reader.read(reference, bytes, offset, context.signal, member);
+      const page = await reader.read(reference, bytes, offset, context.signal, member, context.runId);
       context.signal.throwIfAborted();
       if (!this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
       if (typeof page?.text !== "string" || page.text.length > 2 * pageSize || Array.from(page.text).length > pageSize

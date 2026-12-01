@@ -2,6 +2,8 @@
 
 import asyncio
 from base64 import b64decode, b64encode
+from collections import OrderedDict
+from hashlib import sha256
 import json
 import os
 from io import BytesIO
@@ -10,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from stat import S_IFMT, S_IFREG
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from zipfile import ZipFile
 
 
@@ -17,6 +20,9 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_TEXT = 100_000
 PAGE_SIZE = 1000
 PARSERS = asyncio.Semaphore(2)
+EXTRACTION_CACHE = OrderedDict()
+EXTRACTION_TTL = 240
+MAX_CACHED_DOCUMENTS = 12
 AUDIO_FORMATS = {"mp3", "wav"}
 AUDIO_DISABLED = "Audio transcription requires a configured audio provider."
 AUDIO_FAILED = "The audio provider could not transcribe this attachment."
@@ -38,10 +44,17 @@ async def read_attachment(request):
         env.update({name: os.environ[name] for name in
                     ("AUDIO_API_KEY", "AUDIO_BASE_URL", "AUDIO_TRANSCRIPTION_MODEL", "SSL_CERT_FILE")
                     if os.environ.get(name)})
+    key = request.runId, request.format, request.member, sha256(data).digest()
     async with PARSERS:
+        now = monotonic()
+        while EXTRACTION_CACHE and next(iter(EXTRACTION_CACHE.values()))[0] <= now:
+            EXTRACTION_CACHE.popitem(last=False)
+        cached = EXTRACTION_CACHE.get(key)
+        if cached is not None:
+            return document_page(cached[1], request.offset)
         with TemporaryDirectory(prefix="hyperbot-attachment-") as directory:
             child = await asyncio.create_subprocess_exec(
-                sys.executable, "-I", str(Path(__file__).resolve()), request.format, str(request.offset),
+                sys.executable, "-I", str(Path(__file__).resolve()), request.format,
                 *([request.member] if request.member is not None else []),
                 cwd=directory, env=env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
@@ -49,7 +62,11 @@ async def read_attachment(request):
             try:
                 output, _ = await asyncio.wait_for(child.communicate(data), timeout=14)
                 if child.returncode == 0:
-                    return json.loads(output)
+                    extracted = json.loads(output)
+                    EXTRACTION_CACHE[key] = monotonic() + EXTRACTION_TTL, extracted
+                    while len(EXTRACTION_CACHE) > MAX_CACHED_DOCUMENTS:
+                        EXTRACTION_CACHE.popitem(last=False)
+                    return document_page(extracted, request.offset)
             except (TimeoutError, ValueError):
                 pass
             finally:
@@ -60,6 +77,15 @@ async def read_attachment(request):
                         pass
                     await child.wait()
     return {"text": AUDIO_FAILED if audio else UNREADABLE, "nextOffset": None}
+
+
+def document_page(extracted, offset):
+    text = extracted["text"]
+    end = offset + PAGE_SIZE
+    result = {"text": text[offset:end], "nextOffset": end if end < len(text) else None}
+    if offset == 0 and extracted.get("preview"):
+        result["preview"] = extracted["preview"]
+    return result
 
 
 def check_office(path, kind):
@@ -234,7 +260,7 @@ async def transcribe(kind, data):
     return outcome.data["text"]
 
 
-def main(kind, offset, member=None):
+def main(kind, member=None):
     import logging
     import resource
 
@@ -257,7 +283,7 @@ def main(kind, offset, member=None):
         content = read_document(kind, data)
     text = asyncio.run(content).strip()[:MAX_TEXT]
     preview = None
-    if kind == "pdf" and offset == 0:
+    if kind == "pdf":
         try:
             import pdfplumber
 
@@ -269,12 +295,8 @@ def main(kind, offset, member=None):
             pass
     if not text:
         text = "No readable text was extracted."
-    end = offset + PAGE_SIZE
-    result = {"text": text[offset:end], "nextOffset": end if end < len(text) else None}
-    if preview:
-        result["preview"] = preview
-    print(json.dumps(result))
+    print(json.dumps({"text": text, "preview": preview}))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], int(sys.argv[2]), *sys.argv[3:])
+    main(sys.argv[1], *sys.argv[2:])
