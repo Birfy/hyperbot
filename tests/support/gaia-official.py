@@ -51,6 +51,7 @@ def score(directory, partial=False):
         raise ValueError("Question IDs and answer IDs do not match the official validation split")
     levels = {level: {"correct": 0, "total": total, "finished": 0} for level, total in LEVEL_COUNTS.items()}
     states, errors, tools = Counter(), Counter(), Counter()
+    research, tool_failures, delivery = Counter(), Counter(), Counter()
     rows = []
     with warnings.catch_warnings(), redirect_stdout(io.StringIO()):
         warnings.simplefilter("ignore", UserWarning)
@@ -71,6 +72,11 @@ def score(directory, partial=False):
                 errors[result.get("error") or result["state"]] += 1
             calls = Counter(tool["name"] for tool in result.get("tools", []) if tool["status"] == "complete")
             tools.update(calls)
+            evidence = result.get("evidence", {})
+            research.update(evidence.get("research", {}))
+            tool_failures.update(evidence.get("toolFailures", {}))
+            if evidence:
+                delivery[evidence["delivery"]] += 1
             video = Path("browser") / identifier / "browser.webm"
             rows.append({"task_id": identifier, "level": level, "correct": bool(correct), "state": result["state"],
                          "attachment": bool(question["file"]), "elapsed_ms": result["elapsedMs"],
@@ -82,6 +88,7 @@ def score(directory, partial=False):
     correct = sum(level["correct"] for level in levels.values())
     summary = {"total": len(questions), "finished": len(rows), "correct": correct, "levels": levels,
                "states": states, "errors": errors, "completed_tools": tools,
+               "research_evidence": research, "tool_failures": tool_failures, "chat_delivery": delivery,
                "with_model_calls": sum(row["model_calls"] > 0 for row in rows),
                "browser_verified": sum(row["browser_verified"] for row in rows),
                "recordings": sum(bool(row["recording"]) for row in rows)}

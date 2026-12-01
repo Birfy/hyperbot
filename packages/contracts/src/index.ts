@@ -521,6 +521,7 @@ export interface ExecutionRequest extends ContextModelInput {
   steeringRevision?: string;
   replyPacing?: "adaptive-v1";
   nativeWindowTokens?: number;
+  nativeFinalization?: "final_answer";
 }
 
 export interface WorkerToolCall {

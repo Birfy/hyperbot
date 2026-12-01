@@ -45,3 +45,10 @@ export function nativeWindowPlugin(contextWindowTokens: number): HyperbotPlugin 
     activate(host) { host.provide(nativeWindowTokens, contextWindowTokens); },
   };
 }
+
+export const nativeFinalization = pluginService<"final_answer">("agent-core-evidence-finalization");
+
+export const nativeFinalizationPlugin: HyperbotPlugin = {
+  id: nativeFinalization.id, version: "1", provides: [nativeFinalization],
+  activate(host) { host.provide(nativeFinalization, "final_answer"); },
+};

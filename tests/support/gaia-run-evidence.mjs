@@ -1,0 +1,47 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
+const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+const researchTools = new Set(["web_search", "fetch_webpage"]);
+const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
+
+export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(115_000)) {
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const run = await client.getRun(id, signal);
+      if (terminal.has(run.state)) return run;
+      if (run.state === "waiting_user" || run.state === "waiting_computer") throw new Error(run.state);
+      await sleep(500, undefined, { signal });
+    }
+  } catch (error) {
+    if (signal.aborted) throw new Error("run_deadline", { cause: error });
+    throw error;
+  }
+}
+
+export function evidenceOutcomes(result, receipts) {
+  const research = { new: 0, repeated: 0, empty: 0, unavailable: 0, budgetExhausted: 0 };
+  const failed = { failed: 0, denied: 0, unknown: 0 };
+  for (const receipt of receipts) {
+    if (Object.hasOwn(failed, receipt.status)) failed[receipt.status]++;
+    if (receipt.status !== "complete" || !researchTools.has(receipt.name)) continue;
+    let data;
+    try { data = JSON.parse(receipt.content); } catch { continue; }
+    if (!data || typeof data !== "object") continue;
+    if (data.status === "retrieval_budget_exhausted") research.budgetExhausted++;
+    else if (unavailable.has(data.status)) research.unavailable++;
+    else if (data.status === "empty") research.empty++;
+    else if (data.status === "ok") {
+      const progress = receipt.name === "fetch_webpage"
+        ? (data.reused === true ? 0 : 1)
+        : data.research?.newSources;
+      if (progress === 0) research.repeated++;
+      else if (Number.isSafeInteger(progress) && progress > 0) research.new += progress;
+    }
+  }
+  return {
+    research,
+    toolFailures: failed,
+    delivery: result.state === "succeeded" ? (result.browserVerified ? "verified" : "unverified") : "not_reached",
+  };
+}

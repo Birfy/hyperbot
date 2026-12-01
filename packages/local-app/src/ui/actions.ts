@@ -120,6 +120,8 @@ export async function openArtifactPreview(id: string) {
 
 export function failure(error: string) {
   const explanations: Record<string, string> = {
+    agent_context_unfit: "The current context is too large for this model.",
+    agent_iteration_limit: "The Bot reached its execution limit before completing the task.",
     execution_failed: "The worker reported a failure.",
     execution_authorization_revoked: "Execution access was revoked.",
     worker_unavailable: "The worker is temporarily unavailable.",

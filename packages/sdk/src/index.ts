@@ -518,8 +518,8 @@ export class HyperbotClient {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/runs?includeEventCursor=1`);
   }
 
-  getRun(id: string): Promise<Run> {
-    return this.request(`/v1/runs/${encodeURIComponent(id)}`);
+  getRun(id: string, signal?: AbortSignal): Promise<Run> {
+    return this.request(`/v1/runs/${encodeURIComponent(id)}`, undefined, undefined, signal);
   }
 
   runs({ before, limit, state, includeEventCursor }: RunQuery = {}): Promise<RunPage> {
