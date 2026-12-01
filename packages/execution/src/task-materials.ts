@@ -80,10 +80,15 @@ export class AttachmentTools implements ScopedToolProvider {
     if (member !== undefined && (!reader || !name.toLowerCase().endsWith(".zip"))) {
       return { content: "The member parameter requires a supported ZIP attachment." };
     }
-    if (!reader && mediaType === "application/octet-stream") return { content: JSON.stringify({
-      media_type: file.mediaType, size: file.size, message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop.",
-    }) };
     const offset = (parameters.offset ?? 0) as number;
+    const binary = !reader && mediaType === "application/octet-stream";
+    const binaryHint = () => ({ content: JSON.stringify({ media_type: mediaType, size,
+      message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop." }) });
+    if (binary && !/\.(?:py|js|mjs|cjs|jsx|ts|tsx|java|c|h|cpp|hpp|rs|go|rb|sh|sql|toml|ini|jsonld|jsonl|ndjson|pdb)$/i.test(name)) return binaryHint();
+    // A UTF-8 scalar occupies at most four bytes. Keep oversized binary files on
+    // the desktop path if their text cannot possibly fit the addressable pages.
+    const addressableCharacters = maxOffset + pageSize;
+    if (binary && size > 4 * addressableCharacters + 3) return binaryHint();
     const bytes = this.store.tools.readContent(this.artifacts, file);
     if (!bytes) throw new Error("The artifact file could not be read");
     if (reader) {
@@ -108,7 +113,15 @@ export class AttachmentTools implements ScopedToolProvider {
       if (bytes.byteLength > maxUploadBytes) return { content: "This image exceeds the 8 MiB inspection limit. Ask the user for a smaller image." };
       return { content: `Attached image: ${file.name}`, image: bytes };
     }
-    const characters = Array.from(new TextDecoder().decode(bytes));
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: binary }).decode(bytes);
+    } catch {
+      return binaryHint();
+    }
+    if (binary && /[\x00-\x08\x0b\x0e-\x1f\x7f]/u.test(text)) return binaryHint();
+    const characters = Array.from(text);
+    if (binary && characters.length > addressableCharacters) return binaryHint();
     const end = Math.min(offset + pageSize, characters.length);
     return { content: JSON.stringify({ text: characters.slice(offset, end).join(""),
       next_offset: end < characters.length ? end : null }) };

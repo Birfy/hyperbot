@@ -120,6 +120,18 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   };
   assert.equal(await read(pdf, []), "No attachment available.");
   assert.deepEqual(tools, []);
+  const source = await client.uploadArtifact("example.PY", new Blob(["🐬".repeat(1000) + "return value"]), randomUUID());
+  assert.equal(source.mediaType, "application/octet-stream");
+  await read(source);
+  assert.deepEqual(tools.splice(0), [
+    { text: "🐬".repeat(1000), next_offset: 1000 },
+    { text: "return value", next_offset: null },
+  ]);
+  for (const payload of [Buffer.from([0xff]), Buffer.from("data\0block"), Buffer.alloc(101_001, "a"), Buffer.alloc(500_000, "a")]) {
+    const binary = await client.uploadArtifact("ambiguous.pdb", new Blob([payload]), randomUUID());
+    await read(binary);
+    assert.match(tools.shift().message, /Binary attachment/);
+  }
   await read(pdf, [docx.id]);
   assert.equal(tools.shift().error, "tool_read_failed");
   await read(pdf);
