@@ -52,6 +52,8 @@ def score(directory, partial=False):
     levels = {level: {"correct": 0, "total": total, "finished": 0} for level, total in LEVEL_COUNTS.items()}
     states, errors, tools = Counter(), Counter(), Counter()
     research, tool_failures, delivery = Counter(), Counter(), Counter()
+    web_reads = {}
+    measured_read_cases = 0
     rows = []
     with warnings.catch_warnings(), redirect_stdout(io.StringIO()):
         warnings.simplefilter("ignore", UserWarning)
@@ -74,6 +76,10 @@ def score(directory, partial=False):
             tools.update(calls)
             evidence = result.get("evidence", {})
             research.update(evidence.get("research", {}))
+            if "webReads" in evidence:
+                measured_read_cases += 1
+                for name, counts in evidence["webReads"].items():
+                    web_reads.setdefault(name, Counter()).update(counts)
             tool_failures.update(evidence.get("toolFailures", {}))
             if evidence:
                 delivery[evidence["delivery"]] += 1
@@ -88,6 +94,7 @@ def score(directory, partial=False):
     correct = sum(level["correct"] for level in levels.values())
     summary = {"total": len(questions), "finished": len(rows), "correct": correct, "levels": levels,
                "states": states, "errors": errors, "completed_tools": tools,
+               "web_read_outcomes": web_reads, "cases_with_web_read_telemetry": measured_read_cases,
                "research_evidence": research, "tool_failures": tool_failures, "chat_delivery": delivery,
                "with_model_calls": sum(row["model_calls"] > 0 for row in rows),
                "browser_verified": sum(row["browser_verified"] for row in rows),
