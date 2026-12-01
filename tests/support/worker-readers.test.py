@@ -12,10 +12,24 @@ from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
-from webpage_reader import PublicResolver, public_address, public_url
+from webpage_reader import PublicResolver, extract_page, public_address, public_url
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
+    def test_public_sources_accept_native_text_formats_and_reject_binary(self):
+        url = "https://example.com/data"
+        for content, media_type in (
+            (b'{"status":"open"}', "application/json; charset=utf-8"),
+            (b"id,status\n1,open", "text/csv"),
+            (b"<entry><status>open</status></entry>", "application/atom+xml"),
+        ):
+            with self.subTest(media_type=media_type):
+                self.assertEqual(extract_page(content, media_type, url, 200), ("", content.decode()))
+        with self.assertRaises(ValueError):
+            extract_page(b"%PDF-1.6", "text/plain", url, 200)
+        with self.assertRaises(ValueError):
+            extract_page(b"\x89PNG\r\n\x1a\n", "application/json", url, 200)
+
     async def test_mixed_dns_answers_are_rejected(self):
         loop = asyncio.get_running_loop()
         good = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))

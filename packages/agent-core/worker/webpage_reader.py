@@ -9,7 +9,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 from openjiuwen.harness.tools.web._decode import _decode_response_text
 from openjiuwen.harness.tools.web._quality import challenge_reason
-from openjiuwen.harness.tools.web.fetch_webpage import WebFetchWebpageTool
+from openjiuwen.harness.tools.web.fetch_webpage import WebFetchWebpageTool, _require_text_response
 
 
 _REDIRECT = {301, 302, 303, 307, 308}
@@ -54,6 +54,18 @@ class PublicResolver(AbstractResolver):
         return None
 
 
+def extract_page(body, content_type, url, status):
+    _require_text_response(body, content_type)
+    source = _decode_response_text(body, content_type=content_type)
+    if "html" in content_type:
+        title, content = WebFetchWebpageTool._extract_main_text_from_html(source, url)
+    else:
+        title, content = "", source
+    if not content.strip() or challenge_reason(source, title=title, status=status):
+        raise ValueError("The source did not return usable text")
+    return title, content
+
+
 async def read_webpage(url):
     original = url
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
@@ -68,22 +80,17 @@ async def read_webpage(url):
                         url = urljoin(url, response.headers["Location"])
                         continue
                     content_type = response.headers.get("Content-Type", "").lower()
-                    if response.status != 200 or not content_type.startswith(("text/html", "text/plain")):
+                    if response.status != 200 or not content_type:
                         break
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         break
+                    _require_text_response(b"", content_type)
                     body = bytearray()
                     async for chunk in response.content.iter_chunked(64 * 1024):
                         body.extend(chunk)
                         if len(body) >= _LIMIT:
                             break
-                    source = _decode_response_text(bytes(body[:_LIMIT]), content_type=content_type)
-                    if "html" in content_type:
-                        title, content = WebFetchWebpageTool._extract_main_text_from_html(source, url)
-                    else:
-                        title, content = "", source
-                    if not content.strip() or challenge_reason(source, title=title, status=response.status):
-                        break
+                    title, content = extract_page(bytes(body[:_LIMIT]), content_type, url, response.status)
                     return {"status": "ok", "url": str(response.url), "title": title[:160],
                             "text": content[:7000], "truncated": len(body) >= _LIMIT or len(content) > 7000}
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError):
