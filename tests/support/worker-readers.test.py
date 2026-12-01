@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
-from webpage_reader import PublicResolver, extract_page, public_address, public_url
+from webpage_reader import HtmlParsers, PublicResolver, extract_page, public_address, public_url
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
@@ -29,6 +29,25 @@ class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
             extract_page(b"%PDF-1.6", "text/plain", url, 200)
         with self.assertRaises(ValueError):
             extract_page(b"\x89PNG\r\n\x1a\n", "application/json", url, 200)
+
+    async def test_html_parsers_release_cancelled_work_and_preserve_native_text(self):
+        pool = HtmlParsers(size=1)
+        self.addAsyncCleanup(pool.close)
+        url = "https://example.org/article"
+        body = b"<html><title>Fixture</title><article>Native source text.</article></html>"
+        expected = list(extract_page(body, "text/html", url, 200)) + [False]
+        async def parse(payload):
+            return await pool.parse(payload, "text/html", url, 200)
+
+        self.assertEqual(await asyncio.wait_for(parse(body), 30), expected)
+        # A dense DOM keeps the child busy across this deadline; the worker loop
+        # must remain responsive and return the single parser slot on cancellation.
+        dense = b"<article>" + b"<div><span>sample</span></div>" * 55000 + b"</article>"
+        async with asyncio.timeout(2):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(parse(dense), .05)
+        self.assertEqual(await asyncio.wait_for(parse(body), 30), expected)
+        self.assertEqual(await parse(body), expected)
 
     async def test_mixed_dns_answers_are_rejected(self):
         loop = asyncio.get_running_loop()

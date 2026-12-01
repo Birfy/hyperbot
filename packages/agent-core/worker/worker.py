@@ -649,6 +649,8 @@ def main():
         finally:
             server.shutdown()
             service.join()
+            if reader := sys.modules.get("webpage_reader"):
+                runner.run(reader.html_parsers.close())
 
 
 async def wait_for_shutdown():
