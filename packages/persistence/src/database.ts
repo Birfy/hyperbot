@@ -1065,3 +1065,12 @@ export function migrateOneTimeFollowUps(db: Sqlite): void {
     db.exec("PRAGMA user_version = 60");
   });
 }
+
+export function migrateGroupRoutes(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'group_route'")) {
+      db.exec("ALTER TABLE messages ADD COLUMN group_route TEXT CHECK(group_route IS NULL OR json_valid(group_route))");
+    }
+    db.exec("PRAGMA user_version = 61");
+  });
+}

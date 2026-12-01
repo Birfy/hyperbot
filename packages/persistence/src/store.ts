@@ -1,3 +1,4 @@
+import type { GroupRouteDecision } from "@hyperbot/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
@@ -13,7 +14,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
-  migrateOneTimeFollowUps } from "./database.js";
+  migrateOneTimeFollowUps, migrateGroupRoutes } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
@@ -129,7 +130,7 @@ function runSummary({ botName, groupName, createdAt, canManage, ownerId, ...run 
     ...(canManage && ownerId !== userId ? { delegated: true } : {}) };
 }
 
-function agentGroupMessage({ authorSubjectKind, authorName, replyTo: _quote, ...message }: GroupMessage):
+function agentGroupMessage({ authorSubjectKind, authorName, replyTo: _quote, routing: _routing, ...message }: GroupMessage):
   Omit<GroupMessage, "authorSubjectKind" | "replyTo"> {
   return { ...message, authorName: authorSubjectKind === "service" ? Array.from(`[Service] ${authorName}`).slice(0, 100).join("") : authorName };
 }
@@ -201,7 +202,7 @@ export class Store implements MemoryStore {
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
         migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
-        migrateModelUsage, migrateOneTimeFollowUps];
+        migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -567,16 +568,19 @@ export class Store implements MemoryStore {
       if (handoffBotId && !this.handoffAllowed(principal, groupId, mentionedBotIds[0], handoffBotId)) {
         return { error: "handoff_policy_denied" };
       }
-      const routed = handoffBotId ? mentionedBotIds : this.routeGroupMessage(principal, groupId, input, mentionedBotIds);
-      if (!routed) return { error: "group_routing_unavailable" };
+      const quoted = replyToMessageId ? this.groups.message(groupId, replyToMessageId) : undefined;
+      if (replyToMessageId && !quoted) return { error: "quoted_message_not_found" };
+      const useRouter = !mentionedBotIds.length && this.policies.messageRouter;
+      const routing = useRouter && this.routeGroupMessage(principal, groupId, input, quoted?.authorKind === "bot" ? quoted.authorId : undefined);
+      if (useRouter && !routing) return { error: "group_routing_unavailable" };
+      const routed = routing ? routing.botIds : mentionedBotIds;
       const artifacts = artifactIds.map((id) => this.tools.artifact(id))
         .filter((file): file is Artifact => file?.groupId === groupId && (file.published || this.ownsUpload(file.id, principal)));
       if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
-      if (replyToMessageId && !this.groups.message(groupId, replyToMessageId)) return { error: "quoted_message_not_found" };
       for (const file of artifacts) if (!file.published) this.tools.publishArtifact(file.id);
       const author = this.access.getUser(principal.userId)!;
       const message = this.groups.insert(groupId, "user", author.id, author.name, input, mentionedBotIds, key, null,
-        "chat", artifacts.map(artifactReference), replyToMessageId);
+        "chat", artifacts.map(artifactReference), replyToMessageId, routing || undefined);
       const runs = routed.map((botId) => this.insertRun({
         botId, input, key: `group:${message.id}:${botId}`, principal,
         groupId, originMessageId: message.id, handoffBotId, artifactIds,
@@ -586,16 +590,22 @@ export class Store implements MemoryStore {
   }
 
   private routeGroupMessage({ userId, appId }: ApplicationSubject, groupId: string, text: string,
-                            mentionedBotIds: string[]): readonly string[] | undefined {
-    if (!this.policies.messageRouter) return mentionedBotIds;
-    const memberBotIds = this.groups.botIds(groupId);
+                            quotedBotId?: string): GroupRouteDecision | undefined {
+    const memberBots = this.groups.members(groupId).filter(({ kind }) => kind === "bot").map(({ id, name }) => ({ id, name }));
+    const memberBotIds = memberBots.map(({ id }) => id);
     const members = new Set(memberBotIds);
     try {
-      const routed = this.policies.messageRouter.route({ userId, appId, groupId, text,
-        mentionedBotIds: [...mentionedBotIds], memberBotIds });
+      const result = this.policies.messageRouter?.route({ userId, appId, groupId, text, memberBots, memberBotIds,
+        mentionedBotIds: [], quotedBotId, senderIsHuman: this.access.getUser(userId)?.kind !== "service" });
+      if (!result) return undefined;
+      const routed = "kind" in result ? result.botIds : result;
       if (!Array.isArray(routed) || routed.length > 8) return undefined;
-      const selected = [...routed];
-      if (new Set(selected).size === selected.length && selected.every((id) => members.has(id))) return selected;
+      const selected: string[] = [...routed];
+      if (new Set(selected).size !== selected.length || selected.some(id => !members.has(id))) return undefined;
+      if (!selected.length) return "kind" in result && result.kind !== "quiet" ? undefined : { kind: "quiet", botIds: [] };
+      const kind = "kind" in result ? result.kind : selected.length === 1 ? "respond" : "multiple";
+      if ((kind === "respond" || kind === "coordinator") && selected.length === 1
+        || kind === "multiple" && selected.length >= 2) return { kind, botIds: selected };
     } catch {
       return undefined;
     }

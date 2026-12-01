@@ -1,4 +1,4 @@
-import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, Memory, MemoryRevision } from "@hyperbot/contracts";
+import type { AppConnection, AppScope, ArtifactReference, BotModelCatalog, ContextStrategy, GroupRouteDecision, Memory, MemoryRevision } from "@hyperbot/contracts";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 import type { ArtifactStore, MemoryStore } from "./index.js";
 
@@ -17,7 +17,9 @@ export interface AuthorizationPolicy {
 export interface MessageRouter {
   route(message: Readonly<ApplicationSubject & {
     groupId: string; text: string; mentionedBotIds: readonly string[]; memberBotIds: readonly string[];
-  }>): readonly string[];
+    memberBots: readonly Readonly<{ id: string; name: string }>[];
+    quotedBotId?: string; senderIsHuman: boolean;
+  }>): readonly string[] | GroupRouteDecision;
 }
 
 export interface HandoffPolicy {

@@ -66,6 +66,9 @@
     },
     {
       "path": "./packages/sandbox"
+    },
+    {
+      "path": "./packages/group-routing"
     }
   ]
 }
