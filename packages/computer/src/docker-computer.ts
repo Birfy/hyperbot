@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
@@ -87,6 +88,14 @@ export class DockerComputerBackend implements ComputerBackend {
     const name = desktopContainerName(id);
     if (!(await this.running()).includes(id)) return;
     await this.command(["stop", "--time", "8", name], { timeout: 14_000 });
+  }
+
+  async fetchPublicUrl(id: string, url: string, passage: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const script = await readFile(new URL("../runner/fetch-public.sh", import.meta.url), "utf8");
+    const result = await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", "18",
+      "sh", "-s", "--", url, passage], { input: script, timeout: 21_000, maxOutput: 128_000, signal });
+    return result.toString("utf8").trimEnd();
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array> {

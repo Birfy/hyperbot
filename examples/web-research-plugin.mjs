@@ -6,6 +6,6 @@ export default {
   version: "1",
   plugins: [
     dshDeepSeekSearchPlugin({ apiKey: () => process.env.DEEPSEEK_API_KEY }),
-    webSearchToolPlugin({ nativeReader: true, dshOutput: true }),
+    webSearchToolPlugin({ nativeReader: true, dshFetch: true, dshOutput: true }),
   ],
 };

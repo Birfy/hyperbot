@@ -246,3 +246,18 @@ test("the published DSH tool merges native DeepSeek searches and renders results
   assert.match(out.content, /^External web content/);
   assert.match(out.content, /https:\/\/example\.org\/beta/);
 });
+
+test("the DSH fetch profile exposes web_fetch and preserves public-only retrieval", async t => {
+  const sources = { id: "unused-search", version: "1", provides: [webSearchService],
+    activate(host) { host.provide(webSearchService, { id: "unused", search() { throw new Error("unexpected search"); } }); } };
+  const host = await activatePlugins([sources, webSearchToolPlugin({ dshFetch: true })]);
+  t.after(() => host.close());
+  const [{ value: tool }] = host.collect(toolServices.registered);
+  assert.deepEqual(tool.definitions().map(d => d.name), ["web_search", "web_fetch"]);
+  for (const url of ["http://127.0.0.1/", "http://[::1]/", "file:///etc/hosts"]) {
+    const reply = await tool.execute("web_fetch", { url }, { runId: randomUUID(), signal: AbortSignal.timeout(6000) });
+    assert.equal(JSON.parse(reply.content).status, "unavailable");
+  }
+  await assert.rejects(tool.execute("web_fetch", { url: "https://example.org/" },
+    { runId: randomUUID(), signal: AbortSignal.abort() }), { name: "AbortError" });
+});

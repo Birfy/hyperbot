@@ -259,6 +259,7 @@ export interface ComputerBackend {
   running(): Promise<string[]>;
   start(id: string): Promise<void>;
   stop(id: string): Promise<void>;
+  fetchPublicUrl?(id: string, url: string, passage: string, signal: AbortSignal): Promise<string>;
   snapshot(id: string, signal?: AbortSignal): Promise<Uint8Array>;
   readWindow?(id: string, application: string | null, signal?: AbortSignal): Promise<string>;
   browser?(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string>;

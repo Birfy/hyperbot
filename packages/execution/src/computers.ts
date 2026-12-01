@@ -81,6 +81,7 @@ export class ComputerManager {
   get height() { return this.backend.height; }
   get canExportFiles() { return typeof this.backend.exportFile === "function"; }
   get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
+  get canFetchPublicUrl() { return typeof this.backend.fetchPublicUrl === "function"; }
   get canReadWindow() { return typeof this.backend.readWindow === "function"; }
   get hasBrowser() { return typeof this.backend.browser === "function"; }
   get canUseBrowser() { return this.hasBrowser && this.backend.browserAvailable !== false; }
@@ -281,6 +282,24 @@ export class ComputerManager {
       if (!input) return this.readFrame(desktop, signal);
       await this.performInput(desktop, input, signal);
       return undefined;
+    });
+  }
+
+  fetchPublicUrl(identity: Identity, scope: ToolContext, url: string, passage: string): Promise<string> {
+    return this.use(identity, async desktop => {
+      // This anonymous read only owns the desktop gate for the duration of its command.
+      scope.signal.throwIfAborted();
+      this.prune(desktop);
+      this.requireAgent(desktop, scope);
+      await this.ensureReady(desktop);
+      scope.signal.throwIfAborted();
+      this.requireAgent(desktop, scope);
+      this.bindRun(scope.runId);
+      if (!this.backend.fetchPublicUrl) throw new ComputerError("computer_fetch_unavailable", 503);
+      const content = await this.callBackend(() => this.backend.fetchPublicUrl!(desktop.id, url, passage, scope.signal));
+      scope.signal.throwIfAborted();
+      this.requireAgent(desktop, scope);
+      return content;
     });
   }
 

@@ -7,3 +7,5 @@ export function registerSearch(search: Search): {
   execute(queries: unknown, signal: AbortSignal): Promise<{ result: Result; rendered: string }>;
 };
 export function nativeProvider(key: () => string | undefined, baseURL?: string): { available(): boolean; search: Search };
+
+export function registerFetch(): { definition: Definition; execute(url: unknown, signal: AbortSignal): Promise<string> };

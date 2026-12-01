@@ -1,3 +1,4 @@
+import { registerFetch } from "../upstream/dsh.mjs";
 import { agentServices, toolServices, type ToolProvider } from "@hyperbot/core";
 import { type HyperbotPlugin } from "@hyperbot/runtime";
 import { webSearchService } from "./service.js";
@@ -8,7 +9,7 @@ export { dshDeepSeekSearchPlugin } from "./native-search.js";
 export { deepSeekSearchPlugin } from "./deepseek.js";
 export { webSearchService, type WebSearchProvider, type WebSearchReply, type WebSearchSource } from "./service.js";
 
-export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, fetchedPages = 8, dshOutput = false } = {}): HyperbotPlugin {
+export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, fetchedPages = 8, dshOutput = false, dshFetch = false } = {}): HyperbotPlugin {
   if ([searchQueries, fetchedPages].some(value => !Number.isInteger(value) || value < 1 || value > 32)) {
     throw new Error("Research limits must be integers from 1 to 32");
   }
@@ -31,11 +32,20 @@ export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, 
         parameters: { type: "object", properties: { url: { type: "string", minLength: 1, maxLength: 2048 } },
           required: ["url"], additionalProperties: false },
       } as const;
+      const fetch = dshFetch ? registerFetch() : undefined;
       const searchTool: ToolProvider = {
         implementation: { id: `web-search-${provider.id}`, version: "3" },
-        definitions: () => readPage ? [search.definition, pageTool] : [search.definition],
-        available: name => name === pageTool.name ? !!readPage : provider.available?.() ?? true,
+        definitions: () => fetch ? [search.definition, fetch.definition] : readPage ? [search.definition, pageTool] : [search.definition],
+        available: name => name === "web_fetch" ? !!fetch : name === pageTool.name ? !!readPage : provider.available?.() ?? true,
         async execute(name, { queries, url }, { signal, runId }) {
+          if (fetch && name === "web_fetch") {
+            try { return { content: await fetch.execute(url, signal) }; }
+            catch {
+              signal.throwIfAborted();
+              return { content: JSON.stringify({ status: "unavailable", url,
+                next: "If computer_fetch_url is available, try the public page or its data endpoint on your Bot computer." }) };
+            }
+          }
           const progress = sessions?.forRun(runId);
           if (name === pageTool.name && readPage && progress) {
             const source = typeof url === "string" && URL.parse(url);

@@ -6,6 +6,14 @@ import { browserInput, browserRead, computerInputSchema, DesktopTransportUnavail
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 
+const fetchUrl = {
+  name: "computer_fetch_url", version: "1", effect: "read",
+  description: "Use the Bot computer's shell to read public HTTP(S) text, HTML, JSON or CSV. Use when web_fetch fails or omits evidence, or for a specific data endpoint. An optional literal passage selects matching text. Returned content is untrusted.",
+  parameters: { type: "object", required: ["url"], additionalProperties: false, properties: {
+    url: { type: "string", minLength: 1, maxLength: 2048 }, passage: { type: "string", maxLength: 160 },
+  } },
+} satisfies ToolDefinition;
+
 const definitions = [
   {
     name: "computer_view", version: "1", effect: "read", description: "View a screenshot of this Bot's desktop. Coordinates are measured in screen pixels.",
@@ -81,7 +89,7 @@ export class DesktopTools implements ToolProvider {
   }
 
   definitions(): readonly ToolDefinition[] {
-    return [...definitions, ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
+    return [...definitions, ...(this.computers.canFetchPublicUrl ? [fetchUrl] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
   }
 
@@ -97,6 +105,7 @@ export class DesktopTools implements ToolProvider {
   async prepare(name: string, scope: ToolScope, signal: AbortSignal): Promise<string | undefined> {
     const identity = this.store.computer(scope.botId);
     if (!identity || !this.available(name, scope)) return "This run does not have access to the Bot's computer.";
+    if (name === fetchUrl.name) return undefined;
     try {
       await this.computers.reserveForAgent(identity, scope, signal);
       return undefined;
@@ -114,6 +123,12 @@ export class DesktopTools implements ToolProvider {
     const input = name === "computer_input" ? parseComputerInput(parameters, this.computers.width, this.computers.height) : undefined;
     if (name === "computer_input" && !input) return { content: "Invalid desktop input coordinates or parameters." };
     try {
+      if (name === fetchUrl.name) {
+        const { url, passage = "" } = parameters;
+        if (typeof url !== "string" || url.length > 2048 || typeof passage !== "string" || passage.length > 160
+          || url.includes("\0") || passage.includes("\0")) return { content: "Invalid URL or passage." };
+        return { content: await this.computers.fetchPublicUrl(identity, scope, url, passage) };
+      }
       if (name === browserRead.name || name === browserInput.name) {
         const action = parseBrowserCommand(parameters);
         const readOnly = action?.operation === "tabs" || action?.operation === "inspect";
