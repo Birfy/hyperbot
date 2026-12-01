@@ -336,3 +336,9 @@ Enable the variant with `webSearchToolPlugin({ nativeReader: true })`. Set `sear
 Add `examples/group-routing-plugin.mjs` to an application profile to route unmentioned human group messages. It replies through the quoted Bot when it is still a member, or picks the first Bot in group order. Pass `fallback: "quiet"` to require a quote or a match in your policy.
 
 `groupRoutingPlugin({ select })` lets an extension choose silence, one Bot, several Bots, or one coordinator. Its callback is synchronous and receives the message and current Bot names and IDs. Each selected Bot runs through the normal Agent Core execution path. A coordinator selection designates one initial recipient. The decision is stored with the message and survives retries and restarts. Explicit mentions take precedence and go directly to the named group members.
+
+### Private team drafts
+
+`@hyperbot/group-team` can plan up to four private draft tasks for a coordinator route. The planner selects existing group Bots with a valid Bot grant and can grant a bounded set of read-only tools. Each draft runs in its own Agent Core execution. The planner can accept a draft, reject it, or request one revision. Group members see progress counts and the coordinator's consolidated reply. Draft text enters the coordinator's model context as untrusted evidence. Cancellation stops the outstanding draft work and membership changes revoke access.
+
+`examples/group-team-plugin.mjs` shows how a profile can route a `team:` group request. Plans and draft outcomes are stored with the original coordinator task and recovered after a restart.

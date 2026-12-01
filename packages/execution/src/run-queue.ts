@@ -296,7 +296,7 @@ export class Queue {
         return;
       }
       const scope = this.store.toolScope(run.id);
-      const answer = !pause && scope
+      const answer = !pause && scope && !this.store.isTeamDraft(run.id)
         ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId),
           () => this.store.beginRunDispatch(run)) : undefined;
       if (answer !== undefined) {
@@ -423,7 +423,8 @@ export class Queue {
         .finally(() => budget?.close());
     if (model) snapshot.model = model;
     signal.throwIfAborted();
-    const sharedOnly = !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
+    const teamDraft = this.store.isTeamDraft(run.id);
+    const sharedOnly = teamDraft || !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const visibility = sharedOnly ? "shared" : undefined;
     const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
@@ -446,7 +447,8 @@ export class Queue {
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
     const textOnly = (model?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
     const offers = this.runtime.resume ? this.currentTools(run)
-      .filter(({ definition }) => !textOnly || definition.name !== "computer_view").slice(0, 32) : [];
+      .filter(({ definition }) => (!textOnly || definition.name !== "computer_view")
+        && (!teamDraft || this.store.teamDraftToolAllowed(run.id, definition.name, definition.effect))).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),

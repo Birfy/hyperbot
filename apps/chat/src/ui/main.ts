@@ -819,7 +819,7 @@ async function startInbox() {
 }
 
 function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly ArtifactReference[] = []) {
-  const stage = run.parentRunId ? "Handoff" : run.childRunId ? "Started handoff" : "";
+  const stage = run.teamProgress ? "Team" : run.parentRunId ? "Handoff" : run.childRunId ? "Started handoff" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
   const artifacts = (current.artifacts.get(run.id) ?? []).filter((file) => !replyFiles.some(({ id }) => id === file.id));
   const pending = owned ? current.pendingDeliveries.get(run.id) ?? [] : [];
@@ -837,6 +837,7 @@ function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly
         ? `<button type="button" data-cmd="retry-handoff" data-id="${h(run.id)}" data-attempt="${h(run.attempt ?? 0)}">Retry handoff</button>` : ""}
       ${current.kind === "group" ? `<button type="button" data-cmd="artifacts" data-id="${h(run.id)}">Files</button>` : ""}
     </div></div>
+    ${run.teamProgress ? `<p class="muted" data-team-progress>${run.teamProgress.completed} of ${run.teamProgress.total} drafts ready${run.teamProgress.unavailable ? ` · ${run.teamProgress.unavailable} unavailable` : ""}</p>` : ""}
     ${current.kind === "group" ? outputPreview(run) : ""}
     ${run.output && pending.some(({ artifactId }) => artifactId === null)
       ? `<p class="message-text" data-pending-reply>${h(run.output)}</p>` : ""}

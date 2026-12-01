@@ -1,4 +1,4 @@
-import type { ArtifactStore, AuthorizationPolicy, HandoffPolicy, MemoryStore, MessageRouter, ModelUsagePolicy,
+import type { ArtifactStore, AuthorizationPolicy, GroupTeamPlanner, HandoffPolicy, MemoryStore, MessageRouter, ModelUsagePolicy,
   ResultPublisher } from "@hyperbot/core";
 import type { EventTransport } from "@hyperbot/events";
 import type { StorageSelection } from "./data-storage.js";
@@ -16,6 +16,7 @@ export type RuntimeStore = Omit<Store, keyof StorePorts> & {
 export interface RuntimeStorePolicies {
   authorization?: AuthorizationPolicy;
   messageRouter?: MessageRouter;
+  teamPlanner?: GroupTeamPlanner;
   handoffPolicy?: HandoffPolicy;
   usagePolicy?: ModelUsagePolicy;
   eventTransport?: EventTransport;
