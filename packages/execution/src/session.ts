@@ -24,6 +24,7 @@ export interface ExecutionSessionOptions extends RunToolOptions {
   replyPacing?: "adaptive-v1" | "off";
   nativeWindowTokens?: number;
   nativeFinalization?: "final_answer";
+  nativeToolIterations?: number;
   store: RuntimeStore;
   runtime: AgentRuntime;
   compressor: ContextCompressor;
@@ -49,7 +50,7 @@ export interface ExecutionReports {
 }
 
 export function createExecutionSession({ store, queueFactory = createQueue, agentStateChannel, runtime, compressor, memories, retriever,
-  memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, replyPacing, nativeWindowTokens, nativeFinalization, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
+  memoryCapture, memoryCaptureRunner, resolveRunHooks, steeringPolicy, replyPacing, nativeWindowTokens, nativeFinalization, nativeToolIterations, clock = Date.now, schedulePollMs, scheduleSource, scheduleRunner,
   shutdownDrainMs = 5_000, maxActiveRuns, connector, computers: installedComputers, artifacts = new MemoryArtifactStore(),
   ...toolOptions }: ExecutionSessionOptions, reports: ExecutionReports = {}) {
   const features = store.features;
@@ -73,7 +74,7 @@ export function createExecutionSession({ store, queueFactory = createQueue, agen
       else reports.queueError?.(error, code, stage);
     }, tools, artifacts, maxActiveRuns, agentState, desktopTools, resolveRunHooks, agentState ? steeringPolicy : undefined,
     agentState && replyPacing === "adaptive-v1" ? replyPacing : undefined, agentState ? nativeWindowTokens : undefined,
-    agentState ? nativeFinalization : undefined);
+    agentState ? nativeFinalization : undefined, agentState ? nativeToolIterations : undefined);
 
   let schedules: BackgroundRunner | undefined;
   let preparation: Promise<void> | undefined;

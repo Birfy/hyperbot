@@ -310,7 +310,7 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
         rails.append(RailSpec(type=EVIDENCE_FINALIZATION, params={}))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
-                               max_iterations=12 if tools else 4, tools=tools, rails=rails or None, **window)
+                               max_iterations=(request.nativeToolIterations or 12) if tools else 4, tools=tools, rails=rails or None, **window)
 
 
 def host_client(grant):

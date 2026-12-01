@@ -1,4 +1,4 @@
-import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, nativeWindowTokens, nativeFinalization, WorkerRuntime } from "@hyperbot/agent-core";
+import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, nativeWindowTokens, nativeFinalization, nativeToolIterations, WorkerRuntime } from "@hyperbot/agent-core";
 import { accessServices, agentServices, automationServices, groupServices, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
@@ -134,6 +134,7 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
       replyPacing: host.get(replyPacing),
       nativeWindowTokens: host.get(nativeWindowTokens),
       nativeFinalization: host.get(nativeFinalization),
+      nativeToolIterations: host.get(nativeToolIterations),
       agentStateChannel: host.require(executionServices.agentStateChannel),
       memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
       compressor: host.require(agentServices.context),

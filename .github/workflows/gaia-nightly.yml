@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: '40 18 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/gaia-nightly.yml
 
 permissions:
   contents: read
@@ -23,7 +27,7 @@ jobs:
       HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL || 'deepseek-flash' }}
       HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
       HYPERBOT_GAIA_OFFICIAL_CONCURRENCY: "12"
-      HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/web-research-plugin.mjs
+      HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/web-research-extended-plugin.mjs
       HYPERBOT_TEST_PYTHON: python
       HF_HUB_DISABLE_TELEMETRY: "1"
     steps:
@@ -66,6 +70,7 @@ jobs:
           umask 077
           python tests/support/download-gaia.py "$HYPERBOT_GAIA_OFFICIAL_DIR"
           python tests/support/gaia-official.py prepare "$HYPERBOT_GAIA_OFFICIAL_DIR"
+          python tests/support/gaia-provenance.py "$HYPERBOT_GAIA_OFFICIAL_DIR/provenance.json"
       - name: Run all 165 questions through the browser with the real model
         env:
           HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
@@ -78,7 +83,7 @@ jobs:
           fi
       - name: Publish aggregate metrics and enforce the score gate
         env:
-          HYPERBOT_GAIA_MIN_CORRECT: ${{ vars.HYPERBOT_GAIA_MIN_CORRECT }}
+          HYPERBOT_GAIA_MIN_CORRECT: ${{ vars.HYPERBOT_GAIA_MIN_CORRECT || '100' }}
         run: |
           python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
           python tests/support/check-gaia-gate.py "$HYPERBOT_GAIA_OFFICIAL_DIR/summary.json"
@@ -86,7 +91,9 @@ jobs:
         if: always()
         with:
           name: gaia-validation-aggregate
-          path: ${{ runner.temp }}/gaia-private/summary.json
+          path: |
+            ${{ runner.temp }}/gaia-private/summary.json
+            ${{ runner.temp }}/gaia-private/provenance.json
           if-no-files-found: ignore
       - name: Remove protected GAIA files
         if: always()

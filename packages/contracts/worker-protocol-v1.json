@@ -716,6 +716,20 @@
           "default": null,
           "title": "Teamdrafts"
         },
+        "nativeToolIterations": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nativetooliterations"
+        },
         "nativeWindowTokens": {
           "anyOf": [
             {

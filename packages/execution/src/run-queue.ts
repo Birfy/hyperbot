@@ -90,6 +90,7 @@ export class Queue {
     private replyPacing?: ExecutionRequest["replyPacing"],
     private nativeWindowTokens?: number,
     private nativeFinalization?: "final_answer",
+    private nativeToolIterations?: number,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -460,6 +461,7 @@ export class Queue {
       ...(this.replyPacing && { replyPacing: this.replyPacing }),
       ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
       ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
+      ...(this.nativeToolIterations !== undefined && { nativeToolIterations: this.nativeToolIterations }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,

@@ -529,6 +529,7 @@ export interface ExecutionRequest extends ContextModelInput {
   nativeWindowTokens?: number;
   nativeFinalization?: "final_answer";
   teamDrafts?: { author: string; output?: string; status: "available" | "unavailable" }[];
+  nativeToolIterations?: number;
 }
 
 export interface WorkerToolCall {

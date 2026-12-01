@@ -302,6 +302,7 @@ class ExecutionRequest(RunRequest):
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     nativeFinalization: Literal["final_answer"] | None = None
     teamDrafts: list[TeamDraft] | None = Field(default=None, max_length=4)
+    nativeToolIterations: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
 
 
