@@ -157,6 +157,18 @@ class SkillLoadReply(RunRequest):
     resources: list[SkillResource] = Field(default_factory=list, max_length=8)
 
 
+class WebpageReadRequest(RunRequest):
+    url: str = Field(max_length=2048)
+
+
+class WebpageReadReply(RunRequest):
+    status: Literal["ok", "unavailable"]
+    url: str = Field(max_length=2048)
+    title: str = Field(max_length=160)
+    text: str = Field(max_length=7000)
+    truncated: bool
+
+
 class AttachmentReadRequest(RunRequest):
     format: Literal["pdf", "docx", "xlsx"]
     data: str = Field(min_length=4, max_length=11184812, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
@@ -601,7 +613,7 @@ HOST_REPLIES = {
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
     MemoryExtractionRequest, MemoryExtractionReply, MemoryReviewRequest, MemoryReviewReply, MemoryRecallRequest, MemoryRecallReply,
-    SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply,
+    SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply, WebpageReadRequest, WebpageReadReply,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,
     McpResourceDiscoverReply, McpResourceReadRequest, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,

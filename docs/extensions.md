@@ -315,3 +315,8 @@ Enable automatic capture for a Bot in its settings or through `client.setMemoryC
 ## Feature switches
 
 Set the profile’s `disableFeatures` array. Supported values are `group-chat`, `bot-handoff`, `bot-memory`, `context-history`, `local-tools`, `schedules`, `webhooks`, `desktop-cua`, `app-connections`, and `connector-triggers`. Disabling groups also disables handoffs. Disabling app connections also disables connector triggers. Stored history stays available under its existing permissions. A run that depends on a now-disabled capability can be interrupted with an explicit code. Clients should inspect `GET /v1/capabilities` before displaying controls.
+## Native web research
+
+The [web research extension](../examples/web-research-plugin.mjs) combines a replaceable search provider with Agent Core's webpage text extraction. Enable `web_search` and `fetch_webpage` for the Bot. The worker accepts public HTTP or HTTPS pages and verifies each redirect and DNS connection before reading text. The tool supplies the final source URL and marks the extracted content as untrusted evidence.
+
+Enable the variant with `webSearchToolPlugin({ nativeReader: true })`. Set `searchQueries` and `fetchedPages` in the profile to adjust the independent research budgets. The plugin deduplicates results within an active run and reports new sources and remaining retrieval opportunities. Other tool categories keep their regular behavior.

@@ -81,6 +81,8 @@ export interface AgentCoreRuntime extends AgentRuntime {
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
+  readWebpage?(url: string, signal: AbortSignal):
+    Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx", bytes: Uint8Array, offset: number, signal: AbortSignal):
     Promise<{ text: string; nextOffset: number | null }>;
   discoverMcp?(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
