@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 MAX_FILE = 8 * 1024 * 1024
 MAX_TEXT = 100_000
+MAX_SPREADSHEET_FILLS = 12_000
 PAGE_SIZE = 1000
 PARSERS = asyncio.Semaphore(2)
 EXTRACTION_CACHE = OrderedDict()
@@ -135,6 +136,50 @@ def pdf_preview(page):
     return b64encode(data).decode("ascii") if len(data) <= 1_500_000 else None
 
 
+def spreadsheet_fills(path):
+    """Keep the color and coordinates of directly filled cells, including empty cells."""
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+    remaining = MAX_SPREADSHEET_FILLS
+    sections = []
+    try:
+        for sheet in book.worksheets:
+            sheet.reset_dimensions()
+            coordinates = {}
+            for row in sheet.iter_rows():
+                for cell in row:
+                    fill = getattr(cell, "fill", None)
+                    if getattr(fill, "patternType", None) != "solid":
+                        continue
+                    color = fill.fgColor
+                    if color.type == "rgb":
+                        label = f"#{color.rgb[-6:]}"
+                    else:
+                        label = f"{color.type} {color.value}"
+                    if color.tint:
+                        label += f" (tint {color.tint:g})"
+                    coordinates.setdefault(label, []).append(cell.coordinate)
+            if not coordinates:
+                continue
+            heading = f"Solid cell fills in sheet {sheet.title!r}:"
+            sections.append(heading)
+            remaining -= len(heading) + 1
+            for label, cells in coordinates.items():
+                line = f"{label}: {' '.join(cells)}"
+                if len(line) + 1 > remaining:
+                    excerpt = line[:max(0, remaining - 1)].rpartition(" ")[0]
+                    if excerpt.startswith(f"{label}: "):
+                        sections.append(excerpt)
+                    sections.append("[Solid cell fill listing reached the reader limit.]")
+                    return sections
+                sections.append(line)
+                remaining -= len(line) + 1
+    finally:
+        book.close()
+    return sections
+
+
 async def parse(kind, path):
     if kind == "pptx":
         from openjiuwen.harness.personal_context.fetch.local_markdown import render_document
@@ -184,6 +229,9 @@ async def parse(kind, path):
             rows.append(f"Sheet: {sheet}")
             sheets.add(sheet)
         rows.append(document.text)
+    fills = spreadsheet_fills(path)
+    if fills:
+        rows.extend(["", *fills])
     return "\n".join(rows)
 
 
