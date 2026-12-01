@@ -295,6 +295,7 @@ class ExecutionRequest(RunRequest):
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     nativeFinalization: Literal["final_answer"] | None = None
+    nativeToolIterations: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
 
 

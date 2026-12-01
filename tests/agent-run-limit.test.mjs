@@ -16,7 +16,10 @@ for (const finalize of [false, true]) {
   { timeout: 35_000 }, (t) => verifyLimit(t, finalize));
 }
 
-async function verifyLimit(t, finalize) {
+test("a profile can continue past the regular Agent Core iteration limit", { timeout: 35_000 },
+  (t) => verifyLimit(t, false, 16));
+
+async function verifyLimit(t, finalize, limit) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-agent-run-limit-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let artifactId;
@@ -26,6 +29,10 @@ async function verifyLimit(t, finalize) {
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
     seen ||= body.messages.some(({ role, content }) => role === "tool" && content.includes("known-evidence"));
     const id = `evidence-call-${++calls}`;
+    if (limit && calls === 13) {
+      return modelReply(res, body, { role: "assistant", content: "Research crossed the ordinary limit." },
+        { id, model: "run-limit-fixture" });
+    }
     if (finalize && !body.tools?.length) {
       assert(body.messages.some(({ content }) => typeof content === "string" && content.includes("tool iteration limit has been reached")));
       return modelReply(res, body, { role: "assistant", content: "Known evidence collected. Further checks are incomplete." },
@@ -45,9 +52,11 @@ async function verifyLimit(t, finalize) {
   }, "Hyperbot worker listening at ");
   const extension = join(directory, "finalize.mjs");
   const source = new URL("../packages/agent-core/dist/index.js", import.meta.url).href;
-  await writeFile(extension, `import { nativeFinalizationPlugin } from ${JSON.stringify(source)};
-    export default { apiVersion: 1, id: "finalization-fixture", version: "1", plugins: [nativeFinalizationPlugin] };`);
-  const profile = await writeProfile(directory, finalize ? [extension] : [], [], "personal");
+  await writeFile(extension, `import { nativeFinalizationPlugin, nativeToolIterationsPlugin } from ${JSON.stringify(source)};
+    export default { apiVersion: 1, id: "finalization-fixture", version: "1", plugins: [
+      ${limit ? "nativeToolIterationsPlugin(" + limit + ")" : "nativeFinalizationPlugin"}
+    ] };`);
+  const profile = await writeProfile(directory, finalize || limit ? [extension] : [], [], "personal");
   const host = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_PORT: "0", HYPERBOT_PROFILE: profile, HYPERBOT_DB: join(directory, "state.sqlite"),
@@ -57,7 +66,10 @@ async function verifyLimit(t, finalize) {
   artifactId = (await client.uploadArtifact("evidence.txt", new Blob(["known-evidence"]), randomUUID())).id;
   const run = await client.createRun(bot.id, "Use the attachment", randomUUID(), { artifactIds: [artifactId] });
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(22_000));
-  if (finalize) {
+  if (limit) {
+    assert.equal(result.output, "Research crossed the ordinary limit.", worker.diagnostics());
+    assert.equal(calls, 13);
+  } else if (finalize) {
     assert.equal(result.output, "Known evidence collected. Further checks are incomplete.", worker.diagnostics());
     assert.equal(result.state, "succeeded");
   } else {

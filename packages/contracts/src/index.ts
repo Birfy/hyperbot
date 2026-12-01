@@ -526,6 +526,7 @@ export interface ExecutionRequest extends ContextModelInput {
   replyPacing?: "adaptive-v1";
   nativeWindowTokens?: number;
   nativeFinalization?: "final_answer";
+  nativeToolIterations?: number;
 }
 
 export interface WorkerToolCall {

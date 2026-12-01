@@ -31,3 +31,5 @@ python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
 Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case receipts. The scorer publishes aggregate results and per-task status without including question text, answers or attachment contents.
 
 Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress against the default snippet search profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
+
+Use `examples/web-research-extended-plugin.mjs` to test 28 native Agent Core tool iterations with the same GAIA wall-clock deadline, model and retrieval settings. This profile leaves ordinary Bot runs on their existing Agent Core settings.
