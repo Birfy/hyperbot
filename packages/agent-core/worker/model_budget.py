@@ -18,6 +18,7 @@ class MeteredModel(Model):
         super().__init__(client_config, request_config)
         self.budget = budget
         self.denied = False
+        self.failed = False
         self.admission_options = admission_options or {}
 
     async def invoke(self, *args, **kwargs):
@@ -28,6 +29,7 @@ class MeteredModel(Model):
         try:
             response = await super().invoke(*args, **kwargs)
         except Exception:
+            self.failed = True
             await self.report(call_id, ModelUsage(status="unknown", reason="model call failed"))
             raise
         metadata = response.usage_metadata

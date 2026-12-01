@@ -16,12 +16,12 @@ export class RunSteeringStore {
   private receipt(row: RecordFields, run: RunAttempt): RunSteeringReceipt {
     const { offeredAt, ...receipt } = row;
     const status = receipt.receivedAt ? "received"
-      : receipt.attempt === (run.attempt ?? 0) && openForSteering(run.state) ? "pending"
+      : receipt.attempt === (run.attempt ?? 0) && (run.state === "queued" || openForSteering(run.state)) ? "pending"
       : offeredAt ? "unconfirmed" : "not_received";
     return { ...receipt, status };
   }
 
-  submit(run: RunAttempt, expectedAttempt: number | undefined, key: string, text: string, available: boolean) {
+  submit(run: RunAttempt, expectedAttempt: number | undefined, key: string, text: string, available: boolean, allowQueued = false) {
     const attempt = run.attempt ?? 0;
     const existing = this.db.get<RecordFields>(`SELECT ${columns} FROM run_steering WHERE run_id = ? AND request_key = ?`, run.id, key);
     if (existing) {
@@ -29,7 +29,7 @@ export class RunSteeringStore {
         ? { receipt: this.receipt(existing, run), replayed: true } : "idempotency_conflict";
     }
     if (expectedAttempt !== undefined && expectedAttempt !== attempt) return "run_attempt_changed";
-    if (!available || !openForSteering(run.state)) return "steering_unavailable";
+    if (!available || (!openForSteering(run.state) && !(allowQueued && run.state === "queued"))) return "steering_unavailable";
     const count = this.db.get<{ count: number }>("SELECT count(*) AS count FROM run_steering WHERE run_id = ? AND attempt = ?", run.id, attempt);
     if ((count?.count ?? 0) >= 8) return "steering_limit";
     const row: RecordFields = { id: randomUUID(), runId: run.id, attempt, text, createdAt: new Date().toISOString(), offeredAt: null, receivedAt: null };

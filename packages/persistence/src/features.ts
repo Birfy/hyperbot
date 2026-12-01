@@ -1,6 +1,6 @@
 const featureIds = [
   "group-chat", "bot-handoff", "bot-memory", "schedules", "webhooks",
-  "desktop-cua", "app-connections", "connector-triggers", "context-history", "local-tools",
+  "desktop-cua", "app-connections", "connector-triggers", "context-history", "local-tools", "run-steering",
 ] as const;
 
 export type OptionalFeature = typeof featureIds[number];

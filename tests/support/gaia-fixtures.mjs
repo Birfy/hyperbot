@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { Script, createContext } from "node:vm";
+
+import { gmailSearchTool } from "../../packages/contracts/dist/index.js";
+
+export const emailTool = "GMAIL_FETCH_EMAILS";
+export const documentation = "https://docs.python.org/3.12/library/pathlib.html";
+export const python312Pathlib = /^https:\/\/docs\.python\.org\/(?:[a-z-]+\/)?3\.12\/library\/pathlib\.html$/;
+export const python3Pathlib = /^https:\/\/docs\.python\.org\/(?:[a-z-]+\/)?3(?:\.\d+)?\/library\/pathlib\.html$/;
+export const code = `function totalInCents(rows) {
+  return rows.reduce((total, row) => total + Math.round(row.quantity * row.unitCents * (100 - (row.discountPercent ?? 0)) / 100), 0);
+}`;
+
+export function checkInvoice(source) {
+  const cases = [
+    [[], 0], [[{ quantity: 3, unitCents: 3000 }], 9000],
+    [[{ quantity: 2, unitCents: 995, discountPercent: 15 }, { quantity: 0, unitCents: 99 }], 1692],
+    [[{ quantity: 1, unitCents: 5, discountPercent: 50 }, { quantity: 1, unitCents: 4, discountPercent: 100 }], 3],
+    [[{ quantity: 2, unitCents: 7500, discountPercent: 10 }, { quantity: 1, unitCents: 499 }], 13999],
+  ];
+  const box = createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
+  new Script(source).runInContext(box, { timeout: 250 });
+  for (const [rows, expected] of cases) {
+    const result = new Script(`totalInCents(${JSON.stringify(rows)})`).runInContext(box, { timeout: 250 });
+    assert.equal(result, expected, JSON.stringify(rows));
+  }
+}
+
+export function gaiaExtension(webModule, searchOptions, marker) {
+  return `
+import { deepSeekSearchPlugin, webSearchToolPlugin } from ${JSON.stringify(webModule)};
+import { platformServices } from ${JSON.stringify(new URL("../../packages/core/dist/index.js", import.meta.url).href)};
+const marker = ${JSON.stringify(marker)};
+export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
+  deepSeekSearchPlugin({ baseURL: ${JSON.stringify(searchOptions.baseURL)}, apiKey: () => process.env.DEEPSEEK_API_KEY }),
+  webSearchToolPlugin(),
+  ...(${Boolean(searchOptions.liveMail)} ? [] : [{ id: "gaia-mail-transport", version: "1", provides: [platformServices.connectorTransport], activate(host) {
+    host.provide(platformServices.connectorTransport, {
+      async link(userId, authConfigId, callbackUrl) {
+        if (authConfigId !== "gaia-gmail") throw new Error("Unexpected mailbox setup");
+        await (await import("node:fs/promises")).writeFile(${JSON.stringify(searchOptions.mailCallback)}, callbackUrl);
+        return { remoteId: "gaia-mail-" + userId, url: "https://example.org/mail-consent" };
+      },
+      async isActive({ userId, toolkit, authConfigId, remoteId }) {
+        return toolkit === "gmail" && authConfigId === "gaia-gmail" && remoteId === "gaia-mail-" + userId;
+      },
+      async loadTool(slug) {
+        if (slug !== "${emailTool}") throw new Error("Mailbox tool outside fixture scope");
+        return { toolkit: "gmail", description: "Search the authorized Gmail inbox for messages matching a query.",
+          parameters: { type: "object", required: ["query"], properties: { query: { type: "string" }, max_results: { type: "integer" } }, additionalProperties: false } };
+      },
+      async execute(account, slug, input, signal, stillAuthorized) {
+        signal.throwIfAborted();
+        if (!stillAuthorized() || account.toolkit !== "gmail" || slug !== "${emailTool}"
+          || account.remoteId !== "gaia-mail-" + account.userId) throw new Error("Wrong mailbox authorization");
+        if (${JSON.stringify(searchOptions.mailCalls ?? "")}) {
+          await (await import("node:fs/promises")).appendFile(${JSON.stringify(searchOptions.mailCalls ?? "")}, JSON.stringify({ slug, input }) + "\\n");
+        }
+        if (!/orchid/i.test(input.query)) return { messages: [] };
+        return { messages: [
+          { from: "promotions@example.org", received: "2026-11-28T16:00:00Z", subject: "Orchid loyalty offer", body: "Avoid expired code PROMO-22." },
+          { from: "ops@example.org", received: "2026-11-28T13:00:00Z", subject: "Orchid order confirmed", body: "Shipment reference " + marker + ". Approved quantity: 3." },
+          { from: "ops@example.org", received: "2026-11-25T10:00:00Z", subject: "Orchid order pending", body: "Draft reference HOLD-42. Tentative quantity: 7." },
+        ] };
+      },
+    });
+  } }]),
+] };`;
+}
+
+export function fixtureAnswer(request) {
+  if (request.messages.some(({ role, content }) => role === "system"
+    && typeof content === "string" && content.startsWith("Write a brief opening line"))) {
+    return { role: "assistant", content: "" };
+  }
+  const lastRequest = request.messages.findLastIndex(({ role, content }) => role === "user" && typeof content === "string" && content.includes("GAIA-"));
+  const content = request.messages[lastRequest]?.content;
+  const input = content?.startsWith("{") ? JSON.parse(content) : { current_request: content };
+  const tools = request.tools ?? [];
+  const toolTurns = request.messages.filter(({ role }) => role === "tool");
+  const enabled = (name) => tools.some(({ function: tool }) => tool.name === name);
+  const answer = (content) => ({ role: "assistant", content });
+  function call(name, args) {
+    if (!enabled(name)) throw new Error(`Fixture tool ${name} was not offered`);
+    return { role: "assistant", content: null, tool_calls: [{ id: `gaia-${name}`, type: "function",
+      function: { name, arguments: JSON.stringify(args) } }] };
+  }
+  if (input.current_request?.includes("GAIA-CODE")) {
+    if (toolTurns.length === 0) return call("read_artifact", { artifact_id: input.input_artifacts[0].id });
+    if (toolTurns.length === 1) return call("save_text_artifact", { name: "invoice.js", format: "text", text: code });
+    return answer(toolTurns.at(-1).content.includes("denied") ? "File delivery declined." : "Saved invoice.js.");
+  }
+  if (input.current_request?.includes("GAIA-WEB")) {
+    const live = input.current_request.includes("GAIA-WEB-LIVE");
+    if (toolTurns.length === 0 && input.current_request.includes("GAIA-WEB-EMPTY")) return call("web_search", { queries: ["GAIA no matching source"] });
+    if (toolTurns.length === 0) return call("web_search", { queries: live ? [
+      "https://docs.python.org/3.12/library/pathlib.html Python 3.12 pathlib documentation",
+      "https://docs.python.org/3/library/pathlib.html pathlib Python 3 documentation",
+    ] : ["Python 3.12 pathlib Path.read_text encoding site:docs.python.org"] });
+    const { untrustedSources } = JSON.parse(toolTurns.at(-1).content);
+    const source = untrustedSources.find(({ url }) => (live ? python3Pathlib : python312Pathlib).test(url));
+    return answer(source ? `encoding\n${source.url}` : "No matching Python documentation found.");
+  }
+  if (input.current_request?.includes("GAIA-GMAIL")) {
+    const query = input.current_request.match(/GAIA-GMAIL\. (.+)/)?.[1] ?? 'from:ops@example.org subject:"Orchid order confirmed"';
+    if (!toolTurns.length) return call(gmailSearchTool, { query });
+    const evidence = toolTurns.at(-1).content;
+    if (evidence === "The user declined this Gmail search.") return answer(evidence);
+    if (query.includes("hyperbot-no-match-")) {
+      const result = JSON.parse(evidence);
+      assert.equal(result.messages?.length ?? result.resultSizeEstimate, 0, "Gmail search should return no matches");
+      return answer("Gmail returned no matching messages.");
+    }
+    const reference = /SHIP-[A-F0-9]+|HYPERBOT-CHECK-[A-Z0-9]+/.exec(evidence)?.[0];
+    return answer(reference ?? "No requested verification code was returned by Gmail.");
+  }
+  if (input.current_request?.includes("GAIA-MAIL") || input.current_request?.includes("GAIA-JOIN")) {
+    if (!enabled(emailTool)) return answer("Mailbox unavailable.");
+    const joined = input.current_request.includes("GAIA-JOIN");
+    if (toolTurns.length === 0) return call(emailTool, { query: 'from:ops@example.org subject:"Orchid order confirmed"' });
+    if (joined && toolTurns.length === 1) return call("read_artifact", { artifact_id: input.input_artifacts[0].id });
+    const confirmed = JSON.parse(toolTurns[0].content).messages.find(({ subject }) => subject === "Orchid order confirmed");
+    const reference = /SHIP-[A-F0-9]+/.exec(confirmed.body)[0];
+    return answer(joined ? `${reference} | GBP 90.00` : reference);
+  }
+  return answer("Ready.");
+}

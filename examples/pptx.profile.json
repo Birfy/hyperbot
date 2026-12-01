@@ -1,0 +1,4 @@
+{
+  "base": "personal",
+  "extensions": ["./pptx-plugin.mjs"]
+}

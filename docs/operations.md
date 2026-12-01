@@ -80,6 +80,19 @@ Use `HYPERBOT_TEST_PYTHON` to select a Python interpreter that has the worker re
 
 Run `pnpm test:modelarts` with the model configuration to verify clarification, memory, approval, recovery, and input boundaries through the actual Huawei endpoint. Run `pnpm test:composio` with the configured Composio test account for the real read-only smoke scenario.
 
+### GAIA-style workflow acceptance
+
+Run `pnpm test:gaia` for four original scenarios with exact answers or executable grading, inspired by GAIA. The suite starts the Python worker and TypeScript API with temporary SQLite storage. CI runs it with fixture providers as part of the regular regression suite. [GAIA paper](https://proceedings.iclr.cc/paper_files/paper/2024/hash/25ae35b5b1738d80f1f03a8713e405ec-Abstract-Conference.html)
+
+| Scenario | Acceptance criteria |
+| --- | --- |
+| L1 code delivery | Read the attached requirements, request approval, resume after an API restart, and deliver a JavaScript artifact that passes five invoice tests. |
+| L1 web lookup | Use Web Search to retrieve the official Python documentation, answer with the correct argument name, and cite a URL returned by the tool. |
+| L1 mail lookup | Keep the inbox tool unavailable until a grant exists. Find the exact shipment reference in the confirmed message among decoys. |
+| L2 mail and file | Read the connected inbox and attached catalog, calculate the total, return the exact reference and amount, then verify revocation removes the mailbox tool. |
+
+The scenarios use a local model fixture by default. Set `HYPERBOT_GAIA_LIVE_WEB=1` to call DeepSeek Search using `DEEPSEEK_API_KEY`. The inbox contains synthetic messages. Run `node --test apps/chat/test/gaia.test.mjs` to repeat all four workflows in Chromium through the actual Chat interface. The separate Composio smoke test verifies a real connected GitHub account. The desktop, automation, group handoff, Bot memory, and attachment tests run in their existing suites.
+
 The trusted integration uses GitHub environments `modelarts`, `composio`, and `live-acceptance`. Configure only dedicated provider test credentials. The full group test requires a dedicated GitHub test repository, the Composio account, authorization config and enabled commit trigger, and a GitHub token with write access scoped to that repository. The read-only group scenario uses a signed fixture event and never creates a repository commit.
 
 ```sh

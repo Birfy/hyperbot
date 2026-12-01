@@ -154,7 +154,8 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const result: unknown = await response.json();
     if (!isWorkerMessage("AttachmentReadReply", result) || result.runId !== runId
       || (result.nextOffset !== null && result.nextOffset <= offset)) throw new Error("Invalid Agent Core attachment reply");
-    return { text: result.text, nextOffset: result.nextOffset };
+    return { text: result.text, nextOffset: result.nextOffset,
+      ...(result.preview && { preview: Buffer.from(result.preview, "base64") }) };
   }
 
   async discoverMcp(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]> {

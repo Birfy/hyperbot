@@ -7,7 +7,7 @@ import { registerWorkspaceApi } from "./workspace-api.js";
 import { registerBotApi } from "./bot-api.js";
 import { attachmentMessageInput, isConversationResourceId, readArtifactIds, registerGroupApi, submitGroupMessage } from "./group-api.js";
 import { registerUsageApi } from "./usage-api.js";
-import { registerSteeringApi } from "./steering-api.js";
+import { registerSteeringApi, steerMessage } from "./steering-api.js";
 import { registerTaskApi } from "./task-api.js";
 import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
@@ -118,7 +118,8 @@ export function createApi(options: Options) {
 
   registerAdminApi(app, store, (id, pause) => queue.cancel(id, pause));
   registerWorkspaceApi(app, store, (id, pause) => queue.cancel(id, pause));
-  if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause));
+  const canSteerConversation = steeringPolicy && resumable ? queue.canSteerConversation.bind(queue) : undefined;
+  if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause), canSteerConversation);
   else registerUnavailable(app, "group-chat", "/v1/groups");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause), connector);
   if (resumable) registerUsageApi(app, store);
@@ -337,7 +338,7 @@ export function createApi(options: Options) {
     const conversation = readableConversation(params.id, principal);
     if (!conversation) return issue(reply, 404, "conversation_not_found");
     if (conversation.kind === "group") return query.format === "dispatch"
-      ? submitGroupMessage(store, () => queue.wake(), conversation.id, request, reply, true)
+      ? submitGroupMessage(store, () => queue.wake(), conversation.id, request, reply, true, canSteerConversation)
       : issue(reply, 404, "conversation_not_found");
     const canonical = query.format === "dispatch";
     const files = canonical ? readArtifactIds(value(request.body, "artifactIds")) : [];
@@ -349,8 +350,15 @@ export function createApi(options: Options) {
       if (mentions !== undefined && (!Array.isArray(mentions) || mentions.length)) return issue(reply, 400, "invalid_mentions");
       if (value(request.body, "handoffBotId") !== undefined) return issue(reply, 400, "invalid_handoff");
     }
-    return submit(reply, conversation.botId, conversation.id,
-      attachmentMessageInput(request.body, files), request.headers["idempotency-key"], principal, canonical, files, quote);
+    const input = attachmentMessageInput(request.body, files);
+    const key = request.headers["idempotency-key"];
+    const steerIfActive = value(request.body, "steerIfActive");
+    if (steerIfActive !== undefined && typeof steerIfActive !== "boolean") return issue(reply, 400, "invalid_request");
+    if (canonical && steerIfActive && canSteerConversation && input && requestKey(key) && !quote && files.length === 0) {
+      const steered = steerMessage(store, canSteerConversation, request, reply, conversation.id, key, input);
+      if (steered) return steered;
+    }
+    return submit(reply, conversation.botId, conversation.id, input, key, principal, canonical, files, quote);
   });
   app.get<{ Params: { id: string } }>("/v1/runs/:id", async (request, reply) => {
     return store.visibleRun(request.params.id, request.principal) ?? issue(reply, 404, "run_not_found");

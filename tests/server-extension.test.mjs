@@ -375,7 +375,8 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.equal((await client.getRun(old.id)).state, "succeeded");
   assert.equal((await denied.getBot(bot.id)).id, bot.id);
 
-  assert.deepEqual((await client.listBotTools(bot.id)).map(({ name }) => name), ["read_fixture", "propose_bot_memory"]);
+  assert.deepEqual((await client.listBotTools(bot.id)).map(({ name }) => name),
+    ["read_fixture", "propose_bot_memory", "revise_bot_memory"]);
   await client.setBotTool(bot.id, "read_fixture", true);
   const custom = await client.sendMessage(conversation.id, "Use custom tool", randomUUID());
   assert.match((await finish(client, custom.id)).output, /output from extension tool/);

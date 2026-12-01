@@ -11,6 +11,7 @@ import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 import { steeringFixture } from "./support/steering.mjs";
+import { writeProfile } from "./support/profiles.mjs";
 
 test("PersistentAgent steers the current attempt without replaying a stale tool plan", { timeout: 55_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-steering-"));
@@ -156,7 +157,7 @@ test("PersistentAgent steers the current attempt without replaying a stale tool 
   const beforeRestart = calls.length;
   await stop(server.child);
   await stop(worker.child);
-  ({ client, server, worker } = await launch("application"));
+  ({ client, server, worker } = await launch(await writeProfile(folder, [], ["run-steering"])));
   assert(!(await client.capabilities()).features.includes("run-steering"));
   assert.deepEqual(await client.listActions(disabled.id), []);
   const interrupted = await finished(client, disabled);

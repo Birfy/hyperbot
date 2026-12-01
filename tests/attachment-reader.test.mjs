@@ -118,7 +118,7 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   assert.equal(await read(pdf, []), "No attachment available.");
   assert.deepEqual(tools, []);
   await read(pdf, [docx.id]);
-  assert.deepEqual(tools.splice(0), [{ text: "The tool could not complete.", next_offset: null }]);
+  assert.equal(tools.shift().error, "tool_read_failed");
   await read(pdf);
   assert.deepEqual(tools.splice(0), [{ text: "PDF-NATIVE-407", next_offset: null }]);
   await read(docx);

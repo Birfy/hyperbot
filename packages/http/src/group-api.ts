@@ -3,6 +3,7 @@ import type { MemberKind } from "@hyperbot/contracts";
 import type { Principal } from "@hyperbot/persistence/access";
 import { serveEvents } from "./events.js";
 import { sendBotAvatar } from "./bot-api.js";
+import { steerMessage } from "./steering-api.js";
 import { field, issue, requestKey, value } from "./http.js";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolPause } from "@hyperbot/persistence/tool-store";
@@ -33,7 +34,8 @@ function isKind(kind: string): kind is MemberKind {
 
 export function registerGroupApi(app: FastifyInstance, store: RuntimeStore, wake: () => void,
                                  authorize: (request: FastifyRequest) => Principal | undefined,
-                                 stop: (id: string, pause?: ToolPause) => void) {
+                                 stop: (id: string, pause?: ToolPause) => void,
+                                 canSteer?: Parameters<typeof steerMessage>[1]) {
   const { groups } = store;
 
   function canRead(id: string, { principal }: FastifyRequest): boolean {
@@ -124,12 +126,13 @@ export function registerGroupApi(app: FastifyInstance, store: RuntimeStore, wake
   app.post<{ Params: { id: string } }>("/v1/groups/:id/messages", async (request, reply) => {
     const { id } = request.params;
     if (!canRead(id, request)) return issue(reply, 404, "group_not_found");
-    return submitGroupMessage(store, wake, id, request, reply);
+    return submitGroupMessage(store, wake, id, request, reply, false, canSteer);
   });
 }
 
 export function submitGroupMessage(store: RuntimeStore, wake: () => void, id: string,
-                                   request: FastifyRequest, reply: FastifyReply, canonical = false) {
+                                   request: FastifyRequest, reply: FastifyReply, canonical = false,
+                                   canSteer?: Parameters<typeof steerMessage>[1]) {
   const key = request.headers["idempotency-key"];
   if (!requestKey(key)) return issue(reply, 400, "invalid_message_or_idempotency_key");
   const files = readArtifactIds(value(request.body, "artifactIds"));
@@ -148,6 +151,12 @@ export function submitGroupMessage(store: RuntimeStore, wake: () => void, id: st
   if (handoff && !store.features.enabled("bot-handoff")) return featureUnavailable(reply, "bot-handoff");
   const quote = value(request.body, "replyToMessageId");
   if (quote !== undefined && !isConversationResourceId(quote)) return issue(reply, 400, "invalid_message_reference");
+  const steerIfActive = value(request.body, "steerIfActive");
+  if (steerIfActive !== undefined && typeof steerIfActive !== "boolean") return issue(reply, 400, "invalid_request");
+  if (steerIfActive && canSteer && !handoff && !quote && files.length === 0) {
+    const steered = steerMessage(store, canSteer, request, reply, id, key, input, true, mentionedBotIds, canonical);
+    if (steered) return steered;
+  }
   const result = store.postGroup(id, input, mentionedBotIds, handoff ?? null, key, request.principal, files, quote);
   if ("error" in result && result.error === "group_routing_unavailable") return issue(reply, 503, result.error);
   if ("error" in result && result.error === "handoff_policy_denied") return issue(reply, 403, result.error);

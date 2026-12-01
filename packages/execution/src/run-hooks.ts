@@ -10,13 +10,14 @@ export function runHooksFromPlugins(host: Awaited<ReturnType<typeof activatePlug
   for (const { owner, value } of providers) {
     if (typeof value !== "function") throw new Error(`Invalid run hook provider in plugin ${owner.id}`);
   }
-  return (scope) => {
+  return (scope, offeredTools) => {
     const input = Object.freeze({ ...scope });
+    const toolsOffered = Object.freeze([...offeredTools]);
     const guidance: string[] = [];
     const denied = new Set<string>();
     const owners = [];
     for (const { owner, value } of providers) {
-      const result = value(input);
+      const result = value(input, toolsOffered);
       if (result === undefined) continue;
       const { guidance: parts = [], deniedTools: tools = [] } = result;
       if (!Array.isArray(parts) || parts.some((part) => typeof part !== "string" || !part.trim() || part.length > 600)

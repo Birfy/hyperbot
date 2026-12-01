@@ -35,6 +35,7 @@ from persistent_group import HostGroupChat, native_message
 from reply_pacing import REPLY_PACING, ReplyPacingRail, fast_model_config, needs_deep_reply, supports_thinking_switch
 from run_hooks import RUN_HOOK, build_run_hooks
 from run_steering import RUN_STEERING, build_host_steering
+from tool_discovery import DISCOVERY_RAIL, HostToolDiscoveryRail, discovery_params
 from worker_protocol import HOST_REPLIES, HostRequest
 
 
@@ -131,6 +132,7 @@ def build_host_gate(params, context):
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
 register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
+register_rail_provider(DISCOVERY_RAIL, lambda params, _context: HostToolDiscoveryRail(**params))
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -299,6 +301,9 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
         rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
     if is_conversation_followup(request, native_group):
         rails.append(RailSpec(type=FOLLOWUP_RAIL, params={}))
+    discovery = discovery_params(request)
+    if discovery:
+        rails.append(RailSpec(type=DISCOVERY_RAIL, params=discovery))
     window = {}
     if request.nativeWindowTokens is not None:
         rails.append(RailSpec(type=RESUME_WINDOW, params={}))
@@ -310,7 +315,7 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
         rails.append(RailSpec(type=EVIDENCE_FINALIZATION, params={}))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
                                enable_sys_operation=False, auto_create_workspace=False, enable_read_image_multimodal=False,
-                               max_iterations=12 if tools else 4, tools=tools, rails=rails or None, **window)
+                               max_iterations=request.nativeToolIterations if tools else None, tools=tools, rails=rails or None, **window)
 
 
 def host_client(grant):

@@ -189,6 +189,20 @@
             }
           ],
           "title": "Nextoffset"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "maxLength": 2000000,
+              "pattern": "^/9j/[A-Za-z0-9+/]*={0,2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preview"
         }
       },
       "required": [
@@ -699,6 +713,20 @@
           ],
           "default": null,
           "title": "Nativefinalization"
+        },
+        "nativeToolIterations": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nativetooliterations"
         },
         "teamDrafts": {
           "anyOf": [

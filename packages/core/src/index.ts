@@ -84,7 +84,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
   readWebpage?(url: string, signal: AbortSignal):
     Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav", bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string):
-    Promise<{ text: string; nextOffset: number | null }>;
+    Promise<{ text: string; nextOffset: number | null; preview?: Uint8Array }>;
   discoverMcp?(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
   invokeMcp?(server: McpConnection, tool: Pick<McpCatalogTool, "name" | "revision">,
              parameters: Record<string, unknown>, signal: AbortSignal): Promise<McpCallReply>;
@@ -165,8 +165,8 @@ export interface ToolScope {
 }
 
 export type RunHookSelection = Pick<RunHooks, "guidance" | "deniedTools">;
-export type RunHookProvider = (scope: Readonly<ToolScope>) => Readonly<Partial<RunHookSelection>> | undefined;
-export type ResolveRunHooks = (scope: Readonly<ToolScope>) => RunHooks | undefined;
+export type RunHookProvider = (scope: Readonly<ToolScope>, offeredTools: readonly string[]) => Readonly<Partial<RunHookSelection>> | undefined;
+export type ResolveRunHooks = (scope: Readonly<ToolScope>, offeredTools: readonly string[]) => RunHooks | undefined;
 
 export const runHookServices = Object.freeze({
   policies: pluginCollection<RunHookProvider>("agent-run-hooks"),
@@ -205,6 +205,7 @@ export interface ToolResult {
   artifact?: Pick<Artifact, "name" | "mediaType"> & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;
   image?: Uint8Array;
+  imageFallbackContent?: string;
 }
 
 export interface ToolProvider {

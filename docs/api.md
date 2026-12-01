@@ -63,6 +63,12 @@ const dispatch = await client.postGroupMessage(group.id, {
 
 Use member kind `user` for human accounts and service principals. Mention multiple bots for independent runs. For a handoff, mention the initial bot and supply one receiving bot. The child receives the instruction, summary, and specifically authorized files. The final reply is published through its own delivery receipt. Use `retryHandoff` for an eligible failed child or `retryResultDelivery` if the output already exists.
 
+In the standard application profile, a human message without mentions runs one Bot. The router prefers the Bot whose reply was quoted, then the most recent active Bot that replied in the group, then the first Bot still in the group. A profile extension can replace this policy through `groupServices.router`. Service principals use explicit mentions to request a Bot reply.
+
+In a human-started group chat, asking one Bot to hand the conversation to a teammate by name can also create a handoff. The active Bot's `delegate` tool lists eligible teammates from the group. The selected Bot replies under its own identity.
+
+The handing-off Bot can send a user-visible draft through `public_reply` before its teammate replies. The handoff summary stays internal. Bots already assigned to answer the same group message are excluded from automatic delegation.
+
 Use `replyToMessageId` to quote a message in the same conversation. Use `artifactIds` to reference files the current caller can access. A quoted message gives context without granting access to its attachments.
 
 ## Events and actions

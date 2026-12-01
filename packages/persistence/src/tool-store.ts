@@ -36,6 +36,15 @@ const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = 
 export class ToolStore {
   constructor(private db: Sqlite) {}
 
+  completedMemoryRevision(runId: string, attempt: number, callId: string, memoryId: string, version: number): boolean {
+    return !!this.db.get(`
+      SELECT 1 FROM tool_calls WHERE id = ? AND run_id = ? AND attempt = ?
+        AND name = 'revise_bot_memory' AND status = 'complete'
+        AND json_extract(parameters, '$.memory_id') = ?
+        AND json_extract(parameters, '$.expected_version') = ?
+    `, callId, runId, attempt, memoryId, version - 1);
+  }
+
   enabled(botId: string): Set<string> {
     return new Set(this.db.all<{ name: string }>("SELECT name FROM bot_tools WHERE bot_id = ?", botId).map(({ name }) => name));
   }
@@ -95,6 +104,13 @@ export class ToolStore {
     `, pause.runId, pause.continuation).map((row) => ({
       ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>,
     }));
+  }
+
+  completedResult(runId: string, id: string): string | undefined {
+    return this.db.get<{ content: string }>(`
+      SELECT c.content FROM tool_calls c JOIN runs r ON r.id = c.run_id
+      WHERE c.id = ? AND c.run_id = ? AND c.attempt = r.execution_attempt AND c.status = 'complete'
+    `, id, runId)?.content;
   }
 
   rememberImage(id: string, data: string): void {
@@ -204,6 +220,13 @@ export class ToolStore {
 
   attemptedDelegation(runId: string): boolean {
     return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND name = 'delegate' LIMIT 1", runId);
+  }
+
+  delegationPublicReply(runId: string): string | undefined {
+    const call = this.db.get<{ text: string }>(`SELECT json_extract(parameters, '$.public_reply') AS text
+      FROM tool_calls WHERE run_id = ? AND name = 'delegate' AND status = 'complete'
+      AND json_type(parameters, '$.public_reply') = 'text' LIMIT 1`, runId);
+    return call?.text.trim().toWellFormed();
   }
 
   hasUnknownCalls(runId: string): boolean {

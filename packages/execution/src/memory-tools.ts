@@ -1,5 +1,5 @@
 import type { MemorySource, ToolDefinition } from "@hyperbot/contracts";
-import type { MemoryStore, ToolContext, ToolProvider, ToolScope } from "@hyperbot/core";
+import { ToolNotDispatched, type MemoryStore, type ToolContext, type ToolProvider, type ToolScope } from "@hyperbot/core";
 
 const proposal = {
   name: "propose_bot_memory", version: "1", effect: "write",
@@ -8,21 +8,45 @@ const proposal = {
     required: ["text"], additionalProperties: false },
 } satisfies ToolDefinition;
 
+const revision = {
+  name: "revise_bot_memory", version: "1", effect: "write",
+  description: "Propose replacing an existing private Bot memory when the owner supplied its ID and current version. This exact revision requires approval. Never guess an ID or version.",
+  parameters: { type: "object", properties: {
+    memory_id: { type: "string", minLength: 1, maxLength: 128 },
+    expected_version: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+    text: { type: "string", minLength: 1, maxLength: 1_000, pattern: "\\S" },
+  }, required: ["memory_id", "expected_version", "text"], additionalProperties: false },
+} satisfies ToolDefinition;
+
 export class MemoryTools implements ToolProvider {
   constructor(private memory: MemoryStore, private ownsBot: (scope: ToolScope) => boolean) {}
-  definitions() { return [proposal]; }
+  definitions() { return [proposal, revision]; }
   available(_name: string, scope: ToolScope): boolean {
     return !!scope.conversationId && !scope.groupId && !scope.triggerSource && this.ownsBot(scope);
   }
 
   async execute(name: string, parameters: Record<string, unknown>, context: ToolContext) {
     context.signal.throwIfAborted();
-    if (name !== proposal.name || !this.available(name, context) || typeof parameters.text !== "string") {
+    if (![proposal.name, revision.name].includes(name) || !this.available(name, context) || typeof parameters.text !== "string") {
       throw new Error("Memory proposal is unavailable");
     }
-    this.memory.addMemory(context.botId, parameters.text.trim(), {}, {
-      kind: "agent", runId: context.runId, userId: context.userId, actionId: context.callId,
-    });
+    const source: MemorySource = { kind: "agent", runId: context.runId, userId: context.userId, actionId: context.callId };
+    if (name === revision.name) {
+      const id = parameters.memory_id;
+      const expectedVersion = parameters.expected_version;
+      const current = typeof id === "string" && this.memory.findMemories(context.botId, id).find(entry => entry.id === id);
+      if (!current || current.visibility !== "private" || !Number.isSafeInteger(expectedVersion)) {
+        throw new ToolNotDispatched("The private memory is unavailable. Check the Bot's memory settings.");
+      }
+      const updated = this.memory.updateMemory(context.botId, current.id, {
+        text: parameters.text.trim(), expectedVersion: expectedVersion as number,
+      }, source);
+      if (!updated || updated === "conflict") {
+        throw new ToolNotDispatched("The memory version changed. Review the current version and request a new approval.");
+      }
+      return { content: "The approved private Bot memory revision was saved." };
+    }
+    this.memory.addMemory(context.botId, parameters.text.trim(), {}, source);
     return { content: "The approved private Bot memory was saved." };
   }
 }

@@ -17,6 +17,8 @@ import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
 import { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/agent-core";
 
+import { maxStoredToolResult, toolReply } from "./tool-results.js";
+
 class MemoryContextUnavailable extends Error {}
 class InputArtifactContextUnavailable extends Error {}
 class UnknownToolOutcome extends Error {}
@@ -90,6 +92,7 @@ export class Queue {
     private replyPacing?: ExecutionRequest["replyPacing"],
     private nativeWindowTokens?: number,
     private nativeFinalization?: "final_answer",
+    private nativeToolIterations?: number,
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
       throw new Error("HYPERBOT_MAX_ACTIVE_RUNS must be an integer from 1 to 16");
@@ -273,13 +276,14 @@ export class Queue {
 
   private async process(run: ClaimedRun, signal: AbortSignal): Promise<void> {
     const pause = this.store.tools.pause(run.id);
-    let openingVisible = false;
+    // A tool pause keeps the last preview visible until the resumed model starts writing.
+    let replacePreview = !!pause;
     const target: ExecutionTarget = {
       executionId: run.leaseId, workerId: run.workerId, signal,
       onOutput: (text, phase) => {
         if (signal.aborted) return;
-        this.store.appendRunOutput(run, text, phase ?? (openingVisible ? "replace" : undefined));
-        openingVisible = phase === "opening";
+        this.store.appendRunOutput(run, text, phase ?? (replacePreview ? "replace" : undefined));
+        replacePreview = phase === "opening";
       },
     };
     let continuation = pause?.continuation;
@@ -403,7 +407,6 @@ export class Queue {
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
-    const hooks = this.resolveRunHooks?.(scope);
     const runSteeringRevision = steeringRevision(this.steeringPolicy, scope);
     const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
@@ -450,6 +453,7 @@ export class Queue {
       .filter(({ definition }) => (!textOnly || definition.name !== "computer_view")
         && (!teamDraft || this.store.teamDraftToolAllowed(run.id, definition.name, definition.effect))).slice(0, 32) : [];
     const tools = offers.map(({ definition }) => definition);
+    const hooks = this.resolveRunHooks?.(scope, tools.map(({ name }) => name));
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
       memoryTexts, memoryIds: [...notes.values()],
@@ -460,6 +464,7 @@ export class Queue {
       ...(this.replyPacing && { replyPacing: this.replyPacing }),
       ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
       ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
+      ...(this.nativeToolIterations !== undefined && { nativeToolIterations: this.nativeToolIterations }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
@@ -507,7 +512,8 @@ export class Queue {
 
   private currentTools(run: Run): ToolOffer[] {
     const scope = this.store.toolScope(run.id);
-    return scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
+    const offers = scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
+    return offers.length === 1 && offers[0].definition.name === "read_tool_result" ? [] : offers;
   }
 
   private restoreToolOffers(run: Run, { request, toolBindings, memoryIds }: NativeAgentSnapshot): void {
@@ -530,8 +536,15 @@ export class Queue {
     try {
       return texts.every((text, index) => {
         const id = ids?.[index];
-        return store.findMemories(scope.botId, id ?? text).some((memory) => memory.botId === scope.botId
-          && (!id || memory.id === id) && (!sharedOnly || memory.visibility === "shared") && memoryText(memory.text) === text);
+        return store.findMemories(scope.botId, id ?? text).some((memory) => {
+          if (memory.botId !== scope.botId || (id && memory.id !== id) || (sharedOnly && memory.visibility !== "shared")) return false;
+          if (memoryText(memory.text) === text) return true;
+          // The current run may acknowledge its own approved revision to a memory it was allowed to read.
+          const source = memory.updatedFrom;
+          return !!id && !sharedOnly && source.kind === "agent" && source.userId === scope.userId
+            && source.runId === run.id && !!source.actionId
+            && this.store.tools.completedMemoryRevision(run.id, run.attempt ?? 0, source.actionId, id, memory.version);
+        });
       });
     } catch {
       return false;
@@ -547,12 +560,21 @@ export class Queue {
     return !!revision && this.steeringPolicyMatches(run, revision);
   }
 
+  canSteerConversation(run: Run): boolean {
+    const snapshot = this.store.nativeAgentSnapshot(run);
+    if (!snapshot) return !!steeringRevision(this.steeringPolicy, this.store.toolScope(run.id, true));
+    const revision = snapshot.request.steeringRevision;
+    return !!revision && this.steeringPolicyMatches(run, revision);
+  }
+
   runHooksAvailable(run: Run, hooks?: RunHooks): boolean {
     if (!hooks && !this.resolveRunHooks) return true;
     const scope = this.store.toolScope(run.id);
     if (!scope) return false;
     try {
-      return hooks?.revision === this.resolveRunHooks?.(scope)?.revision;
+      const frozen = this.store.nativeAgentSnapshot(run)?.request.tools;
+      const names = frozen?.map(({ name }) => name) ?? [...this.offered.get(run.id)?.tools.keys() ?? []];
+      return hooks?.revision === this.resolveRunHooks?.(scope, names)?.revision;
     } catch {
       return false;
     }
@@ -611,9 +633,11 @@ export class Queue {
         }
       }
     }
-    const replies = this.store.tools.calls(pause).map(({ status, interruptId, content, imageRef }) => ({
-      interruptId, ok: status === "complete", content: content ?? "The tool did not complete.",
-      ...(imageRef ? { imageRef } : {}),
+    const prepared = this.offered.get(run.id);
+    const canPage = !!prepared?.tools.has("read_tool_result") && !prepared.hooks?.deniedTools.includes("read_tool_result");
+    const replies = this.store.tools.calls(pause).map(call => ({
+      interruptId: call.interruptId, ok: call.status === "complete", content: toolReply(call, canPage),
+      ...(call.imageRef ? { imageRef: call.imageRef } : {}),
     }));
     control.throwIfAborted();
     if (!this.store.canExecute(run.id)) throw new ContinuationUnavailable();
@@ -652,7 +676,9 @@ export class Queue {
     const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure) {
-      if (!this.store.tools.denyUnstartedCall(call.id, preparationFailure ?? "Tool permission was removed.")) {
+      if (!this.store.tools.denyUnstartedCall(call.id, JSON.stringify(preparationFailure
+        ? { error: "desktop_unavailable", message: preparationFailure, next: "Use a non-desktop tool if available." }
+        : { error: "tool_unavailable", next: "Check the current tools and arguments. Request access through an available authorization tool if needed." }))) {
         throw new Error("Tool was already claimed");
       }
       return false;
@@ -666,15 +692,20 @@ export class Queue {
         return this.store.completeDelegation(run.id, call.id, result.delegation);
       }
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
-      let content = artifact ? `${result.content} Artifact ID: ${artifact.id}` : result.content;
+      let content = artifact ? `Artifact ID: ${artifact.id}\n${result.content}` : result.content;
       const attachmentImage = call.name === "read_artifact" && result.image;
       const textOnly = (this.store.runModel(run.id)?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
-      if (attachmentImage && textOnly) content = "The selected model cannot see this image. Tell the user to select a model that supports images or provide a text description.";
+      if (attachmentImage && textOnly) content = result.imageFallbackContent
+        ?? "The selected model cannot see this image. Tell the user to select a model that supports images or provide a text description.";
       const image = result.image && (attachmentImage
         ? !textOnly && result.image.byteLength <= maxUploadBytes && imageMediaType(result.image)
         : !textOnly && validComputerFrame(result.image))
         ? Buffer.from(result.image).toString("base64") : undefined;
-      this.store.finishTool(call.id, "complete", content.slice(0, 8192).toWellFormed(), artifact, image);
+      if (content.length > maxStoredToolResult) {
+        const suffix = "\n[Provider output exceeded the retained result limit.]";
+        content = content.slice(0, maxStoredToolResult - suffix.length).toWellFormed() + suffix;
+      }
+      this.store.finishTool(call.id, "complete", content.toWellFormed(), artifact, image);
     } catch (error) {
       // Startup recovery classifies an executing tool as an unknown outcome.
       if (this.stopping && control.aborted) throw error;
@@ -691,7 +722,9 @@ export class Queue {
         throw new UnknownToolOutcome();
       }
       this.report(error, run.id, "tool_execution_failed", "tool");
-      this.store.finishTool(call.id, "failed", "The tool could not complete.");
+      this.store.finishTool(call.id, "failed", JSON.stringify({
+        error: "tool_read_failed", message: "The tool could not complete.", next: "Try an alternate granted tool or a more specific query. Explain any remaining blocker.",
+      }));
     }
     return false;
   }

@@ -473,6 +473,7 @@ async function send(current: Thread) {
   const artifactIds = [...current.references.keys()];
   const mentionedBotIds = [...current.mentions];
   const handoffBotId = current.handoff || undefined;
+  const steerIfActive = has("run-steering");
   const pending = await pendingDispatches.prepare([overview.user.id, draftId(current), input,
     [...mentionedBotIds].sort(), handoffBotId, replyToMessageId, [...artifactIds].sort()]);
   if (current !== thread) return;
@@ -480,18 +481,20 @@ async function send(current: Thread) {
   if (current.kind === "bot" && current.conversationId) {
     const path = `/api/conversations/${segment(current.conversationId)}`;
     if (has("message-quotes")) {
-      const { message, runs } = await api<MessageDispatch>(`${path}/dispatch`, { input, key, replyToMessageId, artifactIds });
+      const { message, runs, steering } = await api<MessageDispatch>(`${path}/dispatch`, { input, key, replyToMessageId, artifactIds, steerIfActive });
       loadDispatch(current, message, runs);
+      if (steering) notice("Added to the current task.");
     } else {
       const run = await api<Run>(`${path}/messages`, { input, key });
       if (!current.runs.has(run.id)) current.runs.set(run.id, run);
     }
   } else if (current.kind === "group") {
-    const { message, runs } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
+    const { message, runs, steering } = await api<GroupDispatch>(`/api/groups/${segment(current.id)}/messages`, {
       input, key, mentionedBotIds, handoffBotId,
-      artifactIds, replyToMessageId,
+      artifactIds, replyToMessageId, steerIfActive,
     });
     loadDispatch(current, message, runs);
+    if (steering) notice("Added to the current task.");
     current.mentions.clear();
     current.handoff = "";
   }
@@ -650,6 +653,11 @@ function subscribe(current: Thread, path: string, cursor = 0) {
     if (reconnected) {
       reload();
       if (current.kind === "group") {
+        void api<GroupChatPage>(`/api/groups/${segment(current.id)}/chat`).then((page) => {
+          if (thread !== current) return;
+          loadPage(current, page);
+          drawLog(current);
+        }).catch(() => {});
         const recent = [...current.runs.keys()].slice(-8);
         void refreshArtifacts(current, recent);
         void refreshMembers();
@@ -938,16 +946,26 @@ function runAnchor(id: string) {
 
 function renderPrivate(current: Thread) {
   const replies = new Map([...current.messages.values()].filter(({ runId }) => runId).map((message) => [message.runId, message]));
+  const sources = new Set(current.source.values());
+  const updates = new Map<string, (Message | GroupMessage)[]>();
+  for (const message of current.messages.values()) {
+    if (message.authorKind !== "user" || !message.replyTo || sources.has(message.id)) continue;
+    const origin = message.replyTo.messageId;
+    updates.set(origin, [...(updates.get(origin) ?? []), message]);
+  }
   return [...current.runs.values()].map((run) => {
     const source = current.messages.get(current.source.get(run.id) ?? "");
     const reply = replies.get(run.id);
     const replyFiles = reply?.artifacts ?? [];
+    const instructions = (source && updates.get(source.id)) ?? [];
     return `<article class="turn" data-run-anchor="${h(run.id)}" tabindex="-1">
       <div class="line own"><div class="message-content" ${messageAnchor(source)}>
         ${run.triggerSource ? `<div class="byline">${h(automationLabel(run))}</div>` : ""}
         ${renderQuote(current, source?.replyTo)}
         <div class="message-text">${h(run.input)}</div>
         ${source?.artifacts?.map((file) => fileLink(file, has("run-input-artifacts"))).join("") ?? ""}${quoteAction(source)}</div></div>
+      ${instructions.map((update) => `<div class="line own"><div class="message-content" ${messageAnchor(update)}>
+        <div class="byline">Task instruction</div><div class="message-text">${h(update.text)}</div>${quoteAction(update)}</div></div>`).join("")}
       <div class="line answer">${threadAvatar(current)}<div class="message-content" ${messageAnchor(reply)}>
         ${run.output ? `<div class="byline">${h(current.name)}</div><div class="message-text">${h(run.output)}</div>${quoteAction(reply)}` :
           outputPreview(run, current.name)}
@@ -963,16 +981,19 @@ function renderGroup(current: Thread, messages: Iterable<Message | GroupMessage>
     const source = current.source.get(run.id);
     if (source) byMessage.set(source, [...(byMessage.get(source) ?? []), run]);
   }
-  return [...messages].map((message) => {
+  return [...messages].sort((a, b) => a.at.localeCompare(b.at)).map((message) => {
     const mine = message.authorKind === "user" && message.authorId === overview.user.id;
     const mentions = message.mentionedBotIds.map((id) => `@${h(nameOf(id))}`).join(" ");
     const runs = byMessage.get(message.id) ?? [];
+    const origin = message.authorKind === "bot" && message.runId
+      ? threadMessage(current, current.source.get(message.runId) ?? "") : undefined;
+    const quote = message.replyTo ?? (origin && { messageId: origin.id, authorName: origin.authorName, text: origin.text });
     return `<article class="turn"><div class="line ${mine ? "own" : "answer"}">
       ${mine ? "" : avatar(message.authorName, message.authorKind, memberAvatarUrl(current, message.authorId))}
       <div class="message-content" ${messageAnchor(message)}><div class="byline"><strong>${h(message.authorName)}</strong>
         ${message.authorKind === "bot" ? "<span>Bot</span>" : message.authorSubjectKind ? "<span>Service principal</span>" : ""}
         <time datetime="${h(message.at)}">${time(message.at)}</time></div>
-        ${renderQuote(current, message.replyTo)}
+        ${renderQuote(current, quote)}
         ${message.text ? `<div class="message-text">${mentions ? `<span class="mentioned">${mentions}</span>` : ""}${h(message.text)}</div>` : ""}
         ${message.artifacts?.map((file) => fileLink(file, has("group-artifacts"))).join("") ?? ""}
         ${quoteAction(message)}
@@ -1354,12 +1375,28 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "new-conversation": {
       if (current?.kind === "bot" && current.conversationId) {
-        const pending = await pendingDispatches.prepare([overview.user.id, "new-private-conversation", current.id]);
-        if (current !== thread) break;
-        const conversation = await api<Conversation>(`/api/bots/${segment(current.id)}/conversations`, { key: pending.key });
-        pendingDispatches.complete(pending);
-        if (current !== thread) break;
-        return select({ kind: "bot", id: current.id, conversationId: conversation.id }, "push");
+        const field = $<HTMLTextAreaElement>("#message-text");
+        const attach = document.querySelector<HTMLButtonElement>("#attach-files");
+        const wasDisabled = field.disabled;
+        const attachWasDisabled = attach?.disabled ?? false;
+        button.disabled = field.disabled = true;
+        if (attach) attach.disabled = true;
+        updateSendButton(current);
+        try {
+          const pending = await pendingDispatches.prepare([overview.user.id, "new-private-conversation", current.id]);
+          if (current !== thread) break;
+          const conversation = await api<Conversation>(`/api/bots/${segment(current.id)}/conversations`, { key: pending.key });
+          pendingDispatches.complete(pending);
+          if (current !== thread) break;
+          return select({ kind: "bot", id: current.id, conversationId: conversation.id }, "push");
+        } finally {
+          if (current === thread) {
+            button.disabled = false;
+            field.disabled = wasDisabled;
+            if (attach) attach.disabled = attachWasDisabled;
+            updateSendButton(current);
+          }
+        }
       }
       break;
     }

@@ -7,6 +7,7 @@ import type { ComputerService } from "./computers.js";
 import { DesktopTools, type DesktopToolProvider } from "./computer-tools.js";
 import { MemoryTools } from "./memory-tools.js";
 import { AttachmentTools, HandoffTools } from "./task-materials.js";
+import { ToolResultPages } from "./tool-results.js";
 import { LocalTextTools, ToolRegistry } from "./tools.js";
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -42,6 +43,10 @@ export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] 
       host.provide(attachments, builtIn(new AttachmentTools(host.require(store), host.require(artifacts), reader)));
     },
   }];
+  plugins.push({
+    id: "tool-result-pages", version: "1", requires: [store], contributes: [toolServices.scoped],
+    activate(host) { host.contribute(toolServices.scoped, new ToolResultPages(host.require(store))); },
+  });
   if (features.enabled("local-tools")) plugins.push({
     id: local.id, version: "1", provides: [local],
     activate(host) { host.provide(local, builtIn(new LocalTextTools())); },

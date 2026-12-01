@@ -17,17 +17,26 @@ export class HandoffTools implements ScopedToolProvider {
   constructor(private store: RuntimeStore) {}
 
   definitions(scope: ToolScope): BoundTool[] {
-    const target = scope.groupId ? this.store.handoffTarget(scope.runId) : undefined;
-    if (!target) return [];
-    return [{ binding: `handoff:${target.id}`, definition: {
+    const targets = scope.groupId ? this.store.handoffTargets(scope.runId) : undefined;
+    const first = targets?.bots[0];
+    if (!targets || !first) return [];
+    const recipient = targets.assigned
+      ? { const: first.id }
+      : { enum: targets.bots.map(({ id }) => id),
+        description: `Choose the requested teammate's ID from this JSON roster: ${JSON.stringify(targets.bots)}` };
+    return [{ binding: targets.assigned ? `handoff:${first.id}` : "handoff:group", definition: {
       name: "delegate", version: "1", effect: "handoff",
-      description: `Hand off once to the authorized Bot ${target.name} (ID ${target.id}). Finish your stage first. Provide the next task, a brief summary, and the IDs of the exact files to pass. A successful handoff ends your stage.`,
+      description: targets.assigned
+        ? `Hand off once to the authorized Bot ${first.name} (ID ${first.id}). Finish your stage first. Provide the next task, a brief summary, and the IDs of the exact files to pass. A successful handoff ends your stage.`
+        : "Ask one eligible teammate to speak or take over in this group when the user requests it or the task calls for that teammate. Use public_reply for work the user asked you to show before the teammate takes over. The teammate receives the instruction and replies as itself. Use an empty file list when no files are needed. A successful handoff ends your stage.",
       parameters: { type: "object", additionalProperties: false, required: ["bot_id", "instruction", "summary", "artifact_ids"],
         properties: {
-          bot_id: { type: "string", const: target.id },
+          bot_id: { type: "string", ...recipient },
           instruction: { type: "string", minLength: 1, maxLength: 4_000, pattern: "\\S" },
           summary: { type: "string", minLength: 1, maxLength: 12_000, pattern: "\\S" },
           artifact_ids: { type: "array", maxItems: 8, uniqueItems: true, items: artifactId },
+          ...(!targets.assigned ? { public_reply: { type: "string", minLength: 1, maxLength: 12_000, pattern: "\\S",
+            description: "Your user-visible contribution, such as the complete draft the user asked you to write before a teammate reviews it." } } : {}),
         } },
     } }];
   }
@@ -38,6 +47,7 @@ export class HandoffTools implements ScopedToolProvider {
       botId: parameters.bot_id as string,
       instruction: (parameters.instruction as string).trim(), summary: (parameters.summary as string).trim(),
       artifactIds: parameters.artifact_ids as string[],
+      ...(typeof parameters.public_reply === "string" && { publicReply: parameters.public_reply.trim().toWellFormed() }),
     } };
   }
 }
@@ -84,7 +94,14 @@ export class AttachmentTools implements ScopedToolProvider {
           || (page.nextOffset !== null && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > maxOffset))) {
         throw new Error("Invalid attachment text page");
       }
-      return { content: JSON.stringify({ text: page.text.toWellFormed(), next_offset: page.nextOffset }) };
+      const result = { text: page.text.toWellFormed(), next_offset: page.nextOffset };
+      if (!page.preview) return { content: JSON.stringify(result) };
+      if (page.preview.byteLength > maxUploadBytes || !imageMediaType(page.preview)) throw new Error("Invalid attachment preview");
+      return {
+        content: JSON.stringify({ ...result, preview: "The first PDF page is provided as an image alongside this tool result." }),
+        image: page.preview,
+        imageFallbackContent: JSON.stringify({ ...result, preview: "The selected model cannot see the PDF page preview. Use the extracted text or explain that a vision-capable model is needed." }),
+      };
     }
     if (isArtifactImage(file.mediaType)) {
       if (imageMediaType(bytes) !== file.mediaType) throw new Error("Invalid image content");

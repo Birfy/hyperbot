@@ -1,4 +1,4 @@
-import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, nativeWindowTokens, nativeFinalization, WorkerRuntime } from "@hyperbot/agent-core";
+import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, nativeWindowTokens, nativeFinalization, nativeToolIterations, WorkerRuntime } from "@hyperbot/agent-core";
 import { accessServices, agentServices, automationServices, groupServices, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
@@ -6,9 +6,10 @@ import { agentStateChannelPlugin, builtinToolPlugins, createExecutionSession, ex
   executionToolServices, memoryCaptureRunnerPlugin, runHooksFromPlugins, toolsFromPlugins,
   type ExecutionReports, type ExecutionSessionOptions } from "@hyperbot/execution";
 import { computerManagerPlugin, computerServices } from "@hyperbot/execution/computers";
-import { connectorServices, persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
+import { connectorServices, defaultGroupRouterPlugin, persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
   sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
+import { defaultSteeringPlugin } from "@hyperbot/steering";
 import { platformPlugins } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
 import { loadServerExtensions } from "./server-extension.js";
@@ -49,6 +50,8 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       || workerUrl.username || workerUrl.password) throw new Error("Worker URL must be a loopback HTTP URL without credentials");
     builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
     replaceable.push(nativeReplyPacingPlugin);
+    if (features.enabled("run-steering")) replaceable.push(defaultSteeringPlugin);
+    if (features.enabled("group-chat")) replaceable.push(defaultGroupRouterPlugin);
     if (features.enabled("local-tools")) replaceable.push(nativeAttachmentReaderPlugin());
     replaceable.push(...platformPlugins(env, features, [run.worker.token, ...(run.reservedCredentials ?? [])], database),
       localEventTransportPlugin, agentStateChannelPlugin, executionPlugin, ...(run.adapterPlugins ?? []));
@@ -77,6 +80,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
   replaceable.push(sqliteRuntimeStorePlugin);
   const composition = new Map(builtins.map((plugin) => [plugin.id, plugin]));
   const disabledServices = new Set([
+    ...(!features.enabled("run-steering") ? [steeringServices.policy.id] : []),
     ...(!features.enabled("local-tools") ? [toolServices.local.id, toolServices.attachmentReader.id] : []),
     ...(!features.enabled("bot-memory") ? [storageServices.memoryAdapter.id, toolServices.memory.id, executionServices.memoryCaptureRunner.id] : []),
     ...(!features.enabled("group-chat") ? [groupServices.router.id, groupServices.team.id, groupServices.publisher.id] : []),
@@ -134,6 +138,7 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
       replyPacing: host.get(replyPacing),
       nativeWindowTokens: host.get(nativeWindowTokens),
       nativeFinalization: host.get(nativeFinalization),
+      nativeToolIterations: host.get(nativeToolIterations),
       agentStateChannel: host.require(executionServices.agentStateChannel),
       memoryCaptureRunner: host.get(executionServices.memoryCaptureRunner) ?? null,
       compressor: host.require(agentServices.context),

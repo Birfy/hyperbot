@@ -11,6 +11,7 @@ import { sqliteRuntimeStorePlugin, storeFactoryService } from "./sqlite-store-pl
 import type { RuntimeStore } from "./runtime-store.js";
 
 export { Store } from "./store.js";
+export { defaultGroupRouterPlugin } from "./group-router.js";
 export { connectorServices, publicConnectorAuthConfigId, type ConnectorGateway, type ConnectorPolicy, type ConnectorToolkitPolicy } from "./connector-gateway.js";
 export type { ClaimedRun, ComputerHandbackAction, ContextSnapshot, MemoryCaptureJob, NativeAgentSnapshot } from "./store.js";
 export { stateServices, sqliteStateFactories } from "./state-plugins.js";

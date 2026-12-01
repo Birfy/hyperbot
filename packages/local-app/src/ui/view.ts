@@ -16,9 +16,9 @@ export const labels: Record<RunState, string> = {
 export function applyOutputChange(run: Run, change: RunOutputChange): Run | undefined {
   const current = run.outputRevision ?? 0;
   if (change.revision <= current) return run;
-  if (change.delta !== null && change.revision !== current + 1) return undefined;
+  if (change.delta !== null && !change.replace && change.revision !== current + 1) return undefined;
   return { ...run, outputRevision: change.revision,
-    outputPreview: change.delta === null ? null : (run.outputPreview ?? "") + change.delta };
+    outputPreview: change.delta === null || change.replace ? change.delta : (run.outputPreview ?? "") + change.delta };
 }
 
 export function mergeRunPreview(snapshot: Run, current?: Run): Run {
@@ -76,6 +76,7 @@ const errors: Record<string, string> = {
   model_budget_exceeded: "This task reached a model usage limit.",
   steering_unavailable: "This task no longer accepts additional instructions.",
   steering_limit: "This task has reached its limit of eight additional instructions.",
+  invalid_steering: "An instruction for the current task must be 2,000 characters or fewer.",
   gmail_search_in_progress: "This Gmail search is already running.",
   gmail_search_unavailable: "Could not search Gmail through Composio. Check the connected account and retry.",
   connector_auth_config_required: "Composio has no enabled authorization configuration for this app.",

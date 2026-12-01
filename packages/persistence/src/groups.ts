@@ -57,6 +57,15 @@ export class GroupStore {
     return this.conversations.botIds(groupId);
   }
 
+  recentBot(groupId: string): string | undefined {
+    return this.db.get<{ id: string }>(`
+      SELECT m.author_id AS id FROM messages m JOIN conversation_members member
+        ON member.conversation_id = m.conversation_id AND member.kind = 'bot'
+        AND member.member_id = m.author_id AND member.left_at IS NULL
+      WHERE m.conversation_id = ? AND m.author_kind = 'bot' ORDER BY m.sequence DESC LIMIT 1
+    `, groupId)?.id;
+  }
+
   members(groupId: string): GroupMember[] {
     return this.conversations.members(groupId).map(({ role: _role, joinedAt: _joinedAt, ...member }) => member);
   }
