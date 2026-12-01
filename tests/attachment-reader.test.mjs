@@ -30,6 +30,7 @@ test("the default profile reads authorized documents and reports images to a tex
 from pathlib import Path
 from docx import Document
 from openpyxl import Workbook
+from openpyxl.styles import PatternFill
 from pptx import Presentation
 from zipfile import ZipFile
 import sys
@@ -43,6 +44,8 @@ book = Workbook()
 book.active.title = 'Planning'
 book.active.append(['Name', 'Amount'])
 book.active.append(['Budget', 147])
+book.active['B2'].fill = PatternFill('solid', fgColor='FFFF0000')
+book.active['C2'].fill = PatternFill('solid', fgColor='FF00FF00')
 book.save(folder / 'book.xlsx')
 deck = Presentation()
 slide = deck.slides.add_slide(deck.slide_layouts[0])
@@ -129,7 +132,10 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   assert.match(second.text, /WORD-END$/);
   assert.equal([...first.text].length, 1000);
   await read(xlsx);
-  assert.deepEqual(tools.splice(0), [{ text: "Sheet: Planning\nName: Budget, Amount: 147", next_offset: null }]);
+  const [workbook] = tools.splice(0);
+  assert.match(workbook.text, /Sheet: Planning\nName: Budget, Amount: 147/);
+  assert.match(workbook.text, /Solid cell fills in sheet 'Planning':\n#FF0000: B2\n#00FF00: C2$/);
+  assert.equal(workbook.next_offset, null);
   await read(deck);
   assert.match(tools.shift().text, /Native slide title[\s\S]*Slide note code PPT-492/);
   await read(zip);
