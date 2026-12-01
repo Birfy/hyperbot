@@ -1,3 +1,4 @@
+import { GroupTeamStore, awaitingTeam } from "./group-team.js";
 import type { GroupRouteDecision } from "@hyperbot/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
@@ -14,9 +15,9 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
-  migrateOneTimeFollowUps, migrateGroupRoutes } from "./database.js";
+  migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
-import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary } from "@hyperbot/core";
+import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary, type GroupTeamPlanner } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
 import { disabledRunCode, FeatureSwitches } from "./features.js";
 import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@hyperbot/agent-core";
@@ -78,6 +79,7 @@ const computerHandbackReceiptMs = 5 * 60_000;
 export type ComputerHandbackAction = { action: ActionRequest; userId: string; text: string; image?: string };
 
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
+  WHEN state = 'queued' AND ${awaitingTeam} THEN 'waiting_child'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
   WHEN state = 'running' AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND p.desktop_retry_at IS NOT NULL)
   THEN 'waiting_computer'
@@ -176,6 +178,7 @@ export class Store implements MemoryStore {
   readonly workspaces: WorkspaceStore;
   readonly conversations: ReturnType<StateFactories["conversation"]>;
   readonly groups: GroupStore;
+  private readonly groupTeam: GroupTeamStore;
   readonly webhooks: WebhookStore;
   readonly schedules: ScheduleStore;
   readonly tools: ToolStore;
@@ -202,7 +205,7 @@ export class Store implements MemoryStore {
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
         migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
-        migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes];
+        migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -213,6 +216,7 @@ export class Store implements MemoryStore {
       this.workspaces = new WorkspaceStore(this.db, this.access);
       this.conversations = factories.conversation(this.db);
       this.groups = new GroupStore(this.db, this.conversations);
+      this.groupTeam = new GroupTeamStore(this.db);
       this.webhooks = new WebhookStore(this.db);
       this.schedules = new ScheduleStore(this.db);
       this.tools = new ToolStore(this.db);
@@ -458,11 +462,17 @@ export class Store implements MemoryStore {
       SELECT ${runColumns}, origin_message_id AS sourceMessageId FROM runs
       WHERE conversation_id = ? AND origin_message_id IN (${ids.map(() => "?").join(", ")}) ORDER BY rowid
     `, conversationId, ...ids) : [];
-    return linked.map(({ sourceMessageId, ...run }) => ({ sourceMessageId, run }));
+    return linked.map(({ sourceMessageId, ...run }) => ({ sourceMessageId, run: this.withTeamProgress(run) }));
+  }
+
+  private withTeamProgress(run: Run): Run {
+    const teamProgress = run.groupId ? this.groupTeam.progress(run.id) : undefined;
+    return teamProgress ? { ...run, teamProgress } : run;
   }
 
   visibleRun(id: string, principal: Principal): Run | undefined {
-    return this.db.get(`SELECT ${runColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}`, id, ...visibility(principal));
+    const run = this.db.get<Run>(`SELECT ${runColumns} FROM runs WHERE id = ? AND ${visibleRunFilter}`, id, ...visibility(principal));
+    return run && this.withTeamProgress(run);
   }
 
   visibleRunSummary(id: string, principal: Principal): RunSummary | undefined {
@@ -560,7 +570,7 @@ export class Store implements MemoryStore {
           || JSON.stringify(existingArtifacts) !== JSON.stringify(artifactIds)
           || existing.replyTo?.messageId !== replyToMessageId
           || (handoff ?? null) !== handoffBotId) return { error: "idempotency_conflict" };
-        return { dispatch: { message: existing, runs: rootRuns }, created: false };
+        return { dispatch: { message: existing, runs: rootRuns.map(run => this.withTeamProgress(run)) }, created: false };
       }
 
       const targets = handoffBotId ? [...mentionedBotIds, handoffBotId] : mentionedBotIds;
@@ -574,6 +584,9 @@ export class Store implements MemoryStore {
       const routing = useRouter && this.routeGroupMessage(principal, groupId, input, quoted?.authorKind === "bot" ? quoted.authorId : undefined);
       if (useRouter && !routing) return { error: "group_routing_unavailable" };
       const routed = routing ? routing.botIds : mentionedBotIds;
+      const planner = routing && routing.kind === "coordinator" ? this.policies.teamPlanner : undefined;
+      const tasks = planner ? this.planGroupTeam(planner, principal, groupId, routed[0], input) : [];
+      if (tasks === undefined) return { error: "group_routing_unavailable" };
       const artifacts = artifactIds.map((id) => this.tools.artifact(id))
         .filter((file): file is Artifact => file?.groupId === groupId && (file.published || this.ownsUpload(file.id, principal)));
       if (artifacts.length !== artifactIds.length) return { error: "artifact_not_found" };
@@ -585,8 +598,42 @@ export class Store implements MemoryStore {
         botId, input, key: `group:${message.id}:${botId}`, principal,
         groupId, originMessageId: message.id, handoffBotId, artifactIds,
       }));
+      if (planner && tasks.length) {
+        const coordinator = runs[0];
+        for (const { botId, instruction, tools } of tasks) {
+          const draft = this.insertRun({ botId, input: instruction, key: `team:${coordinator.id}:${botId}`, principal });
+          this.groupTeam.record(coordinator.id, draft.id, planner, tools ?? []);
+        }
+        this.addEvent(coordinator.id, "waiting_child");
+        runs[0] = this.withTeamProgress(this.getRun(coordinator.id)!);
+      }
       return { dispatch: { message, runs }, created: true };
     });
+  }
+
+  private planGroupTeam(planner: GroupTeamPlanner, { userId, appId }: ApplicationSubject, groupId: string,
+                        coordinatorId: string, text: string) {
+    try {
+      const memberBots = this.groups.members(groupId).filter(({ kind }) => kind === "bot").map(({ id, name }) => ({ id, name }));
+      const tasks = planner.plan({ userId, appId, groupId, coordinatorId, text, memberBots });
+      if (!Array.isArray(tasks) || tasks.length > 4 || new Set(tasks.map(({ botId }) => botId)).size !== tasks.length) return undefined;
+      const subject = { userId, appId };
+      if (tasks.length && !this.access.canUse(subject, "bots")) return undefined;
+      return tasks.every(task => task.botId !== coordinatorId && memberBots.some(({ id }) => id === task.botId)
+        && this.hasBotGrant(task.botId, subject) && this.handoffAllowed(subject, groupId, coordinatorId, task.botId)
+        && typeof task.instruction === "string" && task.instruction.trim().length && task.instruction.length <= 12_000
+        && (task.tools === undefined || Array.isArray(task.tools) && task.tools.length <= 16
+          && task.tools.every((name: unknown) => typeof name === "string" && /^[a-zA-Z0-9_-]{1,63}$/.test(name)))) ? tasks : undefined;
+    } catch { return undefined; }
+  }
+
+  isTeamDraft(runId: string): boolean {
+    return this.groupTeam.task(runId) !== undefined;
+  }
+
+  teamDraftToolAllowed(runId: string, name: string, effect: string): boolean {
+    const task = this.groupTeam.task(runId);
+    return !!task && effect === "read" && (JSON.parse(task.tools) as string[]).includes(name);
   }
 
   private routeGroupMessage({ userId, appId }: ApplicationSubject, groupId: string, text: string,
@@ -906,7 +953,7 @@ export class Store implements MemoryStore {
         ORDER BY rowid LIMIT 1
       `, Date.now());
       const run = resumable ?? this.db.get<Run>(`
-        SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${isLeased} AND NOT EXISTS (
+        SELECT ${runColumns} FROM runs WHERE state = 'queued' AND NOT ${awaitingTeam} AND NOT ${isLeased} AND NOT EXISTS (
           SELECT 1 FROM runs prior WHERE prior.bot_id = runs.bot_id
           AND prior.conversation_id = runs.conversation_id
           AND ((prior.state = 'queued' AND (prior.queue_order, prior.rowid) < (runs.queue_order, runs.rowid))
@@ -1207,7 +1254,14 @@ export class Store implements MemoryStore {
           AND (bot_id = ? OR handoff_bot_id = ? OR EXISTS (
             SELECT 1 FROM runs parent WHERE parent.id = runs.parent_run_id AND parent.bot_id = ?
           )) ORDER BY rowid`, groupId, memberId, memberId, memberId);
-      return this.settleRevokedRuns(jobs);
+      const drafts = this.db.all<{ id: string }>(`
+        SELECT draft.id FROM group_team_tasks team JOIN runs draft ON draft.id = team.draft_id
+          JOIN runs coordinator ON coordinator.id = team.coordinator_id
+        WHERE draft.state IN ('queued', 'running') AND coordinator.group_id = ?
+          AND ((? = 'user' AND coordinator.owner_id = ?)
+            OR (? = 'bot' AND (coordinator.bot_id = ? OR draft.bot_id = ?)))`,
+        groupId, kind, memberId, kind, memberId, memberId).map(({ id }) => this.getRun(id)!);
+      return this.settleRevokedRuns([...drafts, ...jobs]);
     });
   }
 
@@ -1289,8 +1343,9 @@ export class Store implements MemoryStore {
       const current = this.getRun(run.id)!;
       if (expectedAttempt !== undefined && expectedAttempt !== (current.attempt ?? 0)) return "attempt_changed";
       if (isTerminal(current.state)) return { run: current, stopped };
-      const root = current.parentRunId ? this.getRun(current.parentRunId)! : current;
-      const ids = root.childRunId ? [root.id, root.childRunId] : [root.id];
+      const coordinator = this.groupTeam.task(current.id)?.coordinatorId;
+      const root = this.getRun(coordinator ?? current.parentRunId ?? current.id)!;
+      const ids = [...this.groupTeam.draftIds(root.id), root.id, ...(root.childRunId ? [root.childRunId] : [])];
       const uncertain = ids.some((id) => this.tools.hasUnconfirmedSideEffects(id));
       const error = uncertain ? "tool_outcome_unknown" : "cancelled";
       const abort = this.db.prepare(`
@@ -1480,14 +1535,19 @@ export class Store implements MemoryStore {
     this.addEvent(run.id, "waiting_child");
   }
 
-  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage">
+  executionContext(id: string): Pick<ExecutionRequest, "handoff" | "inputArtifacts" | "quotedMessage" | "teamDrafts">
     & { delegatedInput?: string; missingInputArtifacts?: true } {
     const run = this.runRecord(id);
     if (!run) return {};
     const files = this.tools.inputArtifacts(id);
     const artifacts = this.filterInputArtifacts(run, files).map(artifactReference);
     if (artifacts.length !== files.length) return { missingInputArtifacts: true };
-    const inputs = artifacts.length ? { inputArtifacts: artifacts } : {};
+    const inputs: Pick<ExecutionRequest, "inputArtifacts" | "teamDrafts"> = artifacts.length ? { inputArtifacts: artifacts } : {};
+    const drafts = this.groupTeam.drafts(id, (draftId) => {
+      const draft = this.runRecord(draftId);
+      return !!draft && this.authorized(draft);
+    });
+    if (drafts.length) inputs.teamDrafts = drafts;
     if (run.parentRunId && run.handoffText !== null) {
       const parent = this.getRun(run.parentRunId)!;
       return { ...inputs, handoff: { fromBotId: parent.botId, output: run.handoffText },
@@ -1515,8 +1575,30 @@ export class Store implements MemoryStore {
     });
   }
 
+  private reviewTeamDraft(run: RunRecord, output: string) {
+    const task = this.groupTeam.task(run.id);
+    const planner = this.policies.teamPlanner;
+    if (!task || !planner) return;
+    let review: ReturnType<NonNullable<GroupTeamPlanner["review"]>>;
+    try {
+      review = planner.review?.({ botId: run.botId, instruction: run.input, output, revision: task.revision })
+        ?? { action: "accept" };
+    } catch { review = { action: "reject" }; }
+    if (review.action === "accept") this.groupTeam.decide(run.id, "accepted");
+    else if (review.action === "revise" && task.revision === 0 && typeof review.instruction === "string"
+      && review.instruction.trim() && review.instruction.length <= 12_000) {
+      const next = this.insertRun({
+        botId: run.botId, input: review.instruction, key: `team-revision:${run.id}`,
+        principal: { userId: run.ownerId, appId: run.appId },
+      });
+      this.groupTeam.record(task.coordinatorId, next.id, planner, JSON.parse(task.tools) as string[], 1);
+      this.groupTeam.decide(run.id, "superseded");
+    } else this.groupTeam.decide(run.id, "rejected");
+  }
+
   private conclude(run: RunRecord, state: "succeeded" | "failed" | "interrupted", output: string | null, error: string | null,
                    stage?: RunFailureStage): void {
+    if (state === "succeeded" && output && !run.groupId) this.reviewTeamDraft(run, output);
     if (state === "succeeded" && output && run.groupId && run.handoffBotId) {
       if (!this.groups.hasMember(run.groupId, "bot", run.handoffBotId)) {
         this.settle(run, "failed", null, "handoff_bot_unavailable");
@@ -1664,6 +1746,14 @@ export class Store implements MemoryStore {
     if (!this.access.canUse(subject, run.groupId ? "groups" : "bots")) return false;
     if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
       || !this.access.canUse(subject, "connections"))) return false;
+    const draft = !run.groupId ? this.groupTeam.task(run.id) : undefined;
+    if (draft) {
+      const root = this.runRecord(draft.coordinatorId);
+      const planner = this.policies.teamPlanner;
+      if (!root?.groupId || planner?.id !== draft.policyId || planner.version !== draft.policyVersion
+        || !this.authorized(root) || !this.groups.hasMember(root.groupId, "bot", run.botId)
+        || !this.handoffAllowed(subject, root.groupId, root.botId, run.botId)) return false;
+    }
     if (!run.groupId) return this.hasBotGrant(run.botId, subject)
       && (!run.conversationId || this.getConversation(run.conversationId, run.ownerId, run.appId)?.botId === run.botId);
     if (run.parentRunId && this.policies.handoffPolicy) {
@@ -1995,11 +2085,22 @@ export class Store implements MemoryStore {
     }
     this.runEventChanged(runId, route?.conversationId);
     if (route?.groupId) {
-      const { id, botId, parentRunId, childRunId } = this.getRun(runId)!;
-      this.groups.addEvent(route.groupId, {
-        type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state, attempt }, sourceMessageId: route.messageId,
-      }, at);
+      this.addGroupRunEvent(route.groupId, route.messageId, this.withTeamProgress(this.getRun(runId)!), state, at);
+    } else if (isTerminal(state)) {
+      const coordinator = this.groupTeam.task(runId)?.coordinatorId;
+      const root = coordinator && this.runRecord(coordinator);
+      if (root && root.groupId && root.originMessageId && !isTerminal(root.state)) {
+        this.addGroupRunEvent(root.groupId, root.originMessageId, this.withTeamProgress(root), root.state, at);
+      }
     }
+  }
+
+  private addGroupRunEvent(groupId: string, messageId: string, run: Run, state: RunState, at: string) {
+    const { id, botId, parentRunId, childRunId, attempt, teamProgress } = run;
+    this.groups.addEvent(groupId, {
+      type: "group.run.state_changed", run: { id, botId, parentRunId, childRunId, state, attempt,
+        ...(teamProgress && { teamProgress }) }, sourceMessageId: messageId,
+    }, at);
   }
 
   observeRuns(observer: DiagnosticObserver): void {

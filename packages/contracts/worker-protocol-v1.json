@@ -700,6 +700,22 @@
           "default": null,
           "title": "Nativefinalization"
         },
+        "teamDrafts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/TeamDraft"
+              },
+              "maxItems": 4,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Teamdrafts"
+        },
         "nativeWindowTokens": {
           "anyOf": [
             {
@@ -3382,6 +3398,44 @@
         "content"
       ],
       "title": "SkillResource",
+      "type": "object"
+    },
+    "TeamDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Author",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "maxLength": 3000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        }
+      },
+      "required": [
+        "author",
+        "status"
+      ],
+      "title": "TeamDraft",
       "type": "object"
     },
     "ToolDefinition": {

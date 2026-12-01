@@ -3,13 +3,13 @@ import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerI
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, RunHooks, ToolDefinition,
   WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
-import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter,
+import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, GroupTeamPlanner, HandoffPolicy, IdentityProvider, MessageRouter,
   ModelCatalog, PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, StorageAdapter, WebhookIngress } from "./server-extension.js";
 import { pluginCollection, pluginService, type BackgroundRunner } from "@hyperbot/runtime";
 export { materializeContext, estimateContextTokens, RecentTurns, RollingSummary, maxRollingSummarySources,
   type ContextCompressor, type ContextSummary, type SummarizeContext } from "./context.js";
 export type { ApplicationSubject, AttachmentTextReader, AuthorizationPolicy, ConnectorAccount, ConnectorTransport,
-  DesktopArchives, HandoffPolicy, IdentityProvider, MessageRouter, ModelCatalog,
+  DesktopArchives, GroupTeamPlanner, HandoffPolicy, IdentityProvider, MessageRouter, ModelCatalog,
   PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, ServerExtensionV1, StorageAdapter, StoredMemory,
   VerifiedTriggerEvent, WebhookIngress } from "./server-extension.js";
 
@@ -120,6 +120,7 @@ export const accessServices = Object.freeze({
 
 export const groupServices = Object.freeze({
   router: pluginService<MessageRouter>("group-router"),
+  team: pluginService<GroupTeamPlanner>("group-team-planner"),
   handoff: pluginService<HandoffPolicy>("group-handoff-policy"),
   publisher: pluginService<ResultPublisher>("group-result-publisher"),
 });

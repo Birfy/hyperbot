@@ -22,6 +22,15 @@ export interface MessageRouter {
   }>): readonly string[] | GroupRouteDecision;
 }
 
+export interface GroupTeamPlanner extends ContextStrategy {
+  plan(request: Readonly<ApplicationSubject & {
+    groupId: string; coordinatorId: string; text: string;
+    memberBots: readonly Readonly<{ id: string; name: string }>[];
+  }>): readonly Readonly<{ botId: string; instruction: string; tools?: readonly string[] }>[];
+  review?(draft: Readonly<{ botId: string; instruction: string; output: string; revision: number }>):
+    { action: "accept" | "reject" } | { action: "revise"; instruction: string };
+}
+
 export interface HandoffPolicy {
   allows(handoff: Readonly<ApplicationSubject & { groupId: string; fromBotId: string; toBotId: string }>): boolean;
 }

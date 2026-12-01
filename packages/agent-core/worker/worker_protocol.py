@@ -276,6 +276,12 @@ class RunHooks(ProtocolModel):
     deniedTools: list[Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]] = Field(max_length=32)
 
 
+class TeamDraft(ProtocolModel):
+    author: str = Field(min_length=1, max_length=80)
+    status: Literal["available", "unavailable"]
+    output: str | None = Field(default=None, max_length=3000)
+
+
 class ExecutionRequest(RunRequest):
     bot: Bot
     runHooks: RunHooks | None = None
@@ -295,6 +301,7 @@ class ExecutionRequest(RunRequest):
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     nativeFinalization: Literal["final_answer"] | None = None
+    teamDrafts: list[TeamDraft] | None = Field(default=None, max_length=4)
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
 
 

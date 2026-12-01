@@ -246,6 +246,7 @@ export type ComputerInput =
 export type GroupRouteDecision =
   | { kind: "quiet"; botIds: [] }
   | { kind: "respond" | "multiple" | "coordinator"; botIds: string[] };
+export interface GroupTeamProgress { total: number; completed: number; unavailable: number }
 export interface MessageQuote { messageId: string; authorName: string; text: string }
 export interface Message {
   id: string;
@@ -298,7 +299,7 @@ export interface GroupRunContext {
 }
 export type GroupEvent = { id: number; groupId: string; at: string } & (
   | { type: "group.message.created"; message: GroupMessage }
-  | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state" | "attempt">; sourceMessageId: string }
+  | { type: "group.run.state_changed"; run: Pick<Run, "id" | "botId" | "parentRunId" | "childRunId" | "state" | "attempt" | "teamProgress">; sourceMessageId: string }
   | { type: "group.run.output_changed"; runId: string; attempt?: number; change: RunOutputChange }
   | { type: "group.artifact.published"; artifact: Artifact }
 );
@@ -330,6 +331,7 @@ export interface Run {
   output: string | null;
   outputPreview?: string | null;
   outputRevision?: number;
+  teamProgress?: GroupTeamProgress;
   error: string | null;
 }
 export interface RunSummary {
@@ -526,6 +528,7 @@ export interface ExecutionRequest extends ContextModelInput {
   replyPacing?: "adaptive-v1";
   nativeWindowTokens?: number;
   nativeFinalization?: "final_answer";
+  teamDrafts?: { author: string; output?: string; status: "available" | "unavailable" }[];
 }
 
 export interface WorkerToolCall {

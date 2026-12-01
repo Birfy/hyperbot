@@ -1074,3 +1074,17 @@ export function migrateGroupRoutes(db: Sqlite): void {
     db.exec("PRAGMA user_version = 61");
   });
 }
+
+export function migrateGroupTeamTasks(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS group_team_tasks (
+      coordinator_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      draft_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      policy_id TEXT NOT NULL, policy_version TEXT NOT NULL, allowed_tools TEXT NOT NULL CHECK(json_valid(allowed_tools)),
+      revision INTEGER NOT NULL DEFAULT 0 CHECK(revision IN (0, 1)),
+      decision TEXT NOT NULL DEFAULT 'pending' CHECK(decision IN ('pending', 'accepted', 'rejected', 'superseded'))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS group_team_tasks_coordinator ON group_team_tasks(coordinator_id);
+    PRAGMA user_version = 62;
+  `));
+}

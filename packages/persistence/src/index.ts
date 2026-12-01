@@ -29,7 +29,7 @@ export const persistenceServices = Object.freeze({
 
 export function runtimePersistencePlugin(configuredPath: string, features: FeatureSwitches): HyperbotPlugin {
   const { store, artifacts, memories } = persistenceServices;
-  const optional = [accessServices.authorization, groupServices.router, groupServices.handoff, groupServices.publisher,
+  const optional = [accessServices.authorization, groupServices.router, groupServices.team, groupServices.handoff, groupServices.publisher,
     storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy, eventServices.transport];
   return {
     id: "runtime-persistence", version: "1", provides: [store, artifacts, memories],
@@ -50,6 +50,7 @@ export function runtimePersistencePlugin(configuredPath: string, features: Featu
         path, features, publisher, adapters: storageSelection(host), policies: {
           authorization: host.get(accessServices.authorization),
           messageRouter: host.get(groupServices.router),
+          teamPlanner: host.get(groupServices.team),
           handoffPolicy: host.get(groupServices.handoff),
           usagePolicy: host.get(usageServices.policy),
           eventTransport: host.get(eventServices.transport),
