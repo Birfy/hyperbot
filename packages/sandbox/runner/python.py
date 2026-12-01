@@ -1,0 +1,68 @@
+"""Runs inside the isolated container. The host never imports user code."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+
+ROOT = Path("/work")
+INPUTS = ROOT / "inputs"
+OUTPUT = ROOT / "output"
+OUTPUT_LIMIT = 256 * 1024
+filename = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}\Z")
+
+
+def valid_name(value):
+    return isinstance(value, str) and filename.fullmatch(value)
+
+
+def prefix(fd, size):
+    fd.seek(0)
+    return fd.read(size).decode("utf-8", errors="replace")
+
+
+def main():
+    request = json.load(sys.stdin)
+    INPUTS.mkdir()
+    OUTPUT.mkdir()
+    for member in request["inputs"]:
+        name = member["name"]
+        if not valid_name(name):
+            raise ValueError("Invalid input name")
+        (INPUTS / name).write_bytes(base64.b64decode(member["data"], validate=True))
+    script = ROOT / "task.py"
+    script.write_text(request["code"], encoding="utf-8")
+    with (ROOT / "stdout").open("w+b") as stdout, (ROOT / "stderr").open("w+b") as stderr:
+        try:
+            process = subprocess.run(
+                [sys.executable, "-I", str(script)], cwd=ROOT, timeout=14, stdin=subprocess.DEVNULL,
+                stdout=stdout, stderr=stderr, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "timed_out", "exitCode": None, "stdout": prefix(stdout, 4000), "stderr": prefix(stderr, 2000)}
+        result = {"status": "completed", "exitCode": process.returncode,
+                  "stdout": prefix(stdout, 4000), "stderr": prefix(stderr, 2000)}
+    name = request.get("output")
+    if process.returncode == 0 and valid_name(name):
+        try:
+            directory = os.open(OUTPUT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                options = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(name, options, dir_fd=directory), "rb") as file:
+                    details = os.fstat(file.fileno())
+                    if stat.S_ISREG(details.st_mode) and details.st_size <= OUTPUT_LIMIT:
+                        result["file"] = base64.b64encode(file.read(OUTPUT_LIMIT)).decode("ascii")
+            finally:
+                os.close(directory)
+        except OSError:
+            pass
+    return result
+
+
+if __name__ == "__main__":
+    print(json.dumps(main()))

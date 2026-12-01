@@ -1,0 +1,15 @@
+{
+  "name": "@hyperbot/sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": "./dist/index.js",
+  "files": ["dist", "runner"],
+  "dependencies": {
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/runtime": "workspace:*"
+  }
+}
