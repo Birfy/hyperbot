@@ -53,14 +53,15 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 | `@hyperbot/http` | API and resumable SSE for clients, including the optional `@hyperbot/chat` and `@hyperbot/local-app` interfaces |
 
 <details>
-<summary><strong>Optional extensions</strong> · MCP, skills, hooks, steering, and usage caps</summary>
+<summary><strong>Optional extensions</strong> · PPTX, MCP, skills, hooks, steering, and usage caps</summary>
 
 | Package | Plugin | Responsibility |
 | --- | --- | --- |
+| `@hyperbot/pptx` | `pptxPlugin` | Agent Core presentation Skill, editable PowerPoint generation, optional render validation, and Chat downloads. [Setup](docs/extensions.md#powerpoint-file-generation) |
 | `@hyperbot/mcp` | `mcpPlugin` | Tools and resources from configured MCP servers |
 | `@hyperbot/skills` | `nativeSkillsPlugin` | Grant-scoped Markdown skills and resources |
 | `@hyperbot/hooks` | `nativeRunHooksPlugin` | Scoped model guidance and tool restrictions |
-| `@hyperbot/steering` | `nativeSteeringPlugin` | Operator instructions during an active run |
+| `@hyperbot/steering` | `nativeSteeringPlugin` | Custom grants for adding instructions during an active run |
 | `@hyperbot/usage` | `modelCapsPlugin` | Server and Bot limits on model calls and tokens |
 
 </details>

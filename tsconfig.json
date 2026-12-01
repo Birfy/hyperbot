@@ -72,6 +72,9 @@
     },
     {
       "path": "./packages/group-team"
+    },
+    {
+      "path": "./packages/pptx"
     }
   ]
 }

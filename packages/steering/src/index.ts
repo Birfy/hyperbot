@@ -2,6 +2,18 @@ import type { AutomationSource } from "@hyperbot/contracts";
 import { steeringServices, type ToolScope } from "@hyperbot/core";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 
+export const defaultSteeringPlugin: HyperbotPlugin = {
+  id: "default-run-steering",
+  version: "1",
+  provides: [steeringServices.policy],
+  activate(host) {
+    host.provide(steeringServices.policy, {
+      id: "default-run-steering", version: "1",
+      permits: (scope) => !scope.triggerSource,
+    });
+  },
+};
+
 export interface SteeringGrant {
   botId: string;
   userId: string;

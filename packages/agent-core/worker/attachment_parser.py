@@ -1,10 +1,11 @@
 """Bounded text extraction using Agent Core's local document parsers."""
 
 import asyncio
-from base64 import b64decode
+from base64 import b64decode, b64encode
 import json
 import os
 from io import BytesIO
+from math import isfinite
 from pathlib import Path, PurePosixPath
 from stat import S_IFMT, S_IFREG
 import sys
@@ -94,6 +95,18 @@ def check_workbook_size(archive, entries):
                     raise ValueError("Workbook exceeds the reader grid limits")
                 node.clear()
         cells += rows * max(columns, 1)
+
+
+def pdf_preview(page):
+    x0, top, x1, bottom = page.mediabox
+    longest = max(x1 - x0, bottom - top)
+    if not isfinite(longest) or longest <= 0:
+        return None
+    image = page.to_image(resolution=min(180, 1400 * 72 / longest), force_mediabox=True).original
+    with BytesIO() as output:
+        image.convert("RGB").save(output, format="JPEG", quality=82)
+        data = output.getvalue()
+    return b64encode(data).decode("ascii") if len(data) <= 1_500_000 else None
 
 
 async def parse(kind, path):
@@ -243,10 +256,24 @@ def main(kind, offset, member=None):
     else:
         content = read_document(kind, data)
     text = asyncio.run(content).strip()[:MAX_TEXT]
+    preview = None
+    if kind == "pdf" and offset == 0:
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(BytesIO(data)) as pdf:
+                page = pdf.pages[0]
+                if page.images or page.curves or not page.chars:
+                    preview = pdf_preview(page)
+        except (OSError, RuntimeError, ValueError, OverflowError, IndexError):
+            pass
     if not text:
-        text = "No readable text was extracted. An image-only scan requires a visual reader."
+        text = "No readable text was extracted."
     end = offset + PAGE_SIZE
-    print(json.dumps({"text": text[offset:end], "nextOffset": end if end < len(text) else None}))
+    result = {"text": text[offset:end], "nextOffset": end if end < len(text) else None}
+    if preview:
+        result["preview"] = preview
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

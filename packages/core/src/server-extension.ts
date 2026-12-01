@@ -18,7 +18,7 @@ export interface MessageRouter {
   route(message: Readonly<ApplicationSubject & {
     groupId: string; text: string; mentionedBotIds: readonly string[]; memberBotIds: readonly string[];
     memberBots: readonly Readonly<{ id: string; name: string }>[];
-    quotedBotId?: string; senderIsHuman: boolean;
+    quotedBotId?: string; recentBotId?: string; senderIsHuman: boolean;
   }>): readonly string[] | GroupRouteDecision;
 }
 
@@ -49,7 +49,7 @@ export interface AttachmentTextReader extends ContextStrategy {
   supports(file: Readonly<ArtifactReference>): boolean;
   /** Return at most 1,000 Unicode characters. Offsets are measured in characters in the extracted text. */
   read(file: Readonly<ArtifactReference>, bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string):
-    { text: string; nextOffset: number | null } | Promise<{ text: string; nextOffset: number | null }>;
+    { text: string; nextOffset: number | null; preview?: Uint8Array } | Promise<{ text: string; nextOffset: number | null; preview?: Uint8Array }>;
 }
 
 export interface ModelCatalog {

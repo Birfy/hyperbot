@@ -27,7 +27,7 @@ import { eligibleStatements } from "./memory-eligibility.js";
 import { SqliteMemories } from "./memory-store.js";
 import { ConnectorTriggerStore } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "@hyperbot/core";
-import { GroupStore } from "./groups.js";
+import { conversationMessage, GroupStore } from "./groups.js";
 import { sqliteStateFactories, type StateFactories } from "./state-plugins.js";
 import { NativeGroupPublisher, ResultDeliveries } from "./result-deliveries.js";
 import { WebhookStore, webhookInput, type WebhookRecord } from "./webhooks.js";
@@ -39,7 +39,7 @@ import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type ContextStrategy, type Conversation, type ConversationPage, type ConversationRunSnapshot,
   type BotModel, type Delegation, type ExecutionRequest,
-  type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
+  type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MessageDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type ModelCallPurpose, type RunFailureStage, type RunOutputChange, type UsageDimension, type RunState, type RunSummary,
   type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
@@ -643,7 +643,7 @@ export class Store implements MemoryStore {
     const members = new Set(memberBotIds);
     try {
       const result = this.policies.messageRouter?.route({ userId, appId, groupId, text, memberBots, memberBotIds,
-        mentionedBotIds: [], quotedBotId, senderIsHuman: this.access.getUser(userId)?.kind !== "service" });
+        mentionedBotIds: [], quotedBotId, recentBotId: this.groups.recentBot(groupId), senderIsHuman: this.access.getUser(userId)?.kind !== "service" });
       if (!result) return undefined;
       const routed = "kind" in result ? result.botIds : result;
       if (!Array.isArray(routed) || routed.length > 8) return undefined;
@@ -1033,7 +1033,6 @@ export class Store implements MemoryStore {
 
   private writeToolPause(runId: string, continuation: string, calls: PreparedCall[], expiresAt: number,
                          workerId?: string, nativeExecutionId?: string): void {
-    this.clearRunOutput(runId);
     if (this.tools.pause(runId)) this.tools.clearPause(runId);
     const actions = this.tools.createPause(runId, continuation, calls, expiresAt, workerId, nativeExecutionId);
     for (const action of actions) this.actions.open(action, expiresAt);
@@ -1046,9 +1045,9 @@ export class Store implements MemoryStore {
     return scope && { ...scope, callId, signal };
   }
 
-  toolScope(runId: string): ToolScope | undefined {
+  toolScope(runId: string, includeQueued = false): ToolScope | undefined {
     const run = this.runRecord(runId);
-    if (!run || (run.state !== "running" && run.state !== "waiting_user" && run.state !== "waiting_computer") || !this.authorized(run)) return undefined;
+    if (!run || (!openForSteering(run.state) && !(includeQueued && run.state === "queued")) || !this.authorized(run)) return undefined;
     return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
       conversationId: run.conversationId, triggerSource: run.triggerSource };
   }
@@ -1151,8 +1150,9 @@ export class Store implements MemoryStore {
         if (!hasContent(artifact)) return "artifact_content_unavailable";
         return this.deliverArtifact(delivery, artifact, principal.userId);
       }
-      if (run.state !== "succeeded" || !run.output || !this.authorized(run)) return "unavailable";
-      return this.deliverReply(delivery, run.output);
+      const text = this.tools.delegationPublicReply(run.id) ?? (run.state === "succeeded" ? run.output : null);
+      if (!text || !this.authorized(run)) return "unavailable";
+      return this.deliverReply(delivery, text);
     });
   }
 
@@ -1183,7 +1183,8 @@ export class Store implements MemoryStore {
     const result = this.deliveries.attempt(delivery, { kind: "message", text }, () => {
       const bot = this.runBot(delivery.runId);
       if (!bot) throw new Error("Bot profile for this delivery is unavailable");
-      return this.groups.insert(delivery.groupId, "bot", bot.id, bot.name, text, [], null, delivery.runId).id;
+      const origin = this.messageForRun(delivery.groupId, delivery.runId);
+      return this.groups.insert(delivery.groupId, "bot", bot.id, bot.name, text, [], null, delivery.runId, "chat", [], origin?.id).id;
     });
     this.traceDelivery(delivery, result, started);
     return result;
@@ -1414,24 +1415,34 @@ export class Store implements MemoryStore {
     });
   }
 
-  handoffTarget(id: string): Bot | undefined {
+  handoffTargets(id: string): { assigned: boolean; bots: Pick<Bot, "id" | "name">[] } | undefined {
     const run = this.runRecord(id);
-    if (!run?.groupId || run.state !== "running" || !run.handoffBotId || !this.features.enabled("bot-handoff") || !this.authorized(run)
-      || !this.groups.hasMember(run.groupId, "bot", run.handoffBotId)
-      || !this.handoffAllowed({ userId: run.ownerId, appId: run.appId }, run.groupId, run.botId, run.handoffBotId)) return undefined;
-    return this.getBot(run.handoffBotId);
+    if (!run?.groupId || run.state !== "running" || run.parentRunId || !this.features.enabled("bot-handoff") || !this.authorized(run)
+      || this.db.get("SELECT 1 FROM runs WHERE parent_run_id = ?", id)) return undefined;
+    if (!run.handoffBotId && (run.triggerSource || !this.access.isHuman(run.ownerId))) return undefined;
+    const subject = { userId: run.ownerId, appId: run.appId };
+    const groupId = run.groupId;
+    const alreadyAssigned = new Set(run.handoffBotId || !run.originMessageId ? [] : this.db.all<{ id: string }>(
+      "SELECT bot_id AS id FROM runs WHERE origin_message_id = ? AND parent_run_id IS NULL", run.originMessageId).map(({ id }) => id));
+    const bots = this.groups.members(groupId).filter(({ kind, id: targetId }) =>
+      kind === "bot" && targetId !== run.botId && !alreadyAssigned.has(targetId) && (!run.handoffBotId || targetId === run.handoffBotId)
+      && this.handoffAllowed(subject, groupId, run.botId, targetId));
+    return { assigned: !!run.handoffBotId, bots: bots.map(({ id, name }) => ({ id, name })) };
   }
 
   completeDelegation(id: string, callId: string, delegation: Delegation): boolean {
     return this.db.transaction(() => {
       const run = this.runRecord(id);
-      const available = run && this.handoffTarget(id)?.id === delegation.botId;
+      const available = run && this.handoffTargets(id)?.bots.some(({ id: targetId }) => targetId === delegation.botId);
       const allowedFiles = available ? new Set([...this.tools.artifacts(id, true), ...this.authorizedInputArtifacts(id)].map(({ id }) => id)) : new Set<string>();
       if (!run?.groupId || !available || delegation.artifactIds.some((file) => !allowedFiles.has(file))) {
         this.tools.finishCall(callId, "failed", "Delegation target or selected artifact is unavailable to this task.");
         return false;
       }
       if (!this.tools.finishCall(callId, "complete", "Delegation accepted.")) return false;
+      if (!run.handoffBotId && delegation.publicReply) {
+        this.deliverReply(this.deliveries.prepare(id, run.groupId, null), delegation.publicReply);
+      }
       this.startHandoff(run, delegation);
       this.interruptTools(id);
       return true;
@@ -1532,6 +1543,7 @@ export class Store implements MemoryStore {
       triggerSource: run.triggerSource, triggerName: run.triggerName,
       principal: { userId: run.ownerId, appId: run.appId },
     });
+    this.clearRunOutput(run.id);
     this.addEvent(run.id, "waiting_child");
   }
 
@@ -1854,6 +1866,43 @@ export class Store implements MemoryStore {
     });
   }
 
+  steerConversation(id: string, group: boolean, principal: Principal, key: string, text: string, mentions: string[],
+                    canSteer: (run: Run) => boolean): { dispatch: MessageDispatch; replayed: boolean } | string | undefined {
+    if (!this.access.isHuman(principal.userId) || mentions.length > 1) return undefined;
+    return this.db.transaction(() => {
+      const requestKey = "\x01chat:" + key;
+      const existing = this.conversations.messageForKey(id, principal.userId, key);
+      if (existing) {
+        const previous = this.db.get<{ id: string }>(`SELECT runs.id FROM runs JOIN run_steering s ON s.run_id = runs.id
+          WHERE runs.conversation_id = ? AND runs.owner_id = ? AND runs.application_id IS ? AND s.request_key = ?`,
+        id, principal.userId, principal.appId, requestKey);
+        const run = previous && this.steerableOwnedRun(previous.id, principal);
+        if (!run) return undefined;
+        if (existing.text !== text || JSON.stringify(existing.mentionedBotIds) !== JSON.stringify(mentions)) return "idempotency_conflict";
+        const replay = this.steering.submit(run, undefined, requestKey, text, false);
+        if (typeof replay === "string") return replay;
+        return { dispatch: { message: existing, runs: [], steering: replay.receipt }, replayed: true };
+      }
+      const target = mentions[0] ?? null;
+      const candidates = this.db.all<Run>(`SELECT ${runColumns} FROM runs
+        WHERE conversation_id = ? AND owner_id = ? AND application_id IS ? AND state IN ('queued', 'running')
+        AND trigger_source IS NULL AND (? IS NULL OR bot_id = ?)
+        ORDER BY state = 'running' DESC, queue_order DESC`, id, principal.userId, principal.appId, target, target);
+      const run = candidates.find((candidate) => (candidate.state === "queued" || openForSteering(candidate.state))
+        && this.steerableOwnedRun(candidate.id, principal) && canSteer(candidate));
+      if (!run) return undefined;
+      if (text.length > 2_000) return "invalid_steering";
+      const result = this.steering.submit(run, run.attempt, requestKey, text, true, true);
+      if (typeof result === "string") return result;
+      const author = this.access.getUser(principal.userId)!;
+      const message = group
+        ? conversationMessage(this.groups.insert(id, "user", author.id, author.name, text, mentions, key, null))
+        : this.conversations.insert({ conversationId: id, authorKind: "user", authorId: author.id, authorName: author.name, text, key,
+          replyToMessageId: this.messageForRun(id, run.id)?.id });
+      return { dispatch: { message, runs: [], steering: result.receipt }, replayed: false };
+    });
+  }
+
   listSteering(runId: string, principal: Principal, attempt?: number) {
     const run = this.steerableOwnedRun(runId, principal);
     return run && this.steering.list(run, attempt ?? run.attempt ?? 0);
@@ -2043,9 +2092,8 @@ export class Store implements MemoryStore {
       const preview = phase === "replace" ? "" : run.outputPreview ?? "";
       const delta = text.slice(0, phase === "opening" ? 220 : 64_000 - preview.length).toWellFormed();
       if (!delta) return;
-      let revision = run.outputRevision ?? 0;
-      if (phase === "replace" && run.outputPreview) this.writeRunOutput(run.id, run, ++revision, null, null);
-      this.writeRunOutput(run.id, run, revision + 1, preview + delta, delta);
+      const replace = phase === "replace" && !!run.outputPreview;
+      this.writeRunOutput(run.id, run, (run.outputRevision ?? 0) + 1, preview + delta, delta, replace);
     });
   }
 
@@ -2058,8 +2106,8 @@ export class Store implements MemoryStore {
   }
 
   private writeRunOutput(runId: string, { groupId, conversationId, attempt }: Pick<Run, "groupId" | "conversationId" | "attempt">,
-                         revision: number, preview: string | null, delta: string | null): void {
-    const change: RunOutputChange = { revision, delta };
+                         revision: number, preview: string | null, delta: string | null, replace = false): void {
+    const change: RunOutputChange = { revision, delta, ...(replace ? { replace: true } : {}) };
     const at = new Date().toISOString();
     this.db.prepare("UPDATE runs SET output_preview = ?, output_revision = ? WHERE id = ?").run(preview, revision, runId);
     this.db.prepare("INSERT INTO events (run_id, state, at, kind, payload) VALUES (?, '', ?, 'run.output_changed', ?)")

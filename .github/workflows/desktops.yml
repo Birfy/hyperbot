@@ -2,6 +2,14 @@ name: Linux desktops
 
 on:
   workflow_call:
+    inputs:
+      run_gaia100:
+        description: Run the live-model Bot fundamentals and recorded GAIA workflows
+        type: boolean
+        default: false
+    secrets:
+      HYPERBOT_GAIA_MODEL_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -10,7 +18,7 @@ jobs:
   desktops:
     name: Isolation, persistence and group delivery
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: ${{ inputs.run_gaia100 && 40 || 12 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -30,12 +38,47 @@ jobs:
       - run: docker build -t hyperbot-desktop:test apps/computer-image
       - run: pnpm build
       - run: pnpm build:chat
+        id: build_chat
       - run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=desktop-results.xml tests/live/desktops.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/desktops
+      - name: Verify advanced Bot fundamentals with a live model
+        if: ${{ !cancelled() && inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=bot-basics-results.xml apps/chat/test/bot-basics-live.browser.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_BROWSER_RECORDINGS: test-results/bot-basics-live
+          HYPERBOT_GAIA_MODEL_MODE: live
+          HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL }}
+          HYPERBOT_GAIA_MODEL_URL: ${{ vars.HYPERBOT_GAIA_MODEL_URL }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_BASICS_SECOND_MODEL: ${{ vars.HYPERBOT_BASICS_SECOND_MODEL }}
+      - name: Upload Bot fundamentals evidence
+        if: ${{ always() && inputs.run_gaia100 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bot-basics-live-results
+          path: |
+            bot-basics-results.xml
+            test-results/bot-basics-live/
+          if-no-files-found: warn
+      - name: Run and record GAIA-inspired browser workflows with a live model
+        if: ${{ !cancelled() && inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=gaia-100-results.xml apps/chat/test/gaia-100.browser.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_BROWSER_RECORDINGS: test-results/gaia-100/cases
+          HYPERBOT_GAIA_MODEL_MODE: live
+          HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL }}
+          HYPERBOT_GAIA_MODEL_URL: ${{ vars.HYPERBOT_GAIA_MODEL_URL }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
@@ -47,3 +90,12 @@ jobs:
             test-results/diagnostics/desktop-isolation.json
             test-results/diagnostics/desktop-group-fixture.json
           if-no-files-found: ignore
+      - name: Upload GAIA browser results and recordings
+        if: ${{ always() && inputs.run_gaia100 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gaia-100-browser-results
+          path: |
+            gaia-100-results.xml
+            test-results/gaia-100/cases/
+          if-no-files-found: warn

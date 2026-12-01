@@ -16,7 +16,8 @@
     "@hyperbot/events": "workspace:*",
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
-    "@hyperbot/runtime": "workspace:*"
+    "@hyperbot/runtime": "workspace:*",
+    "@hyperbot/steering": "workspace:*"
   },
   "optionalDependencies": {
     "@hyperbot/composio": "workspace:*",

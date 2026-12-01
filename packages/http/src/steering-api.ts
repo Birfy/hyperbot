@@ -1,7 +1,20 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Run } from "@hyperbot/contracts";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
+
+export function steerMessage(store: RuntimeStore, canSteer: (run: Run) => boolean,
+                             request: FastifyRequest, reply: FastifyReply, id: string, key: string, input: string,
+                             group = false, mentions: string[] = [], canonical = true): FastifyReply | undefined {
+  const result = store.steerConversation(id, group, request.principal, key, input, mentions, canSteer);
+  if (!result) return undefined;
+  if (typeof result === "string") return issue(reply, result === "invalid_steering" ? 400 : 409, result);
+  const { message, ...dispatch } = result.dispatch;
+  const { conversationId, ...groupMessage } = message;
+  return reply.code(result.replayed ? 200 : 201).send({
+    ...dispatch, message: canonical ? message : { ...groupMessage, groupId: conversationId },
+  });
+}
 
 export function registerSteeringApi(app: FastifyInstance, store: RuntimeStore, canSteer: (run: Run) => boolean): void {
   app.get<{ Params: { id: string }; Querystring: { attempt?: string } }>("/v1/runs/:id/steering", async ({ params, principal, query }, reply) => {

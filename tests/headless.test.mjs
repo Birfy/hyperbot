@@ -164,8 +164,12 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   await assert.rejects(bobDesk.removeGroupMember(group.id, "bot", researcher.id), { status: 404 });
 
   const messageOnly = await bobDesk.postGroupMessage(group.id, { input: "Start with today's public numbers" }, randomUUID());
-  assert.deepEqual(messageOnly.runs, []);
+  assert.equal(messageOnly.runs.length, 1);
   assert.equal(messageOnly.message.authorName, "Bob");
+  const initial = await bobDesk.waitForRun(messageOnly.runs[0].id, undefined, AbortSignal.timeout(20_000));
+  assert.equal(initial.state, "succeeded");
+  const initialReply = (await bobDesk.listGroupMessages(group.id, messageOnly.message.id)).find(({ runId }) => runId === initial.id);
+  assert(initialReply);
   await assert.rejects(aliceDesk.postGroupMessage(group.id, { input: "invalid", mentionedBotIds: [a.id] }, randomUUID()),
     { status: 404 });
   const beforeHandoff = upstreamRequests.length;
@@ -194,7 +198,7 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.deepEqual(editorContext.bot_notes, []);
   assert.deepEqual(editorContext.handoff, { fromBotId: researcher.id, output: `reply-${beforeHandoff + 1}` });
   assert.equal(editorContext.group_history, undefined);
-  const afterHandoff = await aliceDesk.listGroupMessages(group.id, messageOnly.message.id);
+  const afterHandoff = await aliceDesk.listGroupMessages(group.id, initialReply.id);
   assert.deepEqual(afterHandoff.map(({ authorName, runId }) => [authorName, runId]), [["Alice", null], ["Editor", child.id]]);
   const groupEvents = [];
   for await (const event of bobDesk.groupEvents(group.id, 0, AbortSignal.timeout(5_000))) {
@@ -203,7 +207,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   }
   assert.deepEqual(groupEvents.filter((event) => event.type === "group.run.state_changed" && event.run.id === root.id)
     .map(({ run }) => run.state), ["queued", "running", "waiting_child", "succeeded"]);
-  assert.deepEqual(groupEvents.filter(({ type }) => type === "group.run.output_changed").map(({ runId, change }) => ({ runId, delta: change.delta })), [
+  assert.deepEqual(groupEvents.filter(event => event.type === "group.run.output_changed" && event.runId !== initial.id)
+    .map(({ runId, change }) => ({ runId, delta: change.delta })), [
     { runId: child.id, delta: child.output }, { runId: child.id, delta: null },
   ]);
   const resumed = [];

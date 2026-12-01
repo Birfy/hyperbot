@@ -45,9 +45,9 @@ async function verifyLimit(t, finalize) {
   }, "Hyperbot worker listening at ");
   const extension = join(directory, "finalize.mjs");
   const source = new URL("../packages/agent-core/dist/index.js", import.meta.url).href;
-  await writeFile(extension, `import { nativeFinalizationPlugin } from ${JSON.stringify(source)};
-    export default { apiVersion: 1, id: "finalization-fixture", version: "1", plugins: [nativeFinalizationPlugin] };`);
-  const profile = await writeProfile(directory, finalize ? [extension] : [], [], "personal");
+  await writeFile(extension, `import { nativeFinalizationPlugin, nativeToolIterationsPlugin } from ${JSON.stringify(source)};
+    export default { apiVersion: 1, id: "finalization-fixture", version: "1", plugins: [nativeToolIterationsPlugin(12)${finalize ? ", nativeFinalizationPlugin" : ""}] };`);
+  const profile = await writeProfile(directory, [extension], [], "personal");
   const host = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
     HYPERBOT_PORT: "0", HYPERBOT_PROFILE: profile, HYPERBOT_DB: join(directory, "state.sqlite"),

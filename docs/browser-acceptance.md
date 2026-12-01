@@ -1,20 +1,61 @@
 # Browser acceptance
 
-Chat's numbered Chromium scenarios cover sign-in, navigation, drafts, files and images, approvals, Bot settings and memory, groups, Composio, schedules, and webhooks. The Linux desktop job exercises real input and takeover from Chat.
+Use independent scenarios with observable outcomes. CI runs the scripted Chromium checks and the Linux desktop checks as separate jobs. Scripted models exercise the actual Agent Core tool and resume path with predictable decisions. Use a live provider to validate the last mile for each external integration.
 
-After building the workspace and Chat, run:
+| Capability | Scenario and observable outcome | Runner |
+| --- | --- | --- |
+| Code delivery | Upload an invoice specification, approve file creation, preview JavaScript and check five expected totals | Chat Chromium and GAIA API |
+| Web search | Look up an official Python documentation answer and match its source URL | Chat Chromium and GAIA API. The API case can use the live search provider |
+| Web search without a match | Use a separate conversation and verify the response reports missing evidence | Chat Chromium |
+| Gmail authorization | Start from a private conversation, reject a mismatched callback, verify that linking alone leaves the task waiting, then approve exactly one lookup | Chat Chromium fixture and interactive live Gmail |
+| Gmail existing connection and empty results | Use a linked Gmail account and verify that an empty search yields a no-result response | Chat Chromium |
+| Gmail decline | Decline inside the conversation and verify that the task resumes without a mail request | Chat Chromium |
+| Composio catalog and app tools | Browse apps, connect an account, scope a tool to a Bot and revoke access | Reference Chat Chromium and Composio integration |
+| Live Composio tool | Read from the configured GitHub repository through its pinned account | Live Composio smoke |
+| Cross-source synthesis | Match a shipment reference from the connector to a price list attached in Chat | Chat Chromium fixture |
+| Computer Use | Open a real Bot desktop from its action card, acquire control, navigate inside the desktop, type into the target page and return control to the Bot | Linux desktop Chromium |
+| Computer isolation and recovery | Keep two desktop files, browser cookies, and input leases isolated and verify persistence across sleep and desktop host restart | Linux desktop integration |
+| Computer browser recovery | Hide stale frames, regain a lease after disconnection and complete the same task | Reference Chat Chromium |
+| Attachments | Render an uploaded image and serve authorized files. Use native Agent Core readers for PDF, DOCX and XLSX | Reference Chat Chromium and attachment integration |
+| Conversation and Bot memory | Replay the same conversation across restart and verify that private memory stays with the owning Bot | Reference Chat Chromium and memory tests |
+| Agent context | Preserve sourced summaries beyond the raw turn window and across restart | Context tests |
+| Scheduler and webhooks | Approve a follow-up in Chat, run it in the selected conversation, and verify that replaying a signed webhook creates one task | Reference Chat Chromium and automation integration |
+| Groups and handoff | Add members, hand a task to another Bot, retry interrupted delivery, and keep private files scoped | Reference Chat Chromium and native handoff tests |
+
+Build and run the browser checks with `pnpm build`, `pnpm build:chat`, and `pnpm test:chat`. Run the real desktop coverage with `pnpm test:desktops` after installing Playwright Chromium and building the Linux desktop image `hyperbot-desktop:test`.
+
+Run the official documentation lookup through the configured search provider with `HYPERBOT_GAIA_LIVE_BROWSER_SEARCH=1 node --test --test-name-pattern="Chromium GAIA" apps/chat/test/gaia.test.mjs` and a configured `DEEPSEEK_API_KEY`.
+
+## Recorded interaction suite
+
+The numbered browser scenarios in `apps/chat/test/scenarios.mjs` each start with a fresh browser context and an isolated Hyperbot store. They cover sign-in, narrow layouts, message and draft behavior, files, interactive actions, settings, Bot memory, groups, connector controls, schedules, and webhooks. The suite uses fixtures for external services. The GAIA and Linux desktop suites also support recording and cover the native Agent Core and real desktop paths.
+
+After building, run:
 
 ```sh
 HYPERBOT_BROWSER_RECORDINGS=test-results/chat/recorded pnpm test:chat
 ```
 
-Each numbered case runs against an isolated store and can save a WebM recording, a JSON result, and a screenshot on failure. Set `HYPERBOT_BROWSER_CASE='^65-'` to run one numbered case. CI publishes Chat and desktop recordings as workflow artifacts.
+Each numbered case has a `browser.webm` and `result.json`, plus a screenshot on failure. Set `HYPERBOT_BROWSER_CASE='^65-'` to repeat an individual numbered case. The reference Chat and Linux desktop CI jobs publish their recordings as artifacts.
 
-## Live Composio checks
+## GAIA-inspired browser workflows
 
-1. Configure your Composio project and launch the API and Chat. [Configuration](operations.md#configuration)
-2. Open **Connected apps** once to populate the local catalog. Restart the API and reopen Chat in a new browser context. Search the cached catalog while Composio refreshes it.
-3. To check Gmail, ask for a test message with a distinctive subject. Complete Google consent if requested, return to Chat and choose **Search once**. Verify the reply resumes in the original conversation.
+The [case manifest](../apps/chat/test/gaia-100-cases.mjs) contains 100 original prompts. The active suite selects 90 functional workflows and excludes 10 standalone reasoning prompts. The Chromium suite covers attachments, vision, search and citations, mail, multi-source questions, code artifacts, approvals, in-flight steering, Bot memory, handoffs, scheduling, and Computer handback. It uses the actual Chat, Hyperbot API and Jiuwen Agent Core. Search and mail use isolated data fixtures in both modes. The last three cases use a real Linux desktop.
+
+```sh
+pnpm build
+pnpm build:chat
+pnpm test:chat:gaia100
+```
+
+Set `HYPERBOT_GAIA_MODEL_MODE=live` and supply `HYPERBOT_GAIA_MODEL_KEY` for real inference. Live runs default to DeepSeek's `deepseek-flash` at `https://api.deepseek.com`. Set `HYPERBOT_GAIA_MODEL` and `HYPERBOT_GAIA_MODEL_URL` to use another OpenAI-compatible model with image and tool support. The default local command uses a scripted model. Live mode fails on a missing credential and uses the configured provider directly.
+
+The `Hyperbot trusted integration` workflow runs the 90 functional workflows in live mode nightly on `main` at 18:25 UTC and on manual runs from `main`. Set the repository secret `HYPERBOT_GAIA_MODEL_KEY` or reuse the existing `DEEPSEEK_API_KEY` secret for the official endpoint. Set the model settings as repository variables when overriding the defaults. A failed case fails the integration check. The `gaia-100-browser-results` artifact contains the JUnit report, case plan, videos, case results with model identity and observed usage when available, and screenshots for failed cases. Regular pull request CI runs the smaller Chat and Linux desktop suites.
+
+The default local recording directory is `test-results/gaia-100/cases`. Recordings hold prompts and action cards before clicking, and hold verified replies and previews for 1.8 seconds. Assertions wait for application state independently of the recording holds. Set `HYPERBOT_GAIA_CASE='^HB-(081|091|098)$'` to repeat selected cases. If the desktop runs through a Docker wrapper, set `HYPERBOT_DOCKER_COMMAND` to its executable.
+
+Set `HYPERBOT_GAIA_INCLUDE_REASONING=1` to run all 100 repository cases, including HB-001 through HB-010. Unset `HYPERBOT_GAIA_CASE` for an unfiltered run. The browser runner writes a case plan for the selected cases into the recording directory.
+
 
 ## Official GAIA validation
 
@@ -31,6 +72,33 @@ python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
 Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case receipts. The scorer publishes aggregate results and per-task status without including question text, answers or attachment contents.
 
 Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress against the default snippet search profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
+
+## Advanced browser benchmark
+
+The [advanced benchmark design](advanced-browser-benchmark.md) covers 72 multi-step scenarios, including 12 public SDK integration cases and 12 automated cases for memory, context compaction, and adaptive replies.
+
+## Bot fundamentals with a live model
+
+The Nightly integration runs HX-61 through HX-72 in `apps/chat/test/bot-basics-live.browser.mjs`. Build the server and Chat with `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_GAIA_MODEL_MODE=live` and `HYPERBOT_GAIA_MODEL_KEY`, then run `node --test apps/chat/test/bot-basics-live.browser.mjs`. Select individual cases with `HYPERBOT_BASICS_CASE`, for example `^HX-69$`. Model and endpoint overrides use the same settings as the GAIA workflows. HX-68 selects a second model from the provider's model catalog. Set `HYPERBOT_BASICS_SECOND_MODEL` locally or as a repository variable to choose a specific model from that catalog.
+
+The model proxy forwards normal calls to the live endpoint and injects only the faults required by a case. Each case saves a result and a trace of SDK calls, run states, receipt IDs, and redacted model and tool metadata under `test-results/bot-basics-live`. HX-64 and HX-69 through HX-72 also record the browser portions of their workflows. Nightly publishes the JUnit report, recordings, traces and available failure screenshots in `bot-basics-live-results`.
+
+## Interactive Gmail acceptance
+
+1. Configure your Composio project and launch the API and Chat. [Configuration](operations.md#configuration)
+2. Open **Connected apps** once to populate the local catalog. Restart the API and reopen Chat in a new browser context. Search the cached catalog while Composio refreshes it.
+3. To check Gmail, ask for a test message with a distinctive subject. Complete Google consent if requested, return to Chat and choose **Search once**. Verify the reply resumes in the original conversation.
+
+Start an isolated Chat with `node --env-file=.env.composio tests/support/live-gmail-browser.mjs` after building. It uses the Composio project credential and an actual Gmail account the tester connects in the browser. The scripted model keeps the query and expected answer deterministic.
+
+1. Prepare one email in the test mailbox with subject `Hyperbot Gmail acceptance` and a unique body marker starting with `HYPERBOT-CHECK-`.
+2. In the test Chat, send `GAIA-GMAIL. subject:"Hyperbot Gmail acceptance" newer_than:14d`.
+3. Open **Review Gmail access**, create the link and complete Google consent on Composio's hosted page.
+4. Return to Chat, refresh the account status and choose **Search once**. Verify the reply contains the exact marker from the email.
+5. Start a separate conversation with a query for a nonexistent subject and verify the no-result response. Stop the isolated Chat after the cases are recorded.
+
+With a previously authorized local-owner Gmail connection, run the live read and resume check with `HYPERBOT_GAIA_LIVE_GMAIL_DB=/path/to/hyperbot.sqlite node --test --test-name-pattern="Live Gmail reads" apps/chat/test/gaia.test.mjs`. Supply the Composio project key as `HYPERBOT_COMPOSIO_API_KEY`. The test reuses the connection metadata in a temporary store and checks that the answer survives reloading the same conversation. The default search checks a unique, nonexistent subject. Set `HYPERBOT_GAIA_LIVE_GMAIL_MATCH=1` to check a prepared message from step 1.
+
 
 ## CI coverage
 

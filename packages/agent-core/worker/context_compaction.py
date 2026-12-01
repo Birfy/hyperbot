@@ -36,6 +36,8 @@ async def compact_history(request, model_name: str, api_base: str, api_key: str)
                                                compression_trigger="history_budget")
         if getattr(model, "denied", False):
             raise HelperBudgetDenied()
+    if getattr(model, "failed", False):
+        raise ValueError("Agent Core history summary model call failed")
     if not isinstance(result, dict) or result.get("result") != "compressed":
         raise ValueError("Agent Core did not compact the authorized history")
     summary = result.get("compact_summary")

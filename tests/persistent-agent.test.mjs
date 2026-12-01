@@ -315,6 +315,11 @@ test("native group handoff keeps scoped context and resumes after both processes
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.messages.some(({ role, content }) => role === "system"
+      && typeof content === "string" && content.startsWith("Write a brief opening line"))) {
+      modelReply(response, body, { role: "assistant", content: "" }, { id: "group-opening", model: fixture });
+      return;
+    }
     const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));
     const results = new Map(body.messages.filter(({ role }) => role === "tool")
       .map(({ tool_call_id, content }) => [tool_call_id, content]));
@@ -326,11 +331,14 @@ test("native group handoff keeps scoped context and resumes after both processes
     const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] });
     let message = { role: "assistant", content: "The handoff task is complete." };
+    const current = body.messages.findLast(({ role }) => role === "user")?.content ?? "";
     if (compacting) {
       assert.equal(tools.size, 0);
       message.content = "<summary>Earlier group history covered the request background.</summary>";
     } else if (judging) {
       message.content = JSON.stringify({ decision: "ignore", effort: "quick", reason: "fixture" });
+    } else if (current.includes("Confirm the format before writing the new briefing")) {
+      message = call("new-briefing-format", "ask_user", { question: "Which format should I use?", options: ["Concise", "Detailed"] });
     } else if (stage === "scout") {
       if (!results.has("current-group")) message = call("current-group", "search_group_messages", { query: "history-seed" });
       else if (!results.has("foreign-group")) message = call("foreign-group", "search_group_messages", { group_ids: [foreignGroupId] });
@@ -403,14 +411,14 @@ test("native group handoff keeps scoped context and resumes after both processes
   await client.postGroupMessage(foreignGroupId, { input: foreign, mentionedBotIds: [] }, randomUUID());
   const { message: quote } = await feedClient.postGroupMessage(group.id, { input: quoteText }, randomUUID());
   for (let index = 0; index < 33; index += 1) {
-    await client.postGroupMessage(group.id, { input: `Group history ${index}` }, randomUUID());
+    await feedClient.postGroupMessage(group.id, { input: `Group history ${index}` }, randomUUID());
   }
   await feedClient.postGroupMessage(group.id, { input: before, mentionedBotIds: [] }, randomUUID());
   const original = "Research this group message before handing it off";
   const { runs: [parent] } = await feedClient.postGroupMessage(group.id, {
     input: original, mentionedBotIds: [scout.id], handoffBotId: writerId, replyToMessageId: quote.id,
   }, randomUUID());
-  await client.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
+  await feedClient.postGroupMessage(group.id, { input: late, mentionedBotIds: [] }, randomUUID());
 
   const diagnostics = () => `${worker.diagnostics()}\n${host.diagnostics()}`;
   async function waitFor(inspect, runId = parent.id) {

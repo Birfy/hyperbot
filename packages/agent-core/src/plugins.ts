@@ -52,3 +52,15 @@ export const nativeFinalizationPlugin: HyperbotPlugin = {
   id: nativeFinalization.id, version: "1", provides: [nativeFinalization],
   activate(host) { host.provide(nativeFinalization, "final_answer"); },
 };
+
+export const nativeToolIterations = pluginService<number>("agent-core-tool-iterations");
+
+export function nativeToolIterationsPlugin(iterations: number): HyperbotPlugin {
+  if (!Number.isSafeInteger(iterations) || iterations < 1) {
+    throw new Error("Agent Core tool iterations must be a positive safe integer");
+  }
+  return {
+    id: nativeToolIterations.id, version: "1", provides: [nativeToolIterations],
+    activate(host) { host.provide(nativeToolIterations, iterations); },
+  };
+}

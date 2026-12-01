@@ -159,8 +159,26 @@ scenario("17-new-conversation", "A new conversation starts without the prior tim
   await send(page, "Earlier conversation");
   await text(page, "Completed: Earlier conversation").waitFor();
   const hash = new URL(page.url()).hash;
+  const transition = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  await page.route(/\/api\/bots\/[^/]+\/conversations$/, async (route) => {
+    if (route.request().method() === "POST") {
+      transition.resolve();
+      await unblock.promise;
+    }
+    await route.continue();
+  });
   await button(page, "New conversation").click();
+  try {
+    await transition.promise;
+    assert(await message(page).isDisabled());
+    assert(await button(page, "Attach files").isDisabled());
+    assert(await sendButton(page).isDisabled());
+  } finally {
+    unblock.resolve();
+  }
   await text(page, "Send a message to start the conversation.").waitFor();
+  assert(await message(page).isEnabled());
   assert.notEqual(new URL(page.url()).hash, hash);
 });
 scenario("18-conversation-picker", "The history picker can return to a previous conversation", async (page, { sdk, atlas }) => {

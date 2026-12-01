@@ -22,8 +22,6 @@ Resolve extension paths relative to the profile file. The same profile can be us
 
 Core profiles load `agent-core`, `agent-native-services`, `agent-context`, `agent-models`, `bot-memory-recall`, and `bot-memory-capture`. Profiles with the corresponding features enabled also load `bot-computer`, `connector-composio`, `automation-schedule`, and `automation-webhook`. Include a `plugins` array in a `ServerExtensionV1` module to replace one by ID or add a plugin. Declared service dependencies determine startup order. Declare an optional dependency in `optional` and read it using `host.get(service)`. The provider starts first when installed. `onDispose` registers cleanup for shutdown and failed startup. A replacement supplies the same services to existing consumers. Computer and connector plugins provide `platformServices.computerBackend` and `platformServices.connectorTransport`. Increment their plugin version when the provider changes. The service host includes the plugin identity in the durable compatibility binding for these external providers.
 
-`agent-core-reply-pacing` enables adaptive replies for DeepSeek V4 chats. Short requests use thinking off. Standalone greetings in private chats select a small recent history window so they can answer without waiting for context compaction. Longer requests may show a model-written opening while PersistentAgent works with thinking enabled. The opening uses the run's model budget and expires when the answer starts or the turn ends. A profile can replace the `replyPacing` service from `@hyperbot/agent-core` with `"off"`.
-
 ```ts
 import { agentServices, RollingSummary, type ServerExtensionV1 } from "@hyperbot/core";
 
@@ -182,7 +180,7 @@ An extension wrapping the default context compressor or memory extractor should 
 
 ## In-flight instructions
 
-Add a trusted extension that imports `nativeSteeringPlugin` from `@hyperbot/steering` and includes it in the profile's plugins. Each grant identifies a Bot and human task owner. Set `applicationId`, `groupId` or `automationSource` to grant the corresponding scope. Omitted values select the local application, a private run and a chat or direct task. A custom plugin can provide `steeringServices.policy` with an ID, version and a `permits(scope)` function. Use a new version when changing a policy's behavior.
+Standard profiles enable Agent Core steering for human-owned conversations and direct tasks. Disable `run-steering` in a profile or replace its policy with `nativeSteeringPlugin` from `@hyperbot/steering`. Each explicit grant identifies a Bot and human task owner. Set `applicationId`, `groupId` or `automationSource` to grant the corresponding scope. Omitted values select the local application, a private run and a chat or direct task. A custom plugin can provide `steeringServices.policy` with an ID, version and a `permits(scope)` function. Use a new version when changing a policy's behavior.
 
 ```ts
 import { nativeSteeringPlugin } from "@hyperbot/steering";
@@ -193,9 +191,33 @@ export default {
 };
 ```
 
-Chat shows **Add instruction** on active tasks when the profile advertises `run-steering`. Applications can check `runSummary(id).canSteer`, submit via `steerRun(runId, text, idempotencyKey, expectedAttempt)`, and read `runSteering(runId, attempt)`. Each attempt accepts up to eight text instructions of 2,000 characters each.
+Chat sends plain follow-ups to the current eligible run by default and keeps the message in the conversation. Applications can set `steerIfActive: true` on a message dispatch to use this behavior. The dispatch returns a `steering` receipt and no new run when it attaches to an existing run. Explicit handoffs, multi-Bot mentions, attachments and quoted messages start their own turns. Applications can also check `runSummary(id).canSteer`, submit via `steerRun(runId, text, idempotencyKey, expectedAttempt)`, and read `runSteering(runId, attempt)`. Each attempt accepts up to eight text instructions of 2,000 characters each.
 
 The host stores accepted instructions in order and Agent Core reads them at model boundaries. An instruction queued while a task waits for an answer or approval is delivered when that task resumes. The existing question or approval keeps its own answer and permission controls. An update can supersede a newly proposed tool call before dispatch. Instructions apply to their original attempt through restarts and are visible through receipts to the submitting scope. Receipts distinguish queued, confirmed, undelivered and unconfirmed delivery. An unconfirmed receipt means the instruction reached model-call preparation and the host has no confirmation. Retry the original submission with its original key to check its status. The capability and delivery outcomes follow the pattern described by OpenMausBot. [OpenMausBot steering contract](https://github.com/milind-soni/OpenMausBot/blob/main/server/contracts.ts)
+
+## Web search
+
+Load both plugins to offer `web_search` in a profile. From a source checkout, start the API with `HYPERBOT_PROFILE=examples/web-search.profile.json` after building the workspace. In an installed application, add the plugins to your own extension module.
+
+```ts
+import { deepSeekSearchPlugin, webSearchToolPlugin } from "@hyperbot/web-search";
+
+export default {
+  apiVersion: 1,
+  id: "web-search",
+  version: "1",
+  plugins: [
+    deepSeekSearchPlugin({ apiKey: () => process.env.DEEPSEEK_API_KEY }),
+    webSearchToolPlugin(),
+  ],
+};
+```
+
+Enable the tool for each Bot using `client.setBotTool(botId, "web_search", true)`. The example resolves `DEEPSEEK_API_KEY` from the API process. You can use a synchronous credential resolver from your application's own credential store. Set the provider's `baseURL` option to a trusted DeepSeek-compatible search gateway when needed. The official base `https://api.deepseek.com` is the default. A base ending in `/v1` is also accepted. Agent Core calls this tool with the Bot's current model. The provider hides the tool from model requests until a search key is present.
+
+Each distinct query sends one Search API request. A tool call accepts up to four queries and returns up to five sourced results in total. Results include titles, URLs, excerpts and available publication dates. DeepSeek bills successful searches that return results. [DeepSeek Search API and billing](https://api-docs.deepseek.com/guides/search/)
+
+To use a different backend, supply a plugin that provides `webSearchService`. Keep the same `webSearchToolPlugin()` and Bot grants. Provider IDs are stable identifiers of up to 53 characters. [DeepSeek Harness Web Access](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web.md)
 
 ## MCP tools and resources
 
@@ -282,7 +304,7 @@ For ZIP, call `read_artifact` without `member` for the index, then pass the exac
 
 For MP3 and WAV, configure the Agent Core Worker with `AUDIO_API_KEY`, `AUDIO_TRANSCRIPTION_MODEL` (for example `whisper-1`), and optionally `AUDIO_BASE_URL`. Agent Core sends the bytes of an authorized audio attachment to that provider when the Bot calls the reader. Audio uses its own explicit credentials and model. Transcription pages use the same offsets as documents.
 
-The reader handles files up to 8 MiB and exposes up to 100,000 Unicode characters per document. The PDF reader caps documents at 200 pages. The workbook reader caps the parsed grid at 50,000 cells. Scanned pages and embedded images need a visual reader. A profile can supply a different `toolServices.attachmentReader` implementation.
+The reader handles files up to 8 MiB and exposes up to 100,000 Unicode characters per document. The PDF reader caps documents at 200 pages. On the first read, it also renders a preview when the first page contains images or drawings or has no extractable text. Vision-capable models receive the preview alongside the extracted text. Text-only models still receive the text. The workbook reader caps the parsed grid at 50,000 cells.
 
 ## Ports
 
@@ -321,6 +343,20 @@ The bundled worker uses Agent Core's `ContextEngine` and `FullCompactProcessor` 
 Replace the `agent-context` plugin to supply a `ContextCompressor`. Declare `agentServices.nativeContext` as a dependency to reuse the default policy or use `agentServices.runtime` to call Agent Core's native compaction with your own authorized sources and budget. Set `tokenBudget` on the policy to change the default of 12,000. Pass through the model and usage grant selected for the run. See the [README example](../README.md#customize-context-with-agent-core). Give the policy a new version when changing its meaning. The host validates source references and falls back to recent turns if the compressor fails.
 
 Enable automatic capture for a Bot in its settings or through `client.setMemoryCapture(botId, true)`. Capture is off by default. The bundled worker uses Agent Core’s `LongTermMemoryExtractor` for qualifying owner messages after their runs succeed. The host screens the message for likely credentials before sending candidates, uses validated evidence indices to retain the owner’s original text and checks authorization again before writing, and records the source run. Group messages, automations, attachment and quote messages, and existing history stay outside capture. The SQLite adapter deduplicates captured preferences and keeps a fingerprint when one is deleted. A custom memory store must implement `captureMemories` with its own idempotency receipt to run capture.
+
+## PowerPoint file generation
+
+Load [the example PPTX extension](../examples/pptx-plugin.mjs) in your profile, or run the API with `HYPERBOT_PROFILE=examples/pptx.profile.json` after building the workspace. Enable `generate_pptx` under the Bot's tools. The `@hyperbot/pptx` plugin contributes a structured write tool to Jiuwen Agent Core. It takes a cover title, a filename, and content slides with optional speaker notes.
+
+When the generator is available to a Bot, its run hook directs presentation requests to the bundled Agent Core Skill. The Skill covers narrative, layouts, source notes, and file delivery. Chat asks the user to approve generation. The tool checks slide bounds and estimated text fit, then returns editable slides to the standard artifact store. A private conversation shows the download under the originating reply. Group artifacts follow the existing group publishing permissions. The default profiles omit the plugin. Base generation requires no desktop or office application.
+
+For an additional render check, call `pptxPlugin({ renderer: libreOfficePptxRenderer({ soffice: "/path/to/soffice", pdfinfo: "/path/to/pdfinfo" }) })` in your extension. The optional adapter renders the generated deck to a temporary PDF and verifies every slide produced a page before attaching the PPTX. You can also supply a different renderer implementing `PptxRenderer`.
+
+## Tool discovery and large results
+
+When more than eight granted app tools use names such as `GITHUB_LIST_ISSUES`, the Agent Core Worker initially shows `tool_search` in place of those schemas. Agent Core's BM25 search reveals the matching schemas for direct calls under their original tool names. Existing permissions and approvals still apply. Normal conversation tools and specialist tools stay visible.
+
+Plugins that contribute run hooks receive the frozen offered tool names alongside the run scope. Use them to add task guidance only when its required tools are offered. Tool results exceeding the inline limit can be read in pages within the same run and attempt where the result paging plugin is enabled. The host retains up to 128,000 characters per result.
 
 ## Feature switches
 

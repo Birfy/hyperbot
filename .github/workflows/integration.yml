@@ -14,6 +14,10 @@ on:
         required: false
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
+      HYPERBOT_GAIA_MODEL_KEY:
+        required: false
+      DEEPSEEK_API_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -34,6 +38,10 @@ jobs:
   desktops:
     if: ${{ github.ref == 'refs/heads/main' && !inputs.desktop_already_verified }}
     uses: ./.github/workflows/desktops.yml
+    with:
+      run_gaia100: true
+    secrets:
+      HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
 
   live-group:
     if: github.ref == 'refs/heads/main'

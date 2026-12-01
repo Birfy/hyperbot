@@ -179,6 +179,7 @@ class AttachmentReadRequest(RunRequest):
 class AttachmentReadReply(RunRequest):
     text: str = Field(max_length=1000)
     nextOffset: int | None = Field(ge=1, le=100000)
+    preview: Annotated[str, Field(max_length=2_000_000, pattern=r"^/9j/[A-Za-z0-9+/]*={0,2}$")] | None = None
 
 
 McpName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")]
@@ -301,6 +302,7 @@ class ExecutionRequest(RunRequest):
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     nativeFinalization: Literal["final_answer"] | None = None
+    nativeToolIterations: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     teamDrafts: list[TeamDraft] | None = Field(default=None, max_length=4)
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
 

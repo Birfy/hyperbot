@@ -32,7 +32,7 @@ function tool(id, name, args) {
   return { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
 }
 
-function fixtureModel(t) {
+function fixtureModel(t, beforeReply, beforeBriefingTool) {
   const requests = [];
   const modes = [];
   const server = createServer(async (request, response) => {
@@ -68,10 +68,24 @@ function fixtureModel(t) {
       return;
     }
     modes.push({ prompt, type: body.thinking?.type });
+    await beforeReply?.(prompt);
     const used = new Set(messages.flatMap(({ tool_calls = [] }) => tool_calls).map(({ id }) => id));
     let text = "Ready to continue.";
     let result;
-    if (prompt === "Generate a briefing") {
+    if (prompt === "Check the briefing format") {
+      if (!used.has("format")) {
+        result = tool("format", "ask_user", { question: "What file format should I use?", options: ["Markdown", "Plain text"] });
+        if (beforeBriefingTool && body.stream) {
+          const stream = startModelStream(response, { id: "briefing-progress", model: body.model });
+          stream.write({ content: "I’m checking the briefing requirements." });
+          await beforeBriefingTool();
+          stream.write({ tool_calls: result.tool_calls.map((call, index) => ({ ...call, index })) });
+          stream.finish("tool_calls");
+          return;
+        }
+      }
+      else text = "The briefing format is confirmed.";
+    } else if (prompt === "Generate a briefing") {
       if (!used.has("format")) result = tool("format", "ask_user", { question: "What file format should I use?", options: ["Markdown", "Plain text"] });
       else if (!used.has("save")) result = tool("save", "save_text_artifact", { name: "Team briefing.md", text: "# Team briefing\nDone.\n", format: "markdown" });
       else text = "The briefing was delivered.";
@@ -79,8 +93,25 @@ function fixtureModel(t) {
       if (!used.has("schedule")) result = tool("schedule", "schedule_follow_up", { name: "Review draft", instruction: "Ask for the current draft.",
         startAtLocal: new Date(Date.now() + 3_600_000).toISOString().slice(0, 16), timeZone: "UTC", cadence: "once" });
       else text = "Review scheduled.";
-    } else if (prompt.startsWith("Review this poem:")) {
+    } else if (prompt === "请让 Quill 说句话" || prompt === "先写一句诗，然后请 Quill 点评") {
+      const delegate = body.tools.find(({ function: tool }) => tool.name === "delegate").function;
+      const recipient = delegate.parameters.properties.bot_id;
+      const roster = JSON.parse(recipient.description.slice(recipient.description.indexOf("[{")));
+      const quill = roster.find(({ name }) => name === "Quill");
+      assert.deepEqual(recipient.enum, [quill.id]);
+      const poem = prompt.startsWith("先写");
+      result = tool("speak", "delegate", { bot_id: quill.id,
+        instruction: poem ? "Review this poem: Moonlight crosses the quiet river." : "Say hello to the group.",
+        summary: "Internal handoff context.", artifact_ids: [],
+        ...(poem && { public_reply: "Moonlight crosses the quiet river." }) });
+    } else if (prompt === "Say hello to the group.") {
+      assert(!body.tools?.some(({ function: tool }) => tool.name === "delegate"));
+      text = "Hi, this is Quill.";
+    } else if (prompt === "Review this poem: Moonlight crosses the quiet river.") {
       text = "The poem sets a quiet scene.";
+    } else if (prompt === "Both bots please respond.") {
+      assert(!body.tools?.some(({ function: tool }) => tool.name === "delegate"));
+      text = "I have read the group message.";
     } else if (prompt === "Start a group handoff") {
       text = system.includes("Quill") ? "Quill I took over and finished publishing." : "Atlas The first stage is complete.";
     } else if (prompt === "Write a morning briefing") {
@@ -160,7 +191,96 @@ test("the chat composer uploads files and shows images in the sent message", { t
   assert.deepEqual(new Set(userMessage.artifacts.map(({ name }) => name)), new Set(["sample.png", "notes.txt"]));
 });
 
-test("an adaptive reply answers a greeting directly and streams a distinct opening for longer work", { timeout: 30_000 }, async (t) => {
+test("an application group answers without a mention and hands off to a teammate named in chat", { timeout: 35_000 }, async (t) => {
+  const allowReview = Promise.withResolvers();
+  t.after(() => allowReview.resolve());
+  const review = "Review this poem: Moonlight crosses the quiet river.";
+  const model = await fixtureModel(t, (prompt) => prompt === review ? allowReview.promise : undefined);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "deepseek-v4-flash",
+    HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: adminToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: ":memory:", HYPERBOT_PROFILE: "application",
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(server.address, adminToken);
+  const { id: groupId } = await client.createGroup("Routing room");
+  const first = await client.createBot("Atlas", "Answer the group.");
+  const second = await client.createBot("Quill", "Answer the group.");
+  for (const bot of [first, second]) await client.addGroupMember(groupId, "bot", bot.id);
+  const chat = createChatApp({ baseUrl: server.address, credential: adminToken, accessKey });
+  t.after(() => chat.close());
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(await chat.listen({ host: "127.0.0.1", port: 0 }));
+  await page.getByLabel("Access key").fill(accessKey);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Routing room", exact: true }).click();
+  await message(page, "Who can help?");
+  const publishedText = page.locator("[data-message-id] > .message-text");
+  await publishedText.filter({ hasText: /^Ready to continue\.$/ }).waitFor();
+  assert.deepEqual(model.modes.filter(({ prompt }) => prompt === "Who can help?"), [{ prompt: "Who can help?", type: "disabled" }]);
+  const initial = await client.groupChat(groupId);
+  assert.deepEqual(initial.messages[0].mentionedBotIds, []);
+  assert.deepEqual(initial.runs.map(({ run }) => run.botId), [first.id]);
+  const atlasReply = initial.messages.find(({ authorId }) => authorId === first.id);
+  const { runs: [explicit] } = await client.postGroupMessage(groupId,
+    { input: "Switch to Quill", mentionedBotIds: [second.id] }, randomUUID());
+  await client.waitForRun(explicit.id, undefined, AbortSignal.timeout(10_000));
+  const followup = { input: "Please continue." };
+  const key = randomUUID();
+  const automatic = await client.postGroupMessage(groupId, followup, key);
+  assert.deepEqual(automatic.runs.map(({ botId }) => botId), [second.id]);
+  const quoted = await client.postGroupMessage(groupId,
+    { input: "Can you explain?", replyToMessageId: atlasReply.id }, randomUUID());
+  assert.deepEqual(quoted.runs.map(({ botId }) => botId), [first.id]);
+  await client.removeGroupMember(groupId, "bot", second.id);
+  assert.deepEqual((await client.postGroupMessage(groupId, followup, key)).runs.map(({ id }) => id),
+    automatic.runs.map(({ id }) => id));
+  const afterRemoval = await client.postGroupMessage(groupId, { input: "Anyone still there?" }, randomUUID());
+  assert.deepEqual(afterRemoval.runs.map(({ botId }) => botId), [first.id]);
+  await client.waitForRun(afterRemoval.runs[0].id, undefined, AbortSignal.timeout(10_000));
+
+  await client.createBot("Outside", "I am not a member of this group.");
+  await client.addGroupMember(groupId, "bot", second.id);
+  await page.getByRole("textbox", { name: "Message" }).press("@");
+  await page.getByRole("checkbox", { name: "Atlas", exact: true }).check();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await message(page, "请让 Quill 说句话");
+  await publishedText.filter({ hasText: /^Hi, this is Quill\.$/ }).waitFor();
+  const handedOff = await client.groupChat(groupId);
+  const request = handedOff.messages.find(({ text }) => text === "请让 Quill 说句话");
+  const related = handedOff.runs.filter(({ sourceMessageId }) => sourceMessageId === request.id).map(({ run }) => run);
+  const parent = related.find(({ botId }) => botId === first.id);
+  const child = related.find(({ botId }) => botId === second.id);
+  assert.equal(related.length, 2);
+  assert.equal(child.parentRunId, parent.id);
+  assert.equal(handedOff.messages.find(({ text }) => text === "Hi, this is Quill.").authorId, second.id);
+
+  const call = await client.postGroupMessage(groupId,
+    { input: "Both bots please respond.", mentionedBotIds: [first.id, second.id] }, randomUUID());
+  await Promise.all(call.runs.map(({ id }) => client.waitForRun(id, undefined, AbortSignal.timeout(10_000))));
+  const poem = await client.postGroupMessage(groupId, { input: "先写一句诗，然后请 Quill 点评", mentionedBotIds: [first.id] }, randomUUID());
+  const opening = "我先看意象和节奏，再给出一条修改建议。";
+  try {
+    await page.locator("[data-stream-output]").filter({ hasText: opening }).waitFor();
+  } finally { allowReview.resolve(); }
+  await client.waitForRun(poem.runs[0].id, undefined, AbortSignal.timeout(10_000));
+  await publishedText.filter({ hasText: /^The poem sets a quiet scene\.$/ }).waitFor();
+  await page.getByText(opening, { exact: true }).waitFor({ state: "hidden" });
+  assert.deepEqual(model.modes.filter(({ prompt }) => prompt === review).map(({ type }) => type), ["opening", "enabled"]);
+  const finished = await client.groupChat(groupId);
+  const replies = finished.messages.filter(({ replyTo }) => replyTo?.messageId === poem.message.id);
+  assert.deepEqual(replies.map(({ authorId, text }) => [authorId, text]), [
+    [first.id, "Moonlight crosses the quiet river."],
+    [second.id, "The poem sets a quiet scene."],
+  ]);
+  assert(!finished.messages.some(({ text }) => text === "Internal handoff context."));
+});
+
+test("a standalone greeting in a long private chat can answer without waiting for compaction", { timeout: 30_000 }, async (t) => {
   const model = await fixtureModel(t);
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "deepseek-v4-flash",
@@ -184,19 +304,95 @@ test("an adaptive reply answers a greeting directly and streams a distinct openi
   assert.deepEqual(model.modes.slice(before), [{ prompt: "你好！", type: "disabled" }]);
   assert.equal(greeting.strategy.id, "recent-turns");
   assert.deepEqual(greeting.modelHistory.history.map(({ input }) => input), ["Project note 7", "Project note 8"]);
-  const request = "Review this poem: Moonlight crosses the quiet river.";
-  const followup = await send(request);
-  const changes = [];
-  for await (const event of client.events(followup.runId, 0, AbortSignal.timeout(8_000))) {
-    if (event.type === "run.output_changed") changes.push(event.change.delta);
-    if (event.type === "run.state_changed" && event.state === "succeeded") break;
-  }
-  assert.deepEqual(model.modes.filter(({ prompt }) => prompt === request).map(({ type }) => type), ["opening", "enabled"]);
-  assert.equal(changes[0], "我先看意象和节奏，再给出一条修改建议。");
-  assert.equal(changes[1], null);
-  assert.equal((await client.getRun(followup.runId)).output, "The poem sets a quiet scene.");
+  const followup = await send("你好，接着上文帮我整理成一份交接笔记。");
   assert.equal(followup.strategy.id, "agent-core-full-compact");
   assert(model.modes.slice(before + 1).some(({ type }) => type === "compaction"));
+
+  const attachment = await client.uploadArtifact("handover.txt", new TextEncoder().encode("Handover record RC-27.").buffer, randomUUID());
+  const beforeAttachment = model.modes.length;
+  const dispatch = await client.postMessage(conversation.id, { input: "你好！", artifactIds: [attachment.id] }, randomUUID());
+  const [attachedRun] = dispatch.runs;
+  assert.equal((await client.waitForRun(attachedRun.id, undefined, AbortSignal.timeout(8_000))).state, "succeeded");
+  const attachedContext = await client.runContext(attachedRun.id);
+  assert.equal(attachedContext.strategy.id, "agent-core-full-compact");
+  assert(model.modes.slice(beforeAttachment).some(({ prompt, type }) => prompt === "你好！" && type === "enabled"));
+  const request = model.requests.at(-1).findLast(({ role }) => role === "user");
+  assert.deepEqual(JSON.parse(request.content).input_artifacts.map(({ id }) => id), [attachment.id]);
+});
+
+test("Chat sends plain follow-ups to the current Agent Core run in private and group conversations", { timeout: 38_000 }, async (t) => {
+  let releaseProgress;
+  const model = await fixtureModel(t, undefined, () => releaseProgress.promise);
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "chat-fixture",
+    HYPERBOT_MODEL_URL: model.base, HYPERBOT_MODEL_KEY: "local-fixture",
+  }, "Hyperbot worker listening at ");
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: adminToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PORT: "0", HYPERBOT_DB: ":memory:", HYPERBOT_PROFILE: "application",
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(server.address, adminToken);
+  const bot = await client.createBot("Planner", "Help the user prepare a briefing.", { enabledTools: ["ask_user", "save_text_artifact"] });
+  const privateChat = await client.createConversation(bot.id);
+  const group = await client.createGroup("Planning room");
+  await client.addGroupMember(group.id, "bot", bot.id);
+  const chat = createChatApp({ baseUrl: server.address, credential: adminToken, accessKey });
+  t.after(() => chat.close());
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const website = await chat.listen({ host: "127.0.0.1", port: 0 });
+  await page.goto(website);
+  await page.getByLabel("Access key").fill(accessKey);
+  await page.getByRole("button", { name: "Continue" }).click();
+  for (const [name, id, room] of [["Planner", privateChat.id, false], ["Planning room", group.id, true]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    releaseProgress = Promise.withResolvers();
+    const progress = page.getByText("I’m checking the briefing requirements.", { exact: true });
+    try {
+      await message(page, "Check the briefing format");
+      await progress.waitFor();
+    } finally { releaseProgress.resolve(); }
+    await page.getByText("What file format should I use?", { exact: true }).waitFor();
+    assert(await progress.isVisible());
+    await page.reload();
+    await page.getByText("What file format should I use?", { exact: true }).waitFor();
+    assert(await progress.isVisible());
+    const instruction = `Use a concise style for ${name}.`;
+    const suffix = room ? `/api/groups/${id}/messages` : `/api/conversations/${id}/dispatch`;
+    const sent = page.waitForResponse((response) => response.url() === website + suffix && response.request().method() === "POST");
+    await message(page, instruction);
+    const response = await sent;
+    assert(response.ok());
+    const submission = await response.json();
+    const { steering, runs } = submission;
+    assert.deepEqual(runs, []);
+    assert.equal(steering.status, "pending");
+    await page.getByText(instruction, { exact: true }).waitFor();
+    const retry = await page.request.post(website + suffix, {
+      headers: { origin: website }, data: response.request().postDataJSON(),
+    });
+    assert.equal(retry.status(), 200);
+    assert.deepEqual(await retry.json(), submission);
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await client.waitForRun(steering.runId, undefined, AbortSignal.timeout(10_000));
+    await page.getByText("The briefing format is confirmed.", { exact: true }).waitFor();
+    await progress.waitFor({ state: "hidden" });
+    const events = await Array.fromAsync(client.events(steering.runId, 0, AbortSignal.timeout(10_000)));
+    assert.deepEqual(events.filter(({ type }) => type === "run.output_changed").map(({ change }) => change), [
+      { revision: 1, delta: "I’m checking the briefing requirements." },
+      { revision: 2, delta: "The briefing format is confirmed.", replace: true },
+      { revision: 3, delta: null },
+    ]);
+    assert.equal((await client.runSteering(steering.runId))[0].status, "received");
+    assert(model.requests.some((history) => history.some(({ role, content }) => role === "user"
+      && typeof content === "string" && content.includes("Run update") && content.includes(instruction))));
+    // Replaying after the original run finishes must not create another run.
+    const completedReplay = await page.request.post(website + suffix, {
+      headers: { origin: website }, data: response.request().postDataJSON(),
+    });
+    assert.deepEqual((await completedReplay.json()).runs, []);
+  }
 });
 
 test("Chat previews and approves a follow-up proposed in a conversation", { timeout: 32_000 }, async (t) => {
@@ -240,12 +436,14 @@ test("Chat previews and approves a follow-up proposed in a conversation", { time
 });
 
 test("the chat preview updates in place and catches up while PersistentAgent is still answering", { timeout: 38_000 }, async (t) => {
+  const sendFirst = Promise.withResolvers();
   const sendSecond = Promise.withResolvers();
   const sendOffline = Promise.withResolvers();
   const finish = Promise.withResolvers();
   const model = createServer(async (request, response) => {
     for await (const _ of request) { /* Drain the model request before sending the controlled response. */ }
     const stream = startModelStream(response, { id: "browser-preview", model: "preview-fixture" });
+    await sendFirst.promise;
     stream.write({ content: "First part" });
     await sendSecond.promise;
     stream.write({ content: ", second part" });
@@ -257,6 +455,7 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
+    sendFirst.resolve();
     sendSecond.resolve();
     sendOffline.resolve();
     finish.resolve();
@@ -311,7 +510,8 @@ test("the chat preview updates in place and catches up while PersistentAgent is 
     const [bot] = await client.listBots();
     assert.deepEqual((await client.listBots()).map(({ id }) => id), [originalBotId]);
     await page.getByRole("textbox", { name: "Message" }).waitFor();
-    await message(page, "Reply in segments");
+    await message(page, "分段回复");
+    sendFirst.resolve();
     const preview = page.locator("[data-stream-output]");
     await preview.getByText("First part", { exact: true }).waitFor();
     const firstNode = await preview.elementHandle();

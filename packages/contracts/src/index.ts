@@ -266,7 +266,7 @@ export interface Message {
 }
 export interface GroupMessage extends Omit<Message, "conversationId"> { groupId: string }
 export interface ConversationMember extends GroupMember { role: "owner" | "member"; joinedAt: string | null }
-export interface MessageDispatch { message: Message; runs: Run[] }
+export interface MessageDispatch { message: Message; runs: Run[]; steering?: RunSteeringReceipt }
 export interface ConversationPage {
   messages: Message[];
   runs: { sourceMessageId: string; run: Run }[];
@@ -277,13 +277,14 @@ export interface ConversationRunSnapshot { runs: Run[]; eventCursor: number }
 export interface MessageEvent {
   id: number; at: string; conversationId: string; type: "conversation.message.created"; message: Message;
 }
-export interface GroupDispatch { message: GroupMessage; runs: Run[] }
+export interface GroupDispatch { message: GroupMessage; runs: Run[]; steering?: RunSteeringReceipt }
 export interface GroupMessageInput {
   input: string;
   mentionedBotIds?: string[];
   handoffBotId?: string;
   artifactIds?: string[];
   replyToMessageId?: string;
+  steerIfActive?: boolean;
 }
 export interface GroupChatPage {
   messages: GroupMessage[];
@@ -354,8 +355,9 @@ export interface HyperbotHealth {
 }
 export interface RunOutputChange {
   revision: number;
-  /** Text to append, or null to clear the streaming preview. */
+  /** Text to append or replace the preview with, or null to clear it. */
   delta: string | null;
+  replace?: true;
 }
 
 export type RunEvent = {
@@ -444,6 +446,7 @@ export interface Delegation {
   instruction: string;
   summary: string;
   artifactIds: string[];
+  publicReply?: string;
 }
 
 export interface Turn {
@@ -528,6 +531,7 @@ export interface ExecutionRequest extends ContextModelInput {
   replyPacing?: "adaptive-v1";
   nativeWindowTokens?: number;
   nativeFinalization?: "final_answer";
+  nativeToolIterations?: number;
   teamDrafts?: { author: string; output?: string; status: "available" | "unavailable" }[];
 }
 
