@@ -270,7 +270,11 @@ Profiles with local tools enabled load Agent Core's document reader by default. 
 
 For PNG, JPEG, and WebP attachments up to 8 MiB, `read_artifact` passes the original image to a model that supports images. The model provider may impose its own limits.
 
-Attach a PDF, Word document (`.docx`), or Excel workbook (`.xlsx`) and ask the Bot to read it. `read_artifact` returns pages of text from authorized attachments. Agent Core extracts PDF text, Word paragraphs and tables, and workbook sheets and values. It reads workbook formula results if the file has cached them. The parser runs locally with bounded input, runtime, and output. The Bot's normal model call receives the extracted text. [Agent Core parser reference](https://github.com/openJiuwen-ai/agent-core/blob/develop/docs/en/SUMMARY.md)
+Attach a PDF, Word document (`.docx`), Excel workbook (`.xlsx`), or PowerPoint presentation (`.pptx`) and ask the Bot to read it. `read_artifact` returns pages of text from authorized attachments. Agent Core extracts PDF text, Word paragraphs and tables, workbook sheets and values, and slide text, tables, and speaker notes. It reads workbook formula results if the file has cached them. The parser runs locally with bounded input, runtime, and output. The Bot's normal model call receives the extracted text. [Agent Core parser reference](https://github.com/openJiuwen-ai/agent-core/blob/develop/docs/en/SUMMARY.md)
+
+For ZIP, call `read_artifact` without `member` for the index, then pass the exact listed path to read one supported file. The reader opens that member in memory. It accepts supported document formats and common UTF-8 text files, with no recursive archive reading.
+
+For MP3 and WAV, configure the Agent Core Worker with `AUDIO_API_KEY`, `AUDIO_TRANSCRIPTION_MODEL` (for example `whisper-1`), and optionally `AUDIO_BASE_URL`. Agent Core sends the bytes of an authorized audio attachment to that provider when the Bot calls the reader. Audio uses its own explicit credentials and model. Transcription pages use the same offsets as documents.
 
 The reader handles files up to 8 MiB and exposes up to 100,000 Unicode characters per document. The PDF reader caps documents at 200 pages. The workbook reader caps the parsed grid at 50,000 cells. Scanned pages and embedded images need a visual reader. A profile can supply a different `toolServices.attachmentReader` implementation.
 

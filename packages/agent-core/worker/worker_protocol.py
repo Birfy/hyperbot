@@ -170,9 +170,10 @@ class WebpageReadReply(RunRequest):
 
 
 class AttachmentReadRequest(RunRequest):
-    format: Literal["pdf", "docx", "xlsx"]
+    format: Literal["pdf", "docx", "xlsx", "pptx", "zip", "mp3", "wav"]
     data: str = Field(min_length=4, max_length=11184812, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
     offset: int = Field(ge=0, le=100000)
+    member: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class AttachmentReadReply(RunRequest):

@@ -218,7 +218,11 @@
           "enum": [
             "pdf",
             "docx",
-            "xlsx"
+            "xlsx",
+            "pptx",
+            "zip",
+            "mp3",
+            "wav"
           ],
           "title": "Format",
           "type": "string"
@@ -235,6 +239,21 @@
           "minimum": 0,
           "title": "Offset",
           "type": "integer"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Member"
         }
       },
       "required": [

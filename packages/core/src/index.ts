@@ -83,7 +83,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readWebpage?(url: string, signal: AbortSignal):
     Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
-  readAttachment?(format: "pdf" | "docx" | "xlsx", bytes: Uint8Array, offset: number, signal: AbortSignal):
+  readAttachment?(format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav", bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string):
     Promise<{ text: string; nextOffset: number | null }>;
   discoverMcp?(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
   invokeMcp?(server: McpConnection, tool: Pick<McpCatalogTool, "name" | "revision">,
