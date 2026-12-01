@@ -353,6 +353,15 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/web-search:
+    dependencies:
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
 packages:
 
   '@cfworker/json-schema@4.1.6':

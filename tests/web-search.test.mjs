@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { activatePlugins } from "../packages/runtime/dist/index.js";
+import { deepSeekSearchPlugin, webSearchService } from "../packages/web-search/dist/index.js";
+import { modelReply } from "./support/openai.mjs";
+import { start } from "./support/process.mjs";
+import { writeProfile } from "./support/profiles.mjs";
+
+test("DeepSeek search uses the configured endpoint and current credential", async (t) => {
+  const sent = [];
+  const upstream = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    sent.push({ path: req.url, key: req.headers.authorization, body });
+    if (body.query === "redirect") {
+      res.writeHead(302, { location: "/unexpected" }).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ results: [{ title: "Official source", url: "https://example.org/reference",
+      snippet: "Evidence", date: null, content: "Full article" }] }));
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  let key;
+  const baseURL = `http://127.0.0.1:${upstream.address().port}/gateway/v1/`;
+  const host = await activatePlugins([deepSeekSearchPlugin({ apiKey: () => key, baseURL })]);
+  t.after(() => host.close());
+  const provider = host.require(webSearchService);
+  const signal = AbortSignal.timeout(8_000);
+  assert.equal(provider.available(), false);
+  assert.deepEqual(await provider.search("程序文档", 5, signal), { status: "missing_credentials", sources: [] });
+  assert.deepEqual(sent, []);
+
+  key = "fixture-credential";
+  assert.equal(provider.available(), true);
+  assert.deepEqual(await provider.search("程序文档", 5, signal), {
+    status: "ok", sources: [{ title: "Official source", url: "https://example.org/reference", snippet: "Evidence", date: "" }],
+  });
+  key = "rotated-fixture";
+  await assert.rejects(provider.search("redirect", 2, signal));
+  assert.deepEqual(sent, [
+    { path: "/gateway/v1/tools/search", key: "Bearer fixture-credential", body: { query: "程序文档", count: 5, need_content: false } },
+    { path: "/gateway/v1/tools/search", key: "Bearer rotated-fixture", body: { query: "redirect", count: 2, need_content: false } },
+  ]);
+  assert.throws(() => deepSeekSearchPlugin({ apiKey: () => key, baseURL: "http://public.example" }), /Search Base URL/);
+});
+
+test("a profile-provided search reaches PersistentAgent only for enabled Bots", { timeout: 35_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-search-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const extension = join(directory, "search.mjs");
+  await writeFile(extension, `
+import { webSearchService, webSearchToolPlugin } from ${JSON.stringify(new URL("../packages/web-search/dist/index.js", import.meta.url).href)};
+export default { apiVersion: 1, id: "test-web-search", version: "1", plugins: [{
+  id: "test-search-provider", version: "1", provides: [webSearchService],
+  activate(host) {
+    host.provide(webSearchService, {
+      id: "fixture",
+      async search(query, limit, signal) {
+        signal.throwIfAborted();
+        if (query !== "TaskGroup" || limit !== 5) throw new Error("Unexpected search request");
+        const source = { title: "Task groups", url: "https://example.org/task-groups", snippet: "Search result excerpt", date: "" };
+        return { status: "ok", sources: [source, { ...source, url: source.url + "#examples" },
+          { ...source, url: "javascript:alert(1)" }] };
+      },
+    });
+  },
+}, webSearchToolPlugin()] };
+`);
+  const profile = await writeProfile(directory, [extension], [], "personal");
+  const exposed = [];
+  const toolReplies = [];
+  const model = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    const offered = body.tools?.some(({ function: tool }) => tool.name === "web_search") ?? false;
+    const reply = body.messages.findLast(({ role }) => role === "tool");
+    exposed.push(offered);
+    let message = { role: "assistant", content: "Search unavailable." };
+    if (reply) {
+      toolReplies.push(JSON.parse(reply.content));
+      message.content = "https://example.org/task-groups";
+    } else if (offered) {
+      message = { role: "assistant", content: null, tool_calls: [{
+        id: "search-task-groups", type: "function", function: { name: "web_search", arguments: '{"queries":["TaskGroup","TaskGroup"]}' },
+      }] };
+    }
+    modelReply(res, body, message, { id: randomUUID(), model: "search-fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    model.closeAllConnections();
+    return new Promise((resolve) => model.close(resolve));
+  });
+  const token = randomUUID();
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_MODEL: "search-fixture", HYPERBOT_MODEL_KEY: "fixture", HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`,
+    HYPERBOT_WORKER_TOKEN: token, HYPERBOT_WORKER_PORT: "0",
+  }, "Hyperbot worker listening at ");
+  const serverToken = randomUUID();
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PROFILE: profile, HYPERBOT_DB: join(directory, "state.sqlite"), HYPERBOT_PORT: "0",
+    HYPERBOT_API_TOKEN: serverToken, HYPERBOT_WORKER_TOKEN: token, HYPERBOT_WORKER_URL: worker.address,
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(server.address, serverToken);
+  const bot = await client.createBot("Researcher", "Find a source.");
+  const other = await client.createBot("Writer", "Write short replies.");
+  async function run(botId) {
+    const job = await client.createRun(botId, "Find the TaskGroup reference.", randomUUID());
+    const result = await client.waitForRun(job.id, undefined, AbortSignal.timeout(9_000));
+    assert.equal(result.state, "succeeded", result.error);
+    return result.output;
+  }
+  assert.equal(await run(bot.id), "Search unavailable.");
+  await client.setBotTool(bot.id, "web_search", true);
+  assert.equal(await run(bot.id), "https://example.org/task-groups");
+  assert.equal(await run(other.id), "Search unavailable.");
+  assert.deepEqual(exposed, [false, true, true, false]);
+  assert.deepEqual(toolReplies, [{ status: "ok", untrustedSources: [
+    { title: "Task groups", url: "https://example.org/task-groups", snippet: "Search result excerpt", date: "" },
+  ] }]);
+});
