@@ -1,0 +1,4 @@
+{
+  "base": "personal",
+  "extensions": ["./web-search-plugin.mjs"]
+}

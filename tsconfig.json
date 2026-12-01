@@ -60,6 +60,9 @@
     },
     {
       "path": "./packages/computer-protocol"
+    },
+    {
+      "path": "./packages/web-search"
     }
   ]
 }
