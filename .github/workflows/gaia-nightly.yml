@@ -65,7 +65,7 @@ jobs:
       - run: pnpm build && pnpm build:chat
       - name: Prepare isolated evaluator tools
         run: |
-          docker pull python:3.12-slim-bookworm
+          docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image
           docker build -t hyperbot-gaia-desktop:local apps/computer-image
       - name: Prepare the pinned authorized validation split and official scorer
         env:

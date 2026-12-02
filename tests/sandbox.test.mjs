@@ -109,7 +109,7 @@ test("a real isolated Python container calculates from an uploaded CSV and retur
   timeout: 55_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
 }, async t => {
   const tools = await provider(t, dockerPythonSandboxPlugin({
-    cli: process.env.HYPERBOT_DOCKER_COMMAND, image: "python:3.12-slim-bookworm",
+    cli: process.env.HYPERBOT_DOCKER_COMMAND,
   }));
   const result = await tools.execute("sandbox_python_file", { artifact_ids: [input], filename: "report.txt", code: [
     "from pathlib import Path",
@@ -139,7 +139,7 @@ test("default sandbox tools run Bash with a scoped file and no desktop or networ
   timeout: 45_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
 }, async t => {
   const host = await activatePlugins([storage, dockerPythonSandboxPlugin({
-    cli: process.env.HYPERBOT_DOCKER_COMMAND, image: "python:3.12-slim-bookworm",
+    cli: process.env.HYPERBOT_DOCKER_COMMAND,
   }), sandboxToolsPlugin({ defaultReadTools: true })]);
   t.after(() => host.close());
   const scoped = host.collect(toolServices.scoped)[0].value;
@@ -151,4 +151,51 @@ test("default sandbox tools run Bash with a scoped file and no desktop or networ
   }, { ...scope, signal: AbortSignal.timeout(35_000) });
   assert.equal(JSON.parse(result.content).exitCode, 0);
   assert.equal(JSON.parse(result.content).stdout.trim(), "10");
+});
+
+test("the default offline Bash image provides curl for staged files and reports network failures", {
+  timeout: 45_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
+}, async t => {
+  const tools = await provider(t, dockerPythonSandboxPlugin({ cli: process.env.HYPERBOT_DOCKER_COMMAND }));
+  const execute = async code => JSON.parse((await tools.execute("sandbox_bash", {
+    code, artifact_ids: [input],
+  }, { ...scope, signal: AbortSignal.timeout(35_000) })).content);
+  const local = await execute('curl --silent --show-error "file://$PWD/inputs/1-values.csv"');
+  assert.equal(local.exitCode, 0, local.stderr);
+  assert.equal(local.stdout, csv.toString());
+  const remote = await execute("set -o pipefail\ncurl -sS --max-time 2 http://192.0.2.1/ | head -c 100");
+  assert.equal(remote.exitCode, 7, remote.stderr);
+  assert.match(remote.stderr, /curl: \(7\)/);
+});
+
+test("the Bot can request Debian tools and Python wheels for offline calculations", {
+  timeout: 240_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
+}, async t => {
+  const host = await activatePlugins([storage, dockerPythonSandboxPlugin({
+    cli: process.env.HYPERBOT_DOCKER_COMMAND,
+  }), sandboxToolsPlugin({ defaultReadTools: true })]);
+  t.after(() => host.close());
+  const scoped = host.collect(toolServices.scoped)[0].value;
+  const offers = scoped.definitions(scope);
+  const execute = async (name, parameters) => {
+    const offer = offers.find(tool => tool.definition.name === name);
+    return JSON.parse((await scoped.execute(offer, parameters, {
+      ...scope, signal: AbortSignal.timeout(145_000),
+    })).content);
+  };
+  const packages = { apt: ["tree"], pip: ["six==1.17.0"] };
+  const tools = await execute("sandbox_bash", { packages, artifact_ids: [input],
+    code: 'set -eu\nfor tool in jq rg unzip zip sqlite3 file pdftotext; do command -v "$tool" >/dev/null; done\ntree -i inputs' });
+  assert.equal(tools.exitCode, 0, tools.stderr);
+  assert.match(tools.stdout, /1-values.csv/);
+  const python = await execute("sandbox_python", { packages, code:
+    'import os, six\nassert set(os.listdir("/sys/class/net")) == {"lo"}\nprint(six.__version__)' });
+  assert.equal(python.exitCode, 0, python.stderr);
+  assert.equal(python.stdout.trim(), "1.17.0");
+  const invalid = await execute("sandbox_bash", { packages: { apt: ["tree; exit 0"] }, code: "echo ran" });
+  assert.equal(invalid.status, "invalid_packages");
+  const missing = await execute("sandbox_bash", { packages: { apt: ["hyperbot-no-such-fixture-package"] }, code: "echo ran" });
+  assert.equal(missing.status, "package_install_failed");
+  assert.match(missing.stderr, /hyperbot-no-such-fixture-package/);
+  assert.equal(missing.stdout, "");
 });

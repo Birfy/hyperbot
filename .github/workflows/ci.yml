@@ -135,7 +135,7 @@ jobs:
           node-version: "24"
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
-      - run: docker pull python:3.12-slim-bookworm
+      - run: docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image
       - run: pnpm build
       - name: Verify sandbox against real Docker
         run: |

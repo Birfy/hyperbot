@@ -3,8 +3,10 @@ import { toolServices, type ToolProvider } from "@hyperbot/core";
 import { persistenceServices } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { dockerPythonRunner } from "./docker.js";
+import { packageParameter, parsePackages, type SandboxPackages } from "./packages.js";
 
 export interface SandboxRequest {
+  packages?: SandboxPackages;
   code: string;
   language?: "bash";
   inputs: { name: string; data: string }[];
@@ -12,7 +14,7 @@ export interface SandboxRequest {
 }
 
 export interface SandboxResult {
-  status: "completed" | "timed_out";
+  status: "completed" | "timed_out" | "package_install_failed";
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -22,6 +24,7 @@ export interface SandboxResult {
 export interface SandboxRunner {
   readonly id: string;
   readonly supportsBash?: boolean;
+  readonly supportsPackages?: boolean;
   run(request: SandboxRequest, signal: AbortSignal): Promise<SandboxResult>;
 }
 
@@ -40,7 +43,7 @@ const calculate = {
 } satisfies ToolDefinition;
 const shell = {
   name: "sandbox_bash", version: "1", effect: "read",
-  description: "Run a Bash script in the isolated task sandbox for command-line work. Pass the IDs of task attachments to make them available under inputs/. Use this instead of typing commands on the Bot desktop. Networking is unavailable.",
+  description: "Run a Bash script in the isolated task sandbox for command-line work. Pass the IDs of task attachments to make them available under inputs/. Networking is unavailable. Use web tools or a granted computer_shell for remote URLs.",
   parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
 } satisfies ToolDefinition;
 const exportFile = {
@@ -50,7 +53,7 @@ const exportFile = {
     required: ["code", "filename"], additionalProperties: false },
 } satisfies ToolDefinition;
 
-export function dockerPythonSandboxPlugin(options: { cli?: string; image: string }): HyperbotPlugin {
+export function dockerPythonSandboxPlugin(options: { cli?: string; image?: string } = {}): HyperbotPlugin {
   return {
     id: "docker-task-sandbox", version: "1", provides: [sandboxRunnerService],
     async activate(host) { host.provide(sandboxRunnerService, await dockerPythonRunner(options)); },
@@ -67,16 +70,29 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
       const state = host.require(store);
       const storage = host.require(artifacts);
       const runner = host.require(sandboxRunnerService);
-      const readTools = runner.supportsBash ? [calculate, shell] : [calculate];
+      const withPackages = (tool: typeof calculate | typeof shell | typeof exportFile): ToolDefinition =>
+        runner.supportsPackages ? { ...tool, version: "2",
+          description: tool.description + " Declare missing tools or libraries in packages. They are installed before code starts; use them directly in code.",
+          parameters: { ...tool.parameters,
+          properties: { ...tool.parameters.properties, packages: packageParameter } } } : tool;
+      const readTools = (runner.supportsBash ? [calculate, shell] : [calculate]).map(withPackages);
+      const fileTool = withPackages(exportFile);
+      const timeoutMs: ToolProvider["timeoutMs"] = (_, parameters) =>
+        runner.supportsPackages && parameters.packages ? 150_000 : undefined;
       const provider: ToolProvider = {
         implementation: { id: runner.id, version: "1" },
-        definitions: () => defaultReadTools ? [exportFile] : [...readTools, exportFile],
+        timeoutMs,
+        definitions: () => defaultReadTools ? [fileTool] : [...readTools, fileTool],
         async execute(name, parameters, { runId, signal }) {
           signal.throwIfAborted();
           const output = name === exportFile.name ? parameters.filename : undefined;
           if (typeof parameters.code !== "string" || parameters.code.length > 12_000
             || (name === exportFile.name && (typeof output !== "string" || !outputName.test(output)))) {
             return { content: JSON.stringify({ status: "invalid_request" }) };
+          }
+          const packages = parsePackages(parameters.packages);
+          if (parameters.packages !== undefined && (!runner.supportsPackages || !packages)) {
+            return { content: JSON.stringify({ status: "invalid_packages" }) };
           }
           const ids = parameters.artifact_ids ?? [];
           if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length
@@ -98,7 +114,7 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
           }
           try {
             const { file, ...result } = await runner.run({
-              code: parameters.code, inputs: staged, ...(name === shell.name && { language: "bash" as const }),
+              code: parameters.code, inputs: staged, ...(packages && { packages }), ...(name === shell.name && { language: "bash" as const }),
               ...(typeof output === "string" && { output }),
             }, signal);
             const content = JSON.stringify({ ...result, inputs: staged.map(item => item.name) });
@@ -116,6 +132,7 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
       };
       host.contribute(toolServices.registered, provider);
       if (defaultReadTools) host.contribute(toolServices.scoped, {
+        timeoutMs,
         implementation: { id: `${runner.id}-default-read`, version: "1" },
         definitions: () => readTools.map(definition => ({ definition, binding: runner.id })),
         execute: ({ definition }, parameters, context) => provider.execute(definition.name, parameters, context),

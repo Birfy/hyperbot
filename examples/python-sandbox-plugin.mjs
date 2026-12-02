@@ -5,7 +5,7 @@ export default {
   id: "python-sandbox-example",
   version: "1",
   plugins: [
-    dockerPythonSandboxPlugin({ image: "python:3.12-slim-bookworm", cli: process.env.HYPERBOT_DOCKER_COMMAND }),
+    dockerPythonSandboxPlugin({ cli: process.env.HYPERBOT_DOCKER_COMMAND }),
     sandboxToolsPlugin(),
   ],
 };
