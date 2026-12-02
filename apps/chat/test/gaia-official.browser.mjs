@@ -38,6 +38,7 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
       const attachment = resolve(dataset, entry.file);
       assert(attachment.startsWith(dataset + sep), "invalid_attachment_path");
       if ((await stat(attachment)).size > maxUploadBytes) throw new Error("attachment_over_upload_limit");
+      await page.locator("#attach-files:enabled").waitFor();
       await page.locator("#attachment-picker").setInputFiles(attachment);
       await page.getByRole("button", { name: /^Remove reference / }).waitFor();
     }
