@@ -1,4 +1,4 @@
-import { toolServices, type ArtifactStore, type AttachmentTextReader, type MemoryStore, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
+import { platformServices, toolServices, type ArtifactStore, type AttachmentTextReader, type MemoryStore, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
 import { pluginService, type activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence";
 import type { FeatureSwitches } from "@hyperbot/persistence/features";
@@ -60,8 +60,13 @@ export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] 
     activate(host) { host.provide(handoff, builtIn(new HandoffTools(host.require(store)))); },
   });
   if (features.enabled("desktop-cua")) plugins.push({
-    id: desktop.id, version: "1", provides: [desktop],
-    activate(host) { host.provide(desktop, createDesktopTools); },
+    id: desktop.id, version: "1", optional: [platformServices.computerShell], provides: [desktop],
+    activate(host) {
+      const shell = host.get(platformServices.computerShell);
+      host.provide(desktop, shell
+        ? (store, computers, artifacts) => builtIn(new DesktopTools(store, computers, artifacts, shell))
+        : createDesktopTools);
+    },
   });
   return plugins;
 }
@@ -124,7 +129,7 @@ export function toolsFromPlugins(host: Awaited<ReturnType<typeof activatePlugins
     for (const method of ["available", "bindRun", "requireCompatibleRun", "verifyRun", "prepare"] as const) {
       if (typeof provider?.[method] !== "function") throw new Error(`Desktop tool provider requires ${method}`);
     }
-    return bind(provider, desktopOwner, desktop === createDesktopTools && desktopOwner.id === executionToolServices.desktop.id
+    return bind(provider, desktopOwner, builtInProviders.has(provider) && desktopOwner.id === executionToolServices.desktop.id
       && desktopOwner.version === "1");
   } : undefined;
   return {

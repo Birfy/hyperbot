@@ -104,7 +104,14 @@ export const agentServices = Object.freeze({
   memoryCapture: pluginService<MemoryCapture | null>("memory-capture"),
 });
 
+export interface ComputerShellTool {
+  readonly definition: ToolDefinition & { name: "computer_shell"; effect: "desktop" };
+  readonly timeoutMs: number;
+  execute(parameters: Record<string, unknown>, run: (command: string) => Promise<string>): Promise<ToolResult>;
+}
+
 export const platformServices = Object.freeze({
+  computerShell: pluginService<ComputerShellTool>("computer-shell"),
   computerBackend: pluginService<Readonly<{ backend: ComputerBackend; revision?: string }> | null>("computer-backend"),
   desktopArchives: pluginService<DesktopArchives>("desktop-archives"),
   connectorTransport: pluginService<ConnectorTransport | null>("connector-transport"),

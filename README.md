@@ -47,6 +47,7 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 | `@hyperbot/execution` | Durable task queue and recovery, local tools, attachment access, and handoff tools |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
+| `@hyperbot/sandbox` | Default offline Python and Bash calculations when the sandbox image is available |
 | `@hyperbot/computer` | Per-Bot desktop, screen viewing, browser and desktop input, and file transfer |
 | `@hyperbot/composio` | App catalog, account authorization, app tools, and triggers |
 | `@hyperbot/automation` | Scheduled runs, inbound webhooks, and opt-in schedule creation from chat |
@@ -57,6 +58,7 @@ Set `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, and `HYPERBOT_MODEL_KEY` in `.env`, 
 
 | Package | Plugin | Responsibility |
 | --- | --- | --- |
+| `@hyperbot/computer-shell` | `computerShellPlugin` | Discover an authorized command shell on the Bot’s persistent Computer. [Setup](docs/computers.md#optional-computer-shell) |
 | `@hyperbot/pptx` | `pptxPlugin` | Agent Core presentation Skill, editable PowerPoint generation, optional render validation, and Chat downloads. [Setup](docs/extensions.md#powerpoint-file-generation) |
 | `@hyperbot/mcp` | `mcpPlugin` | Tools and resources from configured MCP servers |
 | `@hyperbot/skills` | `nativeSkillsPlugin` | Grant-scoped Markdown skills and resources |
