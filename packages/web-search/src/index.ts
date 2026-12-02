@@ -121,7 +121,6 @@ export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, 
               snippet: entry.snippet.trim().slice(0, 420).toWellFormed(), date: entry.date.trim().slice(0, 64).toWellFormed() };
             if (JSON.stringify([...sources, source]).length > 8_000) break;
             sources.push(source);
-            if (sources.length === limit) break;
           }
           let research;
           if (progress) {
