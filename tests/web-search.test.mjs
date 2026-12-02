@@ -83,7 +83,7 @@ test("independent search queries share a bounded result without losing their low
   assert.deepEqual(two.slice(-2).map(source => source.title), ["alpha4", "beta4"]);
   const four = await search(["alpha", "beta", "gamma", "delta"]);
   assert.deepEqual(four.slice(0, 4).map(source => source.title), ["alpha0", "beta0", "gamma0", "delta0"]);
-  assert(four.length < 20 && JSON.stringify(four).length <= 8000);
+  assert(four.length > 10 && four.length < 20 && JSON.stringify(four).length <= 8000);
 });
 
 test("native webpage reader refuses non-public URLs before extraction", { timeout: 15_000 }, async t => {
@@ -213,4 +213,36 @@ export default { apiVersion: 1, id: "test-web-search", version: "1", plugins: [{
   assert.deepEqual(toolReplies, [{ status: "ok", untrustedSources: [
     { title: "Task groups", url: "https://example.org/task-groups", snippet: "Search result excerpt", date: "" },
   ] }]);
+});
+
+test("the published DSH tool merges native DeepSeek searches and renders results for the Bot", async t => {
+  const { dshDeepSeekSearchPlugin } = await import("../packages/web-search/dist/index.js");
+  let key;
+  const queries = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    assert.equal(req.url, "/anthropic/v1/messages");
+    assert.equal(req.headers["x-api-key"], "native-fixture");
+    assert.equal(body.tools[0].type, "web_search_20250305");
+    const q = body.messages[0].content[0].text.split(" ").at(-1);
+    queries.push(q);
+    res.end(JSON.stringify({ content: [{ type: "web_search_tool_result",
+      content: [{ type: "web_search_result", title: q, url: "https://example.org/" + q, snippet: "fixture" }] }] }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const host = await activatePlugins([
+    dshDeepSeekSearchPlugin({ apiKey: () => key, baseURL: "http://127.0.0.1:" + server.address().port + "/anthropic/v1/" }),
+    webSearchToolPlugin({ dshOutput: true }),
+  ]);
+  t.after(() => host.close());
+  const [{ value: tool }] = host.collect(toolServices.registered);
+  assert.equal(tool.available("web_search"), false);
+  key = "native-fixture";
+  assert.equal(tool.available("web_search"), true);
+  const scope = { runId: randomUUID(), signal: AbortSignal.timeout(3000) };
+  const out = await tool.execute("web_search", { queries: ["alpha", "beta", "alpha"] }, scope);
+  assert.deepEqual(queries.sort(), ["alpha", "beta"]);
+  assert.match(out.content, /^External web content/);
+  assert.match(out.content, /https:\/\/example\.org\/beta/);
 });

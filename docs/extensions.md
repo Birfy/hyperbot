@@ -200,22 +200,20 @@ The host stores accepted instructions in order and Agent Core reads them at mode
 Load both plugins to offer `web_search` in a profile. From a source checkout, start the API with `HYPERBOT_PROFILE=examples/web-search.profile.json` after building the workspace. In an installed application, add the plugins to your own extension module.
 
 ```ts
-import { deepSeekSearchPlugin, webSearchToolPlugin } from "@hyperbot/web-search";
+import { dshDeepSeekSearchPlugin, webSearchToolPlugin } from "@hyperbot/web-search";
 
 export default {
-  apiVersion: 1,
-  id: "web-search",
-  version: "1",
+  apiVersion: 1, id: "web-search", version: "1",
   plugins: [
-    deepSeekSearchPlugin({ apiKey: () => process.env.DEEPSEEK_API_KEY }),
-    webSearchToolPlugin(),
+    dshDeepSeekSearchPlugin({ apiKey: () => process.env.DEEPSEEK_API_KEY }),
+    webSearchToolPlugin({ dshOutput: true }),
   ],
 };
 ```
 
-Enable the tool for each Bot using `client.setBotTool(botId, "web_search", true)`. The example resolves `DEEPSEEK_API_KEY` from the API process. You can use a synchronous credential resolver from your application's own credential store. Set the provider's `baseURL` option to a trusted DeepSeek-compatible search gateway when needed. The official base `https://api.deepseek.com` is the default. A base ending in `/v1` is also accepted. Agent Core calls this tool with the Bot's current model. The provider hides the tool from model requests until a search key is present.
+Grant each Bot access with `client.setBotTool(botId, "web_search", true)`. Jiuwen Agent Core executes the published DSH tool from `@deepseek-ai/dsh-tool-web`. DSH validates and merges up to ten queries, returns up to ten sources and renders the result for the model. The research profile uses DSH's official DeepSeek search provider, which makes an auxiliary Messages model request per distinct query. These requests incur additional model usage. A credential resolver supplies the current key. An optional `baseURL` can select a trusted compatible Messages gateway.
 
-Each distinct query sends one Search API request. A tool call accepts up to four queries and returns up to five sourced results in total. Results include titles, URLs, excerpts and available publication dates. DeepSeek bills successful searches that return results. [DeepSeek Search API and billing](https://api-docs.deepseek.com/guides/search/)
+The existing `deepSeekSearchPlugin` selects the direct Search API backend. Both providers use the same DSH tool. Set `dshOutput: true` for the upstream text presentation. Integrations consuming Hyperbot's structured result can keep the default JSON presentation.
 
 To use a different backend, supply a plugin that provides `webSearchService`. Keep the same `webSearchToolPlugin()` and Bot grants. Provider IDs are stable identifiers of up to 53 characters. [DeepSeek Harness Web Access](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web.md)
 
