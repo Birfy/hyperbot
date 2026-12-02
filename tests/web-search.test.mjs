@@ -56,6 +56,36 @@ test("native research reuses a run's evidence and gives search and reading separ
   assert.equal(queried, 2);
 });
 
+test("independent search queries share a bounded result without losing their lower-ranked evidence", async t => {
+  const sources = {
+    id: "batch-search", version: "1", provides: [webSearchService],
+    activate(host) {
+      host.provide(webSearchService, {
+        id: "fixture",
+        async search(query, limit) {
+          return { status: "ok", sources: Array.from({ length: limit }, (_, rank) => ({
+            title: query + rank, url: `https://example.com/${query}/${rank}`, snippet: "a".repeat(420), date: "",
+          })) };
+        },
+      });
+    },
+  };
+  const host = await activatePlugins([sources, webSearchToolPlugin()]);
+  t.after(() => host.close());
+  const [{ value: provider }] = host.collect(toolServices.registered);
+  async function search(queries) {
+    const reply = await provider.execute("web_search", { queries }, { runId: randomUUID(), signal: AbortSignal.timeout(3000) });
+    return JSON.parse(reply.content).untrustedSources;
+  }
+  assert.equal((await search(["alpha"])).length, 5);
+  const two = await search(["alpha", "beta"]);
+  assert.equal(two.length, 10);
+  assert.deepEqual(two.slice(-2).map(source => source.title), ["alpha4", "beta4"]);
+  const four = await search(["alpha", "beta", "gamma", "delta"]);
+  assert.deepEqual(four.slice(0, 4).map(source => source.title), ["alpha0", "beta0", "gamma0", "delta0"]);
+  assert(four.length < 20 && JSON.stringify(four).length <= 8000);
+});
+
 test("native webpage reader refuses non-public URLs before extraction", { timeout: 15_000 }, async t => {
   const token = randomUUID();
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
