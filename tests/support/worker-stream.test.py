@@ -1,0 +1,60 @@
+"""Regression tests for step lifetime and provider stream idleness."""
+
+import asyncio
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
+import worker
+from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+
+
+class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_step_outlives_previous_deadline_and_emits_only_negotiated_heartbeats(self):
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def handler(request, output, control):
+            started.set()
+            await finish.wait()
+            output.append("answer")
+            return {"output": "answer"}
+
+        runtime = worker.JiuwenRuntime("fixture", "", "")
+        request = worker.RunRequest(protocol=1, runId="fixture")
+        receipt = await runtime.begin_step(request, handler, None, b"", True)
+        await started.wait()
+        reader = asyncio.create_task(receipt.read(0))
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        self.addCleanup(loop.set_debug, loop.get_debug())
+        loop.set_debug(False)  # Advancing the test clock would otherwise log a slow callback.
+        with patch.object(loop, "time", lambda: clock() + 120), patch.object(worker, "STREAM_HEARTBEAT_SECONDS", .02):
+            self.assertEqual(await receipt.read(0, heartbeat=True), (0, None, "", False))
+            self.assertFalse(reader.done())
+            finish.set()
+            self.assertEqual(await receipt.result(), {"output": "answer"})
+            self.assertEqual((await reader)[2], "answer")
+
+    async def test_native_model_idle_timeout_after_reasoning_even_with_empty_frames(self):
+        config = ModelClientConfig(client_id="stream-idle-fixture", client_provider="OpenAI",
+                                   api_base="http://127.0.0.1:1/v1", api_key="fixture",
+                                   stream_first_chunk_timeout=1, stream_idle_timeout=.1)
+        model = Model(config, ModelRequestConfig(model_name="fixture"))
+
+        async def stalled(**kwargs):
+            yield AssistantMessageChunk(content="", reasoning_content="progress")
+            while True:
+                await asyncio.sleep(.02)
+                yield AssistantMessageChunk(content="")
+
+        with patch.object(model._client, "stream", stalled), self.assertRaisesRegex(Exception, "stage=idle_token"):
+            async with asyncio.timeout(2):
+                async for _ in model.stream(messages="fixture"):
+                    pass
+
+
+if __name__ == "__main__":
+    unittest.main()
