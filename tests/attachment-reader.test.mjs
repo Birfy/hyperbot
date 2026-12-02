@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { Store } from "../packages/persistence/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { pdfWithText } from "./support/attachment-reader.mjs";
 import { modelReply } from "./support/openai.mjs";
@@ -21,6 +23,28 @@ function toolPage(content) {
     return { text: content, next_offset: null };
   }
 }
+
+test("private follow-ups can read the prior Bot attachment without attaching it again", t => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const bot = store.createBot("Reader", "Read the task's files.");
+  const conversation = store.createConversation(bot.id, "local-owner");
+  const source = store.enqueue(bot.id, conversation.id, "Save the paper.", randomUUID()).run;
+  assert.equal(store.claim().id, source.id);
+  const id = randomUUID();
+  store.tools.registerArtifact({
+    id, runId: source.id, groupId: null, name: "paper.pdf", size: 21_807_038,
+    mediaType: "application/octet-stream", published: false, createdAt: new Date().toISOString(),
+  });
+  store.finish(source.id, "succeeded", "The paper is attached.", null);
+  const key = randomUUID();
+  const followup = store.enqueue(bot.id, conversation.id, "Summarize it.", key).run;
+  assert.deepEqual(store.executionContext(followup.id).inputArtifacts?.map(file => file.id), [id]);
+  assert.equal(store.enqueue(bot.id, conversation.id, "Summarize it.", key).created, false);
+  const other = store.createConversation(bot.id, "local-owner");
+  const unrelated = store.enqueue(bot.id, other.id, "Summarize it.", randomUUID()).run;
+  assert.equal(store.executionContext(unrelated.id).inputArtifacts, undefined);
+});
 
 test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 60_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-native-documents-"));
@@ -100,6 +124,10 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
     AUDIO_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${upstream.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
   }, "Hyperbot worker listening at ");
+  const reader = new WorkerRuntime(new URL(worker.address), workerToken);
+  const largePdf = pdfWithText("PDF-LARGE-941", 9 * 1024 * 1024);
+  assert.deepEqual(await reader.readAttachment("pdf", largePdf, 0, AbortSignal.timeout(10_000)),
+    { text: "PDF-LARGE-941", nextOffset: null });
   const server = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_PORT: "0",
     HYPERBOT_DB: join(folder, "state.sqlite"), HYPERBOT_PROFILE: "personal",

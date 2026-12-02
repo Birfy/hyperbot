@@ -143,7 +143,7 @@
           "type": "string"
         },
         "size": {
-          "maximum": 8388608,
+          "maximum": 33554432,
           "minimum": 0,
           "title": "Size",
           "type": "integer"
@@ -173,7 +173,7 @@
           "type": "string"
         },
         "text": {
-          "maxLength": 1000,
+          "maxLength": 6000,
           "title": "Text",
           "type": "string"
         },
@@ -242,7 +242,7 @@
           "type": "string"
         },
         "data": {
-          "maxLength": 11184812,
+          "maxLength": 44739244,
           "minLength": 4,
           "pattern": "^[A-Za-z0-9+/]+={0,2}$",
           "title": "Data",

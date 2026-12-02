@@ -49,7 +49,7 @@ class ArtifactReference(ProtocolModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}$")
     name: str = Field(min_length=1, max_length=120)
     mediaType: Literal["text/plain", "text/markdown", "application/octet-stream", "image/png", "image/jpeg", "image/webp"]
-    size: Annotated[int, BeforeValidator(normalize_json_integer)] = Field(ge=0, le=8 * 1024 * 1024)
+    size: Annotated[int, BeforeValidator(normalize_json_integer)] = Field(ge=0, le=32 * 1024 * 1024)
 
 
 class ToolDefinition(ProtocolModel):
@@ -171,13 +171,13 @@ class WebpageReadReply(RunRequest):
 
 class AttachmentReadRequest(RunRequest):
     format: Literal["pdf", "docx", "xlsx", "pptx", "zip", "mp3", "wav"]
-    data: str = Field(min_length=4, max_length=11184812, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+    data: str = Field(min_length=4, max_length=44739244, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
     offset: int = Field(ge=0, le=100000)
     member: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class AttachmentReadReply(RunRequest):
-    text: str = Field(max_length=1000)
+    text: str = Field(max_length=6000)
     nextOffset: int | None = Field(ge=1, le=100000)
     preview: Annotated[str, Field(max_length=2_000_000, pattern=r"^/9j/[A-Za-z0-9+/]*={0,2}$")] | None = None
 

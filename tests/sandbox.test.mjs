@@ -121,3 +121,21 @@ test("a real isolated Python container calculates from an uploaded CSV and retur
   assert.equal(noFile.artifact, undefined);
   assert.notEqual(JSON.parse(noFile.content).status, "sandbox_unavailable");
 });
+
+test("default sandbox tools run Bash with a scoped file and no desktop or network", {
+  timeout: 45_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
+}, async t => {
+  const host = await activatePlugins([storage, dockerPythonSandboxPlugin({
+    cli: process.env.HYPERBOT_DOCKER_COMMAND, image: "python:3.12-slim-bookworm",
+  }), sandboxToolsPlugin({ defaultReadTools: true })]);
+  t.after(() => host.close());
+  const scoped = host.collect(toolServices.scoped)[0].value;
+  const tools = scoped.definitions(scope);
+  assert.deepEqual(tools.map(({ definition }) => definition.name), ["sandbox_python", "sandbox_bash"]);
+  const shell = tools.find(({ definition }) => definition.name === "sandbox_bash");
+  const result = await scoped.execute(shell, { artifact_ids: [input], code:
+    'set -eu\n[[ $EUID -ne 0 && ! -e /sys/class/net/eth0 ]]\nawk -F, \'NR>1 {s+=$1} END {print s}\' inputs/1-values.csv',
+  }, { ...scope, signal: AbortSignal.timeout(35_000) });
+  assert.equal(JSON.parse(result.content).exitCode, 0);
+  assert.equal(JSON.parse(result.content).stdout.trim(), "10");
+});

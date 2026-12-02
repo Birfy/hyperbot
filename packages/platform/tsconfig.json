@@ -36,6 +36,9 @@
       "path": "../runtime"
     },
     {
+      "path": "../sandbox"
+    },
+    {
       "path": "../steering"
     },
     {

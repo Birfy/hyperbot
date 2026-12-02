@@ -35,12 +35,14 @@ def main():
         if not valid_name(name):
             raise ValueError("Invalid input name")
         (INPUTS / name).write_bytes(base64.b64decode(member["data"], validate=True))
-    script = ROOT / "task.py"
+    bash = request.get("language") == "bash"
+    script = ROOT / ("task.sh" if bash else "task.py")
     script.write_text(request["code"], encoding="utf-8")
+    command = ["/bin/bash", "--noprofile", "--norc"] if bash else [sys.executable, "-I"]
     with (ROOT / "stdout").open("w+b") as stdout, (ROOT / "stderr").open("w+b") as stderr:
         try:
             process = subprocess.run(
-                [sys.executable, "-I", str(script)], cwd=ROOT, timeout=14, stdin=subprocess.DEVNULL,
+                [*command, str(script)], cwd=ROOT, timeout=14, stdin=subprocess.DEVNULL,
                 stdout=stdout, stderr=stderr, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
             )
         except subprocess.TimeoutExpired:

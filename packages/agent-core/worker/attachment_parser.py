@@ -17,6 +17,7 @@ from zipfile import ZipFile
 
 
 MAX_FILE = 8 * 1024 * 1024
+MAX_PDF = 32 * 1024 * 1024
 MAX_TEXT = 100_000
 MAX_SPREADSHEET_FILLS = 12_000
 PAGE_SIZE = 1000
@@ -35,8 +36,10 @@ async def read_attachment(request):
         data = b64decode(request.data, validate=True)
     except ValueError:
         return {"text": UNREADABLE, "nextOffset": None}
-    if not 0 < len(data) <= MAX_FILE:
+    if not 0 < len(data) <= (MAX_PDF if request.format == "pdf" else MAX_FILE):
         return {"text": UNREADABLE, "nextOffset": None}
+    large_pdf = request.format == "pdf" and len(data) > MAX_FILE
+    page_size = 6000 if large_pdf else PAGE_SIZE
     env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
     audio = request.format in AUDIO_FORMATS
     if audio:
@@ -52,7 +55,7 @@ async def read_attachment(request):
             EXTRACTION_CACHE.popitem(last=False)
         cached = EXTRACTION_CACHE.get(key)
         if cached is not None:
-            return document_page(cached[1], request.offset)
+            return document_page(cached[1], request.offset, page_size)
         with TemporaryDirectory(prefix="hyperbot-attachment-") as directory:
             child = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", str(Path(__file__).resolve()), request.format,
@@ -67,7 +70,7 @@ async def read_attachment(request):
                     EXTRACTION_CACHE[key] = monotonic() + EXTRACTION_TTL, extracted
                     while len(EXTRACTION_CACHE) > MAX_CACHED_DOCUMENTS:
                         EXTRACTION_CACHE.popitem(last=False)
-                    return document_page(extracted, request.offset)
+                    return document_page(extracted, request.offset, page_size)
             except (TimeoutError, ValueError):
                 pass
             finally:
@@ -80,9 +83,9 @@ async def read_attachment(request):
     return {"text": AUDIO_FAILED if audio else UNREADABLE, "nextOffset": None}
 
 
-def document_page(extracted, offset):
+def document_page(extracted, offset, page_size=PAGE_SIZE):
     text = extracted["text"]
-    end = offset + PAGE_SIZE
+    end = offset + page_size
     result = {"text": text[offset:end], "nextOffset": end if end < len(text) else None}
     if offset == 0 and extracted.get("preview"):
         result["preview"] = extracted["preview"]
@@ -273,13 +276,40 @@ async def read_zip(data, member):
 
 
 async def read_document(kind, data):
-    if kind == "pdf" and not data.startswith(b"%PDF-"):
-        raise ValueError("Invalid PDF")
+    if kind == "pdf":
+        if not data.startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF")
+        if len(data) > MAX_FILE:
+            return read_large_pdf(data)
     path = Path(f"attachment.{kind}")
     path.write_bytes(data)
     if kind != "pdf":
         check_office(path, kind)
     return await parse(kind, path)
+
+
+def read_large_pdf(data):
+    # PDFium is also used by pdfplumber for rendering. Extract text without
+    # building and retaining pdfminer layout objects for the entire document.
+    from pypdfium2 import PdfDocument
+
+    text = ""
+    with PdfDocument(data) as document:
+        if len(document) > 200:
+            raise ValueError("PDF exceeds the reader page limit")
+        for index in range(len(document)):
+            page = document[index]
+            try:
+                page_text = page.get_textpage()
+                try:
+                    text += page_text.get_text_bounded() + "\n"
+                finally:
+                    page_text.close()
+            finally:
+                page.close()
+            if len(text) >= MAX_TEXT:
+                break
+    return text[:MAX_TEXT]
 
 
 async def transcribe(kind, data):
@@ -312,16 +342,17 @@ def main(kind, member=None):
     import logging
     import resource
 
+    file_limit = MAX_PDF if kind == "pdf" else MAX_FILE
     resource.setrlimit(resource.RLIMIT_CPU, (10, 11))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE, MAX_FILE))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
     if sys.platform == "linux":
         memory = 1024 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     from openjiuwen.core.common.logging.log_config import configure_log_config
 
     configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_output": [], "performance_output": []})
-    data = sys.stdin.buffer.read(MAX_FILE + 1)
-    if len(data) > MAX_FILE or (member is not None and kind != "zip"):
+    data = sys.stdin.buffer.read(file_limit + 1)
+    if len(data) > file_limit or (member is not None and kind != "zip"):
         raise ValueError("Invalid attachment")
     if kind in AUDIO_FORMATS:
         content = transcribe(kind, data)

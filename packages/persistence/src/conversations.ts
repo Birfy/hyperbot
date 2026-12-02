@@ -168,6 +168,12 @@ export class ConversationStore {
     return row && decode(row);
   }
 
+  lastMessage(conversationId: string): Message | undefined {
+    const row = this.db.get<MessageRow>(`SELECT ${messageColumns} FROM messages
+      WHERE conversation_id = ? ORDER BY sequence DESC LIMIT 1`, conversationId);
+    return row && decode(row);
+  }
+
   replyForRun(conversationId: string, runId: string): Message | undefined {
     const row = this.db.get<MessageRow>(`SELECT ${messageColumns} FROM messages
       WHERE conversation_id = ? AND run_id = ?`, conversationId, runId);

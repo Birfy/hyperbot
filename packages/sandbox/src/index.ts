@@ -6,6 +6,7 @@ import { dockerPythonRunner } from "./docker.js";
 
 export interface SandboxRequest {
   code: string;
+  language?: "bash";
   inputs: { name: string; data: string }[];
   output?: string;
 }
@@ -20,10 +21,12 @@ export interface SandboxResult {
 
 export interface SandboxRunner {
   readonly id: string;
+  readonly supportsBash?: boolean;
   run(request: SandboxRequest, signal: AbortSignal): Promise<SandboxResult>;
 }
 
 export const sandboxRunnerService = pluginService<SandboxRunner>("task-sandbox-runner");
+export { hasDefaultSandboxImage } from "./docker.js";
 const maxCombinedInput = 2 * 1024 * 1024;
 const maxOutput = 256 * 1024;
 const inputs = { type: "array", maxItems: 4, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 128 } };
@@ -33,6 +36,11 @@ const outputName = new RegExp(`^${filename}$`);
 const calculate = {
   name: "sandbox_python", version: "1", effect: "read",
   description: "Run Python in an isolated task sandbox to verify a calculation. Pass explicitly attached artifact IDs. Read staged files in inputs/ and print the verified result. Networking is unavailable.",
+  parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
+} satisfies ToolDefinition;
+const shell = {
+  name: "sandbox_bash", version: "1", effect: "read",
+  description: "Run a Bash script in the isolated task sandbox for command-line work. Pass the IDs of task attachments to make them available under inputs/. Use this instead of typing commands on the Bot desktop. Networking is unavailable.",
   parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
 } satisfies ToolDefinition;
 const exportFile = {
@@ -49,18 +57,20 @@ export function dockerPythonSandboxPlugin(options: { cli?: string; image: string
   };
 }
 
-export function sandboxToolsPlugin(): HyperbotPlugin {
+export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotPlugin {
   const { store, artifacts } = persistenceServices;
   return {
     id: "task-sandbox-tools", version: "1",
-    requires: [sandboxRunnerService, store, artifacts], contributes: [toolServices.registered],
+    requires: [sandboxRunnerService, store, artifacts],
+    contributes: defaultReadTools ? [toolServices.registered, toolServices.scoped] : [toolServices.registered],
     activate(host) {
       const state = host.require(store);
       const storage = host.require(artifacts);
       const runner = host.require(sandboxRunnerService);
+      const readTools = runner.supportsBash ? [calculate, shell] : [calculate];
       const provider: ToolProvider = {
         implementation: { id: runner.id, version: "1" },
-        definitions: () => [calculate, exportFile],
+        definitions: () => defaultReadTools ? [exportFile] : [...readTools, exportFile],
         async execute(name, parameters, { runId, signal }) {
           signal.throwIfAborted();
           const output = name === exportFile.name ? parameters.filename : undefined;
@@ -88,7 +98,8 @@ export function sandboxToolsPlugin(): HyperbotPlugin {
           }
           try {
             const { file, ...result } = await runner.run({
-              code: parameters.code, inputs: staged, ...(typeof output === "string" && { output }),
+              code: parameters.code, inputs: staged, ...(name === shell.name && { language: "bash" as const }),
+              ...(typeof output === "string" && { output }),
             }, signal);
             const content = JSON.stringify({ ...result, inputs: staged.map(item => item.name) });
             if (typeof output === "string" && file !== undefined && result.status === "completed" && result.exitCode === 0) {
@@ -104,6 +115,11 @@ export function sandboxToolsPlugin(): HyperbotPlugin {
         },
       };
       host.contribute(toolServices.registered, provider);
+      if (defaultReadTools) host.contribute(toolServices.scoped, {
+        implementation: { id: `${runner.id}-default-read`, version: "1" },
+        definitions: () => readTools.map(definition => ({ definition, binding: runner.id })),
+        execute: ({ definition }, parameters, context) => provider.execute(definition.name, parameters, context),
+      });
     },
   };
 }

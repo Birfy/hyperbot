@@ -17,6 +17,7 @@
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
+    "@hyperbot/sandbox": "workspace:*",
     "@hyperbot/steering": "workspace:*"
   },
   "optionalDependencies": {

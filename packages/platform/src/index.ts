@@ -59,6 +59,15 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
     const provides = (service: PluginService<unknown>) =>
       [...plugins.values()].some((plugin) => plugin.provides?.some(({ id }) => id === service.id));
+    if (features.enabled("local-tools") && !external.has("task-sandbox-tools")) {
+      const { dockerPythonSandboxPlugin, hasDefaultSandboxImage, sandboxRunnerService, sandboxToolsPlugin } =
+        await import("@hyperbot/sandbox");
+      if (provides(sandboxRunnerService)) replaceable.push(sandboxToolsPlugin({ defaultReadTools: true }));
+      else if (await hasDefaultSandboxImage(env.HYPERBOT_DOCKER_COMMAND)) {
+        replaceable.push(dockerPythonSandboxPlugin({ image: "python:3.12-slim-bookworm", cli: env.HYPERBOT_DOCKER_COMMAND }),
+          sandboxToolsPlugin({ defaultReadTools: true }));
+      }
+    }
     if (features.enabled("app-connections") && !provides(connectorGateway)
       && (env.HYPERBOT_COMPOSIO_TOOLKITS || env.HYPERBOT_COMPOSIO_API_KEY || provides(platformServices.connectorTransport))) {
       const { composioGatewayPlugin } = await import("@hyperbot/composio/gateway");

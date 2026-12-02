@@ -219,6 +219,12 @@ With the Jiuwen Agent Core runtime and persistence plugin, the same Bot grant of
 
 To use a different backend, supply a plugin that provides `webSearchService`. Keep the same `webSearchToolPlugin()` and Bot grants. Provider IDs are stable identifiers of up to 53 characters. [DeepSeek Harness Web Access](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web.md)
 
+## Task sandbox
+
+When Docker and the local `python:3.12-slim-bookworm` image are available, the default profile offers `sandbox_python` and `sandbox_bash` to each Bot. Tasks run in disposable containers with no network or access to the host filesystem. Explicit artifact IDs stage files granted to the current task. Applications can replace the sandbox runner with a plugin. To add the local image, run `docker pull python:3.12-slim-bookworm`.
+
+In private conversations, files delivered in the Bot's immediately preceding reply or quoted Bot reply are in scope for the follow-up. Jiuwen Agent Core reads PDFs up to 32 MiB in that path.
+
 ## MCP tools and resources
 
 Add `mcpPlugin` from `@hyperbot/mcp` to the profile. Each entry describes an MCP server, its allowed tools and resources, and the Bot and operator grants for each capability.

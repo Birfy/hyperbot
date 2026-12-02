@@ -8,7 +8,7 @@ const maxOffset = 100_000;
 const pageSize = 1_000;
 const readArtifact = {
   name: "read_artifact", version: "1", effect: "read",
-  description: "Inspect an explicitly attached image or read an attached text file by ID. Use this before opening the attachment on the desktop. If next_offset is set, call again at that offset. For other binary attachments use computer_stage_artifact when available.",
+  description: "Read a task attachment by ID, including PDFs, Office documents, text, and images. For document summaries start with this tool and use next_offset for additional text. Use the desktop for files that need a desktop app.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
     properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: maxOffset } } },
 } satisfies ToolDefinition;
@@ -90,7 +90,8 @@ export class AttachmentTools implements ScopedToolProvider {
       const page = await reader.read(reference, bytes, offset, context.signal, member, context.runId);
       context.signal.throwIfAborted();
       if (!this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
-      if (typeof page?.text !== "string" || page.text.length > 2 * pageSize || Array.from(page.text).length > pageSize
+      const textLimit = size > maxUploadBytes && name.toLowerCase().endsWith(".pdf") ? 6000 : pageSize;
+      if (typeof page?.text !== "string" || page.text.length > 2 * textLimit || Array.from(page.text).length > textLimit
           || (page.nextOffset !== null && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > maxOffset))) {
         throw new Error("Invalid attachment text page");
       }

@@ -10,7 +10,7 @@ export default { apiVersion: 1, id: "native-document-reader", version: "1", plug
   return writeProfile(directory, [extension]);
 }
 
-export function pdfWithText(value) {
+export function pdfWithText(value, paddingBytes = 0) {
   const stream = `BT /F1 18 Tf 72 680 Td (${value.replace(/[()\\]/g, "\\$&")}) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -25,6 +25,7 @@ export function pdfWithText(value) {
     pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
     return offset;
   });
+  if (paddingBytes) pdf += "%" + " ".repeat(paddingBytes) + "\n";
   const xref = Buffer.byteLength(pdf);
   pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n `).join("\n")}\n`;
   return Buffer.from(`${pdf}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);

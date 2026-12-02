@@ -540,7 +540,7 @@ export class Store implements MemoryStore {
       if (existing) {
         if (existing.botId !== botId || existing.conversationId !== conversationId || existing.input !== input) return undefined;
         const message = conversationId ? this.messageForRun(conversationId, existing.id) : undefined;
-        const savedFiles = message?.artifacts ?? this.tools.inputArtifacts(existing.id);
+        const savedFiles = message ? message.artifacts ?? [] : this.tools.inputArtifacts(existing.id);
         if (message?.replyTo?.messageId !== replyToMessageId
           || JSON.stringify(savedFiles.map(({ id }) => id)) !== JSON.stringify(artifactIds)) return undefined;
         return { run: existing, created: false };
@@ -551,8 +551,18 @@ export class Store implements MemoryStore {
       if (replyToMessageId && (!conversationId || !this.conversations.message(conversationId, replyToMessageId))) {
         return "quoted_message_not_found" as const;
       }
+      const previous = !artifactIds.length && conversationId
+        ? replyToMessageId ? this.conversations.message(conversationId, replyToMessageId) : this.conversations.lastMessage(conversationId)
+        : undefined;
+      const recentIds = previous?.authorKind === "bot" && previous.authorId === botId
+        ? (previous.artifacts ?? []).slice(0, 8).flatMap(({ id }) => {
+          const file = this.tools.artifact(id);
+          return file && file.runId === previous.runId && this.canReferencePrivateArtifact(file, principal) ? [id] : [];
+        })
+        : [];
       return { run: this.insertRun({ botId, conversationId, input, key: scopedKey, messageKey: key,
-        artifactIds, attachments: artifacts.map(artifactReference), replyToMessageId, principal }), created: true };
+        artifactIds: artifactIds.length ? artifactIds : recentIds,
+        attachments: artifacts.map(artifactReference), replyToMessageId, principal }), created: true };
     });
   }
 

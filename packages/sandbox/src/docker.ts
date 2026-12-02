@@ -7,18 +7,28 @@ import type { SandboxRequest, SandboxResult, SandboxRunner } from "./index.js";
 const exec = promisify(execFile);
 const maxReceipt = 380_000;
 
+async function installedImage(cli: string, image: string, signal?: AbortSignal): Promise<string> {
+  const { stdout } = await exec(cli, ["image", "inspect", "--format", "{{.Id}}", image], {
+    signal, timeout: 5000, maxBuffer: 1024,
+  });
+  const id = stdout.trim();
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Unable to resolve installed sandbox image");
+  return id;
+}
+
+export async function hasDefaultSandboxImage(cli = "docker"): Promise<boolean> {
+  return installedImage(cli, "python:3.12-slim-bookworm").then(() => true, () => false);
+}
+
 export async function dockerPythonRunner({ cli = "docker", image }: { cli?: string; image: string }): Promise<SandboxRunner> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}$/.test(image)) throw new Error("Specify an installed Python sandbox image");
   const launcher = await readFile(new URL("../runner/python.py", import.meta.url), "utf8");
   return {
     id: "docker-python",
+    supportsBash: true,
     async run(request, signal) {
       const name = `hyperbot-sandbox-${randomUUID()}`;
-      const { stdout: imageRef } = await exec(cli, ["image", "inspect", "--format", "{{.Id}}", image], {
-        signal, timeout: 5000, maxBuffer: 1024,
-      });
-      const imageId = imageRef.trim();
-      if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Unable to resolve installed sandbox image");
+      const imageId = await installedImage(cli, image, signal);
       try {
         await exec(cli, [
           "create", "-i", "--name", name, "--pull=never", "--network=none", "--read-only",
