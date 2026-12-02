@@ -64,6 +64,28 @@ test("WorkerRuntime validates wire messages before accepting or sending them", a
   assert.deepEqual(requests.slice(0, -1), Array(6).fill(request));
 });
 
+test("worker heartbeats keep a long step alive while a silent connection expires", async (t) => {
+  const request = sample("minimal execution");
+  const answer = sample("completed result");
+  let silent = false;
+  const server = createServer((req, res) => {
+    req.resume();
+    assert.equal(req.headers["x-hyperbot-stream-mode"], "progress");
+    res.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders();
+    if (silent) return;
+    const heartbeat = setInterval(() => res.write("\n"), 40);
+    const finish = setTimeout(() => res.end(JSON.stringify({ type: "result", ...answer }) + "\n"), 600);
+    res.on("close", () => { clearInterval(heartbeat); clearTimeout(finish); });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const runtime = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), "fixture-token", 250);
+  const target = { onOutput: () => assert.fail("heartbeats must stay out of chat") };
+  assert.deepEqual(await runtime.execute(request, target), answer);
+  silent = true;
+  await assert.rejects(runtime.execute(request, target), { code: "worker_timeout" });
+});
+
 test("execution cancellation falls back to run cancellation when the Worker lacks the route", async (t) => {
   const request = sample("minimal execution");
   const execution = "f7f1c61d-6e9a-4bdf-8c15-f0fdad71f348";

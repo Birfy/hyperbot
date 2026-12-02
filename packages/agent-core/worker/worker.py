@@ -39,6 +39,7 @@ LOGGER = logging.getLogger("hyperbot.worker")
 EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 EXECUTION_REPLAY_SECONDS = 180
 STEP_STREAM = "application/x-ndjson"
+STREAM_HEARTBEAT_SECONDS = 10
 
 
 class ContinuationUnavailable(Exception):
@@ -82,10 +83,14 @@ class ExecutionReceipt:
     stopping: asyncio.Task | None = None
     expires_at: float = float("inf")
 
-    async def read(self, offset: int):
+    async def read(self, offset: int, heartbeat: bool = False):
         while offset == len(self.output.parts) and not self.task.done():
             self.output.updated.clear()
-            await self.output.updated.wait()
+            try:
+                async with asyncio.timeout(STREAM_HEARTBEAT_SECONDS if heartbeat else None):
+                    await self.output.updated.wait()
+            except TimeoutError:
+                break
         if offset and not self.task.done():
             await asyncio.sleep(0.045)
         parts = self.output.parts[offset:]
@@ -201,7 +206,7 @@ class JiuwenRuntime:
             raise WorkerBusy()
         output = StepOutput()
         control = PersistentControl()
-        task = asyncio.create_task(asyncio.wait_for(handler(request, output if streaming else None, control), timeout=90))
+        task = asyncio.create_task(handler(request, output if streaming else None, control))
         receipt = ExecutionReceipt(run_id, fingerprint, task, output, control)
         self.active[run_id] = receipt
         if execution_id:
@@ -522,11 +527,13 @@ class WorkerHandler(BaseHTTPRequestHandler):
             elif is_step:
                 streaming = STEP_STREAM in (value.strip() for value in self.headers.get("Accept", "").split(","))
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
-                receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint, streaming), 2)
+                mode = self.headers.get("X-Hyperbot-Stream-Mode")
+                receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint,
+                                                                  streaming and mode != "result"), 2)
                 if streaming:
-                    self.send_stream(receipt, request.runId, execution_id)
+                    self.send_stream(receipt, request.runId, execution_id, heartbeat=mode in {"progress", "result"})
                     return
-                result = self.await_worker(receipt.result(), 95)
+                result = self.await_worker(receipt.result())
                 response = self.step_reply(request.runId, result)
             else:
                 timeout = 7 if isinstance(request, Continuation) and request.persistent is not None else 5
@@ -538,7 +545,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         self.send_json(200, response.model_dump(exclude_unset=isinstance(response, (SkillLoadReply, MemoryReviewReply))))
 
-    def await_worker(self, operation, timeout):
+    def await_worker(self, operation, timeout=None):
         pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
         try:
             return pending.result(timeout=timeout)
@@ -571,7 +578,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         model = WorkerAnswer if "output" in result else WorkerPause
         return model.model_validate(reply)
 
-    def send_stream(self, receipt: ExecutionReceipt, run_id: str, execution_id: str | None):
+    def send_stream(self, receipt: ExecutionReceipt, run_id: str, execution_id: str | None, *, heartbeat: bool):
         def send(frame):
             self.wfile.write((frame.model_dump_json(exclude_unset=True) + "\n").encode())
 
@@ -583,7 +590,9 @@ class WorkerHandler(BaseHTTPRequestHandler):
             offset = 0
             try:
                 while True:
-                    offset, opening, text, done = self.await_worker(receipt.read(offset), 95)
+                    offset, opening, text, done = self.await_worker(receipt.read(offset, heartbeat))
+                    if heartbeat and not (opening or text or done):
+                        self.wfile.write(b"\n")
                     if opening:
                         send(OutputFrame(type="output", text=opening, opening=True))
                     if text:

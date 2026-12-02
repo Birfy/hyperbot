@@ -41,6 +41,7 @@ jobs:
         run: |
           python tests/support/check-gaia-gate.test.py
           python tests/support/worker-readers.test.py
+          python tests/support/worker-stream.test.py
       - name: Run unit and SDK system tests with V8 coverage
         run: |
           set -o pipefail
