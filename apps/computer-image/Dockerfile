@@ -21,7 +21,7 @@ RUN /opt/computer-use/bin/python -c 'from pathlib import Path; import computer_u
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    at-spi2-core ca-certificates chromium dbus-daemon fonts-dejavu-core fonts-wqy-zenhei gir1.2-atspi-2.0 \
+    at-spi2-core ca-certificates chromium curl dbus-daemon fonts-dejavu-core fonts-wqy-zenhei gir1.2-atspi-2.0 \
     libxkbcommon0 openbox python3 python3-gi wmctrl x11-utils xclip xdotool xterm xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 desktop \

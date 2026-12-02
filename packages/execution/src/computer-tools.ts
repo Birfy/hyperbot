@@ -1,8 +1,8 @@
 import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
 import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { ComputerBackendChanged, ComputerError, type ComputerService } from "./computers.js";
-import { browserInput, browserRead, computerInputSchema, DesktopTransportUnavailable,
-  parseBrowserCommand, parseComputerInput, safeDesktopAppName } from "@hyperbot/computer-protocol";
+import { browserInput, browserRead, computerInputSchema, desktopShellTimeoutMs, DesktopTransportUnavailable,
+  computerShell, parseShellCommand, parseBrowserCommand, parseComputerInput, safeDesktopAppName } from "@hyperbot/computer-protocol";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 
@@ -81,11 +81,14 @@ export class DesktopTools implements ToolProvider {
   }
 
   definitions(): readonly ToolDefinition[] {
-    return [...definitions, ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
+    return [...definitions, ...(this.computers.hasShell ? [computerShell] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
   }
 
+  timeoutMs(name: string) { return name === computerShell.name ? desktopShellTimeoutMs + 15_000 : undefined; }
+
   supports(name: string): boolean {
+    if (name === computerShell.name) return this.computers.canUseShell;
     return (name !== browserRead.name && name !== browserInput.name) || this.computers.canUseBrowser;
   }
 
@@ -114,6 +117,10 @@ export class DesktopTools implements ToolProvider {
     const input = name === "computer_input" ? parseComputerInput(parameters, this.computers.width, this.computers.height) : undefined;
     if (name === "computer_input" && !input) return { content: "Invalid desktop input coordinates or parameters." };
     try {
+      if (name === computerShell.name) {
+        const command = parseShellCommand(parameters.command);
+        return { content: command ? await this.computers.runShell(identity, scope, command) : '{"status":"invalid_request"}' };
+      }
       if (name === browserRead.name || name === browserInput.name) {
         const action = parseBrowserCommand(parameters);
         const readOnly = action?.operation === "tabs" || action?.operation === "inspect";

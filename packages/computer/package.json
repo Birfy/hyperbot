@@ -10,7 +10,8 @@
     "./host": "./dist/desktop-host.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "runner"
   ],
   "dependencies": {
     "@hyperbot/computer-protocol": "workspace:*",

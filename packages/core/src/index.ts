@@ -255,7 +255,11 @@ export type DesktopBrowserCommand =
   | { operation: "click"; tab_id: string; expected_url: string; name: string; role: DesktopBrowserRole }
   | { operation: "fill"; tab_id: string; expected_url: string; name: string; text: string };
 
+export type ComputerShellRequest = { runId: string; command: string };
+
 export interface ComputerBackend {
+  readonly shellAvailable?: boolean;
+  runShell?(id: string, request: ComputerShellRequest, signal?: AbortSignal): Promise<string>;
   readonly width: number;
   readonly height: number;
   readonly browserAvailable?: boolean;

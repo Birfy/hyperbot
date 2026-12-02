@@ -1,10 +1,10 @@
 import { lstatSync } from "node:fs";
 import { request } from "node:http";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
-import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
+import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand, type ComputerShellRequest } from "@hyperbot/core";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopRevision, desktopRevisionPattern, desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
-  maxComputerFrameBytes, maxDesktopBrowserBytes, maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
+  desktopRevision, desktopRevisionPattern, desktopShellTimeoutMs, desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
+  maxComputerFrameBytes, maxDesktopBrowserBytes, maxDesktopShellBytes, maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
 
 const catalog = "/v1/desktops";
 const binary = "application/octet-stream";
@@ -23,6 +23,9 @@ export class RemoteComputerBackend implements ComputerBackend {
   private revision?: string;
   private supportsBrowser = false;
 
+  private supportsShell = false;
+  get shellAvailable() { return this.supportsShell; }
+
   get browserAvailable() { return this.supportsBrowser; }
 
   constructor(socket: string, token: string) {
@@ -33,10 +36,11 @@ export class RemoteComputerBackend implements ComputerBackend {
   checkpointRevision(): string | undefined { return this.revision; }
 
   async running(): Promise<string[]> {
+    this.supportsShell = false;
     this.supportsBrowser = false;
     const { status, instance, bytes } = await this.call({ method: "GET", path: catalog, timeout: 8_000, maxBytes: 65_536 });
     if (status !== 200 || !instance || !desktopIdPattern.test(instance)) throw new DesktopTransportUnavailable("Desktop host handshake failed");
-    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown; browser?: unknown; revision?: unknown };
+    const result = JSON.parse(bytes.toString("utf8")) as { running?: unknown; browser?: unknown; shell?: unknown; revision?: unknown };
     if (!Array.isArray(result.running) || !result.running.every((id) => typeof id === "string" && desktopIdPattern.test(id))
       || (result.revision !== undefined && (typeof result.revision !== "string" || !desktopRevisionPattern.test(result.revision)))) {
       throw new DesktopTransportUnavailable("Desktop host returned invalid catalog metadata");
@@ -44,6 +48,7 @@ export class RemoteComputerBackend implements ComputerBackend {
     this.instance = instance;
     this.revision = desktopRevision(this.socket, typeof result.revision === "string" ? result.revision : `legacy-host:${instance}`);
     this.supportsBrowser = result.browser === true;
+    this.supportsShell = result.shell === true;
     return result.running;
   }
 
@@ -76,6 +81,12 @@ export class RemoteComputerBackend implements ComputerBackend {
     // Once issued, keep waiting for the bounded input operation to finish before releasing the caller's gate.
     await this.command(id, "input", { method: "POST", timeout: action.type === "open_url" ? 18_000 : 12_000,
       body: JSON.stringify(action) });
+  }
+
+  async runShell(id: string, request: ComputerShellRequest, signal?: AbortSignal): Promise<string> {
+    const bytes = await this.command(id, "shell", { method: "POST", timeout: desktopShellTimeoutMs + 12_000,
+      maxBytes: maxDesktopShellBytes, body: JSON.stringify(request), signal });
+    return bytes.toString("utf8");
   }
 
   async browser(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string> {

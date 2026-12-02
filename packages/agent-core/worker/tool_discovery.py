@@ -18,11 +18,13 @@ def discovery_params(request):
     denied = set(request.runHooks.deniedTools) if request.runHooks else set()
     if any(tool.name == SEARCH for tool in request.tools) or SEARCH in denied:
         return None
+    permitted = [tool for tool in request.tools if tool.name not in denied]
+    defer_apps = sum(bool(APP_TOOL.fullmatch(tool.name)) for tool in permitted) > 8
     candidates = [
         {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
-        for tool in request.tools if APP_TOOL.fullmatch(tool.name) and tool.name not in denied
+        for tool in permitted if tool.name == "computer_shell" or (defer_apps and APP_TOOL.fullmatch(tool.name))
     ]
-    if len(candidates) <= 8:
+    if not candidates:
         return None
     return {"run_id": request.runId, "tools": candidates}
 
@@ -45,6 +47,11 @@ class HostToolDiscoveryRail(DeepAgentRail):
             "Find approved app tools by app name and action. Matching tools become callable "
             "by their original names. Try an English action and app name if the first query finds nothing."
         )
+        if "computer_shell" in self.names:
+            tool.card.description += (
+                " Search for desktop shell to reuse files on the Bot computer across steps"
+                " or to query a specific public API when the webpage reader cannot supply the needed fields."
+            )
         self.card = tool.card
         result = agent.ability_manager.add_ability(tool.card, tool)
         if not result.added:
@@ -72,4 +79,6 @@ class HostToolDiscoveryRail(DeepAgentRail):
             ctx.inputs.tools = [tool for tool in ctx.inputs.tools if tool.name not in self.names or tool.name in eligible]
         note = ("Use tool_search when you need an app action absent from the current tool list. "
                 "Call the matched tool by its original name on the next model turn. Its configured approval rules apply.")
+        if "computer_shell" in self.names:
+            note += " For commands that need the Bot computer's persistent task files, search for desktop shell."
         self.builder.add_section(PromptSection(name=DISCOVERY_RAIL, content={"en": note, "cn": note}))

@@ -28,6 +28,7 @@ function fixtureBackend() {
     async stop(id) { running.delete(id); },
     async snapshot(id) { assert(running.has(id)); return png; },
     async readWindow(id, application) { assert(running.has(id)); return application === "Oversized" ? "characters".repeat(10_000) : `Window: ${application ?? "active"}`; },
+    async runShell(id, query) { assert(running.has(id)); return JSON.stringify(query); },
     async browser(id, command) { assert(running.has(id)); return JSON.stringify(command); },
     async input(id, action) { assert(running.has(id)); inputs.push(action); },
     async clearClipboard(id) { assert(running.has(id)); },
@@ -92,6 +93,16 @@ test("the private desktop protocol authenticates and bounds transfers and serial
   assert.equal(await remote.readWindow(id, "Review"), "Window: Review");
   await assert.rejects(remote.readWindow(id, "bad\ntitle"), /operation failed/);
   await assert.rejects(remote.readWindow(id, "Oversized"), /operation failed/);
+  assert.equal(remote.shellAvailable, true);
+  const query = { runId: randomUUID(), command: "pwd" };
+  assert.deepEqual(JSON.parse(await remote.runShell(id, query)), query);
+  await assert.rejects(remote.runShell(id, { ...query, runId: "../other" }), /operation failed/);
+  await assert.rejects(remote.runShell(id, { ...query, command: "   " }), /operation failed/);
+  await assert.rejects(remote.runShell(id, { ...query, command: "x".repeat(16_385) }), /operation failed/);
+  backend.shellAvailable = false;
+  await remote.running();
+  assert.equal(remote.shellAvailable, false);
+  await assert.rejects(remote.runShell(id, query), /operation failed/);
   assert.deepEqual(JSON.parse(await remote.browser(id, { operation: "tabs" })), { operation: "tabs" });
   await assert.rejects(remote.browser(id, { operation: "open", url: "file:///tmp/fixture" }), /operation failed/);
   await assert.rejects(remote.browser(id, { operation: "shutdown" }), /operation failed/);
