@@ -10,7 +10,7 @@ const list = (pattern: RegExp) => ({
 });
 export const packageParameter = {
   type: "object", additionalProperties: false,
-  description: "Install extra Debian packages (apt) or Python wheels (pip) before this call. Repeat the same requirements on later calls to reuse the cached environment. Use package names, optionally name==version for pip.",
+  description: "Install extra Debian packages (apt) or Python wheels (pip) before this call. Omit packages to keep the current task environment, or supply a replacement set. Use package names, optionally name==version for pip.",
   properties: { apt: list(aptName), pip: list(pipName) },
 };
 

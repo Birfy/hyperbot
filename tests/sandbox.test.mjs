@@ -12,20 +12,22 @@ const scope = { runId: "run", signal: AbortSignal.timeout(25_000) };
 const input = "attached";
 const generated = { id: "generated", name: "batch.dat", size: 9 * 1024 * 1024 };
 const oversize = { id: "oversize", name: "too-large.dat", size: 16 * 1024 * 1024 + 1 };
-const storage = {
+const storageWithHistory = (completedResultsWithArgument = () => []) => ({
   id: "sandbox-test-storage", version: "1",
   provides: [persistenceServices.store, persistenceServices.artifacts],
   activate(host) {
     host.provide(persistenceServices.store, {
       authorizedInputArtifacts: (id) => id === scope.runId ? [{ id: input, name: "values.csv", size: csv.length }] : [],
       tools: {
+        completedResultsWithArgument,
         artifacts: id => id === scope.runId ? [generated, oversize] : [],
         readContent: (_, file) => file.id === generated.id ? Buffer.alloc(file.size, 65) : csv,
       },
     });
     host.provide(persistenceServices.artifacts, {});
   },
-};
+});
+const storage = storageWithHistory();
 
 async function provider(t, backend) {
   const host = await activatePlugins([storage, backend, sandboxToolsPlugin()]);
@@ -171,24 +173,28 @@ test("the default offline Bash image provides curl for staged files and reports 
 test("the Bot can request Debian tools and Python wheels for offline calculations", {
   timeout: 240_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
 }, async t => {
-  const host = await activatePlugins([storage, dockerPythonSandboxPlugin({
+  const receipts = new Map();
+  const state = storageWithHistory(runId => receipts.get(runId) ?? []);
+  const host = await activatePlugins([state, dockerPythonSandboxPlugin({
     cli: process.env.HYPERBOT_DOCKER_COMMAND,
   }), sandboxToolsPlugin({ defaultReadTools: true })]);
   t.after(() => host.close());
   const scoped = host.collect(toolServices.scoped)[0].value;
   const offers = scoped.definitions(scope);
-  const execute = async (name, parameters) => {
+  const execute = async (name, parameters, runId = scope.runId) => {
     const offer = offers.find(tool => tool.definition.name === name);
-    return JSON.parse((await scoped.execute(offer, parameters, {
-      ...scope, signal: AbortSignal.timeout(145_000),
-    })).content);
+    const { content } = await scoped.execute(offer, parameters, {
+      ...scope, runId, signal: AbortSignal.timeout(145_000),
+    });
+    if (parameters.packages) receipts.set(runId, [content, ...(receipts.get(runId) ?? [])]);
+    return JSON.parse(content);
   };
   const packages = { apt: ["tree"], pip: ["six==1.17.0"] };
   const tools = await execute("sandbox_bash", { packages, artifact_ids: [input],
     code: 'set -eu\nfor tool in jq rg unzip zip sqlite3 file pdftotext; do command -v "$tool" >/dev/null; done\ntree -i inputs' });
   assert.equal(tools.exitCode, 0, tools.stderr);
   assert.match(tools.stdout, /1-values.csv/);
-  const python = await execute("sandbox_python", { packages, code:
+  const python = await execute("sandbox_python", { code:
     'import os, six\nassert set(os.listdir("/sys/class/net")) == {"lo"}\nprint(six.__version__)' });
   assert.equal(python.exitCode, 0, python.stderr);
   assert.equal(python.stdout.trim(), "1.17.0");
@@ -198,4 +204,8 @@ test("the Bot can request Debian tools and Python wheels for offline calculation
   assert.equal(missing.status, "package_install_failed");
   assert.match(missing.stderr, /hyperbot-no-such-fixture-package/);
   assert.equal(missing.stdout, "");
+  const recovered = await execute("sandbox_python", { code: "import six; print(six.__version__)" });
+  assert.equal(recovered.stdout.trim(), "1.17.0");
+  const fresh = await execute("sandbox_bash", { code: "command -v tree" }, "fresh-run");
+  assert.notEqual(fresh.exitCode, 0);
 });

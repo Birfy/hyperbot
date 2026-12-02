@@ -113,6 +113,18 @@ export class ToolStore {
     `, id, runId)?.content;
   }
 
+  *completedResultsWithArgument(runId: string, names: readonly string[], argument: string): Iterable<string> {
+    if (!names.length) return;
+    const placeholders = names.map(() => "?").join(", ");
+    const query = this.db.prepare(`SELECT c.content FROM tool_calls c JOIN runs r ON r.id = c.run_id
+      WHERE c.run_id = ? AND c.attempt = r.execution_attempt AND c.status = 'complete'
+        AND c.name IN (${placeholders}) AND json_type(c.parameters, ?) IS NOT NULL
+      ORDER BY c.rowid DESC`);
+    for (const row of query.iterate(runId, ...names, "$." + argument)) {
+      if (typeof row.content === "string") yield row.content;
+    }
+  }
+
   rememberImage(id: string, data: string): void {
     const digest = createHash("sha256").update(data).digest("hex");
     this.db.prepare("INSERT INTO tool_result_images VALUES (?, ?, ?)").run(id, digest, data);

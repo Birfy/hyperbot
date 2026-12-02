@@ -72,13 +72,24 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
       const runner = host.require(sandboxRunnerService);
       const withPackages = (tool: typeof calculate | typeof shell | typeof exportFile): ToolDefinition =>
         runner.supportsPackages ? { ...tool, version: "2",
-          description: tool.description + " Declare missing tools or libraries in packages. They are installed before code starts; use them directly in code.",
+          description: tool.description + " Declare missing tools or libraries in packages. Use them directly in code. The same task reuses its last installed set.",
           parameters: { ...tool.parameters,
           properties: { ...tool.parameters.properties, packages: packageParameter } } } : tool;
       const readTools = (runner.supportsBash ? [calculate, shell] : [calculate]).map(withPackages);
       const fileTool = withPackages(exportFile);
-      const timeoutMs: ToolProvider["timeoutMs"] = (_, parameters) =>
-        runner.supportsPackages && parameters.packages ? 150_000 : undefined;
+      const installedPackages = (runId: string) => {
+        for (const receipt of state.tools.completedResultsWithArgument(runId,
+          [calculate.name, shell.name, exportFile.name], "packages")) {
+          // File delivery prefixes the receipt with the artifact ID.
+          const payload = receipt.replace(/^Artifact ID: [^\n]+\n/, "");
+          try {
+            const previous = parsePackages(JSON.parse(payload).installedPackages);
+            if (previous) return previous;
+          } catch { /* Older or interrupted tool receipts can contain plain text. */ }
+        }
+      };
+      const timeoutMs: ToolProvider["timeoutMs"] = (_, parameters, runId) =>
+        runner.supportsPackages && (parameters.packages || installedPackages(runId)) ? 150_000 : undefined;
       const provider: ToolProvider = {
         implementation: { id: runner.id, version: "1" },
         timeoutMs,
@@ -90,7 +101,8 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             || (name === exportFile.name && (typeof output !== "string" || !outputName.test(output)))) {
             return { content: JSON.stringify({ status: "invalid_request" }) };
           }
-          const packages = parsePackages(parameters.packages);
+          const packages = parameters.packages === undefined && runner.supportsPackages
+            ? installedPackages(runId) : parsePackages(parameters.packages);
           if (parameters.packages !== undefined && (!runner.supportsPackages || !packages)) {
             return { content: JSON.stringify({ status: "invalid_packages" }) };
           }
@@ -117,13 +129,15 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
               code: parameters.code, inputs: staged, ...(packages && { packages }), ...(name === shell.name && { language: "bash" as const }),
               ...(typeof output === "string" && { output }),
             }, signal);
-            const content = JSON.stringify({ ...result, inputs: staged.map(item => item.name) });
+            const receipt = { ...result, inputs: staged.map(item => item.name),
+              ...(packages && result.status !== "package_install_failed" && { installedPackages: packages }) };
+            const content = JSON.stringify(receipt);
             if (typeof output === "string" && file !== undefined && result.status === "completed" && result.exitCode === 0) {
               const data = Buffer.from(file, "base64");
               if (data.length <= maxOutput) return { content, artifact: { name: output, mediaType: "application/octet-stream", bytes: data } };
             }
             return { content: typeof output === "string" && result.exitCode === 0
-              ? JSON.stringify({ ...result, status: "output_unavailable" }) : content };
+              ? JSON.stringify({ ...receipt, status: "output_unavailable" }) : content };
           } catch {
             signal.throwIfAborted();
             return { content: JSON.stringify({ status: "sandbox_unavailable" }) };
