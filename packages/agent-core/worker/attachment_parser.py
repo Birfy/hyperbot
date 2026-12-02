@@ -22,6 +22,8 @@ MAX_TEXT = 100_000
 MAX_SPREADSHEET_FILLS = 12_000
 PAGE_SIZE = 1000
 PARSERS = asyncio.Semaphore(2)
+AUDIO_PARSERS = asyncio.Semaphore(2)
+AUDIO_PROCESS_TIMEOUT = 110
 EXTRACTION_CACHE = OrderedDict()
 EXTRACTION_TTL = 240
 MAX_CACHED_DOCUMENTS = 12
@@ -49,7 +51,7 @@ async def read_attachment(request):
                     ("AUDIO_API_KEY", "AUDIO_BASE_URL", "AUDIO_TRANSCRIPTION_MODEL", "SSL_CERT_FILE")
                     if os.environ.get(name)})
     key = request.runId, request.format, request.member, sha256(data).digest()
-    async with PARSERS:
+    async with AUDIO_PARSERS if audio else PARSERS:
         now = monotonic()
         while EXTRACTION_CACHE and next(iter(EXTRACTION_CACHE.values()))[0] <= now:
             EXTRACTION_CACHE.popitem(last=False)
@@ -64,7 +66,7 @@ async def read_attachment(request):
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
             try:
-                output, _ = await asyncio.wait_for(child.communicate(data), timeout=14)
+                output, _ = await asyncio.wait_for(child.communicate(data), timeout=AUDIO_PROCESS_TIMEOUT if audio else 14)
                 if child.returncode == 0:
                     extracted = json.loads(output)
                     EXTRACTION_CACHE[key] = monotonic() + EXTRACTION_TTL, extracted
@@ -328,7 +330,7 @@ async def transcribe(kind, data):
                                              endpoint.hostname in {"127.0.0.1", "::1", "localhost"})
     if not secure or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
         raise ValueError("Invalid audio provider URL")
-    config.max_retries = 1
+    config.max_retries = 2
     config.max_audio_bytes = MAX_FILE
     path = Path(f"speech.{kind}").resolve()
     path.write_bytes(data)

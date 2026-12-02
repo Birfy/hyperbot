@@ -159,13 +159,14 @@ class SkillLoadReply(RunRequest):
 
 class WebpageReadRequest(RunRequest):
     url: str = Field(max_length=2048)
+    extended: bool = False
 
 
 class WebpageReadReply(RunRequest):
     status: Literal["ok", "unavailable"]
     url: str = Field(max_length=2048)
     title: str = Field(max_length=160)
-    text: str = Field(max_length=7000)
+    text: str = Field(max_length=131072)
     truncated: bool
 
 

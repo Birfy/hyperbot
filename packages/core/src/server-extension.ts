@@ -46,6 +46,7 @@ export interface SchedulePoller {
 }
 
 export interface AttachmentTextReader extends ContextStrategy {
+  timeoutMs?(file: Readonly<ArtifactReference>): number | undefined;
   supports(file: Readonly<ArtifactReference>): boolean;
   /** Return at most 1,000 Unicode characters. Offsets are measured in characters in the extracted text. */
   read(file: Readonly<ArtifactReference>, bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string, scope?: string):

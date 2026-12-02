@@ -42,11 +42,27 @@ function readOutcome(receipt) {
   return "unclassified";
 }
 
+// A batch read has one tool receipt but a separate retrieval outcome for every requested URL.
+function* pageReceipts(receipts) {
+  for (const receipt of receipts) {
+    if (receipt.name === "fetch_webpage" && receipt.status === "complete" && receipt.content?.startsWith("Artifact ID: ")) {
+      try {
+        const { pages } = JSON.parse(receipt.content.slice(receipt.content.indexOf("\n") + 1));
+        if (Array.isArray(pages) && pages.length && pages.every(page => readStatuses.has(page?.status))) {
+          for (const page of pages) yield { ...receipt, content: JSON.stringify(page) };
+          continue;
+        }
+      } catch { /* A truncated receipt still counts as a call with an unknown outcome. */ }
+    }
+    yield receipt;
+  }
+}
+
 export function evidenceOutcomes(result, receipts) {
   const research = { new: 0, repeated: 0, empty: 0, unavailable: 0, budgetExhausted: 0 };
   const webReads = {};
   const failed = { failed: 0, denied: 0, unknown: 0 };
-  for (const receipt of receipts) {
+  for (const receipt of pageReceipts(receipts)) {
     if (webReaders.has(receipt.name)) {
       const counts = webReads[receipt.name] ??= {};
       const outcome = readOutcome(receipt);

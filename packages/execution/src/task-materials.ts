@@ -55,12 +55,17 @@ export class HandoffTools implements ScopedToolProvider {
 export class AttachmentTools implements ScopedToolProvider {
   constructor(private store: RuntimeStore, private artifacts: ArtifactStore, private reader?: AttachmentTextReader) {}
 
+  timeoutMs(_name: string, parameters: Readonly<Record<string, unknown>>, runId: string) {
+    const file = this.store.authorizedInputArtifacts(runId).find(item => item.id === parameters.artifact_id);
+    return file && this.reader?.supports(file) ? this.reader.timeoutMs?.(file) : undefined;
+  }
+
   definitions(scope: ToolScope): BoundTool[] {
     if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];
     return [this.reader ? {
       binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
       definition: { ...readArtifact,
-        description: "Inspect an attached image or read a file by ID, including PDF, DOCX, XLSX, PPTX, ZIP, MP3, and WAV. A ZIP lists its entries by default. To read one supported ZIP file, pass its exact path as member. If next_offset is set, continue at that offset with the same member. Use the desktop for unsupported files.",
+        description: "Inspect an attached image or read a file by ID, including PDF, DOCX, XLSX, PPTX, ZIP, MP3, and WAV. A ZIP lists its entries by default. To read one supported ZIP file, pass its exact path as member. If next_offset is set, continue at that offset with the same member. For structured files, use an available sandbox tool with the artifact ID.",
         parameters: { ...readArtifact.parameters, properties: { ...readArtifact.parameters.properties,
           member: { type: "string", minLength: 1, maxLength: 512, pattern: "^[^\\x00-\\x1f\\x7f]+$" },
         } },
@@ -81,7 +86,7 @@ export class AttachmentTools implements ScopedToolProvider {
       return { content: "The member parameter requires a supported ZIP attachment." };
     }
     if (!reader && mediaType === "application/octet-stream") return { content: JSON.stringify({
-      media_type: file.mediaType, size: file.size, message: "Binary attachment. Use computer_stage_artifact to copy it to the Bot's desktop.",
+      media_type: file.mediaType, size: file.size, message: "Binary attachment. Pass this artifact ID to an available sandbox tool to inspect its contents. Stage it on the Bot desktop if a visual application is required.",
     }) };
     const offset = (parameters.offset ?? 0) as number;
     const bytes = this.store.tools.readContent(this.artifacts, file);

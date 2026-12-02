@@ -46,7 +46,7 @@ test("private follow-ups can read the prior Bot attachment without attaching it 
   assert.equal(store.executionContext(unrelated.id).inputArtifacts, undefined);
 });
 
-test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 60_000 }, async (t) => {
+test("the default profile reads authorized documents and reports images to a text-only model", { timeout: 115_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-native-documents-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
@@ -94,6 +94,8 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
       assert.match(req.headers["content-type"], /^multipart\/form-data;/);
       assert.match(raw.toString("utf8"), /whisper-1/);
       assert(raw.includes(Buffer.from("WAVE")));
+      if (transcriptionCalls === 1) return res.writeHead(503).end();
+      if (transcriptionCalls === 2) await new Promise(resolve => setTimeout(resolve, 26_000));
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ text: "Audio transcription code WAV-137 " + "🐬".repeat(1000) + "ASR-END" }));
     }
@@ -142,7 +144,7 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   const zip = await client.uploadArtifact("materials.zip", new Blob([await readFile(join(folder, "materials.zip"))]), randomUUID());
   const read = async (file, artifactIds = [file.id], member) => {
     const run = await client.createRun(bot.id, `Read ${file.id}${member ? ` member ${member}` : ""}`, randomUUID(), { artifactIds });
-    const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(13_000));
+    const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(file.name.endsWith(".wav") ? 50_000 : 13_000));
     assert.equal(result.state, "succeeded", `${server.diagnostics()}\n${worker.diagnostics()}`);
     return result.output;
   };
@@ -183,9 +185,9 @@ with ZipFile(folder / 'materials.zip', 'w') as archive:
   assert.equal(audioFirst.next_offset, 1000);
   assert.match(audioLast.text, /ASR-END$/);
   assert.equal(audioLast.next_offset, null);
-  assert.equal(transcriptionCalls, 1);
+  assert.equal(transcriptionCalls, 2);
   await read(audio);
-  assert.equal(transcriptionCalls, 2, "A separate run has a separate cache scope");
+  assert.equal(transcriptionCalls, 3, "A separate run has a separate cache scope");
   tools.splice(0);
   await read(invalid);
   assert.match(tools.shift().text, /Unable to extract text/);

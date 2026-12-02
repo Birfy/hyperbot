@@ -30,7 +30,7 @@ def main():
     request = json.load(sys.stdin)
     INPUTS.mkdir()
     OUTPUT.mkdir()
-    for member in request["inputs"]:
+    for member in request.pop("inputs"):
         name = member["name"]
         if not valid_name(name):
             raise ValueError("Invalid input name")
@@ -43,7 +43,7 @@ def main():
         try:
             process = subprocess.run(
                 [*command, str(script)], cwd=ROOT, timeout=14, stdin=subprocess.DEVNULL,
-                stdout=stdout, stderr=stderr, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+                stdout=stdout, stderr=stderr, env={"PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)), "LANG": "C.UTF-8"},
             )
         except subprocess.TimeoutExpired:
             return {"status": "timed_out", "exitCode": None, "stdout": prefix(stdout, 4000), "stderr": prefix(stderr, 2000)}

@@ -69,3 +69,11 @@ test("web read outcomes classify provider responses without treating transport s
     computer_fetch_url: { passage_not_found: 1, unclassified: 1, tool_incomplete: 1 },
   });
 });
+
+test("batch retrieval telemetry counts each source and preserves individual failures", () => {
+  const pages = [{ status: "ok", reused: true }, { status: "ok" }, { status: "unavailable" }];
+  const receipt = { name: "fetch_webpage", status: "complete", content: "Artifact ID: generated\n" + JSON.stringify({ pages }) };
+  const result = evidenceOutcomes({ state: "succeeded", browserVerified: true }, [receipt]);
+  assert.deepEqual(result.webReads.fetch_webpage, { ok: 2, unavailable: 1 });
+  assert.deepEqual(result.research, { new: 1, repeated: 1, empty: 0, unavailable: 1, budgetExhausted: 0 });
+});

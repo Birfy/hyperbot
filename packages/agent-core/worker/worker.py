@@ -242,7 +242,8 @@ class JiuwenRuntime:
                 " attachment tools, and connectors whenever they can complete the request. If the user asks to"
                 " save a file from a known public URL, use download_public_file if available. If only a link is"
                 " requested, give the direct source URL."
-                " A failed public read or download alone does not require opening the desktop."
+                " Before using the desktop, identify the missing evidence that a specific interaction can reveal."
+                " If an action reveals no new evidence, change the approach instead of repeating it."
             )
             if "sandbox_bash" in offered:
                 system += " Use sandbox_bash for command-line tasks. Avoid driving a terminal with desktop keystrokes."
@@ -532,11 +533,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
                         self.send_body(200, "application/octet-stream", body, {"X-Hyperbot-File-Name": quote(name_or_status)})
                     return
                 from webpage_reader import WEBPAGE_TIMEOUT, read_webpage
-                page = self.await_worker(read_webpage(request.url), WEBPAGE_TIMEOUT + 1)
+                page = self.await_worker(read_webpage(request.url, request.extended), WEBPAGE_TIMEOUT + 1)
                 response = WebpageReadReply(protocol=1, runId=request.runId, **page)
             elif isinstance(request, AttachmentReadRequest):
-                from attachment_parser import read_attachment
-                page = self.await_worker(asyncio.wait_for(read_attachment(request), timeout=18), 19)
+                from attachment_parser import AUDIO_FORMATS, AUDIO_PROCESS_TIMEOUT, read_attachment
+                timeout = AUDIO_PROCESS_TIMEOUT + 10 if request.format in AUDIO_FORMATS else 18
+                page = self.await_worker(asyncio.wait_for(read_attachment(request), timeout=timeout), timeout + 1)
                 response = AttachmentReadReply(protocol=1, runId=request.runId, **page)
             elif isinstance(request, McpDiscoverRequest):
                 from native_mcp import discover

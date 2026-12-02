@@ -81,7 +81,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
   listModels: ModelCatalog["list"];
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
-  readWebpage?(url: string, signal: AbortSignal):
+  readWebpage?(url: string, signal: AbortSignal, extended?: boolean):
     Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
   downloadPublicFile?(url: string, signal: AbortSignal):
     Promise<{ status: "ok"; name: string; bytes: Uint8Array } | { status: "webpage" | "too_large" | "unavailable" }>;
@@ -212,6 +212,7 @@ export interface ToolResult {
 }
 
 export interface ToolProvider {
+  timeoutMs?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): number | undefined;
   /** Stable identity of this implementation within its server extension. */
   readonly implementation?: Readonly<{ id: string; version: string }>;
   definitions(): readonly ToolDefinition[];
@@ -223,6 +224,7 @@ export interface ToolProvider {
 export interface BoundTool { definition: ToolDefinition; binding: string }
 
 export interface ScopedToolProvider {
+  timeoutMs?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): number | undefined;
   readonly implementation?: Readonly<ContextStrategy>;
   definitions(scope: ToolScope): readonly BoundTool[];
   execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;

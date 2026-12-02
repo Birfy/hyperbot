@@ -249,3 +249,36 @@ test("the published DSH tool merges native DeepSeek searches and renders results
   assert.match(out.content, /^External web content/);
   assert.match(out.content, /https:\/\/example\.org\/beta/);
 });
+
+test("batch webpage artifacts retain ordered extended evidence and respect the shared page budget", async t => {
+  const calls = [];
+  let active = 0, peak = 0;
+  const host = await activatePlugins([{
+    id: "batch-reader", version: "1", provides: [agentServices.runtime, webSearchService],
+    activate(services) {
+      services.provide(webSearchService, { id: "fixture", async search() { return { status: "ok", sources: [] }; } });
+      services.provide(agentServices.runtime, { async readWebpage(url, _signal, extended) {
+        calls.push(url);
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        active--;
+        if (url.endsWith("/missing")) throw Error("unavailable");
+        return { status: "ok", url, title: "", text: extended ? "a".repeat(15000) + "tail" : "a".repeat(12000), truncated: !extended };
+      } });
+    },
+  }, webSearchToolPlugin({ nativeReader: true, fetchedPages: 6 })]);
+  t.after(() => host.close());
+  const [{ value: tool }] = host.collect(toolServices.registered);
+  const scope = { runId: randomUUID(), signal: AbortSignal.timeout(3_000) };
+  const urls = ["one", "one#same", "two", "three", "four", "five", "missing", "over"].map(path => "https://example.net/" + path);
+  await tool.execute("fetch_webpage", { url: urls[0] }, scope);
+  const batch = await tool.execute("fetch_webpage", { urls }, scope);
+  const rows = JSON.parse(batch.artifact.bytes.toString());
+  assert.deepEqual(rows.map(row => row.requestedUrl), urls);
+  assert(rows.slice(0, 6).every(row => row.untrustedPage.text.endsWith("tail") && !row.untrustedPage.truncated));
+  assert.equal(rows[6].status, "unavailable");
+  assert.equal(rows[7].status, "retrieval_budget_exhausted");
+  assert(peak <= 4);
+  assert.equal(calls.length, 7);
+  assert.equal(JSON.parse(batch.content).remainingPages, 0);
+});

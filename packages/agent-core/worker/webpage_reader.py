@@ -73,9 +73,10 @@ def extract_page(body, content_type, url, status):
     return title, content
 
 
-def bounded_text(body, content_type, url, status):
+def bounded_text(body, content_type, url, status, extended=False):
     title, content = extract_page(body, content_type, url, status)
-    return title[:160], content[:7000], len(content) > 7000
+    limit = 131072 if extended else 12000
+    return title[:160], content[:limit], len(content) > limit
 
 
 class HtmlParsers:
@@ -86,7 +87,7 @@ class HtmlParsers:
         for _ in range(size):
             self.slots.put_nowait(None)
 
-    async def parse(self, body, content_type, url, status):
+    async def parse(self, body, content_type, url, status, extended=False):
         if self.closed:
             raise RuntimeError("HTML parsers are closed")
         child = await self.slots.get()
@@ -95,10 +96,10 @@ class HtmlParsers:
                 child = await asyncio.create_subprocess_exec(
                     sys.executable, "-I", str(Path(__file__).resolve()),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, limit=96 * 1024,
+                    stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024,
                     env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
                 )
-            header = json.dumps([len(body), content_type, url, status]).encode() + b"\n"
+            header = json.dumps([len(body), content_type, url, status, extended]).encode() + b"\n"
             child.stdin.writelines([header, body])
             await child.stdin.drain()
             reply = json.loads(await child.stdout.readline())
@@ -137,7 +138,7 @@ html_parsers = HtmlParsers()
 
 def serve_parser():
     for line in sys.stdin.buffer:
-        size, content_type, url, status = json.loads(line)
+        size, content_type, url, status, extended = json.loads(line)
         if not 0 <= size <= _LIMIT:
             return
         body = sys.stdin.buffer.read(size)
@@ -145,7 +146,7 @@ def serve_parser():
             return
         try:
             with redirect_stdout(sys.stderr):
-                reply = bounded_text(body, content_type, url, status)
+                reply = bounded_text(body, content_type, url, status, extended)
         except (ValueError, RecursionError):
             reply = None
         print(json.dumps(reply), flush=True)
@@ -170,7 +171,7 @@ async def public_response(url, timeout):
                 return
 
 
-async def read_webpage(url):
+async def read_webpage(url, extended=False):
     from openjiuwen.harness.tools.web.fetch_webpage import _require_text_response
 
     deadline = asyncio.get_running_loop().time() + WEBPAGE_TIMEOUT
@@ -189,9 +190,9 @@ async def read_webpage(url):
         payload = bytes(body[:_LIMIT])
         if "html" in content_type:
             async with asyncio.timeout_at(deadline):
-                title, content, truncated = await html_parsers.parse(payload, content_type, source, status)
+                title, content, truncated = await html_parsers.parse(payload, content_type, source, status, extended)
         else:
-            title, content, truncated = bounded_text(payload, content_type, source, status)
+            title, content, truncated = bounded_text(payload, content_type, source, status, extended)
         return {"status": "ok", "url": source, "title": title, "text": content,
                 "truncated": len(body) >= _LIMIT or truncated}
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError):

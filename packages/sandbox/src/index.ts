@@ -27,15 +27,15 @@ export interface SandboxRunner {
 
 export const sandboxRunnerService = pluginService<SandboxRunner>("task-sandbox-runner");
 export { hasDefaultSandboxImage } from "./docker.js";
-const maxCombinedInput = 2 * 1024 * 1024;
+const maxCombinedInput = 16 * 1024 * 1024;
 const maxOutput = 256 * 1024;
-const inputs = { type: "array", maxItems: 4, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 128 } };
+const inputs = { type: "array", maxItems: 8, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 128 } };
 const code = { type: "string", minLength: 1, maxLength: 12_000 };
 const filename = "[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}";
 const outputName = new RegExp(`^${filename}$`);
 const calculate = {
   name: "sandbox_python", version: "1", effect: "read",
-  description: "Run Python in an isolated task sandbox to verify a calculation. Pass explicitly attached artifact IDs. Read staged files in inputs/ and print the verified result. Networking is unavailable.",
+  description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. Networking is unavailable.",
   parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
 } satisfies ToolDefinition;
 const shell = {
@@ -79,11 +79,11 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             return { content: JSON.stringify({ status: "invalid_request" }) };
           }
           const ids = parameters.artifact_ids ?? [];
-          if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length
+          if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length
             || ids.some(id => typeof id !== "string")) {
             return { content: JSON.stringify({ status: "invalid_artifact_ids" }) };
           }
-          const authorized = state.authorizedInputArtifacts(runId);
+          const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true)];
           const staged: SandboxRequest["inputs"] = [];
           let bytes = 0;
           for (const id of ids) {

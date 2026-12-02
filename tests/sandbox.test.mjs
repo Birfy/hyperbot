@@ -10,13 +10,18 @@ import {
 const csv = Buffer.from("value\n3\n7\n");
 const scope = { runId: "run", signal: AbortSignal.timeout(25_000) };
 const input = "attached";
+const generated = { id: "generated", name: "batch.dat", size: 9 * 1024 * 1024 };
+const oversize = { id: "oversize", name: "too-large.dat", size: 16 * 1024 * 1024 + 1 };
 const storage = {
   id: "sandbox-test-storage", version: "1",
   provides: [persistenceServices.store, persistenceServices.artifacts],
   activate(host) {
     host.provide(persistenceServices.store, {
       authorizedInputArtifacts: (id) => id === scope.runId ? [{ id: input, name: "values.csv", size: csv.length }] : [],
-      tools: { readContent: () => csv },
+      tools: {
+        artifacts: id => id === scope.runId ? [generated, oversize] : [],
+        readContent: (_, file) => file.id === generated.id ? Buffer.alloc(file.size, 65) : csv,
+      },
     });
     host.provide(persistenceServices.artifacts, {});
   },
@@ -46,6 +51,10 @@ test("sandbox tools stage only authorized input, and file delivery uses a write 
   const tools = await provider(t, runner);
   const denied = await tools.execute("sandbox_python", { code: "print(10)", artifact_ids: ["other-run"] }, scope);
   assert.equal(JSON.parse(denied.content).status, "input_unavailable_or_too_large");
+  for (const [id, runId] of [[oversize.id, scope.runId], [generated.id, "other-run"]]) {
+    const reply = await tools.execute("sandbox_python", { code: "pass", artifact_ids: [id] }, { ...scope, runId });
+    assert.equal(JSON.parse(reply.content).status, "input_unavailable_or_too_large");
+  }
   assert.equal(seen.length, 0);
   const result = await tools.execute("sandbox_python", { code: "print(10)", artifact_ids: [input] }, scope);
   assert.equal(JSON.parse(result.content).stdout, "10");
@@ -112,6 +121,10 @@ test("a real isolated Python container calculates from an uploaded CSV and retur
   ].join("\n") }, { ...scope, signal: AbortSignal.timeout(40_000) });
   assert.equal(JSON.parse(result.content).stdout.trim(), "10");
   assert.equal(Buffer.from(result.artifact.bytes).toString(), "10");
+  const sameRun = await tools.execute("sandbox_bash", { artifact_ids: [generated.id], code:
+    'python3 -c \'from pathlib import Path; print(Path("inputs/1-batch.dat").stat().st_size)\'' },
+  { ...scope, signal: AbortSignal.timeout(40_000) });
+  assert.equal(JSON.parse(sameRun.content).stdout.trim(), String(generated.size));
   const noFile = await tools.execute("sandbox_python_file", { filename: "report.txt", code: [
     "from pathlib import Path", "import os",
     "assert os.geteuid() != 0",

@@ -673,7 +673,8 @@ export class Queue {
     control.throwIfAborted();
     this.requirePreparedContext(run);
     this.resumeComputerWait(run);
-    const signal = AbortSignal.any([control, AbortSignal.timeout(25_000)]);
+    const timeout = offer?.provider.timeoutMs?.(call.name, call.parameters, run.id) ?? 25_000;
+    const signal = AbortSignal.any([control, AbortSignal.timeout(timeout)]);
     const context = this.store.toolContext(run.id, call.id, signal);
     if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure) {
       if (!this.store.tools.denyUnstartedCall(call.id, JSON.stringify(preparationFailure

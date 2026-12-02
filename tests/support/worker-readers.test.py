@@ -46,6 +46,22 @@ class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
                 with patch("webpage_reader._FILE_LIMIT", 128):
                     self.assertEqual(await download_public_file(file_url), ("too_large", None))
 
+    async def test_extended_page_preserves_the_tail_and_reports_truncation(self):
+        async def article(request):
+            return web.Response(text="a" * 20000 + "end")
+
+        app = web.Application()
+        app.router.add_get("/long", article)
+        async with TestServer(app) as fixture:
+            with patch("webpage_reader.public_url"):
+                url = str(fixture.make_url("/long"))
+                preview = await read_webpage(url)
+                extended = await read_webpage(url, extended=True)
+        self.assertTrue(preview["truncated"])
+        self.assertEqual(len(preview["text"]), 12000)
+        self.assertFalse(extended["truncated"])
+        self.assertTrue(extended["text"].endswith("end"))
+
     async def test_native_fetch_identifies_the_bot_to_public_sources(self):
         async def article(request):
             agent = request.headers.get("User-Agent", "")
@@ -64,7 +80,7 @@ class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
         entered = asyncio.Event()
         release = asyncio.Event()
 
-        async def busy_parser(body, content_type, url, status):
+        async def busy_parser(body, content_type, url, status, extended=False):
             entered.set()
             await release.wait()
             return "Title", "Extracted article", False
