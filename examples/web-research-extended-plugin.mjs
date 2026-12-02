@@ -4,5 +4,5 @@ import research from "./web-research-plugin.mjs";
 export default {
   ...research,
   id: "web-research-extended-example",
-  plugins: [...research.plugins, nativeToolIterationsPlugin(28)],
+  plugins: [...research.plugins, nativeToolIterationsPlugin(64)],
 };
