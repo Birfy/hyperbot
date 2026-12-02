@@ -4,7 +4,7 @@ const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const researchTools = new Set(["web_search", "fetch_webpage"]);
 const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
 
-export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(115_000)) {
+export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(240_000)) {
   try {
     while (true) {
       signal.throwIfAborted();
