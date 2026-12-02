@@ -29,7 +29,24 @@ test("evidence distinguishes repeated research, provider failures and Chat deliv
   ]);
   assert.deepEqual(result, {
     research: { new: 2, repeated: 1, empty: 1, unavailable: 1, budgetExhausted: 1 },
+    webReads: { fetch_webpage: { ok: 1, unavailable: 1, retrieval_budget_exhausted: 1 } },
     toolFailures: { failed: 0, denied: 0, unknown: 1 },
     delivery: "unverified",
+  });
+});
+
+test("web read outcomes classify provider responses without treating transport success as evidence", () => {
+  const reads = [
+    { name: "web_fetch", content: "Fetched https://example.org/a (HTTP 200)\n\nVerifying your browser" },
+    { name: "web_fetch", content: "Fetched https://example.org/a (HTTP 403)\n\nAccess denied" },
+    { name: "web_fetch", content: '{"status":"unavailable"}' },
+    { name: "computer_fetch_url", content: '{"status":"passage_not_found"}' },
+    { name: "computer_fetch_url", content: '{"status":"sensitive page text"}' },
+    { name: "computer_fetch_url", status: "failed" },
+  ].map(r => ({ status: "complete", ...r }));
+  const { webReads } = evidenceOutcomes({ state: "failed" }, reads);
+  assert.deepEqual(webReads, {
+    web_fetch: { http_2xx: 1, http_non_2xx: 1, unavailable: 1 },
+    computer_fetch_url: { passage_not_found: 1, unclassified: 1, tool_incomplete: 1 },
   });
 });

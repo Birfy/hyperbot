@@ -19,10 +19,33 @@ export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(
   }
 }
 
+const webReaders = new Set(["fetch_webpage", "web_fetch", "computer_fetch_url"]);
+const readStatuses = new Set(["ok", "empty", "http_error", "unavailable", "invalid_url", "unsupported_type",
+  "passage_not_found", "redirect_limit", "retrieval_budget_exhausted"]);
+
+function readOutcome(receipt) {
+  if (receipt.status !== "complete") return "tool_incomplete";
+  if (receipt.name === "web_fetch") {
+    const header = /^Fetched https?:\/\/[^\r\n]+ \(HTTP ([1-5]\d{2})\)(?:\r?\n|$)/u.exec(receipt.content);
+    if (header) return header[1].startsWith("2") ? "http_2xx" : "http_non_2xx";
+  }
+  try {
+    const value = JSON.parse(receipt.content);
+    if (readStatuses.has(value?.status)) return value.status;
+  } catch { /* Older providers can return plain text. */ }
+  return "unclassified";
+}
+
 export function evidenceOutcomes(result, receipts) {
   const research = { new: 0, repeated: 0, empty: 0, unavailable: 0, budgetExhausted: 0 };
+  const webReads = {};
   const failed = { failed: 0, denied: 0, unknown: 0 };
   for (const receipt of receipts) {
+    if (webReaders.has(receipt.name)) {
+      const counts = webReads[receipt.name] ??= {};
+      const outcome = readOutcome(receipt);
+      counts[outcome] = (counts[outcome] ?? 0) + 1;
+    }
     if (Object.hasOwn(failed, receipt.status)) failed[receipt.status]++;
     if (receipt.status !== "complete" || !researchTools.has(receipt.name)) continue;
     let data;
@@ -41,6 +64,7 @@ export function evidenceOutcomes(result, receipts) {
   }
   return {
     research,
+    webReads,
     toolFailures: failed,
     delivery: result.state === "succeeded" ? (result.browserVerified ? "verified" : "unverified") : "not_reached",
   };
