@@ -229,6 +229,33 @@ test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 7
   assert.equal((await client.botComputer(bot.id)).state, "ready");
 });
 
+test("a direct browser download returns a receipt and writes the file to the Bot desktop", { timeout: 45_000 }, async (t) => {
+  const directory = await mkdtemp("/tmp/hb-desktop-download-");
+  const id = randomUUID();
+  const name = `hyperbot-computer-${id}`;
+  t.after(() => Promise.all([cleanDesktop(name), rm(directory, { recursive: true, force: true })]));
+  const socket = join(directory, "host.sock");
+  const token = randomBytes(32).toString("hex");
+  await desktopHost(t, socket, token);
+  const backend = new RemoteComputerBackend(socket, token);
+  await backend.start(id);
+  await startFixture(name);
+
+  await backend.input(id, { type: "open_url", url: `${fixtureUrl}/read` });
+  await eventually("Chromium did not open the fixture page", () => docker("exec", name, "cat",
+    "/home/desktop/browser-observed").then((log) => log.includes("/read"), () => false));
+
+  const receipt = JSON.parse(await backend.browser(id, { operation: "open", url: `${fixtureUrl}/download` }));
+  assert.equal(receipt.status, "download_started");
+  assert.equal(receipt.suggested_filename, "report.bin");
+  await eventually("Chromium did not finish writing the download", () => docker("exec", name, "stat", "-c", "%s",
+    "/home/desktop/Downloads/report.bin").then((size) => Number(size) === 256 * 513, () => false));
+
+  const page = JSON.parse(await backend.browser(id, { operation: "open", url: `${fixtureUrl}/review` }));
+  assert.match(page.tab_id, /^[a-f0-9]{32}$/);
+  assert.equal(page.url, `${fixtureUrl}/review`);
+});
+
 test("two real Linux desktops isolate files and login through host restart, sleep and disaster recovery", { timeout: 150_000 }, async (t) => {
   const diagnostics = desktopDiagnostics(t, "desktop-isolation");
   await docker("image", "inspect", image);

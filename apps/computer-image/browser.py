@@ -138,10 +138,36 @@ class DesktopBrowser:
         if operation == "tabs":
             return self.list_tabs()
         if operation == "open":
+            from playwright.async_api import Error as PlaywrightError
+
             url = web_url(command["url"])
             context = await self.start()
             page = await context.new_page()
-            await page.goto(url, wait_until="domcontentloaded")
+            download_started = asyncio.get_running_loop().create_future()
+
+            def on_download(download):
+                if not download_started.done():
+                    download_started.set_result(download.suggested_filename)
+
+            page.on("download", on_download)
+            try:
+                await page.goto(url, wait_until="domcontentloaded")
+            except PlaywrightError as error:
+                # Direct downloads abort the navigation before a document loads.
+                # Require the download event so an unrelated aborted navigation still fails.
+                if "Download is starting" not in error.message and "net::ERR_ABORTED" not in error.message:
+                    raise
+                try:
+                    filename = await asyncio.wait_for(download_started, timeout=1)
+                except TimeoutError:
+                    raise error from None
+                return json.dumps({
+                    "status": "download_started",
+                    "suggested_filename": filename,
+                    "next": "Check Downloads for the completed file. If it exceeds the desktop export limit, share the source URL.",
+                }, ensure_ascii=False)
+            finally:
+                page.remove_listener("download", on_download)
             await page.bring_to_front()
             return json.dumps({"tab_id": self.tab_id(page), "url": web_url(page.url)}, ensure_ascii=False)
 

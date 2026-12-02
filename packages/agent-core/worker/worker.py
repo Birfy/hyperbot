@@ -235,6 +235,15 @@ class JiuwenRuntime:
         )
         denied = set(request.runHooks.deniedTools) if request.runHooks else set()
         offered = {tool.name: tool for tool in request.tools if tool.name not in denied}
+        if any(name.startswith("computer_") for name in offered):
+            system += (
+                " Use the Bot computer only when the user requests desktop work or the task requires a logged-in"
+                " browser, page interaction, or a desktop application. Prefer web search, direct webpage reads,"
+                " attachment tools, and connectors whenever they can complete the request. If the user asks to"
+                " save a file from a known public URL, use download_public_file if available. If only a link is"
+                " requested, give the direct source URL."
+                " A failed public read or download alone does not require opening the desktop."
+            )
         delegate = offered.get("delegate")
         if delegate:
             recipient = delegate.parameters.get("properties", {}).get("bot_id", {})
@@ -442,6 +451,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/load-skill": (SkillLoadRequest, None),
             "/internal/v1/read-attachment": (AttachmentReadRequest, None),
             "/internal/v1/read-webpage": (WebpageReadRequest, None),
+            "/internal/v1/download-public-file": (WebpageReadRequest, None),
             "/internal/v1/mcp-discover": (McpDiscoverRequest, None),
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/mcp-discover-resources": (McpResourceDiscoverRequest, None),
@@ -507,6 +517,16 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     return
                 response = SkillLoadReply(protocol=1, runId=request.runId, **result)
             elif isinstance(request, WebpageReadRequest):
+                if self.path == "/internal/v1/download-public-file":
+                    from urllib.parse import quote
+                    from webpage_reader import download_public_file
+
+                    name_or_status, body = self.await_worker(download_public_file(request.url), 21)
+                    if body is None:
+                        self.send_json(200, {"status": name_or_status})
+                    else:
+                        self.send_body(200, "application/octet-stream", body, {"X-Hyperbot-File-Name": quote(name_or_status)})
+                    return
                 from webpage_reader import read_webpage
                 page = self.await_worker(read_webpage(request.url), 13)
                 response = WebpageReadReply(protocol=1, runId=request.runId, **page)
@@ -620,10 +640,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
         self.send_json(status, WorkerError.model_validate({"error": code}).model_dump())
 
     def send_json(self, status: int, value: dict, headers: dict[str, str] | None = None):
-        body = json.dumps(value).encode()
+        self.send_body(status, "application/json", json.dumps(value).encode(), headers)
+
+    def send_body(self, status: int, content_type: str, body: bytes | bytearray, headers: dict[str, str] | None = None):
         try:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             for name, header in (headers or {}).items():
                 self.send_header(name, header)

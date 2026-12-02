@@ -98,6 +98,7 @@ test("native webpage reader refuses non-public URLs before extraction", { timeou
     const result = await reader.readWebpage(url, signal);
     assert.equal(result.status, "unavailable");
     assert.equal(result.text, "");
+    assert.deepEqual(await reader.downloadPublicFile(url, signal), { status: "unavailable" });
   }
 });
 
@@ -167,7 +168,9 @@ export default { apiVersion: 1, id: "test-web-search", version: "1", plugins: [{
   const toolReplies = [];
   const model = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
-    const offered = body.tools?.some(({ function: tool }) => tool.name === "web_search") ?? false;
+    const toolNames = body.tools?.map(({ function: tool }) => tool.name) ?? [];
+    const offered = toolNames.includes("web_search");
+    assert.equal(toolNames.includes("download_public_file"), offered);
     const reply = body.messages.findLast(({ role }) => role === "tool");
     exposed.push(offered);
     let message = { role: "assistant", content: "Search unavailable." };

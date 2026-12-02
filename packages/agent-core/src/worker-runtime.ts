@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpConnection, McpCatalogTool, McpCatalogResource, McpCallReply, SkillResource, SummarizeContext } from "@hyperbot/core";
+import { maxDownloadedArtifactBytes } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -13,6 +14,7 @@ const REQUEST_SCHEMA = {
   "load-skill": "SkillLoadRequest",
   "read-attachment": "AttachmentReadRequest",
   "read-webpage": "WebpageReadRequest",
+  "download-public-file": "WebpageReadRequest",
   "mcp-discover": "McpDiscoverRequest",
   "mcp-call": "McpCallRequest",
   "mcp-discover-resources": "McpResourceDiscoverRequest",
@@ -144,6 +146,28 @@ export class WorkerRuntime implements AgentCoreRuntime {
     }
     const { status, url: source, title, text, truncated } = reply;
     return { status, url: source, title, text, truncated };
+  }
+
+  async downloadPublicFile(url: string, signal: AbortSignal): ReturnType<NonNullable<AgentCoreRuntime["downloadPublicFile"]>> {
+    const response = await this.send("download-public-file", { protocol: 1, runId: randomUUID(), url }, undefined, undefined, false, signal);
+    await this.check(response);
+    const type = response.headers.get("content-type");
+    if (type === "application/json") {
+      const { status } = await response.json() as { status?: unknown };
+      if (status === "webpage" || status === "too_large" || status === "unavailable") return { status };
+    } else if (type === "application/octet-stream") {
+      const size = Number(response.headers.get("content-length"));
+      const name = decodeURIComponent(response.headers.get("x-hyperbot-file-name") ?? "");
+      if (name && Number.isSafeInteger(size) && size > 0 && size <= maxDownloadedArtifactBytes) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength === size) return { status: "ok", name, bytes };
+      } else {
+        await response.body?.cancel();
+      }
+    } else {
+      await response.body?.cancel();
+    }
+    throw new Error("Invalid Agent Core public file reply");
   }
 
   async readAttachment(format: WorkerMessages["AttachmentReadRequest"]["format"], bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string, scope?: string) {
@@ -338,7 +362,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
-    const deadline = isStep ? undefined : AbortSignal.timeout(path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 15_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
+    const deadline = isStep ? undefined : AbortSignal.timeout(path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 15_000 : path === "download-public-file" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
         : path === "mcp-call" || path === "mcp-read-resource" ? 23_000
         : path === "mcp-discover" || path === "mcp-discover-resources" ? 13_000
         : path === "continuation" && executionId ? 8_000 : 2_000);

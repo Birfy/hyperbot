@@ -215,6 +215,8 @@ Grant each Bot access with `client.setBotTool(botId, "web_search", true)`. Jiuwe
 
 The existing `deepSeekSearchPlugin` selects the direct Search API backend. Both providers use the same DSH tool. Set `dshOutput: true` for the upstream text presentation. Integrations consuming Hyperbot's structured result can keep the default JSON presentation.
 
+With the Jiuwen Agent Core runtime and persistence plugin, the same Bot grant offers `download_public_file`. It saves a direct public HTTP(S) download of up to 32 MiB to the task. The worker validates redirects and resolved addresses. For public research and files, the Bot uses the web tools first. Use the Bot computer for tasks that need its browser session, browser interactions, or desktop apps.
+
 To use a different backend, supply a plugin that provides `webSearchService`. Keep the same `webSearchToolPlugin()` and Bot grants. Provider IDs are stable identifiers of up to 53 characters. [DeepSeek Harness Web Access](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web.md)
 
 ## MCP tools and resources

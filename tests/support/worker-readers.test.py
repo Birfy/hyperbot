@@ -15,10 +15,37 @@ from aiohttp.test_utils import TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
-from webpage_reader import PublicResolver, extract_page, public_address, public_url, read_webpage
+from webpage_reader import PublicResolver, download_public_file, extract_page, public_address, public_url, read_webpage
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
+    async def test_public_download_keeps_binary_bytes_and_checks_redirects_and_size(self):
+        body = b"%PDF-1.6\n" + b"\0" * (9 * 1024 * 1024)
+
+        async def file(request):
+            return web.Response(body=body, content_type="application/pdf",
+                                headers={"Content-Disposition": "attachment; filename*=UTF-8''file%20name.pdf"})
+
+        async def redirect(request):
+            raise web.HTTPFound(location="http://169.254.169.254/")
+
+        app = web.Application()
+        app.router.add_get("/file", file)
+        app.router.add_get("/redirect", redirect)
+        async with TestServer(app) as fixture:
+            file_url = str(fixture.make_url("/file"))
+            redirect_url = str(fixture.make_url("/redirect"))
+
+            def validate(url):
+                if url not in (file_url, redirect_url):
+                    public_url(url)
+
+            with patch("webpage_reader.public_url", side_effect=validate):
+                self.assertEqual(await download_public_file(file_url), ("file name.pdf", body))
+                self.assertEqual(await download_public_file(redirect_url), ("unavailable", None))
+                with patch("webpage_reader._FILE_LIMIT", 128):
+                    self.assertEqual(await download_public_file(file_url), ("too_large", None))
+
     async def test_native_fetch_identifies_the_bot_to_public_sources(self):
         async def article(request):
             agent = request.headers.get("User-Agent", "")

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isArtifactImage, maxUploadBytes, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
-import { KeywordMemories, maxDesktopArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
+import { KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./context.js";
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
@@ -743,7 +743,7 @@ export class Queue {
     if (!name || name.length > 120 || /[\/\\\x00-\x1f\x7f]/.test(name) || !validType) {
       throw new Error("Invalid artifact metadata");
     }
-    if (bytes.byteLength > (value.bytes ? maxDesktopArtifactBytes : 100_000)) throw new Error("Artifact is too large");
+    if (bytes.byteLength > (value.bytes ? maxDownloadedArtifactBytes : 100_000)) throw new Error("Artifact is too large");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     this.artifacts.put(id, bytes);
     return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength, sha256,

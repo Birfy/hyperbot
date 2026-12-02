@@ -415,6 +415,9 @@ importers:
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime

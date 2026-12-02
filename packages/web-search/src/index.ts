@@ -1,4 +1,5 @@
-import { agentServices, toolServices, type ToolProvider } from "@hyperbot/core";
+import { agentServices, toolServices, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
+import { persistenceServices } from "@hyperbot/persistence";
 import { type HyperbotPlugin } from "@hyperbot/runtime";
 import { webSearchService } from "./service.js";
 import { searchTool as registerDshSearch } from "./search-tool.js";
@@ -14,15 +15,38 @@ export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, 
   }
   return {
     id: "web-search-tool", version: "1",
-    requires: nativeReader ? [webSearchService, agentServices.runtime] : [webSearchService], contributes: [toolServices.registered],
+    requires: nativeReader ? [webSearchService, agentServices.runtime] : [webSearchService],
+    optional: nativeReader ? [persistenceServices.store] : [agentServices.runtime, persistenceServices.store],
+    contributes: [toolServices.registered, toolServices.scoped],
     activate(host) {
       const provider = host.require(webSearchService);
       if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,52}$/.test(provider.id) || typeof provider.search !== "function") {
         throw new Error("Web search requires a provider with a stable ID and a search method");
       }
       const search = registerDshSearch(provider, searchQueries, dshOutput);
-      const runtime = nativeReader ? host.require(agentServices.runtime) : undefined;
-      const readPage = runtime?.readWebpage?.bind(runtime);
+      const runtime = host.get(agentServices.runtime);
+      const readPage = nativeReader ? runtime?.readWebpage?.bind(runtime) : undefined;
+      const download = runtime?.downloadPublicFile?.bind(runtime);
+      const store = host.get(persistenceServices.store);
+      const definition = {
+        name: "download_public_file", version: "1", effect: "read",
+        description: "Save a file from a direct public HTTP(S) link (up to 32 MiB) as a private task attachment for the conversation. Use for PDFs and other files without opening the desktop. On an unavailable or oversized download, give the user the original link. Use fetch_webpage for webpage text.",
+        parameters: { type: "object", properties: { url: { type: "string", minLength: 1, maxLength: 2048 } },
+          required: ["url"], additionalProperties: false },
+      } as const;
+      const downloads: ScopedToolProvider = {
+        implementation: { id: "public-file-download", version: "1" },
+        definitions: ({ botId }) => download && store?.tools.enabled(botId).has("web_search")
+          ? [{ definition, binding: "web_search" }] : [],
+        async execute(_tool, { url }, { signal }) {
+          if (!download || typeof url !== "string") throw new Error("Public file download is unavailable");
+          const result = await download(url, signal);
+          if (result.status !== "ok") return { content: JSON.stringify({ status: result.status }) };
+          return { content: "The public file was downloaded and attached to this task.",
+            artifact: { name: result.name, mediaType: "application/octet-stream", bytes: result.bytes } };
+        },
+      };
+      host.contribute(toolServices.scoped, downloads);
       if (nativeReader && !readPage) throw new Error("The Agent Core runtime does not provide webpage reading");
       const sessions = nativeReader ? new ResearchSessions() : undefined;
       const pageTool = {

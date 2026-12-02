@@ -83,6 +83,8 @@ export interface AgentCoreRuntime extends AgentRuntime {
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readWebpage?(url: string, signal: AbortSignal):
     Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
+  downloadPublicFile?(url: string, signal: AbortSignal):
+    Promise<{ status: "ok"; name: string; bytes: Uint8Array } | { status: "webpage" | "too_large" | "unavailable" }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav", bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string, scope?: string):
     Promise<{ text: string; nextOffset: number | null; preview?: Uint8Array }>;
   discoverMcp?(server: McpConnection, names: readonly string[], signal: AbortSignal): Promise<McpCatalogTool[]>;
@@ -196,6 +198,7 @@ export interface ConversationSchedules {
 }
 
 export const maxDesktopArtifactBytes = 8 * 1024 * 1024;
+export const maxDownloadedArtifactBytes = 32 * 1024 * 1024;
 export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
 
 export class ToolNotDispatched extends Error {}

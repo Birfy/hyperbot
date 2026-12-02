@@ -37,7 +37,7 @@ export const browserRead = {
 
 export const browserInput = {
   name: "computer_browser_input", version: "1", effect: "desktop",
-  description: "Open a new HTTP(S) tab, click an exact accessible name and role, or fill a field by its exact visible label. Inspect the tab before acting and supply its current URL.",
+  description: "Open an HTTP(S) URL in a new tab, click an exact accessible name and role, or fill a field by its exact visible label. A direct download returns its suggested filename instead of a tab ID. Inspect the tab before clicking or filling and supply its current URL.",
   parameters: { type: "object", additionalProperties: false, required: ["operation"],
     properties: { operation: { enum: ["open", "click", "fill"] }, tab_id: tab, url: webAddress, expected_url: webAddress,
       role: { enum: [...desktopBrowserRoles] }, name: { type: "string", minLength: 1, maxLength: 200 },
