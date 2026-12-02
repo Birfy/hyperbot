@@ -92,5 +92,7 @@ test("Agent Core discovers authorized app tools and retains write approval and r
   await client.resolveAction(approval.id, { decision: "approve" });
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
   assert.equal(result.output, "Read the rest of the result.", worker.diagnostics());
+  assert(requests[2].tools.includes(name), "the discovered tool should survive a host-tool resume");
+  assert(!requests[2].tools.includes("WORKSPACE_READ_FIELD_0"));
   assert.equal((await Array.fromAsync(client.events(run.id))).filter(({ type }) => type === "action.required").length, 1);
 });

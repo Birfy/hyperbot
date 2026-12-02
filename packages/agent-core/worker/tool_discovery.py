@@ -34,12 +34,14 @@ class HostToolDiscoveryRail(DeepAgentRail):
 
     priority = 130
 
-    def __init__(self, run_id, tools):
+    def __init__(self, run_id, tools, checkpoint=None):
         super().__init__()
         self.names = frozenset(tool["name"] for tool in tools)
         self.index = BM25ToolIndex.build([ToolInfo.model_validate(tool) for tool in tools])
         self.state_key = "hyperbot_tool_search"
         self.run_id = run_id
+        self.checkpoint = checkpoint
+        self.restored = set()
 
     def init(self, agent):
         tool = ToolSearchTool(self.search, language="en", agent_id=self.run_id)
@@ -64,16 +66,27 @@ class HostToolDiscoveryRail(DeepAgentRail):
 
     def discovered(self, session):
         state = session.get_state(self.state_key) if session else None
-        return set(state["names"]) if isinstance(state, dict) and state.get("run_id") == self.run_id else set()
+        current = set(state["names"]) if isinstance(state, dict) and state.get("run_id") == self.run_id else set()
+        return (self.restored | current) & self.names
 
     async def search(self, query, limit, session):
         results = self.index.search(query[:500], limit=min(limit, 5))
+        if self.checkpoint:
+            window, prefix, _ = self.checkpoint
+            for item in results:
+                await window.set(prefix + item.name, self.run_id)
         if session:
             names = self.discovered(session) | {item.name for item in results}
             session.update_state({self.state_key: {"run_id": self.run_id, "names": sorted(names)}})
         return [item.model_dump(mode="json") for item in results]
 
     async def before_model_call(self, ctx):
+        if self.checkpoint:
+            window, prefix, resume = self.checkpoint
+            if resume:
+                matches = await window.get_by_prefix(prefix)
+                self.restored = {key[len(prefix):] for key, run in matches.items() if run == self.run_id}
+                self.checkpoint = window, prefix, False
         eligible = self.discovered(ctx.session)
         if ctx.inputs.tools:
             ctx.inputs.tools = [tool for tool in ctx.inputs.tools if tool.name not in self.names or tool.name in eligible]
