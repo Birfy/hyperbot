@@ -82,6 +82,8 @@ export class ComputerManager {
   get canExportFiles() { return typeof this.backend.exportFile === "function"; }
   get canStageArtifacts() { return typeof this.backend.stageArtifact === "function"; }
   get canReadWindow() { return typeof this.backend.readWindow === "function"; }
+  get hasShell() { return typeof this.backend.runShell === "function"; }
+  get canUseShell() { return this.hasShell && this.backend.shellAvailable !== false; }
   get hasBrowser() { return typeof this.backend.browser === "function"; }
   get canUseBrowser() { return this.hasBrowser && this.backend.browserAvailable !== false; }
   get available() { return this.initialized; }
@@ -299,6 +301,17 @@ export class ComputerManager {
         if (error instanceof ComputerError) throw error;
         throw new ComputerError("computer_window_unavailable", 404);
       }
+    });
+  }
+
+  runShell(identity: Identity, scope: ToolContext, command: string): Promise<string> {
+    return this.withAgentDesktop(identity, scope, scope.signal, async desktop => {
+      const execute = this.backend.runShell?.bind(this.backend);
+      if (!execute || !this.canUseShell) throw new ComputerError("computer_shell_unavailable", 503);
+      const text = await this.callBackend(() => execute(desktop.id, { runId: scope.runId, command }, scope.signal));
+      scope.signal.throwIfAborted();
+      this.requireAgent(desktop, scope);
+      return text;
     });
   }
 

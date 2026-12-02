@@ -155,7 +155,7 @@ test("official GAIA 2023 validation set through Hyperbot and Chromium", { timeou
   ].join(" ");
   const bot = await client.createBot("GAIA evaluator", instructions, { enabledTools: ["web_search"] });
   const available = new Set((await client.listBotTools(bot.id)).map(tool => tool.name));
-  const desktopTools = ["computer_browser_read", "computer_browser_input", "computer_read_window", "computer_view",
+  const desktopTools = [...(fullTools || available.has("computer_shell") ? ["computer_shell"] : []), "computer_browser_read", "computer_browser_input", "computer_read_window", "computer_view",
     "computer_input", "computer_stage_artifact", "computer_export_file"];
   const required = [...(fullTools ? ["fetch_webpage", "sandbox_python", "sandbox_bash", "sandbox_python_file"] : []),
     ...(computer ? desktopTools : [])];

@@ -800,3 +800,19 @@ test("PersistentAgent delivers screenshots and supports exclusive human takeover
   await newOperator.returnComputer(serviceBot.id, nextLease.token);
   assert.equal((await service.waitForRun(serviceRun.id, undefined, AbortSignal.timeout(8_000))).output, "Completed.");
 });
+
+test("the Computer Shell extension requires a supported backend and leaves standard desktop tools available", async (t) => {
+  const { builtinToolPlugins, executionToolServices } = await import("../packages/execution/dist/tool-plugins.js");
+  const { computerShellPlugin } = await import("../packages/computer-shell/dist/index.js");
+  const desktop = builtinToolPlugins(new FeatureSwitches()).find(plugin => plugin.id === executionToolServices.desktop.id);
+  for (const enabled of [false, true]) {
+    const host = await activatePlugins(enabled ? [desktop, computerShellPlugin()] : [desktop]);
+    t.after(() => host.close());
+    for (const hasShell of [false, true]) {
+      const tools = host.require(executionToolServices.desktop)({}, { hasShell, canUseShell: hasShell }, {});
+      const names = tools.definitions().map(tool => tool.name);
+      assert(names.includes("computer_view"));
+      assert.equal(names.includes("computer_shell"), enabled && hasShell);
+    }
+  }
+});

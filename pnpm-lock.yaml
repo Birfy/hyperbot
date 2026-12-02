@@ -138,6 +138,18 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/computer-shell:
+    dependencies:
+      '@hyperbot/computer-protocol':
+        specifier: workspace:*
+        version: link:../computer-protocol
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/contracts: {}
 
   packages/core:

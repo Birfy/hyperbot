@@ -104,7 +104,14 @@ export const agentServices = Object.freeze({
   memoryCapture: pluginService<MemoryCapture | null>("memory-capture"),
 });
 
+export interface ComputerShellTool {
+  readonly definition: ToolDefinition & { name: "computer_shell"; effect: "desktop" };
+  readonly timeoutMs: number;
+  execute(parameters: Record<string, unknown>, run: (command: string) => Promise<string>): Promise<ToolResult>;
+}
+
 export const platformServices = Object.freeze({
+  computerShell: pluginService<ComputerShellTool>("computer-shell"),
   computerBackend: pluginService<Readonly<{ backend: ComputerBackend; revision?: string }> | null>("computer-backend"),
   desktopArchives: pluginService<DesktopArchives>("desktop-archives"),
   connectorTransport: pluginService<ConnectorTransport | null>("connector-transport"),
@@ -255,7 +262,11 @@ export type DesktopBrowserCommand =
   | { operation: "click"; tab_id: string; expected_url: string; name: string; role: DesktopBrowserRole }
   | { operation: "fill"; tab_id: string; expected_url: string; name: string; text: string };
 
+export type ComputerShellRequest = { runId: string; command: string };
+
 export interface ComputerBackend {
+  readonly shellAvailable?: boolean;
+  runShell?(id: string, request: ComputerShellRequest, signal?: AbortSignal): Promise<string>;
   readonly width: number;
   readonly height: number;
   readonly browserAvailable?: boolean;

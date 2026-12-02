@@ -1,5 +1,5 @@
 import type { ArtifactMediaType, ToolDefinition } from "@hyperbot/contracts";
-import type { ArtifactStore, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
+import type { ArtifactStore, ComputerShellTool, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
 import { ComputerBackendChanged, ComputerError, type ComputerService } from "./computers.js";
 import { browserInput, browserRead, computerInputSchema, DesktopTransportUnavailable,
   parseBrowserCommand, parseComputerInput, safeDesktopAppName } from "@hyperbot/computer-protocol";
@@ -62,7 +62,8 @@ function mediaType(name: string, bytes: Uint8Array): ArtifactMediaType {
 }
 
 export class DesktopTools implements ToolProvider {
-  constructor(private store: RuntimeStore, private computers: ComputerService, private artifacts: ArtifactStore) {}
+  constructor(private store: RuntimeStore, private computers: ComputerService, private artifacts: ArtifactStore,
+              private shell?: ComputerShellTool) {}
 
   bindRun(runId: string): void { this.computers.bindRun(runId); }
 
@@ -81,11 +82,14 @@ export class DesktopTools implements ToolProvider {
   }
 
   definitions(): readonly ToolDefinition[] {
-    return [...definitions, ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
+    return [...definitions, ...(this.shell && this.computers.hasShell ? [this.shell.definition] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
   }
 
+  timeoutMs(name: string) { return name === this.shell?.definition.name ? this.shell.timeoutMs : undefined; }
+
   supports(name: string): boolean {
+    if (name === this.shell?.definition.name) return this.computers.canUseShell;
     return (name !== browserRead.name && name !== browserInput.name) || this.computers.canUseBrowser;
   }
 
@@ -114,6 +118,9 @@ export class DesktopTools implements ToolProvider {
     const input = name === "computer_input" ? parseComputerInput(parameters, this.computers.width, this.computers.height) : undefined;
     if (name === "computer_input" && !input) return { content: "Invalid desktop input coordinates or parameters." };
     try {
+      if (name === this.shell?.definition.name) {
+        return await this.shell.execute(parameters, command => this.computers.runShell(identity, scope, command));
+      }
       if (name === browserRead.name || name === browserInput.name) {
         const action = parseBrowserCommand(parameters);
         const readOnly = action?.operation === "tabs" || action?.operation === "inspect";

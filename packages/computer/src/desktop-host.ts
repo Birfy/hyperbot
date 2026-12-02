@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply } from "fastify";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
 import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
-  desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopWindowBytes, parseBrowserCommand, parseComputerInput,
+  desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopShellBytes, maxDesktopWindowBytes, parseBrowserCommand, parseShellCommand, parseComputerInput,
   safeDesktopAppName, safeDesktopExport, safeDesktopName, validComputerFrame } from "@hyperbot/computer-protocol";
 
 type DesktopRoute = { Params: { id: string } };
@@ -63,7 +63,7 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
     const running = await backend.running();
     const implementation = backend.checkpointRevision?.();
     if (backend.checkpointRevision && implementation === undefined) throw new Error("Desktop backend revision unavailable");
-    return { running, browser: !!backend.browser && backend.browserAvailable !== false,
+    return { running, shell: !!backend.runShell && backend.shellAvailable !== false, browser: !!backend.browser && backend.browserAvailable !== false,
       revision: desktopRevision(providerRevision, implementation ?? "") };
   });
   app.post<DesktopRoute>(`${catalog}/:id/wake`, async ({ params: { id } }, reply) =>
@@ -95,6 +95,23 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
       return onDesktop(reply, id, async (signal) => {
         const text = await readWindow(id, application, signal);
         if (!text.trim() || Buffer.byteLength(text) > maxDesktopWindowBytes) throw new Error("Invalid desktop window observation");
+        return reply.type("text/plain; charset=utf-8").send(text);
+      });
+    });
+  }
+  if (backend.runShell) {
+    const execute = backend.runShell.bind(backend);
+    app.post<DesktopRoute>(`${catalog}/:id/shell`, { bodyLimit: maxDesktopShellBytes }, async ({ params: { id }, body }, reply) => {
+      if (backend.shellAvailable === false) return reply.code(404).send({ error: "shell_unavailable" });
+      const request = body as { command?: unknown; runId?: unknown } | undefined;
+      const command = parseShellCommand(request?.command);
+      const runId = request?.runId;
+      if (!command || typeof runId !== "string" || !desktopIdPattern.test(runId)) {
+        return reply.code(400).send({ error: "invalid_shell_request" });
+      }
+      return onDesktop(reply, id, async signal => {
+        const text = await execute(id, { runId, command }, signal);
+        if (!text.trim() || Buffer.byteLength(text) > maxDesktopShellBytes) throw new Error("Invalid shell receipt");
         return reply.type("text/plain; charset=utf-8").send(text);
       });
     });

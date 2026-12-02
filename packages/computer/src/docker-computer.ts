@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
-import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand } from "@hyperbot/core";
-import { desktopHeight, desktopIdPattern, desktopRevision, desktopWidth, maxComputerFrameBytes, maxDesktopBrowserBytes,
-  maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
+import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand, type ComputerShellRequest } from "@hyperbot/core";
+import { desktopHeight, desktopIdPattern, desktopRevision, desktopShellTimeoutMs, desktopWidth, maxComputerFrameBytes, maxDesktopBrowserBytes,
+  maxDesktopShellBytes, maxDesktopWindowBytes, parseShellCommand, validComputerFrame } from "@hyperbot/computer-protocol";
 
 const label = "org.hyperbot.computer-id";
 const controller = "/usr/local/bin/hyperbot-desktop-control";
@@ -113,6 +115,31 @@ export class DockerComputerBackend implements ComputerBackend {
     const navigation = action.type === "open_url";
     await this.command(["exec", "-i", desktopContainerName(id), "timeout", "--kill-after=1", navigation ? "12" : "4",
       controller, "input"], { timeout: navigation ? 15_000 : 9_000, input: JSON.stringify(action) });
+  }
+
+  async runShell(id: string, request: ComputerShellRequest, signal?: AbortSignal): Promise<string> {
+    if (!desktopIdPattern.test(request.runId) || !parseShellCommand(request.command)) throw new Error("Invalid desktop shell request");
+    const script = await readFile(new URL("../runner/shell.py", import.meta.url), "utf8");
+    const name = desktopContainerName(id);
+    const invocation = randomUUID();
+    const marker = `/tmp/hyperbot-shell-${invocation}`;
+    signal?.throwIfAborted();
+    let cancellation: Promise<Buffer | undefined> | undefined;
+    const cancel = () => { cancellation = this.command(["exec", name, "touch", "--", marker], { timeout: 5000 }).catch(() => undefined); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      // Keep the desktop lease until the supervisor has reaped the command tree.
+      const bytes = await this.command(["exec", "-i", name, "python3", "-I", "-c", script, invocation, String(desktopShellTimeoutMs / 1000)],
+        { timeout: desktopShellTimeoutMs + 8000, input: JSON.stringify(request), maxOutput: maxDesktopShellBytes });
+      signal?.throwIfAborted();
+      return bytes.toString("utf8").trimEnd();
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      if (cancellation) {
+        await cancellation;
+        await this.command(["exec", name, "rm", "-f", "--", marker], { timeout: 5000 }).catch(() => {});
+      }
+    }
   }
 
   async browser(id: string, action: DesktopBrowserCommand, signal?: AbortSignal): Promise<string> {

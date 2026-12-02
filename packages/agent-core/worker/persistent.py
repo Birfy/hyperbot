@@ -132,7 +132,7 @@ def build_host_gate(params, context):
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
 register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
-register_rail_provider(DISCOVERY_RAIL, lambda params, _context: HostToolDiscoveryRail(**params))
+register_rail_provider(DISCOVERY_RAIL, lambda params, context: HostToolDiscoveryRail(**params, checkpoint=context.extras[DISCOVERY_RAIL]))
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -393,6 +393,7 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
             session=create_agent_session(session_id=execution.session_id, card=spec.card, checkpointer=NoopCheckpointer()),
             ports=PersistentPorts(commit=host, budget=host, window_backend=window, group_chat=group),
             extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
+                    DISCOVERY_RAIL: (window, f"pa:{spec.card.id}:{execution.session_id}:hyperbot_tool_search:", confirmation is not None),
                     REPLY_PACING: (request, spec.model, host, progress, confirmation is not None),
                     FOLLOWUP_RAIL: (request, query),
                     RESUME_WINDOW: confirmation is not None},

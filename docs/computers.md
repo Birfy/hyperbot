@@ -37,6 +37,12 @@ An owner enables desktop tools per bot with `setBotTool`. Use a model endpoint t
 
 Browser mutations require the tab ID and observed URL. Reinspect after navigation. Files transferred through the desktop have an 8 MiB limit. Staged files are read-only copies. Exported artifacts stay private until shared or published.
 
+### Optional Computer Shell
+
+Add the bundled [computer shell extension](../examples/computer-shell-plugin.mjs) to your profile’s `extensions` and enable the `computer_shell` tool for the Bot with `setBotTool(bot.id, "computer_shell", true)`. Extension paths are relative to the profile file. Use a Docker or dedicated desktop host with shell support. For an embedded application, register `computerShellPlugin()` from `@hyperbot/computer-shell`.
+
+Agent Core exposes the shell through `tool_search`. Once discovered, the shell stays visible across host-tool pauses in that run. Each command starts in the same per-task directory on the Bot’s desktop volume. Use `computer_export_file` to deliver a file to the conversation. The default offline Sandbox handles independent calculations and remains available alongside the shell.
+
 ## Human takeover
 
 1. Watch for an `action.required` event with a takeover action. Request control with `takeOverComputer(botId, { actionId, expectedAttempt })`. For a task without a takeover action, use `{ runId, expectedAttempt }`. Use the displayed run's attempt.

@@ -1,0 +1,16 @@
+{
+  "name": "@hyperbot/computer-shell",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hyperbot/computer-protocol": "workspace:*",
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/runtime": "workspace:*"
+  }
+}
