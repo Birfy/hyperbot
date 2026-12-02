@@ -362,7 +362,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (workerId) headers.set("x-hyperbot-worker-id", workerId);
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
-    const deadline = isStep ? undefined : AbortSignal.timeout(path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 15_000 : path === "download-public-file" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
+    const deadline = isStep ? undefined : AbortSignal.timeout(path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 24_000 : path === "download-public-file" ? 23_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
         : path === "mcp-call" || path === "mcp-read-resource" ? 23_000
         : path === "mcp-discover" || path === "mcp-discover-resources" ? 13_000
         : path === "continuation" && executionId ? 8_000 : 2_000);

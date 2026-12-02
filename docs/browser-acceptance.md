@@ -61,7 +61,7 @@ Set `HYPERBOT_GAIA_INCLUDE_REASONING=1` to run all 100 repository cases, includi
 
 The official 2023 validation set contains 165 questions. Download the authorized `2023/validation` split from [the official dataset](https://huggingface.co/datasets/gaia-benchmark/GAIA) into the private evaluation directory's `dataset` subdirectory. Save the [official scoring module](https://huggingface.co/spaces/gaia-benchmark/leaderboard/blob/main/scorer.py) as `scorer.py` in the evaluation directory. Record both upstream revisions. Keep the dataset, answer key and recordings private.
 
-Build the server and Chat. With Python packages `pyarrow` and `numpy` available, prepare the question manifest, then run `node --test apps/chat/test/gaia-official.browser.mjs`. Set `HYPERBOT_GAIA_OFFICIAL_DIR` to the evaluation directory. The browser run requires `HYPERBOT_GAIA_MODEL_MODE=live`, `HYPERBOT_GAIA_MODEL_KEY`, and `DEEPSEEK_API_KEY` for real web search. Each task starts with a fresh conversation and browser context. Score the finished run against the answer key with the official module.
+Build the server and Chat. Prepare Docker with `docker pull python:3.12-slim-bookworm` and `docker build -t hyperbot-gaia-desktop:local apps/computer-image`. With Python packages `pyarrow` and `numpy` available, prepare the question manifest, then run `node --test apps/chat/test/gaia-official.browser.mjs`. Set `HYPERBOT_GAIA_OFFICIAL_DIR` to the evaluation directory. The browser run requires `HYPERBOT_GAIA_MODEL_MODE=live`, `HYPERBOT_GAIA_MODEL_KEY`, and `DEEPSEEK_API_KEY` for real web search. Each task starts with a fresh Bot, private computer, conversation and recording context. The default profile grants web research, isolated Python and Bash, browser navigation and desktop interaction. The runner records the granted tools in `tool-grants.json`. It can approve staging a task attachment on its own desktop. Other approval requests stop the unattended case. Score the finished run against the answer key with the official module.
 
 ```bash
 python tests/support/gaia-official.py prepare "$HYPERBOT_GAIA_OFFICIAL_DIR"
@@ -71,7 +71,7 @@ python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
 
 Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case receipts. The scorer publishes aggregate results and per-task status without including question text, answers or attachment contents.
 
-Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress against the default snippet search profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
+Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress in a research-only profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
 
 Use `examples/web-research-extended-plugin.mjs` to test 28 native Agent Core tool iterations with the same GAIA wall-clock deadline, model and retrieval settings. Ordinary Bot runs use their existing Agent Core settings.
 

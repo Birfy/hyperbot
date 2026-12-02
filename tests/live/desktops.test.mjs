@@ -251,6 +251,8 @@ test("a direct browser download returns a receipt and writes the file to the Bot
   await eventually("Chromium did not finish writing the download", () => docker("exec", name, "stat", "-c", "%s",
     "/home/desktop/Downloads/report.bin").then((size) => Number(size) === 256 * 513, () => false));
 
+  const unreachable = JSON.parse(await backend.browser(id, { operation: "open", url: "http://127.0.0.1:8766/" }));
+  assert.equal(unreachable.status, "navigation_unavailable");
   const page = JSON.parse(await backend.browser(id, { operation: "open", url: `${fixtureUrl}/review` }));
   assert.match(page.tab_id, /^[a-f0-9]{32}$/);
   assert.equal(page.url, `${fixtureUrl}/review`);

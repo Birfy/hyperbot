@@ -138,7 +138,7 @@ class DesktopBrowser:
         if operation == "tabs":
             return self.list_tabs()
         if operation == "open":
-            from playwright.async_api import Error as PlaywrightError
+            from playwright.async_api import Error as PlaywrightError, TimeoutError as NavigationTimeout
 
             url = web_url(command["url"])
             context = await self.start()
@@ -156,6 +156,9 @@ class DesktopBrowser:
                 # Direct downloads abort the navigation before a document loads.
                 # Require the download event so an unrelated aborted navigation still fails.
                 if "Download is starting" not in error.message and "net::ERR_ABORTED" not in error.message:
+                    if isinstance(error, NavigationTimeout) or "net::ERR_" in error.message:
+                        return json.dumps({"status": "navigation_unavailable", "next":
+                            "The tab did not finish loading. Inspect the tab list or use another source."})
                     raise
                 try:
                     filename = await asyncio.wait_for(download_started, timeout=1)

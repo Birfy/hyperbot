@@ -4,13 +4,19 @@ const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const researchTools = new Set(["web_search", "fetch_webpage"]);
 const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
 
-export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(240_000)) {
+export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(240_000), { computer = false } = {}) {
   try {
     while (true) {
       signal.throwIfAborted();
       const run = await client.getRun(id, signal);
       if (terminal.has(run.state)) return run;
-      if (run.state === "waiting_user" || run.state === "waiting_computer") throw new Error(run.state);
+      if (!computer && run.state === "waiting_computer") throw new Error(run.state);
+      if (run.state === "waiting_user") {
+        const pending = computer && (await client.listActions(id)).find(action => action.status === "pending");
+        if (!pending || pending.runId !== id || pending.kind !== "approval" || pending.toolName !== "computer_stage_artifact"
+          || !pending.inputArtifact?.id || pending.inputArtifact.id !== pending.parameters.artifact_id) throw new Error(run.state);
+        await client.resolveAction(pending.id, { decision: "approve" });
+      }
       await sleep(500, undefined, { signal });
     }
   } catch (error) {

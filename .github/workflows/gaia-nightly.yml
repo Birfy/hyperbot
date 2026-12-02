@@ -27,7 +27,7 @@ jobs:
       HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL || 'deepseek-flash' }}
       HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
       HYPERBOT_GAIA_OFFICIAL_CONCURRENCY: "12"
-      HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/web-research-extended-plugin.mjs
+      HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/gaia-validation-tools.mjs
       HYPERBOT_TEST_PYTHON: python
       HF_HUB_DISABLE_TELEMETRY: "1"
     steps:
@@ -63,6 +63,10 @@ jobs:
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt -r tests/support/gaia-requirements.txt
       - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
       - run: pnpm build && pnpm build:chat
+      - name: Prepare isolated evaluator tools
+        run: |
+          docker pull python:3.12-slim-bookworm
+          docker build -t hyperbot-gaia-desktop:local apps/computer-image
       - name: Prepare the pinned authorized validation split and official scorer
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

@@ -17,6 +17,25 @@ test("the case clock aborts a pending SDK poll and reports the run deadline", as
   await assert.rejects(awaitOfficialRun({ getRun: async () => ({ state: "waiting_user" }) }, "run"), /waiting_user/);
 });
 
+test("the desktop evaluator waits for capacity and approves staging only the authorized task artifact", async () => {
+  const states = ["waiting_computer", "waiting_user", "succeeded"];
+  const action = { id: "action", runId: "run", kind: "approval", status: "pending", toolName: "computer_stage_artifact",
+    inputArtifact: { id: "attachment" }, parameters: { artifact_id: "attachment" } };
+  const approvals = [];
+  const client = {
+    getRun: async () => ({ state: states.shift() }),
+    listActions: async () => [action],
+    resolveAction: async (...args) => approvals.push(args),
+  };
+  assert.equal((await awaitOfficialRun(client, "run", undefined, { computer: true })).state, "succeeded");
+  assert.deepEqual(approvals, [["action", { decision: "approve" }]]);
+  for (const change of [{ runId: "other" }, { inputArtifact: undefined }, { toolName: "computer_export_file" }]) {
+    const other = { ...client, getRun: async () => ({ state: "waiting_user" }), listActions: async () => [{ ...action, ...change }] };
+    await assert.rejects(awaitOfficialRun(other, "run", undefined, { computer: true }), /waiting_user/);
+  }
+  assert.equal(approvals.length, 1);
+});
+
 test("evidence distinguishes repeated research, provider failures and Chat delivery without storing tool content", () => {
   const reply = (name, data) => ({ name, status: "complete", content: JSON.stringify(data) });
   const result = evidenceOutcomes({ state: "succeeded", browserVerified: false }, [

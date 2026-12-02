@@ -531,8 +531,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_body(200, "application/octet-stream", body, {"X-Hyperbot-File-Name": quote(name_or_status)})
                     return
-                from webpage_reader import read_webpage
-                page = self.await_worker(read_webpage(request.url), 13)
+                from webpage_reader import WEBPAGE_TIMEOUT, read_webpage
+                page = self.await_worker(read_webpage(request.url), WEBPAGE_TIMEOUT + 1)
                 response = WebpageReadReply(protocol=1, runId=request.runId, **page)
             elif isinstance(request, AttachmentReadRequest):
                 from attachment_parser import read_attachment
@@ -690,6 +690,8 @@ def main():
         finally:
             server.shutdown()
             service.join()
+            if reader := sys.modules.get("webpage_reader"):
+                runner.run(reader.html_parsers.close())
 
 
 async def wait_for_shutdown():

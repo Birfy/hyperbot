@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
-from webpage_reader import PublicResolver, download_public_file, extract_page, public_address, public_url, read_webpage
+from webpage_reader import HtmlParsers, PublicResolver, download_public_file, extract_page, public_address, public_url, read_webpage
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
@@ -60,6 +60,31 @@ class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
                 page = await read_webpage(str(fixture.make_url("/article")))
         self.assertEqual((page["status"], page["text"]), ("ok", "Public article text"))
 
+    async def test_native_html_read_yields_to_worker_while_parser_is_busy(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def busy_parser(body, content_type, url, status):
+            entered.set()
+            await release.wait()
+            return "Title", "Extracted article", False
+
+        async def article(request):
+            return web.Response(text="<article>Source</article>", content_type="text/html")
+
+        app = web.Application()
+        app.router.add_get("/article", article)
+        async with TestServer(app) as fixture:
+            with patch("webpage_reader.public_url"), patch("webpage_reader.html_parsers.parse", busy_parser):
+                read = asyncio.create_task(read_webpage(str(fixture.make_url("/article"))))
+                try:
+                    await asyncio.wait_for(entered.wait(), 2)
+                    self.assertFalse(read.done())
+                finally:
+                    release.set()
+                    result = await read
+        self.assertEqual((result["status"], result["text"]), ("ok", "Extracted article"))
+
     def test_public_sources_accept_native_text_formats_and_reject_binary(self):
         url = "https://example.com/data"
         for content, media_type in (
@@ -73,6 +98,25 @@ class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
             extract_page(b"%PDF-1.6", "text/plain", url, 200)
         with self.assertRaises(ValueError):
             extract_page(b"\x89PNG\r\n\x1a\n", "application/json", url, 200)
+
+    async def test_html_parsers_release_cancelled_work_and_preserve_native_text(self):
+        pool = HtmlParsers(size=1)
+        self.addAsyncCleanup(pool.close)
+        url = "https://example.org/article"
+        body = b"<html><title>Fixture</title><article>Native source text.</article></html>"
+        expected = list(extract_page(body, "text/html", url, 200)) + [False]
+        async def parse(payload):
+            return await pool.parse(payload, "text/html", url, 200)
+
+        self.assertEqual(await asyncio.wait_for(parse(body), 30), expected)
+        # A dense DOM keeps the child busy across this deadline; the worker loop
+        # must remain responsive and return the single parser slot on cancellation.
+        dense = b"<article>" + b"<div><span>sample</span></div>" * 55000 + b"</article>"
+        async with asyncio.timeout(2):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(parse(dense), .05)
+        self.assertEqual(await asyncio.wait_for(parse(body), 30), expected)
+        self.assertEqual(await parse(body), expected)
 
     async def test_mixed_dns_answers_are_rejected(self):
         loop = asyncio.get_running_loop()

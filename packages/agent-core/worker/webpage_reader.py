@@ -1,21 +1,22 @@
 """Extract public webpage text with the native Agent Core reader."""
 
 import asyncio
+from contextlib import asynccontextmanager, redirect_stdout
 import ipaddress
+import json
+from pathlib import Path
+import sys
 import socket
-from contextlib import asynccontextmanager
 from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
-from openjiuwen.harness.tools.web._decode import _decode_response_text
-from openjiuwen.harness.tools.web._quality import challenge_reason
-from openjiuwen.harness.tools.web.fetch_webpage import WebFetchWebpageTool, _require_text_response
 
 
 _REDIRECT = {301, 302, 303, 307, 308}
 _LIMIT = 2 * 1024 * 1024
 _FILE_LIMIT = 32 * 1024 * 1024
+WEBPAGE_TIMEOUT = 22
 
 
 def public_address(address):
@@ -57,6 +58,10 @@ class PublicResolver(AbstractResolver):
 
 
 def extract_page(body, content_type, url, status):
+    from openjiuwen.harness.tools.web._decode import _decode_response_text
+    from openjiuwen.harness.tools.web._quality import challenge_reason
+    from openjiuwen.harness.tools.web.fetch_webpage import WebFetchWebpageTool, _require_text_response
+
     _require_text_response(body, content_type)
     source = _decode_response_text(body, content_type=content_type)
     if "html" in content_type:
@@ -66,6 +71,84 @@ def extract_page(body, content_type, url, status):
     if not content.strip() or challenge_reason(source, title=title, status=status):
         raise ValueError("The source did not return usable text")
     return title, content
+
+
+def bounded_text(body, content_type, url, status):
+    title, content = extract_page(body, content_type, url, status)
+    return title[:160], content[:7000], len(content) > 7000
+
+
+class HtmlParsers:
+    """Lease one native parser per process so a busy DOM cannot stall Agent Core."""
+    def __init__(self, size=2):
+        self.closed = False
+        self.slots = asyncio.Queue()
+        for _ in range(size):
+            self.slots.put_nowait(None)
+
+    async def parse(self, body, content_type, url, status):
+        if self.closed:
+            raise RuntimeError("HTML parsers are closed")
+        child = await self.slots.get()
+        try:
+            if child is None or child.returncode is not None:
+                child = await asyncio.create_subprocess_exec(
+                    sys.executable, "-I", str(Path(__file__).resolve()),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL, limit=96 * 1024,
+                    env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+                )
+            header = json.dumps([len(body), content_type, url, status]).encode() + b"\n"
+            child.stdin.writelines([header, body])
+            await child.stdin.drain()
+            reply = json.loads(await child.stdout.readline())
+        except BaseException:
+            if child is not None:
+                await self.stop(child)
+            child = None
+            raise
+        finally:
+            if self.closed and child is not None:
+                await self.stop(child)
+            self.slots.put_nowait(child if not self.closed else None)
+        if reply is None:
+            raise ValueError("Unusable HTML source")
+        return reply
+
+    @staticmethod
+    async def stop(child):
+        if child.returncode is None:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass
+        await child.wait()
+
+    async def close(self):
+        self.closed = True
+        while not self.slots.empty():
+            child = self.slots.get_nowait()
+            if child is not None:
+                await self.stop(child)
+
+
+html_parsers = HtmlParsers()
+
+
+def serve_parser():
+    for line in sys.stdin.buffer:
+        size, content_type, url, status = json.loads(line)
+        if not 0 <= size <= _LIMIT:
+            return
+        body = sys.stdin.buffer.read(size)
+        if len(body) != size:
+            return
+        try:
+            with redirect_stdout(sys.stderr):
+                reply = bounded_text(body, content_type, url, status)
+        except (ValueError, RecursionError):
+            reply = None
+        print(json.dumps(reply), flush=True)
 
 
 @asynccontextmanager
@@ -88,6 +171,9 @@ async def public_response(url, timeout):
 
 
 async def read_webpage(url):
+    from openjiuwen.harness.tools.web.fetch_webpage import _require_text_response
+
+    deadline = asyncio.get_running_loop().time() + WEBPAGE_TIMEOUT
     try:
         async with public_response(url, 12) as response:
             content_type = response.headers.get("Content-Type", "").lower()
@@ -99,9 +185,15 @@ async def read_webpage(url):
                 body.extend(chunk)
                 if len(body) >= _LIMIT:
                     break
-            title, content = extract_page(bytes(body[:_LIMIT]), content_type, str(response.url), response.status)
-            return {"status": "ok", "url": str(response.url), "title": title[:160],
-                    "text": content[:7000], "truncated": len(body) >= _LIMIT or len(content) > 7000}
+            source, status = str(response.url), response.status
+        payload = bytes(body[:_LIMIT])
+        if "html" in content_type:
+            async with asyncio.timeout_at(deadline):
+                title, content, truncated = await html_parsers.parse(payload, content_type, source, status)
+        else:
+            title, content, truncated = bounded_text(payload, content_type, source, status)
+        return {"status": "ok", "url": source, "title": title, "text": content,
+                "truncated": len(body) >= _LIMIT or truncated}
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError):
         pass
     return {"status": "unavailable", "url": url, "title": "", "text": "", "truncated": False}
@@ -127,3 +219,7 @@ async def download_public_file(url):
     except (ValueError, OSError, aiohttp.ClientError, TimeoutError):
         pass
     return "unavailable", None
+
+
+if __name__ == "__main__":
+    serve_parser()
