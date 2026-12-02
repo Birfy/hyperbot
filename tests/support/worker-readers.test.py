@@ -10,12 +10,29 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile, ZipInfo
 
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
-from webpage_reader import PublicResolver, extract_page, public_address, public_url
+from webpage_reader import PublicResolver, extract_page, public_address, public_url, read_webpage
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
+    async def test_native_fetch_identifies_the_bot_to_public_sources(self):
+        async def article(request):
+            agent = request.headers.get("User-Agent", "")
+            if "Hyperbot/" not in agent or "https://github.com/Birfy/hyperbot" not in agent:
+                raise web.HTTPForbidden()
+            return web.Response(text="Public article text")
+
+        app = web.Application()
+        app.router.add_get("/article", article)
+        async with TestServer(app) as fixture:
+            with patch("webpage_reader.public_url"):
+                page = await read_webpage(str(fixture.make_url("/article")))
+        self.assertEqual((page["status"], page["text"]), ("ok", "Public article text"))
+
     def test_public_sources_accept_native_text_formats_and_reject_binary(self):
         url = "https://example.com/data"
         for content, media_type in (

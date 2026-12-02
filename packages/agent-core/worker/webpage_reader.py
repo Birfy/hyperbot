@@ -71,7 +71,8 @@ async def read_webpage(url):
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
     try:
         async with asyncio.timeout(12), aiohttp.ClientSession(
-            connector=connector, trust_env=False, auto_decompress=False, headers={"Accept-Encoding": "identity"},
+            connector=connector, trust_env=False, auto_decompress=False,
+            headers={"Accept-Encoding": "identity", "User-Agent": "Hyperbot/1.0 (https://github.com/Birfy/hyperbot)"},
         ) as session:
             for redirects in range(4):
                 public_url(url)
