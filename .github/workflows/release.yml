@@ -24,6 +24,7 @@ jobs:
     with:
       desktop_already_verified: true
       reference_e2e_already_verified: true
+      require_live_gmail: true
     secrets:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}

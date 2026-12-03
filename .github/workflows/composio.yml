@@ -3,6 +3,11 @@ name: Composio live connector smoke
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      require_gmail:
+        description: Require live Gmail results for a release candidate
+        type: boolean
+        default: false
     secrets:
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
@@ -16,7 +21,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: composio
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,6 +38,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm build
+        id: build
       - run: pnpm test:composio
         env:
           HYPERBOT_TEST_PYTHON: python
@@ -41,3 +47,34 @@ jobs:
           HYPERBOT_COMPOSIO_LIVE_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_USER_ID }}
           HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID }}
           HYPERBOT_COMPOSIO_LIVE_REPO: ${{ vars.HYPERBOT_COMPOSIO_LIVE_REPO }}
+      - name: Prepare Chat and Chromium
+        id: browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          pnpm build:chat
+          pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
+      - name: Read through a preauthorized Gmail test mailbox in Chat
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_GMAIL_LIVE_E2E: "1"
+          HYPERBOT_REQUIRE_GMAIL_LIVE_E2E: ${{ inputs.require_gmail && '1' || '0' }}
+          HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
+          HYPERBOT_COMPOSIO_GMAIL_TEST_ACCOUNT_ID: ${{ vars.HYPERBOT_COMPOSIO_GMAIL_TEST_ACCOUNT_ID }}
+          HYPERBOT_COMPOSIO_GMAIL_TEST_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_GMAIL_TEST_AUTH_CONFIG_ID }}
+          HYPERBOT_COMPOSIO_GMAIL_TEST_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_GMAIL_TEST_USER_ID }}
+        run: |
+          started=$(date +%s%3N)
+          trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > composio-gmail-e2e-timing.json' EXIT
+          node --test --test-name-pattern='^Live Gmail reads' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=composio-gmail-results.xml apps/chat/test/gaia.test.mjs
+      - name: Upload Gmail E2E status for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: composio-gmail-e2e-results
+          path: |
+            composio-gmail-results.xml
+            composio-gmail-e2e-timing.json
+          if-no-files-found: warn

@@ -116,6 +116,8 @@ Start an isolated Chat with `node --env-file=.env.composio tests/support/live-gm
 
 With a previously authorized local-owner Gmail connection, run the live read and resume check with `HYPERBOT_GAIA_LIVE_GMAIL_DB=/path/to/hyperbot.sqlite node --test --test-name-pattern="Live Gmail reads" apps/chat/test/gaia.test.mjs`. Supply the Composio project key as `HYPERBOT_COMPOSIO_API_KEY`. The test reuses the connection metadata in a temporary store and checks that the answer survives reloading the same conversation. The default search checks a unique, nonexistent subject. Set `HYPERBOT_GAIA_LIVE_GMAIL_MATCH=1` to check a prepared message from step 1.
 
+The trusted Composio workflow runs the Chromium Gmail check against a dedicated test mailbox after its initial OAuth consent. Configure `HYPERBOT_COMPOSIO_API_KEY` as a secret and set `HYPERBOT_COMPOSIO_GMAIL_TEST_ACCOUNT_ID`, `HYPERBOT_COMPOSIO_GMAIL_TEST_AUTH_CONFIG_ID`, and `HYPERBOT_COMPOSIO_GMAIL_TEST_USER_ID` as variables for that consented test account. Seed the mailbox with the subject and marker from step 1. In a fresh local store, the test verifies the account through Hyperbot's callback and then runs both a matching and an empty query through the Chat approval card. Nightly reports missing mailbox configuration as skipped. A release candidate requires a successful live Gmail check. The Dashboard E2E report includes JUnit and suite timing. Mismatched callbacks and declined approvals are covered by the deterministic Chromium suite.
+
 
 ## CI coverage
 

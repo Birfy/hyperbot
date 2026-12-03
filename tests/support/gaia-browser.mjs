@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -24,7 +24,8 @@ export const browserGaia = {
 };
 
 export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false, seedMailbox = true,
-  existingGmailDatabase, accessKey = "gaia-browser-fixture-access" } = {}) {
+  existingGmailDatabase, existingGmailAccount, accessKey = "gaia-browser-fixture-access" } = {}) {
+  assert(!(existingGmailDatabase && existingGmailAccount), "Choose one source for the preauthorized Gmail account");
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-gaia-browser-"));
   const tasks = [
     ["Code exercise", browserGaia.code, "invoice-rules.txt"],
@@ -99,6 +100,13 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
       target.close();
     }
   }
+  if (existingGmailAccount) {
+    const schema = new Store(database);
+    try {
+      schema.db.prepare("INSERT INTO users (id, name) VALUES (?, ?) ON CONFLICT(id) DO NOTHING")
+        .run(existingGmailAccount.userId, "Gmail test user");
+    } finally { schema.close(); }
+  }
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${upstream.address().port}`;
   const extension = join(directory, "extension.mjs");
@@ -120,16 +128,18 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_WORKER_TOKEN: workerToken,
     HYPERBOT_PROFILE: profile, HYPERBOT_DB: database, HYPERBOT_PUBLIC_URL: callbackBase,
     HYPERBOT_COMPOSIO_API_KEY: liveMail ? process.env.HYPERBOT_COMPOSIO_API_KEY : "", DEEPSEEK_API_KEY: searchKey,
-    HYPERBOT_COMPOSIO_TOOLKITS: liveMail ? "" : JSON.stringify({ gmail: { authConfigId: "gaia-gmail", tools: { [emailTool]: "read" } } }),
+    HYPERBOT_COMPOSIO_TOOLKITS: liveMail && !existingGmailAccount ? ""
+      : JSON.stringify({ gmail: { authConfigId: existingGmailAccount?.authConfigId ?? "gaia-gmail", tools: { [emailTool]: "read" } } }),
   }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(api.address, token);
   let ownerId;
+  let applicationId;
   let credential = token;
   if (!existingGmailDatabase) {
-    const owner = await admin.createUser("GAIA Browser");
-    ownerId = owner.id;
+    ownerId = existingGmailAccount?.userId ?? (await admin.createUser("GAIA Browser")).id;
     const application = await admin.createApplication("GAIA Browser", ["bots", "connections"]);
-    credential = await admin.issueAppCredential(application.id, owner.id);
+    applicationId = application.id;
+    credential = await admin.issueAppCredential(application.id, ownerId);
   }
   const client = new HyperbotClient(api.address, credential);
   let connectionId;
@@ -142,7 +152,20 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
     await result.body.cancel();
     return result.status;
   }
-  if (!liveMail && seedMailbox) {
+  if (existingGmailAccount) {
+    const { remoteId, authConfigId } = existingGmailAccount;
+    const state = randomBytes(32).toString("base64url");
+    const store = new Store(database);
+    try {
+      store.connections.saveLink(randomUUID(), state, { userId: ownerId, appId: applicationId }, "gmail",
+        authConfigId, remoteId, Date.now() + 60_000);
+    } finally { store.close(); }
+    const callback = new URL("/v1/connections/callback", api.address);
+    callback.search = new URLSearchParams({ hb_state: state, status: "success", connected_account_id: remoteId });
+    const verified = await fetch(callback, { signal: AbortSignal.timeout(15_000), redirect: "error" });
+    await verified.body?.cancel();
+    assert.equal(verified.status, 200, "Hyperbot could not verify the preauthorized test Gmail account");
+  } else if (!liveMail && seedMailbox) {
     const link = await client.connectToolkit("gmail");
     assert.equal(await approveFixtureConnection(), 200);
     ({ connectionId } = await client.connectionLinkStatus(link.id));

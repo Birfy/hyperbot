@@ -12,6 +12,9 @@ on:
       reference_e2e_already_verified:
         type: boolean
         default: false
+      require_live_gmail:
+        type: boolean
+        default: false
     secrets:
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
@@ -31,6 +34,8 @@ jobs:
   connector:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/composio.yml
+    with:
+      require_gmail: ${{ inputs.require_live_gmail == true }}
     secrets:
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
 

@@ -137,7 +137,8 @@ test("Composio Gmail decline resumes the original conversation without reading m
 });
 
 test("Composio Gmail reuses an existing account and reports an empty search", { timeout: 45_000 }, async (t) => {
-  const setup = await startGaiaBrowser(t);
+  const userId = "preauthorized-gmail-fixture";
+  const setup = await startGaiaBrowser(t, { existingGmailAccount: { userId, authConfigId: "gaia-gmail", remoteId: `gaia-mail-${userId}` } });
   const { page, select, send } = await openChat(t, setup);
   await select("Gmail authorization");
   await send('GAIA-GMAIL. subject:"no such message"');
@@ -150,24 +151,43 @@ test("Composio Gmail reuses an existing account and reports an empty search", { 
 });
 
 const existingGmailDatabase = process.env.HYPERBOT_GAIA_LIVE_GMAIL_DB;
+const requireLiveGmail = process.env.HYPERBOT_REQUIRE_GMAIL_LIVE_E2E === "1";
+const liveGmailOnRunner = requireLiveGmail || process.env.HYPERBOT_GMAIL_LIVE_E2E === "1";
+const gmailAccount = {
+  userId: process.env.HYPERBOT_COMPOSIO_GMAIL_TEST_USER_ID?.trim(),
+  authConfigId: process.env.HYPERBOT_COMPOSIO_GMAIL_TEST_AUTH_CONFIG_ID?.trim(),
+  remoteId: process.env.HYPERBOT_COMPOSIO_GMAIL_TEST_ACCOUNT_ID?.trim(),
+};
+const readyForLiveGmail = process.env.HYPERBOT_COMPOSIO_API_KEY?.trim() && Object.values(gmailAccount).every(Boolean);
+const liveGmailUnavailable = "Needs a preauthorized Composio Gmail test mailbox and project credential";
+const liveGmailSkip = existingGmailDatabase || requireLiveGmail || (liveGmailOnRunner && readyForLiveGmail) ? false
+  : liveGmailOnRunner ? liveGmailUnavailable : true;
+
 test("Live Gmail reads through the consented account and resumes the same conversation", {
-  timeout: 55_000, skip: !existingGmailDatabase,
+  timeout: 115_000, skip: liveGmailSkip,
 }, async (t) => {
-  const setup = await startGaiaBrowser(t, { liveMail: true, seedMailbox: false, existingGmailDatabase });
+  assert(existingGmailDatabase || readyForLiveGmail, liveGmailUnavailable);
+  const setup = await startGaiaBrowser(t, { liveMail: true, seedMailbox: false, existingGmailDatabase,
+    existingGmailAccount: existingGmailDatabase ? undefined : gmailAccount });
+  assert((await setup.client.connectorToolkits()).some(({ slug }) => slug === "gmail"), "Gmail is absent from the connector catalog");
   const { page, select, send } = await openChat(t, setup);
   await select("Gmail authorization");
+  async function lookup(subject, expected) {
+    await send(`GAIA-GMAIL. subject:"${subject}"`);
+    const previousConversation = new URL(page.url()).hash;
+    await page.getByRole("button", { name: "Review Gmail access" }).click();
+    const dialog = page.getByRole("dialog", { name: "Gmail through Composio" });
+    await dialog.getByRole("combobox", { name: "Gmail account" }).waitFor();
+    await dialog.getByRole("button", { name: "Search once" }).click();
+    const result = page.getByText(expected, { exact: true });
+    await result.waitFor({ timeout: 25_000 });
+    assert.equal(new URL(page.url()).hash, previousConversation);
+    await page.reload();
+    await result.waitFor();
+    assert.equal(new URL(page.url()).hash, previousConversation);
+  }
   const match = process.env.HYPERBOT_GAIA_LIVE_GMAIL_MATCH === "1";
-  const subject = match ? "Hyperbot Gmail acceptance" : `hyperbot-no-match-${crypto.randomUUID()}`;
-  await send(`GAIA-GMAIL. subject:"${subject}"`);
-  const previousConversation = new URL(page.url()).hash;
-  await page.getByRole("button", { name: "Review Gmail access" }).click();
-  const dialog = page.getByRole("dialog", { name: "Gmail through Composio" });
-  await dialog.getByRole("combobox", { name: "Gmail account" }).waitFor();
-  await dialog.getByRole("button", { name: "Search once" }).click();
-  const result = page.getByText(match ? /^HYPERBOT-CHECK-[A-Z0-9]+$/ : "Gmail returned no matching messages.", { exact: true });
-  await result.waitFor({ timeout: 25_000 });
-  assert.equal(new URL(page.url()).hash, previousConversation);
-  await page.reload();
-  await result.waitFor();
-  assert.equal(new URL(page.url()).hash, previousConversation);
+  if (liveGmailOnRunner || match) await lookup("Hyperbot Gmail acceptance", /^HYPERBOT-CHECK-[A-Z0-9]+$/);
+  if (liveGmailOnRunner) await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  if (liveGmailOnRunner || !match) await lookup(`hyperbot-no-match-${crypto.randomUUID()}`, "Gmail returned no matching messages.");
 });
