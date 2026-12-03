@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: '40 18 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/gaia-nightly.yml
-      - tests/support/publish-gaia-dashboard.py
 
 permissions:
   contents: read
@@ -20,7 +15,7 @@ concurrency:
 jobs:
   gaia:
     name: GAIA 2023 validation with DeepSeek and Chromium
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     env:
       HYPERBOT_GAIA_MODEL_MODE: live
