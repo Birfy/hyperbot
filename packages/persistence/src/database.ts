@@ -1088,3 +1088,33 @@ export function migrateGroupTeamTasks(db: Sqlite): void {
     PRAGMA user_version = 62;
   `));
 }
+
+export function migrateTaskIntermediates(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('artifacts') WHERE name = 'intermediate'")) {
+      db.exec("ALTER TABLE artifacts ADD COLUMN intermediate INTEGER NOT NULL DEFAULT 0 CHECK(intermediate IN (0, 1))");
+    }
+    db.exec("PRAGMA user_version = 63");
+  });
+}
+
+export function migrateStepTiming(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS step_timing (
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('model','tool','worker_reconnect')),
+      step_id TEXT NOT NULL, started_ms INTEGER NOT NULL, finished_ms INTEGER,
+      PRIMARY KEY(run_id, kind, step_id)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS time_tool_start AFTER UPDATE OF status ON tool_calls
+      WHEN NEW.status = 'executing' AND OLD.status = 'ready' BEGIN
+      INSERT INTO step_timing VALUES (NEW.run_id, 'tool', NEW.id, CAST(unixepoch('subsec')*1000 AS INTEGER), NULL);
+    END;
+    CREATE TRIGGER IF NOT EXISTS time_tool_finish AFTER UPDATE OF status ON tool_calls
+      WHEN OLD.status = 'executing' AND NEW.status <> 'executing' BEGIN
+      UPDATE step_timing SET finished_ms = CAST(unixepoch('subsec')*1000 AS INTEGER)
+        WHERE run_id = NEW.run_id AND kind = 'tool' AND step_id = NEW.id;
+    END;
+    PRAGMA user_version = 64;
+  `));
+}

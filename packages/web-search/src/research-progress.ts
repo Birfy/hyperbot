@@ -5,7 +5,8 @@ const maxRuns = 256;
 
 export interface ResearchProgress {
   searches: Map<string, Promise<WebSearchReply>>;
-  pages: Map<string, Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>>;
+  pages: Map<string, Promise<{ status: "ok" | "unavailable"; reason?: string | null; httpStatus?: number | null; url: string; title: string; text: string; truncated: boolean }>>;
+  evidence: Set<string>;
   sources: Set<string>;
   updatedAt: number;
 }
@@ -30,7 +31,7 @@ export class ResearchSessions {
       this.runs.delete(id);
     }
     const progress: ResearchProgress = cached && now - cached.updatedAt <= retentionMs
-      ? cached : { searches: new Map(), pages: new Map(), sources: new Set(), updatedAt: now };
+      ? cached : { searches: new Map(), pages: new Map(), evidence: new Set(), sources: new Set(), updatedAt: now };
     progress.updatedAt = now;
     this.runs.set(runId, progress);
     return progress;

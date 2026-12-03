@@ -72,6 +72,9 @@ export class ModelUsageStore {
     if (!prior || (prior.usage !== null && !isDeepStrictEqual(JSON.parse(prior.usage), usage))) throw new AgentStateConflict();
     if (prior.usage === null) this.db.prepare(`UPDATE agent_model_calls SET usage = ?
       WHERE run_id = ? AND execution_id = ? AND call_id = ?`).run(JSON.stringify(usage), ...identity);
+    if (prior.usage === null) this.db.prepare(`INSERT OR IGNORE INTO step_timing
+      SELECT run_id, 'model', execution_id || '/' || call_id, started_at, ? FROM agent_model_calls
+      WHERE run_id = ? AND execution_id = ? AND call_id = ?`).run(Date.now(), ...identity);
     return null;
   }
 

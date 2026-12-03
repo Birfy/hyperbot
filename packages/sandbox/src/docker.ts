@@ -3,11 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { SandboxRequest, SandboxResult, SandboxRunner } from "./index.js";
+import { outputLimit } from "./output.js";
 import { parsePackages, type SandboxPackages } from "./packages.js";
 
 const exec = promisify(execFile);
 const defaultSandboxImage = "hyperbot-sandbox:python3.12";
-const maxReceipt = 380_000;
 
 async function installedImage(cli: string, image: string, signal?: AbortSignal): Promise<string> {
   const { stdout } = await exec(cli, ["image", "inspect", "--format", "{{.Id}}", image], {
@@ -87,6 +87,9 @@ export async function dockerPythonRunner({ cli = "docker", image = defaultSandbo
 }
 
 function runContainer(cli: string, name: string, input: SandboxRequest, signal: AbortSignal): Promise<SandboxResult> {
+  // Base64 expansion plus JSON-escaped stdout and stderr. The decoded artifact is validated by the plugin.
+  const limit = outputLimit(input.output);
+  const maxReceipt = 4 * Math.ceil(limit / 3) + 48_000;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(24_000)]);
   return new Promise((resolve, reject) => {
     const child = spawn(cli, ["start", "-a", "-i", name], { signal: deadline, stdio: ["pipe", "pipe", "ignore"] });
@@ -105,12 +108,13 @@ function runContainer(cli: string, name: string, input: SandboxRequest, signal: 
         const reply: SandboxResult = JSON.parse(Buffer.concat(output).toString("utf8"));
         if (!["completed", "timed_out"].includes(reply.status) || typeof reply.stdout !== "string"
           || typeof reply.stderr !== "string" || (reply.exitCode !== null && !Number.isInteger(reply.exitCode))
-          || (reply.file !== undefined && typeof reply.file !== "string")) {
+          || (reply.file !== undefined && typeof reply.file !== "string")
+          || (reply.outputSize !== undefined && (!Number.isSafeInteger(reply.outputSize) || reply.outputSize < 0))) {
           throw new Error("Invalid sandbox receipt");
         }
         resolve(reply);
       } catch (error) { reject(error); }
     });
-    child.stdin.end(JSON.stringify(input));
+    child.stdin.end(JSON.stringify({ ...input, outputLimit: limit }));
   });
 }

@@ -36,7 +36,10 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
 
         runtime = worker.JiuwenRuntime("fixture", "", "")
         request = worker.RunRequest(protocol=1, runId="fixture")
-        receipt = await runtime.begin_step(request, handler, None, b"", True)
+        receipt = await runtime.begin_step(request, handler, "step", b"body", True)
+        self.assertIs(await runtime.execution_receipt("fixture", "step"), receipt)
+        self.assertIsNone(await runtime.execution_receipt("other-run", "step"))
+        self.assertIsNone(await runtime.execution_receipt("fixture", "missing"))
         await started.wait()
         reader = asyncio.create_task(receipt.read(0))
         loop = asyncio.get_running_loop()
@@ -49,6 +52,8 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
             finish.set()
             self.assertEqual(await receipt.result(), {"output": "answer"})
             self.assertEqual((await reader)[2], "answer")
+            recovered = await runtime.execution_receipt("fixture", "step")
+            self.assertEqual(await recovered.result(), {"output": "answer"})
 
     async def test_native_model_idle_timeout_after_reasoning_even_with_empty_frames(self):
         config = ModelClientConfig(client_id="stream-idle-fixture", client_provider="OpenAI",

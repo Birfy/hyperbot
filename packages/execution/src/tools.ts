@@ -8,6 +8,12 @@ type LocalTool = { kind: "local"; definition: ToolDefinition; provider: ToolProv
 type RegisteredTool = LocalTool & { validate: ValidateFunction };
 export type ToolOffer = LocalTool | (BoundTool & { kind: "scoped"; provider: ScopedToolProvider; originalBinding?: string });
 
+export function invocationDefinition(offer: ToolOffer, parameters: Record<string, unknown>, runId: string): ToolDefinition {
+  return offer.kind === "local" && offer.definition.effect === "write"
+    && offer.provider.producesIntermediate?.(offer.definition.name, parameters, runId)
+    ? { ...offer.definition, effect: "read" } : offer.definition;
+}
+
 export function sameToolContract(original: ToolDefinition | undefined, current: ToolDefinition): boolean {
   return !!original && original.name === current.name && original.version === current.version
     && original.effect === current.effect && isDeepStrictEqual(original.parameters, current.parameters);

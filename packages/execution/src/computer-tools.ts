@@ -25,10 +25,17 @@ const definitions = [
 ] satisfies ToolDefinition[];
 
 const exportFile = {
-  name: "computer_export_file", version: "1", effect: "write",
-  description: "Copy a completed file from Downloads or Exports on this Bot's desktop to a private task artifact. Provide its relative path, for example Downloads/report.pdf. The user confirms the copy.",
+  name: "computer_export_file", version: "2", effect: "write",
+  description: "Copy a completed file from Downloads or Exports on this Bot's desktop to a private task artifact. Provide its relative path, for example Downloads/report.pdf. Files from Exports/<current run ID>/ are private task intermediates by default. Other paths and explicit conversation delivery require confirmation.",
   parameters: { type: "object", additionalProperties: false, required: ["path"],
-    properties: { path: { type: "string", minLength: 1, maxLength: 512, pattern: "^(Downloads|Exports)/" } } },
+    properties: { path: { type: "string", minLength: 1, maxLength: 512, pattern: "^(Downloads|Exports)/" }, delivery: { enum: ["task", "conversation"] } } },
+} satisfies ToolDefinition;
+
+const readTaskFile = {
+  name: "computer_read_task_file", version: "1", effect: "read",
+  description: "Read a file created in the current computer_shell working directory into this task. Pass its filename, then use the returned artifact ID with read_artifact or sandbox_python.",
+  parameters: { type: "object", additionalProperties: false, required: ["filename"],
+    properties: { filename: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_. ()-]{0,119}$" } } },
 } satisfies ToolDefinition;
 
 const readWindow = {
@@ -40,7 +47,7 @@ const readWindow = {
 
 const stageArtifact = {
   name: "computer_stage_artifact", version: "1", effect: "write",
-  description: "Copy one attached task artifact to this Bot's desktop for opening in a local app. Use the provided artifact ID. The user confirms the copy.",
+  description: "Copy one attached task artifact to this Bot's desktop for opening in a local app. Use the provided artifact ID. Files from Exports/<current run ID>/ are private task intermediates by default. Other paths and explicit conversation delivery require confirmation.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
     properties: { artifact_id: { type: "string", pattern: "^[a-f0-9-]{36}$" } } },
 } satisfies ToolDefinition;
@@ -82,14 +89,21 @@ export class DesktopTools implements ToolProvider {
   }
 
   definitions(): readonly ToolDefinition[] {
-    return [...definitions, ...(this.shell && this.computers.hasShell ? [this.shell.definition] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
+    return [...definitions, ...(this.shell && this.computers.hasShell ? [this.shell.definition, ...(this.computers.canExportFiles ? [readTaskFile] : [])] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
+  }
+
+  producesIntermediate(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): boolean {
+    if (name !== exportFile.name || parameters.delivery === "conversation" || typeof parameters.path !== "string") return false;
+    const parts = parameters.path.split("/");
+    return parts.length >= 3 && parts[0] === "Exports" && parts[1] === runId
+      && parts.slice(2).every(part => !!part && part !== "." && part !== ".." && !/[\\\x00-\x1f\x7f]/.test(part));
   }
 
   timeoutMs(name: string) { return name === this.shell?.definition.name ? this.shell.timeoutMs : undefined; }
 
   supports(name: string): boolean {
-    if (name === this.shell?.definition.name) return this.computers.canUseShell;
+    if (name === this.shell?.definition.name || name === readTaskFile.name) return this.computers.canUseShell;
     return (name !== browserRead.name && name !== browserInput.name) || this.computers.canUseBrowser;
   }
 
@@ -132,12 +146,23 @@ export class DesktopTools implements ToolProvider {
         if (application !== null && !safeDesktopAppName(application)) return { content: "Invalid desktop application name." };
         return { content: await this.computers.readWindow(identity, scope, application, scope.signal) };
       }
+      if (name === readTaskFile.name) {
+        const filename = parameters.filename;
+        if (typeof filename !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_. ()-]{0,119}$/.test(filename)) {
+          return { content: "Invalid task filename." };
+        }
+        const bytes = await this.computers.exportFile(identity, scope, `Exports/${scope.runId}/${filename}`, scope.signal);
+        return { content: "File available for this task.", artifact: {
+          name: filename, bytes, mediaType: mediaType(filename, bytes), intermediate: true,
+        } };
+      }
       if (name === exportFile.name && typeof parameters.path === "string") {
         const path = parameters.path;
         const name = path.split("/").at(-1)?.trim();
         if (!name || name.length > 120 || /[\\\x00-\x1f\x7f]/.test(name)) return { content: "Invalid export filename." };
         const bytes = await this.computers.exportFile(identity, scope, path, scope.signal);
-        return { content: "The desktop file is ready as a private task artifact.", artifact: { name, mediaType: mediaType(name, bytes), bytes } };
+        return { content: "The desktop file is ready as a task artifact.", artifact: { name, mediaType: mediaType(name, bytes), bytes,
+          intermediate: this.producesIntermediate(exportFile.name, parameters, scope.runId) } };
       }
       if (name === stageArtifact.name) {
         const file = this.store.authorizedInputArtifacts(scope.runId).find(({ id }) => id === parameters.artifact_id);
@@ -151,6 +176,10 @@ export class DesktopTools implements ToolProvider {
       return frame ? { content: "Current screen of the assigned Bot computer.", image: frame } : { content: "Desktop input sent." };
     } catch (error) {
       if (error instanceof ComputerError && !(error instanceof ComputerBackendChanged)) {
+        if (error.code === "computer_navigation_unconfirmed") {
+          return { content: JSON.stringify({ status: "navigation_unconfirmed", operation: "open_url",
+            next: "Inspect this Bot's tabs or Downloads to check whether navigation occurred before trying another route." }) };
+        }
         if (error.code === "computer_window_unavailable") {
           return { content: JSON.stringify({ error: error.code,
             message: "No readable application window was found.",

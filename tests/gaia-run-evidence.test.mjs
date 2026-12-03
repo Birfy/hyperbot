@@ -81,3 +81,18 @@ test("batch retrieval telemetry counts each source and preserves individual fail
   assert.deepEqual(result.webReads.fetch_webpage, { ok: 2, unavailable: 1 });
   assert.deepEqual(result.research, { new: 1, repeated: 1, empty: 0, unavailable: 1, budgetExhausted: 0 });
 });
+
+test("official evaluation resolves granted file approvals for the same run and records the receipt", async () => {
+  for (const tool of ["sandbox_python_file", "computer_export_file"]) {
+    const approvals = [];
+    let approved = false;
+    const client = {
+      getRun: async () => ({ state: approved ? "succeeded" : "waiting_user" }),
+      listActions: async () => [{ id: "action", runId: "run", kind: "approval", status: "pending", toolName: tool }],
+      resolveAction: async () => { approved = true; },
+    };
+    assert.equal((await awaitOfficialRun(client, "run", undefined, { computer: true, fileGrants: [tool],
+      onApproval: a => approvals.push(a) })).state, "succeeded");
+    assert.deepEqual(approvals, [{ id: "action", tool }]);
+  }
+});

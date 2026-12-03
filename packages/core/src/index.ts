@@ -18,6 +18,7 @@ export interface ExecutionTarget {
   workerId?: string;
   signal?: AbortSignal;
   nativeResume?: NativeToolResume;
+  onReceiptRecovery?(startedMs: number, finishedMs: number): void;
   onOutput?(text: string, phase?: "opening"): void;
 }
 
@@ -82,7 +83,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readWebpage?(url: string, signal: AbortSignal, extended?: boolean):
-    Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
+    Promise<{ status: "ok" | "unavailable"; reason?: string | null; httpStatus?: number | null; url: string; title: string; text: string; truncated: boolean }>;
   downloadPublicFile?(url: string, signal: AbortSignal):
     Promise<{ status: "ok"; name: string; bytes: Uint8Array } | { status: "webpage" | "too_large" | "unavailable" }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav", bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string, scope?: string):
@@ -212,13 +213,15 @@ export class ToolNotDispatched extends Error {}
 
 export interface ToolResult {
   content: string;
-  artifact?: Pick<Artifact, "name" | "mediaType"> & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
+  artifact?: Pick<Artifact, "name" | "mediaType"> & { intermediate?: boolean } & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;
   image?: Uint8Array;
   imageFallbackContent?: string;
 }
 
 export interface ToolProvider {
+  /** True only when this invocation can produce a private artifact confined to the same run. */
+  producesIntermediate?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): boolean;
   timeoutMs?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): number | undefined;
   /** Stable identity of this implementation within its server extension. */
   readonly implementation?: Readonly<{ id: string; version: string }>;

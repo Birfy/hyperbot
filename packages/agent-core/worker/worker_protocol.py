@@ -163,6 +163,8 @@ class WebpageReadRequest(RunRequest):
 
 
 class WebpageReadReply(RunRequest):
+    reason: Literal["http_status", "timeout", "transport_error", "parse_failed", "unsupported_content", "invalid_source", "unsupported_encoding"] | None = None
+    httpStatus: int | None = Field(default=None, ge=100, le=599)
     status: Literal["ok", "unavailable"]
     url: str = Field(max_length=2048)
     title: str = Field(max_length=160)

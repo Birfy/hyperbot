@@ -4,7 +4,7 @@ const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const researchTools = new Set(["web_search", "fetch_webpage"]);
 const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
 
-export async function awaitOfficialRun(client, id, signal, { computer = false } = {}) {
+export async function awaitOfficialRun(client, id, signal, { computer = false, fileGrants = [], onApproval } = {}) {
   try {
     while (true) {
       signal?.throwIfAborted();
@@ -12,10 +12,16 @@ export async function awaitOfficialRun(client, id, signal, { computer = false } 
       if (terminal.has(run.state)) return run;
       if (!computer && run.state === "waiting_computer") throw new Error(run.state);
       if (run.state === "waiting_user") {
-        const pending = computer && (await client.listActions(id)).find(action => action.status === "pending");
-        if (!pending || pending.runId !== id || pending.kind !== "approval" || pending.toolName !== "computer_stage_artifact"
-          || !pending.inputArtifact?.id || pending.inputArtifact.id !== pending.parameters.artifact_id) throw new Error(run.state);
+        if (!computer && !fileGrants.length) throw new Error(run.state);
+        const pending = (await client.listActions(id)).find(action => action.status === "pending");
+        if (!pending || pending.runId !== id || pending.kind !== "approval") throw new Error(run.state);
+        const stage = computer && pending.toolName === "computer_stage_artifact"
+          && pending.inputArtifact?.id && pending.inputArtifact.id === pending.parameters.artifact_id;
+        const file = fileGrants.includes(pending.toolName) && (pending.toolName === "sandbox_python_file"
+          || (computer && pending.toolName === "computer_export_file"));
+        if (!stage && !file) throw new Error(run.state);
         await client.resolveAction(pending.id, { decision: "approve" });
+        onApproval?.({ id: pending.id, tool: pending.toolName });
       }
       await sleep(500, undefined, { signal });
     }

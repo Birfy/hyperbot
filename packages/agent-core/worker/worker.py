@@ -195,6 +195,11 @@ class JiuwenRuntime:
             if len(models) >= 128:
                 break
 
+    async def execution_receipt(self, run_id, execution_id):
+        await self.prune()
+        receipt = self.receipts.get(execution_id)
+        return receipt if receipt and receipt.run_id == run_id else None
+
     async def begin_step(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes, streaming: bool):
         await self.prune()
         run_id = request.runId
@@ -256,7 +261,7 @@ class JiuwenRuntime:
                 " If an action reveals no new evidence, change the approach instead of repeating it."
             )
             if "sandbox_bash" in offered:
-                system += " Use sandbox_bash for command-line tasks. Avoid driving a terminal with desktop keystrokes."
+                system += " Use the offline sandbox for local data, attachments and calculations. For public HTTP APIs or paginated downloads that need code, use computer_shell when offered. Reserve GUI input for evidence that genuinely requires interaction."
         delegate = offered.get("delegate")
         if delegate:
             recipient = delegate.parameters.get("properties", {}).get("bot_id", {})
@@ -302,10 +307,13 @@ class JiuwenRuntime:
             system += " Match the requested format. For value-only replies, the entire message is the value."
         else:
             system += (
-                "\n\nFollow the user's or task's requested delivery format, including any requested explanation."
-                " For a value-only reply, use tools silently. Once ready, write the value once as the entire visible"
-                " message. Keep verification notes, lead-ins, labels and Markdown out of that reply."
-                " Preserve the requested scale, precision, spelling and separators."
+                "\n\nUse the user's requested deliverable to choose the final format. For research reports give"
+                " supporting sources. When a question asks for a single field or list, send only that field"
+                " in its requested units, spelling, precision and order. Omit labels, calculations and citations"
+                " unless asked. Tool results supply evidence; they do not choose the final format."
+                " A field-only response is pasted verbatim into a form: write the raw value with no Markdown."
+                " Do all checking before the visible reply; never append a separate explanation or sources after the value."
+                " When the user requests reasoning or citations, include them in the requested deliverable."
             )
         query = request.input
         group_history = None if native_group else request.groupHistory
@@ -473,6 +481,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/mcp-discover-resources": (McpResourceDiscoverRequest, None),
             "/internal/v1/mcp-read-resource": (McpResourceReadRequest, None),
+            "/internal/v1/execution-receipt": (RunRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
@@ -505,6 +514,16 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
+            if self.path == "/internal/v1/execution-receipt":
+                if not execution_id or not worker_id:
+                    self.send_error_reply(400, "missing_execution_binding")
+                    return
+                receipt = self.await_worker(self.runtime.execution_receipt(request.runId, execution_id), 2)
+                if receipt is None:
+                    self.send_error_reply(404, "receipt_unavailable")
+                    return
+                self.send_stream(receipt, request.runId, execution_id, heartbeat=True)
+                return
             if isinstance(request, CompactContextRequest):
                 from context_compaction import PROCESSOR, compact_history
                 native = compact_history(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)

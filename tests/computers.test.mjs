@@ -84,7 +84,7 @@ test("the Computer plugin manages isolated desktops and recovers an unavailable 
 
 async function host(t, runtime, options) {
   const store = new Store(":memory:");
-  const backend = new FixtureDesktop();
+  const backend = options?.backend ?? new FixtureDesktop();
   const computers = new ComputerManager(store, backend, options?.limit, options?.idleMs, options?.clock);
   const app = await createDesktopTestApi({ store, computers, runtime, token: ownerToken, memories: store,
     compressor: new RecentTurns(), retriever: new KeywordMemories(),
@@ -104,6 +104,51 @@ async function pendingAction(client, id, kind = "takeover") {
     await sleep(35, undefined, { signal });
   }
 }
+
+test("lost browser navigation receipts reconcile by observation without replaying input", async (t) => {
+  const url = "https://example.test/article";
+  const tab = { tab_id: "a".repeat(32), url };
+  const calls = [];
+  let visible = true;
+  const backend = new FixtureDesktop();
+  backend.browser = async (_id, action) => {
+    calls.push(action.operation);
+    if (action.operation === "tabs") return JSON.stringify(visible ? [tab] : []);
+    throw new Error("Receipt lost");
+  };
+  backend.input = async (_id, input) => { calls.push(input.type); throw new Error("Receipt lost"); };
+  const runtime = {
+    async execute(request) {
+      const legacy = request.input === "open_url";
+      const operation = request.input === "click" ? "click" : "open";
+      const parameters = legacy ? { type: "open_url", url } : operation === "open" ? { operation, url }
+        : { operation, tab_id: tab.tab_id, expected_url: url, role: "link", name: "Article" };
+      return { protocol: 1, runId: request.runId, continuation: "inspect-result", tools: [{
+        name: legacy ? "computer_input" : "computer_browser_input", interruptId: "navigation", callId: "attempt", parameters,
+      }] };
+    },
+    async resume(runId, _continuation, replies) {
+      return { protocol: 1, runId, output: replies[0].content };
+    },
+  };
+  const { client } = await host(t, runtime, { backend });
+  const bot = await client.createBot("Navigation", "Use the assigned desktop.");
+  for (const name of ["computer_browser_input", "computer_input"]) await client.setBotTool(bot.id, name, true);
+  async function run(label) {
+    const run = await client.createRun(bot.id, label, randomUUID());
+    return client.waitForRun(run.id, undefined, AbortSignal.timeout(6000));
+  }
+  const observed = JSON.parse((await run("open")).output);
+  assert.equal(observed.status, "navigation_unconfirmed");
+  assert.equal(observed.observed_tab_id, tab.tab_id);
+  visible = false;
+  const missing = JSON.parse((await run("no matching tab")).output);
+  assert.equal(missing.status, "navigation_unconfirmed");
+  assert.equal(missing.observed_tab_id, undefined);
+  assert.equal(JSON.parse((await run("open_url")).output).status, "navigation_unconfirmed");
+  assert.equal((await run("click")).error, "tool_outcome_unknown");
+  assert.deepEqual(calls, ["open", "tabs", "open", "tabs", "open_url", "click"]);
+});
 
 test("desktop contention parks the original tool without holding a model slot or repeating input", { timeout: 20_000 }, async (t) => {
   const modelCalls = [];

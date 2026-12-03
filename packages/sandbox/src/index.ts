@@ -1,7 +1,9 @@
 import type { ToolDefinition } from "@hyperbot/contracts";
 import { toolServices, type ToolProvider } from "@hyperbot/core";
+import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { persistenceServices } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { defaultOutputBytes, outputLimit } from "./output.js";
 import { dockerPythonRunner } from "./docker.js";
 import { packageParameter, parsePackages, type SandboxPackages } from "./packages.js";
 
@@ -19,6 +21,7 @@ export interface SandboxResult {
   stdout: string;
   stderr: string;
   file?: string;
+  outputSize?: number;
 }
 
 export interface SandboxRunner {
@@ -31,15 +34,14 @@ export interface SandboxRunner {
 export const sandboxRunnerService = pluginService<SandboxRunner>("task-sandbox-runner");
 export { hasDefaultSandboxImage } from "./docker.js";
 const maxCombinedInput = 16 * 1024 * 1024;
-const maxOutput = 256 * 1024;
 const inputs = { type: "array", maxItems: 8, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 128 } };
 const code = { type: "string", minLength: 1, maxLength: 12_000 };
 const filename = "[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}";
 const outputName = new RegExp(`^${filename}$`);
 const calculate = {
-  name: "sandbox_python", version: "1", effect: "read",
-  description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. Networking is unavailable.",
-  parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
+  name: "sandbox_python", version: "3", effect: "read",
+  description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. To inspect a derived file in a later step, set intermediate_filename and write output/<that name>. The artifact ID is private to this task. PNG, JPEG and WebP files can be up to 8 MiB. For larger images crop to the relevant region or reduce the image size. Networking is unavailable.",
+  parameters: { type: "object", properties: { code, artifact_ids: inputs, intermediate_filename: { type: "string", pattern: "^" + filename + "$" } }, required: ["code"], additionalProperties: false },
 } satisfies ToolDefinition;
 const shell = {
   name: "sandbox_bash", version: "1", effect: "read",
@@ -48,8 +50,8 @@ const shell = {
 } satisfies ToolDefinition;
 const exportFile = {
   name: "sandbox_python_file", version: "1", effect: "write",
-  description: "With approval, run Python in an isolated task sandbox and deliver one generated file. Read scoped files in inputs/ and write the requested filename under output/.",
-  parameters: { type: "object", properties: { code, artifact_ids: inputs, filename: { type: "string", pattern: `^${filename}$` } },
+  description: "Generate a file with Python. Write output/<filename>. By default the returned artifact ID is private to this task for further analysis. Set delivery to conversation only when the user requested a downloadable file; that delivery requires approval.",
+  parameters: { type: "object", properties: { code, artifact_ids: inputs, filename: { type: "string", pattern: "^" + filename + "$" }, delivery: { enum: ["task", "conversation"] } },
     required: ["code", "filename"], additionalProperties: false },
 } satisfies ToolDefinition;
 
@@ -93,12 +95,13 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
       const provider: ToolProvider = {
         implementation: { id: runner.id, version: "1" },
         timeoutMs,
+        producesIntermediate: (name, parameters) => name === exportFile.name && parameters.delivery !== "conversation",
         definitions: () => defaultReadTools ? [fileTool] : [...readTools, fileTool],
         async execute(name, parameters, { runId, signal }) {
           signal.throwIfAborted();
-          const output = name === exportFile.name ? parameters.filename : undefined;
+          const output = name === exportFile.name ? parameters.filename : name === calculate.name ? parameters.intermediate_filename : undefined;
           if (typeof parameters.code !== "string" || parameters.code.length > 12_000
-            || (name === exportFile.name && (typeof output !== "string" || !outputName.test(output)))) {
+            || ((name === exportFile.name || output !== undefined) && (typeof output !== "string" || !outputName.test(output)))) {
             return { content: JSON.stringify({ status: "invalid_request" }) };
           }
           const packages = parameters.packages === undefined && runner.supportsPackages
@@ -111,7 +114,7 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             || ids.some(id => typeof id !== "string")) {
             return { content: JSON.stringify({ status: "invalid_artifact_ids" }) };
           }
-          const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true)];
+          const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true, true)];
           const staged: SandboxRequest["inputs"] = [];
           let bytes = 0;
           for (const id of ids) {
@@ -125,19 +128,25 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             staged.push({ name: `${staged.length + 1}-${safe}`, data: Buffer.from(data).toString("base64") });
           }
           try {
-            const { file, ...result } = await runner.run({
+            const { file, outputSize, ...result } = await runner.run({
               code: parameters.code, inputs: staged, ...(packages && { packages }), ...(name === shell.name && { language: "bash" as const }),
               ...(typeof output === "string" && { output }),
             }, signal);
             const receipt = { ...result, inputs: staged.map(item => item.name),
               ...(packages && result.status !== "package_install_failed" && { installedPackages: packages }) };
             const content = JSON.stringify(receipt);
-            if (typeof output === "string" && file !== undefined && result.status === "completed" && result.exitCode === 0) {
-              const data = Buffer.from(file, "base64");
-              if (data.length <= maxOutput) return { content, artifact: { name: output, mediaType: "application/octet-stream", bytes: data } };
-            }
-            return { content: typeof output === "string" && result.exitCode === 0
-              ? JSON.stringify({ ...receipt, status: "output_unavailable" }) : content };
+            if (typeof output !== "string" || result.status !== "completed" || result.exitCode !== 0) return { content };
+            const data = file === undefined ? undefined : Buffer.from(file, "base64");
+            const image = data && imageMediaType(data);
+            const limit = data && !image ? defaultOutputBytes : outputLimit(output);
+            const size = data?.byteLength ?? outputSize;
+            if (size !== undefined && size > limit) return { content: JSON.stringify({ ...receipt,
+              status: "output_too_large", size_bytes: size, limit_bytes: limit,
+              next: "Create a smaller file in output/. For a photo, crop the region of interest or save it as JPEG and set the matching filename." }) };
+            if (!data) return { content: JSON.stringify({ ...receipt, status: "output_unavailable",
+              next: "Write a regular file under output/ with the exact requested filename." }) };
+            return { content, artifact: { name: output, mediaType: image || "application/octet-stream", bytes: data,
+              ...((name === calculate.name || parameters.delivery !== "conversation") && { intermediate: true }) } };
           } catch {
             signal.throwIfAborted();
             return { content: JSON.stringify({ status: "sandbox_unavailable" }) };
