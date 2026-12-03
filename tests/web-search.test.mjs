@@ -274,6 +274,7 @@ test("the published DSH tool merges native DeepSeek searches and renders results
   const out = await tool.execute("web_search", { queries: ["alpha", "beta", "alpha"] }, scope);
   assert.deepEqual(queries.sort(), ["alpha", "beta"]);
   assert.match(out.content, /^External web content/);
+  assert.doesNotMatch(out.content, /Cite the relevant URLs/);
   assert.match(out.content, /https:\/\/example\.org\/beta/);
 });
 

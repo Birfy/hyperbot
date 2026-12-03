@@ -22,7 +22,8 @@ export function registerSearch(search, structuredQueryLimit) {
       const args = { queries };
       const result = await tool.execute(args, { signal });
       const rendered = tool.output.render(args, result).map(block => block.text).join("\n");
-      return { result, rendered };
+      // Source links remain in the native rendering. Hyperbot owns the reply-format instruction.
+      return { result, rendered: rendered.replace(/\n+Cite the relevant URLs above as markdown links in your answer\.\s*$/, "") };
     },
   };
 }
