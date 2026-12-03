@@ -8,7 +8,7 @@ import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
-import { sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
+import { invocationDefinition, sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
@@ -398,7 +398,7 @@ export class Queue {
       const offer = prepared?.tools.get(call.name);
       const definition = offer && !prepared?.hooks?.deniedTools.includes(call.name) && current.some((tool) => sameToolContract(offer.definition, tool.definition)
         && tool.binding === offer.binding)
-        && this.registry.valid(offer, call.parameters) ? offer.definition : undefined;
+        && this.registry.valid(offer, call.parameters) ? invocationDefinition(offer, call.parameters, run.id) : undefined;
       if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
       return { ...call, definition, binding: definition ? offer?.binding : undefined };
     });
@@ -653,10 +653,13 @@ export class Queue {
     if (prepared?.hooks?.deniedTools.includes(call.name)) return undefined;
     const original = prepared?.tools.get(call.name);
     if (!original || original.definition.version !== call.version
-      || (call.effect !== null && original.definition.effect !== call.effect)
+      || (call.effect !== null && invocationDefinition(original, call.parameters, run.id).effect !== call.effect)
       || (original.binding ?? null) !== call.binding) return undefined;
-    return this.currentTools(run).find(({ definition, binding }) =>
+    const current = this.currentTools(run).find(({ definition, binding }) =>
       sameToolContract(original.definition, definition) && binding === original.binding);
+    if (!current) return undefined;
+    const definition = invocationDefinition(current, call.parameters, run.id);
+    return call.effect === null || definition.effect === call.effect ? { ...current, definition } : undefined;
   }
 
   private async executeTool(run: ClaimedRun, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {

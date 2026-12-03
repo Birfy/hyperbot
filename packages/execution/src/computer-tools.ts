@@ -25,10 +25,10 @@ const definitions = [
 ] satisfies ToolDefinition[];
 
 const exportFile = {
-  name: "computer_export_file", version: "1", effect: "write",
-  description: "Copy a completed file from Downloads or Exports on this Bot's desktop to a private task artifact. Provide its relative path, for example Downloads/report.pdf. The user confirms the copy.",
+  name: "computer_export_file", version: "2", effect: "write",
+  description: "Copy a completed file from Downloads or Exports on this Bot's desktop to a private task artifact. Provide its relative path, for example Downloads/report.pdf. Files from Exports/<current run ID>/ are private task intermediates by default. Other paths and explicit conversation delivery require confirmation.",
   parameters: { type: "object", additionalProperties: false, required: ["path"],
-    properties: { path: { type: "string", minLength: 1, maxLength: 512, pattern: "^(Downloads|Exports)/" } } },
+    properties: { path: { type: "string", minLength: 1, maxLength: 512, pattern: "^(Downloads|Exports)/" }, delivery: { enum: ["task", "conversation"] } } },
 } satisfies ToolDefinition;
 
 const readTaskFile = {
@@ -47,7 +47,7 @@ const readWindow = {
 
 const stageArtifact = {
   name: "computer_stage_artifact", version: "1", effect: "write",
-  description: "Copy one attached task artifact to this Bot's desktop for opening in a local app. Use the provided artifact ID. The user confirms the copy.",
+  description: "Copy one attached task artifact to this Bot's desktop for opening in a local app. Use the provided artifact ID. Files from Exports/<current run ID>/ are private task intermediates by default. Other paths and explicit conversation delivery require confirmation.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
     properties: { artifact_id: { type: "string", pattern: "^[a-f0-9-]{36}$" } } },
 } satisfies ToolDefinition;
@@ -91,6 +91,13 @@ export class DesktopTools implements ToolProvider {
   definitions(): readonly ToolDefinition[] {
     return [...definitions, ...(this.shell && this.computers.hasShell ? [this.shell.definition, ...(this.computers.canExportFiles ? [readTaskFile] : [])] : []), ...(this.computers.canReadWindow ? [readWindow] : []), ...(this.computers.canExportFiles ? [exportFile] : []),
       ...(this.computers.canStageArtifacts ? [stageArtifact] : []), ...(this.computers.hasBrowser ? [browserRead, browserInput] : [])];
+  }
+
+  producesIntermediate(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): boolean {
+    if (name !== exportFile.name || parameters.delivery === "conversation" || typeof parameters.path !== "string") return false;
+    const parts = parameters.path.split("/");
+    return parts.length >= 3 && parts[0] === "Exports" && parts[1] === runId
+      && parts.slice(2).every(part => !!part && part !== "." && part !== ".." && !/[\\\x00-\x1f\x7f]/.test(part));
   }
 
   timeoutMs(name: string) { return name === this.shell?.definition.name ? this.shell.timeoutMs : undefined; }
@@ -154,7 +161,8 @@ export class DesktopTools implements ToolProvider {
         const name = path.split("/").at(-1)?.trim();
         if (!name || name.length > 120 || /[\\\x00-\x1f\x7f]/.test(name)) return { content: "Invalid export filename." };
         const bytes = await this.computers.exportFile(identity, scope, path, scope.signal);
-        return { content: "The desktop file is ready as a private task artifact.", artifact: { name, mediaType: mediaType(name, bytes), bytes } };
+        return { content: "The desktop file is ready as a task artifact.", artifact: { name, mediaType: mediaType(name, bytes), bytes,
+          intermediate: this.producesIntermediate(exportFile.name, parameters, scope.runId) } };
       }
       if (name === stageArtifact.name) {
         const file = this.store.authorizedInputArtifacts(scope.runId).find(({ id }) => id === parameters.artifact_id);

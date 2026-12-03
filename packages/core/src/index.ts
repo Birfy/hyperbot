@@ -220,6 +220,8 @@ export interface ToolResult {
 }
 
 export interface ToolProvider {
+  /** True only when this invocation can produce a private artifact confined to the same run. */
+  producesIntermediate?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): boolean;
   timeoutMs?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): number | undefined;
   /** Stable identity of this implementation within its server extension. */
   readonly implementation?: Readonly<{ id: string; version: string }>;

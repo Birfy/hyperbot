@@ -70,6 +70,9 @@ test("sandbox tools stage only authorized input, and file delivery uses a write 
   assert.equal(tools.definitions().find(tool => tool.name === "sandbox_python_file").effect, "write");
   const exported = await tools.execute("sandbox_python_file", { code: "save()", filename: "result.txt" }, scope);
   assert.equal(exported.artifact.name, "result.txt");
+  assert.equal(exported.artifact.intermediate, true);
+  assert.equal(tools.producesIntermediate("sandbox_python_file", {}), true);
+  assert.equal(tools.producesIntermediate("sandbox_python_file", { delivery: "conversation" }), false);
   assert.equal(Buffer.from(exported.artifact.bytes).toString(), "answer");
 });
 
@@ -103,7 +106,7 @@ test("sandbox rejects malformed input and never publishes failed, missing or exc
   await check("sandbox_python", { code: "x", artifact_ids: [input, input] }, "invalid_artifact_ids");
   await check("sandbox_python_file", { code: "x", filename: "../out" }, "invalid_request");
   assert.deepEqual(calls, []);
-  for (const [code, status] of [["failed", "completed"], ["missing", "output_unavailable"], ["excessive", "output_unavailable"],
+  for (const [code, status] of [["failed", "completed"], ["missing", "output_unavailable"], ["excessive", "output_too_large"],
     ["timeout", "timed_out"], ["unavailable", "sandbox_unavailable"]]) {
     await check("sandbox_python_file", { code, filename: "result.txt" }, status);
   }
@@ -229,4 +232,31 @@ test("intermediate artifacts stay within the task through delivery and lookup", 
   assert.deepEqual(store.tools.artifacts(mine.id, true), []);
   assert.equal(store.tools.artifact(id), undefined);
   assert.equal(store.tools.publishArtifact(id), false);
+});
+
+test("a real sandbox returns a large private photo and reports the decoded limit for an oversized PNG", {
+  timeout: 100_000, skip: process.env.HYPERBOT_TEST_REAL_SANDBOX !== "1",
+}, async t => {
+  const tools = await provider(t, dockerPythonSandboxPlugin({ cli: process.env.HYPERBOT_DOCKER_COMMAND }));
+  const run = async n => tools.execute("sandbox_python_file", { filename: "crop.png", code: [
+    "import os, struct, zlib",
+    "from pathlib import Path",
+    "n = " + n,
+    "def chunk(tag, data):",
+    "    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag+data))",
+    "pixels = b''.join(b'\\x00' + os.urandom(3*n) for _ in range(n))",
+    "header = struct.pack('>IIBBBBB', n, n, 8, 2, 0, 0, 0)",
+    "Path('output/crop.png').write_bytes(bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))",
+  ].join("\n") }, { ...scope, signal: AbortSignal.timeout(40_000) });
+  const image = await run(750);
+  assert.ok(image.artifact, image.content);
+  assert.equal(image.artifact.mediaType, "image/png");
+  assert.equal(image.artifact.intermediate, true);
+  assert(image.artifact.bytes.byteLength > 1024*1024);
+  const large = await run(1750);
+  assert.equal(large.artifact, undefined);
+  const receipt = JSON.parse(large.content);
+  assert.equal(receipt.status, "output_too_large");
+  assert.equal(receipt.limit_bytes, 8*1024*1024);
+  assert(receipt.size_bytes > receipt.limit_bytes);
 });

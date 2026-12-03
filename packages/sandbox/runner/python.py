@@ -13,7 +13,6 @@ import sys
 ROOT = Path("/work")
 INPUTS = ROOT / "inputs"
 OUTPUT = ROOT / "output"
-OUTPUT_LIMIT = 256 * 1024
 filename = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}\Z")
 
 
@@ -57,8 +56,14 @@ def main():
                 options = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                 with os.fdopen(os.open(name, options, dir_fd=directory), "rb") as file:
                     details = os.fstat(file.fileno())
-                    if stat.S_ISREG(details.st_mode) and details.st_size <= OUTPUT_LIMIT:
-                        result["file"] = base64.b64encode(file.read(OUTPUT_LIMIT)).decode("ascii")
+                    if stat.S_ISREG(details.st_mode) and details.st_nlink == 1:
+                        limit = request["outputLimit"]
+                        result["outputSize"] = details.st_size
+                        if details.st_size <= limit:
+                            data = file.read(limit + 1)
+                            result["outputSize"] = len(data)
+                            if len(data) <= limit:
+                                result["file"] = base64.b64encode(data).decode("ascii")
             finally:
                 os.close(directory)
         except OSError:
