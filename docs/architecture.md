@@ -116,7 +116,11 @@ The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentA
 
 Queued jobs keep their IDs after restart. The server resumes a dispatched attempt when it has a committed result or a compatible checkpoint. If the API restarts during a stream and the attempt has neither, the server records the interruption, clears the preview, and keeps both events available to the SDK from its prior cursor. After committing that state, startup asks the Worker to cancel the original execution ID. A process-local continuation becomes unavailable when its worker exits. A write or desktop operation with an unknown result is recorded for verification. Inspect the external result before taking another action.
 
+`runSummary` exposes an interrupted external write as `tool_outcome_unknown` with failure stage `tool`. Chat displays that the tool outcome needs verification. The original owner can replay an identical approval and recover its receipt. A completed run can also have pending group delivery receipts. The owner can retry those receipts after restart, and duplicate requests return the same published result. The SDK's live run feed exposes the updated delivery status. [Interrupted write test](../tests/persistent-agent.test.mjs) · [Concurrent approval and delivery test](../tests/handoff.test.mjs)
+
 SQLite stores metadata, leases, messages, and events. Artifacts use separate byte storage with a digest. A desktop profile is stored in its own volume. See [operations](operations.md) for backups and [extensions](extensions.md) for alternative providers.
+
+Recovery checks in PR CI open a v1 database with the current SDK, replay its persisted run and event cursor, and check access from a separate application. The storage migration tests restore a paused task into a profile with new memory and artifact providers and complete its original approval. When a replacement changes a tool contract or identity, the saved approval closes with `continuation_unavailable`. [Legacy data replay](../tests/headless.test.mjs) · [Storage migration](../tests/storage-migration.test.mjs) · [Provider compatibility](../tests/server-extension.test.mjs)
 
 ### Agent Core boundary checks
 

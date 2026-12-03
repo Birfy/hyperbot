@@ -524,10 +524,20 @@ test("native approval and attachment access are rechecked after a cold Worker an
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "review.sqlite");
   const requests = [];
+  const externalWrites = [];
+  const writeReceived = Promise.withResolvers();
+  const sendReceipt = Promise.withResolvers();
   const model = await listen(t, createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) parts.push(part);
     const body = JSON.parse(Buffer.concat(parts));
+    if (request.method === "POST" && request.url === "/fixture-report") {
+      externalWrites.push(body);
+      writeReceived.resolve();
+      await sendReceipt.promise;
+      response.writeHead(200).end("Recorded.");
+      return;
+    }
     requests.push(body);
     const tools = new Set(body.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id));
     const call = (id, name, parameters) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function",
@@ -536,8 +546,11 @@ test("native approval and attachment access are rechecked after a cold Worker an
       && typeof content === "string" && content.startsWith("{"));
     const context = user && JSON.parse(user.content);
     const materials = context?.input_artifacts;
+    const input = context?.current_request ?? body.messages.findLast(({ role }) => role === "user")?.content;
     let message = { role: "assistant", content: "The file was delivered." };
-    if (materials?.length) {
+    if (input === "Submit the external report") {
+      if (!tools.has("external-report")) message = call("external-report", "record_external_report", {});
+    } else if (materials?.length) {
       const result = body.messages.find(({ tool_call_id }) => tool_call_id === "read-note");
       if (!result) message = call("read-note", "read_artifact", { artifact_id: materials[0].id });
       else if (context.current_request === "Read the shared file, then pause" && !tools.has("confirm-shared-note")) {
@@ -548,7 +561,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
     } else if (!tools.has("save-note")) message = call("save-note", "save_text_artifact", { name: "Memo.md", text: "# Confirmed text\n", format: "markdown" });
     else if (!tools.has("ask-size")) message = call("ask-size", "ask_user", { question: "What format should the report use?", options: ["Detailed", "Concise"] });
     modelReply(response, body, message, { id: `tool-native-${requests.length}`, model: "persistent-tools-fixture" });
-  }));
+  }), sendReceipt.resolve);
   const apiToken = "native-tools-base-key-local";
   const workerToken = "native-tools-worker-key-local";
   const startWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
@@ -581,9 +594,27 @@ test("native approval and attachment access are rechecked after a cold Worker an
       response.end();
     } catch { response.destroy(); }
   }), releaseResume.resolve);
+  const extension = join(directory, "external-write.mjs");
+  await writeFile(extension, `
+    const port = { id: "registered-tools" };
+    export default { apiVersion: 1, id: "external-write-fixture", version: "1", plugins: [{
+      id: "record-external-report", version: "1", contributes: [port], activate(host) {
+        host.contribute(port, {
+          definitions: () => [{ name: "record_external_report", version: "1", effect: "write",
+            description: "Submit an external report.", parameters: { type: "object", additionalProperties: false } }],
+          async execute(_name, _parameters, { runId, signal }) {
+            const response = await fetch(${JSON.stringify(`${model}/fixture-report`)}, {
+              method: "POST", body: JSON.stringify({ runId }), signal,
+            });
+            return { content: await response.text() };
+          },
+        });
+      },
+    }] };
+  `);
   const startHost = async (disabled = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: proxy,
-    HYPERBOT_DB: dbPath, HYPERBOT_PROFILE: await writeProfile(dirname(dbPath), [], disabled ? disabled.split(",") : []),
+    HYPERBOT_DB: dbPath, HYPERBOT_PROFILE: await writeProfile(dirname(dbPath), [extension], disabled ? disabled.split(",") : []),
   }, "Hyperbot API listening at ");
 
   let host = await startHost();
@@ -649,26 +680,42 @@ test("native approval and attachment access are rechecked after a cold Worker an
   assert.deepEqual(last.map(({ tool_call_id }) => tool_call_id), ["save-note", "ask-size"]);
   assert.equal(last[1].content, "Concise");
 
-  const uncertain = await client.createRun(bot.id, "Save another memo", randomUUID());
+  await client.setBotTool(bot.id, "record_external_report", true);
+  const uncertain = await client.createRun(bot.id, "Submit the external report", randomUUID());
   const uncertainWrite = await actionOf("approval", uncertain.id);
-  const killed = once(host.child, "exit");
+  assert.equal(uncertainWrite.toolName, "record_external_report");
+  assert.deepEqual(externalWrites, []);
+  const externalApproval = await client.resolveAction(uncertainWrite.id, { decision: "approve" });
+  await Promise.race([writeReceived.promise, sleep(8_000, undefined, { ref: false })
+    .then(() => assert.fail("The approved external report did not reach the fixture"))]);
+  let resolutionSeen = false;
+  let cursor;
+  for await (const event of client.events(uncertain.id, 0, AbortSignal.timeout(8_000))) {
+    if (event.type === "action.resolved" && event.actionId === uncertainWrite.id) resolutionSeen = true;
+    if (resolutionSeen && event.type === "run.state_changed" && event.state === "running") {
+      cursor = event.id;
+      break;
+    }
+  }
+  assert(cursor);
+  const killed = once(host.child, "exit", { signal: AbortSignal.timeout(8_000) });
   host.child.kill("SIGKILL");
-  await killed;
-  // Inject the durable boundary after claiming a write and before receiving its result.
-  const injection = new DatabaseSync(dbPath);
-  try {
-    injection.exec("BEGIN IMMEDIATE");
-    injection.prepare("UPDATE action_requests SET status = 'approved', resolution = ? WHERE id = ?")
-      .run(JSON.stringify({ decision: "approve" }), uncertainWrite.id);
-    injection.prepare("UPDATE tool_calls SET status = 'executing' WHERE id = ?").run(uncertainWrite.id);
-    injection.exec("COMMIT");
-  } finally { injection.close(); }
+  assert.deepEqual(await killed, [null, "SIGKILL"]);
+  sendReceipt.resolve();
+  await stop(worker.child);
+  worker = await startWorker();
   host = await startHost();
   client = new HyperbotClient(host.address, apiToken);
-  const interrupted = await client.getRun(uncertain.id);
-  assert.equal(interrupted.state, "interrupted");
-  assert.equal(interrupted.error, "tool_outcome_unknown");
-  assert.deepEqual(await client.listArtifacts(uncertain.id), []);
+  const verifyUncertainWrite = async () => {
+    const { run: result, failureStage } = await client.runSummary(uncertain.id);
+    assert.deepEqual([result.state, result.error, failureStage], ["interrupted", "tool_outcome_unknown", "tool"]);
+    assert.deepEqual(await client.resolveAction(uncertainWrite.id, { decision: "approve" }), externalApproval);
+    assert.deepEqual(await client.listArtifacts(uncertain.id), []);
+    const terminal = await Array.fromAsync(client.events(uncertain.id, cursor, AbortSignal.timeout(5_000)));
+    assert.deepEqual(terminal.map(({ state, error }) => [state, error]), [["interrupted", "tool_outcome_unknown"]]);
+    assert.deepEqual(externalWrites, [{ runId: uncertain.id }]);
+  };
+  await verifyUncertainWrite();
   assert.equal(requests.length, 4);
 
   const parked = await client.createRun(bot.id, "Waiting for approval for a disabled module", randomUUID());
@@ -676,6 +723,7 @@ test("native approval and attachment access are rechecked after a cold Worker an
   await stop(host.child);
   host = await startHost("local-tools");
   client = new HyperbotClient(host.address, apiToken);
+  await verifyUncertainWrite();
   const closed = await client.getRun(parked.id);
   assert.deepEqual([closed.state, closed.error], ["interrupted", "continuation_unavailable"]);
   await assert.rejects(client.resolveAction(parkedWrite.id, { decision: "approve" }), { status: 409 });
