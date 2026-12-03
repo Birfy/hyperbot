@@ -68,7 +68,7 @@ export const agentHostReplySchemas = {
 export interface WorkerMessages {
   RunRequest: RunEnvelope;
   WebpageReadRequest: RunEnvelope & { url: string; extended?: boolean };
-  WebpageReadReply: RunEnvelope & { status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean };
+  WebpageReadReply: RunEnvelope & { status: "ok" | "unavailable"; reason?: string | null; httpStatus?: number | null; url: string; title: string; text: string; truncated: boolean };
   ExecutionRequest: ExecutionRequest;
   ToolDefinition: ToolDefinition;
   Continuation: Continuation;

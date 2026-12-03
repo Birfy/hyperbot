@@ -83,7 +83,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readWebpage?(url: string, signal: AbortSignal, extended?: boolean):
-    Promise<{ status: "ok" | "unavailable"; url: string; title: string; text: string; truncated: boolean }>;
+    Promise<{ status: "ok" | "unavailable"; reason?: string | null; httpStatus?: number | null; url: string; title: string; text: string; truncated: boolean }>;
   downloadPublicFile?(url: string, signal: AbortSignal):
     Promise<{ status: "ok"; name: string; bytes: Uint8Array } | { status: "webpage" | "too_large" | "unavailable" }>;
   readAttachment?(format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav", bytes: Uint8Array, offset: number, signal: AbortSignal, member?: string, scope?: string):

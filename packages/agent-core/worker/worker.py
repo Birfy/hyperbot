@@ -251,7 +251,7 @@ class JiuwenRuntime:
                 " If an action reveals no new evidence, change the approach instead of repeating it."
             )
             if "sandbox_bash" in offered:
-                system += " Use sandbox_bash for command-line tasks. Avoid driving a terminal with desktop keystrokes."
+                system += " Use the offline sandbox for local data, attachments and calculations. For public HTTP APIs or paginated downloads that need code, use computer_shell when offered. Reserve GUI input for evidence that genuinely requires interaction."
         delegate = offered.get("delegate")
         if delegate:
             recipient = delegate.parameters.get("properties", {}).get("bot_id", {})

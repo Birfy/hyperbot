@@ -152,6 +152,13 @@ def serve_parser():
         print(json.dumps(reply), flush=True)
 
 
+class PublicResponseError(ValueError):
+    def __init__(self, reason, status=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.status = status
+
+
 @asynccontextmanager
 async def public_response(url, timeout):
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
@@ -165,8 +172,10 @@ async def public_response(url, timeout):
                 if response.status in _REDIRECT and response.headers.get("Location") and redirects < 3:
                     url = urljoin(url, response.headers["Location"])
                     continue
-                if response.status != 200 or response.headers.get("Content-Encoding", "identity").lower() != "identity":
-                    raise ValueError("Unusable public response")
+                if response.status != 200:
+                    raise PublicResponseError("http_status", response.status)
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise PublicResponseError("unsupported_encoding")
                 yield response
                 return
 
@@ -175,9 +184,12 @@ async def read_webpage(url, extended=False):
     from openjiuwen.harness.tools.web.fetch_webpage import _require_text_response
 
     deadline = asyncio.get_running_loop().time() + WEBPAGE_TIMEOUT
+    reason = "invalid_source"
+    status_code = None
     try:
         async with public_response(url, 12) as response:
             content_type = response.headers.get("Content-Type", "").lower()
+            reason = "unsupported_content"
             if not content_type:
                 raise ValueError("Missing web content type")
             _require_text_response(b"", content_type)
@@ -187,6 +199,7 @@ async def read_webpage(url, extended=False):
                 if len(body) >= _LIMIT:
                     break
             source, status = str(response.url), response.status
+        reason = "parse_failed"
         payload = bytes(body[:_LIMIT])
         if "html" in content_type:
             async with asyncio.timeout_at(deadline):
@@ -195,9 +208,16 @@ async def read_webpage(url, extended=False):
             title, content, truncated = bounded_text(payload, content_type, source, status, extended)
         return {"status": "ok", "url": source, "title": title, "text": content,
                 "truncated": len(body) >= _LIMIT or truncated}
-    except (ValueError, OSError, aiohttp.ClientError, TimeoutError):
+    except PublicResponseError as error:
+        reason, status_code = error.reason, error.status
+    except TimeoutError:
+        reason = "timeout"
+    except (OSError, aiohttp.ClientError):
+        reason = "transport_error"
+    except ValueError:
         pass
-    return {"status": "unavailable", "url": url, "title": "", "text": "", "truncated": False}
+    return {"status": "unavailable", "url": url, "title": "", "text": "", "truncated": False,
+            "reason": reason, **({"httpStatus": status_code} if status_code is not None else {})}
 
 
 async def download_public_file(url):

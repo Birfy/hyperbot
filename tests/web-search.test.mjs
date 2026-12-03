@@ -310,3 +310,21 @@ test("batch webpage artifacts retain ordered extended evidence and respect the s
   assert.equal(calls.length, 7);
   assert.equal(JSON.parse(batch.content).remainingPages, 0);
 });
+
+test("reader distinguishes overlap across pages, empty records and transport errors", async () => {
+  const { fetchPages } = await import("../packages/web-search/dist/page-tool.js");
+  const { ResearchSessions } = await import("../packages/web-search/dist/research-progress.js");
+  const progress = new ResearchSessions().forRun("fixture");
+  const pages = [[{id: "a"}], [{id: "a"}, {id: "b"}], [], null];
+  const check = async page => {
+    const url = "https://example.test/records?page=" + page;
+    const records = pages[page];
+    const read = async () => ({ status: records ? "ok" : "unavailable", url, title: "", truncated: false,
+      text: records ? JSON.stringify({notes: records}) : "", ...(records ? {} : { reason: "http_status", httpStatus: 429 }) });
+    return JSON.parse((await fetchPages(read, progress, Infinity, { url }, new AbortController().signal)).content);
+  };
+  assert.equal((await check(0)).evidence.new, 1);
+  assert.deepEqual((await check(1)).evidence, { kind: "records", observed: 2, new: 1 });
+  assert.equal((await check(2)).evidence.observed, 0);
+  assert.equal((await check(3)).httpStatus, 429);
+});

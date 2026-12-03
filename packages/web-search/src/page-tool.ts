@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentCoreRuntime } from "@hyperbot/core";
 import type { ResearchProgress } from "./research-progress.js";
 
@@ -10,11 +11,33 @@ export const pageTool = {
     oneOf: [{ required: ["url"] }, { required: ["urls"] }], additionalProperties: false },
 } as const;
 
+// Prefer stable data-record IDs across page parameters. Otherwise compare extracted body content.
+function evidenceDelta(text: string, route: string, progress: ResearchProgress) {
+  let records: unknown[] | undefined;
+  try {
+    const value = JSON.parse(text);
+    records = Array.isArray(value) ? value : [value?.notes, value?.results, value?.items].find(Array.isArray);
+  } catch { /* HTML and truncated JSON are compared as text. */ }
+  const keys = records ? records.map(row => JSON.stringify(row && typeof row === "object" && "id" in row ? row.id : row)) : text.trim() ? [text.trim()] : [];
+  let added = 0;
+  for (const key of keys) {
+    const digest = createHash("sha256").update(route).update("\0").update(key).digest("hex");
+    if (progress.evidence.has(digest)) continue;
+    if (progress.evidence.size >= 8192) progress.evidence.delete(progress.evidence.values().next().value!);
+    progress.evidence.add(digest);
+    added++;
+  }
+  return { kind: records ? "records" : "body", observed: keys.length, new: added };
+}
+
 export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWebpage"]>, progress: ResearchProgress,
   budget: number, parameters: Record<string, unknown>, signal: AbortSignal) {
   const batch = Array.isArray(parameters.urls);
   const extendedPages: ResearchProgress["pages"] = new Map();
-  async function read(value: unknown) {
+  type PageReceipt = { status: string; reason?: string; httpStatus?: number; next?: string; reused?: boolean;
+    remainingPages?: number; evidence?: ReturnType<typeof evidenceDelta>;
+    untrustedPage?: { url: string; title: string; text: string; truncated: boolean } | null };
+  async function read(value: unknown): Promise<PageReceipt> {
     signal.throwIfAborted();
     const source = typeof value === "string" && value.length <= 2048 && URL.parse(value);
     if (!source || !["http:", "https:"].includes(source.protocol) || source.username || source.password) {
@@ -28,7 +51,7 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
       return { status: "retrieval_budget_exhausted", next: "Use the sources already read." };
     }
     const pending = earlier ?? readPage(key, signal, batch).catch(() => ({
-      status: "unavailable" as const, url: key, title: "", text: "", truncated: false,
+      status: "unavailable" as const, reason: "reader_error", httpStatus: undefined, url: key, title: "", text: "", truncated: false,
     }));
     if (!earlier) {
       if (batch) extendedPages.set(key, pending);
@@ -38,7 +61,10 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
     }
     const page = await pending;
     signal.throwIfAborted();
-    return { status: page.status, reused: !!earlier, remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined,
+    const evidence = page.status === "ok" ? evidenceDelta(page.text, source.origin + source.pathname, progress) : undefined;
+    return { status: page.status, reason: page.reason ?? undefined, httpStatus: page.httpStatus ?? undefined, evidence,
+      ...(evidence?.new === 0 && { next: "No new evidence in this response. Change the source or filter unless pagination advances to new records." }),
+      reused: !!earlier, remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined,
       untrustedPage: page.status === "ok" ? { url: page.url, title: page.title, text: page.text, truncated: page.truncated } : null };
   }
 
@@ -52,8 +78,8 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
     pages.push(...await Promise.all(urls.slice(index, index + 4).map(async requestedUrl =>
       ({ requestedUrl, ...await read(requestedUrl) }))));
   }
-  const summary = pages.map(({ requestedUrl, status, reused, untrustedPage }) =>
-    ({ requestedUrl, status, reused, truncated: untrustedPage?.truncated ?? false }));
+  const summary = pages.map(({ requestedUrl, status, reason, httpStatus, evidence, reused, untrustedPage }) =>
+    ({ requestedUrl, status, reason, httpStatus, evidence, reused, truncated: untrustedPage?.truncated ?? false }));
   return { content: JSON.stringify({ pages: summary, next: "Pass the returned Artifact ID in artifact_ids to sandbox_python or sandbox_bash. Read inputs/1-web-pages.json (first staged file). Each entry has requestedUrl, status and untrustedPage.text. Each sandbox call starts with an empty workspace.", remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined }),
     artifact: { name: "web-pages.json", mediaType: "text/plain", bytes: Buffer.from(JSON.stringify(pages)) } };
 }

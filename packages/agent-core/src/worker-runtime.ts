@@ -145,8 +145,8 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (!response.ok || !isWorkerMessage("WebpageReadReply", reply) || reply.runId !== runId) {
       throw new Error("Invalid Agent Core webpage reply");
     }
-    const { status, url: source, title, text, truncated } = reply;
-    return { status, url: source, title, text, truncated };
+    const { status, reason, httpStatus, url: source, title, text, truncated } = reply;
+    return { status, reason, httpStatus, url: source, title, text, truncated };
   }
 
   async downloadPublicFile(url: string, signal: AbortSignal): ReturnType<NonNullable<AgentCoreRuntime["downloadPublicFile"]>> {

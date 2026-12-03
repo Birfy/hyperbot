@@ -3590,6 +3590,41 @@
           "title": "Runid",
           "type": "string"
         },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "http_status",
+                "timeout",
+                "transport_error",
+                "parse_failed",
+                "unsupported_content",
+                "invalid_source",
+                "unsupported_encoding"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "httpStatus": {
+          "anyOf": [
+            {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Httpstatus"
+        },
         "status": {
           "enum": [
             "ok",
