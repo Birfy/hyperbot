@@ -45,11 +45,13 @@ jobs:
           python tests/support/shell-discovery.test.py
           python tests/support/computer-shell.test.py
       - name: Run unit and SDK system tests with V8 coverage
+        id: base-tests
         run: |
           set -o pipefail
           node --experimental-test-coverage --test-coverage-include="packages/**/dist/**/*.js" \
             --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=base-results.xml tests/*.test.mjs \
+            --test-reporter=junit --test-reporter-destination=base-results.xml \
+            --test-reporter=lcov --test-reporter-destination=lcov.info tests/*.test.mjs \
             | tee unit-sdk-coverage.txt
         env:
           HYPERBOT_TEST_PYTHON: python
@@ -65,6 +67,13 @@ jobs:
             base-results.xml
             unit-sdk-coverage.txt
           if-no-files-found: ignore
+      - name: Upload Node.js V8 coverage for Dashboard
+        if: always() && github.ref == 'refs/heads/main' && steps.base-tests.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-v8-coverage
+          path: lcov.info
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
@@ -100,6 +109,8 @@ jobs:
       - run: pnpm build:task
       - name: Record Chat system tests
         run: |
+          started=$SECONDS
+          trap 'printf "{\"duration_ms\":%d}\n" "$(((SECONDS - started) * 1000))" > chat-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=chat-results.xml apps/chat/test/*.test.mjs
         env:
@@ -107,8 +118,28 @@ jobs:
           HYPERBOT_BROWSER_RECORDINGS: test-results/chat/recorded
       - name: Run reference Task application system tests
         run: |
+          started=$SECONDS
+          trap 'printf "{\"duration_ms\":%d}\n" "$(((SECONDS - started) * 1000))" > task-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=task-results.xml examples/task-app/test/*.test.mjs
+      - name: Upload Chat E2E results for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chat-e2e-results
+          path: |
+            chat-results.xml
+            chat-e2e-timing.json
+          if-no-files-found: ignore
+      - name: Upload Task E2E results for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: task-e2e-results
+          path: |
+            task-results.xml
+            task-e2e-timing.json
+          if-no-files-found: ignore
         env:
           HYPERBOT_TEST_PYTHON: python
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

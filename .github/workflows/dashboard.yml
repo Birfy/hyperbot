@@ -11,9 +11,11 @@ on:
       - .github/workflows/dashboard.yml
       - dashboard/**
   workflow_run:
-    workflows: [Hyperbot GAIA nightly]
+    workflows: [Hyperbot CI, Hyperbot GAIA nightly, Hyperbot trusted integration]
     branches: [main]
     types: [completed]
+  schedule:
+    - cron: '19 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -46,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Apply Hyperbot's Dashboard changes
-        run: git -C dashboard-upstream apply "$GITHUB_WORKSPACE/dashboard/gaia-results.patch"
+        run: git -C dashboard-upstream apply "$GITHUB_WORKSPACE/dashboard/hyperbot-dashboard.patch"
       - name: Collect public repository data and build the site
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -55,7 +57,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --settings dashboard/board-config.json \
             --output "$RUNNER_TEMP/hyperbot-dashboard"
           test -s "$RUNNER_TEMP/hyperbot-dashboard/index.html"
-          jq -e '.sections.ci.data.lanes.lanes // [] | any(.key == "daily")' \
+          jq -e '(.sections.ci.data.lanes.lanes // [] | any(.key == "daily"))
+                 and (.sections.tests.data.test_history | type == "array")' \
             "$RUNNER_TEMP/hyperbot-dashboard/data/snapshot.json" > /dev/null
           install -m 644 dashboard-upstream/LICENSE "$RUNNER_TEMP/hyperbot-dashboard/LICENSE"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
