@@ -85,6 +85,11 @@ async function desktopSuite(t, plan, { capacity = 2, clock = Date.now } = {}) {
       return { protocol: 1, runId, continuation: id, tools: [{ name, parameters: args, callId: id, interruptId: id }] };
     } catch (error) {
       t.diagnostic(error.stack);
+      for (const container of names) {
+        const { stdout, stderr } = await exec(cli, ["logs", "--tail", "20", container], { timeout: 3_000 })
+          .catch(() => ({ stdout: "", stderr: "" }));
+        if (stdout || stderr) t.diagnostic((stdout + stderr).trim());
+      }
       throw error;
     }
   }
@@ -124,11 +129,17 @@ function succeeded(receipt) {
 }
 
 function* open(path) {
-  return JSON.parse(succeeded(yield navigator(path)));
+  const tab = JSON.parse(succeeded(yield navigator(path)));
+  assert(tab.tab_id, `Expected a browser tab for ${path}, got ${JSON.stringify(tab)}`);
+  return tab;
 }
 
 function* look(tab) {
-  return succeeded(yield inspect(tab));
+  let receipt = yield inspect(tab);
+  for (let retry = 0; retry < 2 && !receipt.ok && receipt.content.includes('"tool_read_failed"'); retry++) {
+    receipt = yield inspect(tab);
+  }
+  return succeeded(receipt);
 }
 
 function* press(tab, current, text, role) {
@@ -387,7 +398,9 @@ test("HX-33 separate Linux desktops keep conflicting same-name files isolated wh
   assert.notEqual(await hash(b.container, "/home/desktop/Downloads/quotes.xlsx"), sourceHash);
   assert.notEqual(await hash(a.container, "/home/desktop/raw-customer-quotes.xlsx"), sourceHash);
   const reviewed = join(lab.directory, "reviewed-quotes.xlsx");
-  await run("cp", `${b.container}:${actualStage}`, reviewed);
+  const { stdout: workbook } = await exec(cli, ["exec", b.container, "cat", actualStage],
+    { encoding: "buffer", timeout: 8_000 });
+  await writeFile(reviewed, workbook);
   assert.deepEqual(await runOffice("inspect", reviewed), { Quotes: [["Supplier", "Amount"], ["approved", 900]] });
   assert.deepEqual((await browserEvents(a.container)).filter(([event]) => event === "quotes login"), [["quotes login", "quote-analyst"]]);
   assert.deepEqual((await browserEvents(b.container)).filter(([event]) => event === "quotes login"), [["quotes login", "quote-reviewer"]]);
