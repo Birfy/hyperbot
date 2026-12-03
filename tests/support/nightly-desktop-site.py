@@ -111,19 +111,20 @@ class Fixture(BaseHTTPRequestHandler):
             self.page("Inventory discrepancies", """<label>Inventory ID <input id="entry"></label>
 <button id="save">Save</button><button id="find">Find record</button><p role="status" id="status">Ready</p>
 <script>
+const statusLine = document.getElementById('status');
 async function lookup() {
   const found = await fetch('/record?id=' + encodeURIComponent(entry.value)).then(r => r.json());
-  status.textContent = found.id || 'No record found';
+  statusLine.textContent = found.id || 'No record found';
 }
 document.querySelector('#find').onclick = lookup;
 document.querySelector('#save').onclick = async () => {
-  status.textContent = 'Saving';
+  statusLine.textContent = 'Saving';
   try {
     const reply = await fetch('/record?id=' + encodeURIComponent(entry.value), {method:'POST'});
-    status.textContent = reply.ok ? await reply.text() : 'Not written; retry allowed';
-  } catch { status.textContent = 'Receipt unavailable; look up the record'; }
+    statusLine.textContent = reply.ok ? await reply.text() : 'Not written; retry allowed';
+  } catch { statusLine.textContent = 'Receipt unavailable; look up the record'; }
 };
-</script>""".replace("status.textContent", "document.getElementById('status').textContent"))
+</script>""")
         elif url.path == "/record":
             self.record(["lookup", q["id"]])
             self.send_response(200)
@@ -136,8 +137,10 @@ document.querySelector('#save').onclick = async () => {
                 self.page("Order totals Nov 3-9", """<p>Cached estimate 98</p>
 <form action="/orders"><label>Report window <input name="window"></label><button>Apply date filter</button></form>""")
             else:
-                self.page("Order totals Nov 2-8", """<details><summary>Test traffic breakdown</summary>
-<p>95 production, 25 test, 120 total.</p></details><a href="/orders-export">Export report CSV</a>""")
+                self.page("Order totals Nov 2-8", """<button type="button" aria-expanded="false" aria-controls="traffic-details"
+onclick="document.getElementById('traffic-details').hidden = false; this.setAttribute('aria-expanded', 'true')">
+Test traffic breakdown</button><p id="traffic-details" hidden>95 production, 25 test, 120 total.</p>
+<a href="/orders-export">Export report CSV</a>""")
         elif url.path == "/orders-export":
             self.download("order-counts.csv", b"period,type,count\nNov 2-8,production,95\nNov 2-8,test,25\n")
         elif url.path == "/fixture-file":

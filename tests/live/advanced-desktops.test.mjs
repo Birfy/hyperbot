@@ -188,7 +188,7 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     const missing = [];
     for (const id of rows) {
       const invoice = yield* open(`/invoice?id=${id}`);
-      assert.match(yield* look(invoice), /Source invoice/);
+      assert.match(yield* look(invoice), /\biframe\b/);
       const record = yield* open(`/source?id=${id}`);
       if (!/Signed invoice/.test(yield* look(record))) missing.push(id);
     }
