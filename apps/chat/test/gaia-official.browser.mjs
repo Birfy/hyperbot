@@ -3,12 +3,12 @@ import { promisify } from "node:util";
 import { desktopContainerName } from "../../../packages/computer/dist/docker-computer.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { awaitOfficialRun, evidenceOutcomes } from "../../../tests/support/gaia-run-evidence.mjs";
+import { awaitOfficialRun, evidenceOutcomes, lockOfficialAttempt, officialAttemptDirectory, pendingOfficialCases } from "../../../tests/support/gaia-run-evidence.mjs";
 import test from "node:test";
 import { chromium } from "playwright";
 import { maxUploadBytes } from "../../../packages/contracts/dist/index.js";
@@ -19,8 +19,7 @@ import { writeProfile } from "../../../tests/support/profiles.mjs";
 import { createChatApp } from "../dist/server.js";
 
 const root = resolve(process.env.HYPERBOT_GAIA_OFFICIAL_DIR || "test-results/gaia-official");
-process.env.HYPERBOT_BROWSER_RECORDINGS = join(root, "browser");
-async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, dbPath, computer, enabledTools, signal }) {
+async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, dbPath, computer, enabledTools, signal, deadlineMs, attemptDir }) {
   let recording;
   const result = { id: entry.id, level: entry.level, state: "harness_error", answer: null, attachment: Boolean(entry.file) };
   const started = Date.now();
@@ -58,7 +57,8 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
     result.runId = runs[0].id;
     stage = "wait_for_run";
     result.approvals = [];
-    const run = await awaitOfficialRun(client, result.runId, signal, { computer, fileGrants: enabledTools,
+    const runSignal = deadlineMs ? AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]) : signal;
+    const run = await awaitOfficialRun(client, result.runId, runSignal, { computer, fileGrants: enabledTools,
       onApproval: action => result.approvals.push(action) });
     result.state = run.state;
     result.answer = run.output;
@@ -92,8 +92,8 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
     result.elapsedMs = Date.now() - started;
     await recording?.close().catch(error => { result.recordingError = error.name; });
   }
-  const filename = join(root, "outcomes", `${entry.id}.json`);
-  await writeFile(filename + ".tmp", JSON.stringify(result));
+  const filename = join(attemptDir, "outcomes", `${entry.id}.json`);
+  await writeFile(filename + ".tmp", JSON.stringify(result), { mode: 0o600 });
   await rename(filename + ".tmp", filename);
   return result;
 }
@@ -105,19 +105,28 @@ test("official GAIA 2023 validation set through Hyperbot and Chromium", async (t
     url: new URL(process.env.HYPERBOT_GAIA_MODEL_URL?.trim() || "https://api.deepseek.com"),
     key: process.env.HYPERBOT_GAIA_MODEL_KEY?.trim(),
   };
-  assert(model.url.protocol === "https:" && !model.url.username && !model.url.password
-    && !model.url.search && !model.url.hash, "A trusted HTTPS model endpoint is required");
+  assert(["https://api.deepseek.com/", "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/"].includes(model.url.href),
+    "GAIA live evaluation requires the official DeepSeek endpoint");
   assert(model.key, "Set HYPERBOT_GAIA_MODEL_KEY for live evaluation");
   assert(process.env.DEEPSEEK_API_KEY, "The real web search provider requires DEEPSEEK_API_KEY");
   const manifest = JSON.parse(await readFile(join(root, "questions.json"), "utf8"));
   assert.equal(manifest.length, 165);
   assert.equal(new Set(manifest.map(({ id }) => id)).size, 165);
-  assert(manifest.every(({ id }) => /^[a-f0-9-]{36}$/.test(id)));
+  assert(manifest.every(({ id }) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)));
   const concurrency = Number(process.env.HYPERBOT_GAIA_OFFICIAL_CONCURRENCY || 10);
   assert(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 16);
+  const deadlineMs = Number(process.env.HYPERBOT_GAIA_OFFICIAL_RUN_TIMEOUT_MS || 0);
+  assert(Number.isInteger(deadlineMs) && deadlineMs >= 0 && deadlineMs <= 2_147_483_647, "Invalid GAIA run timeout");
+  const attempt = process.env.HYPERBOT_GAIA_OFFICIAL_ATTEMPT ?? "1";
+  const attemptDir = officialAttemptDirectory(root, attempt);
   const filter = process.env.HYPERBOT_GAIA_CASE ? new RegExp(process.env.HYPERBOT_GAIA_CASE) : undefined;
   const selected = manifest.filter(entry => !filter || filter.test(entry.id));
   assert(selected.length);
+  const unlock = await lockOfficialAttempt(attemptDir);
+  t.after(unlock);
+  const pending = await pendingOfficialCases(selected, attemptDir, process.env.HYPERBOT_GAIA_OFFICIAL_RESUME === "1");
+  if (!pending.length) return;
+  process.env.HYPERBOT_BROWSER_RECORDINGS = join(attemptDir, "browser");
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-gaia-official-"));
   const dbPath = join(directory, "state.sqlite");
   const workerToken = randomUUID();
@@ -141,7 +150,8 @@ test("official GAIA 2023 validation set through Hyperbot and Chromium", async (t
   const disabled = ["app-connections", "schedules", "webhooks", "group-chat"];
   if (!computer) disabled.push("desktop-cua");
   const profile = await writeProfile(directory, [resolve(extension)], disabled);
-  worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+  const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
+  worker = await start(t, python, "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: model.name,
     HYPERBOT_MODEL_URL: model.url.href, HYPERBOT_MODEL_KEY: model.key, HYPERBOT_MODEL_ACCEPTS_IMAGES: "1",
   }, "Hyperbot worker listening at ", { includeDiagnostics: false });
@@ -171,33 +181,42 @@ test("official GAIA 2023 validation set through Hyperbot and Chromium", async (t
   for (const name of required) assert(available.has(name), `GAIA requires registered tool ${name}`);
   const enabledTools = ["web_search", ...["fetch_webpage", "sandbox_python", "sandbox_bash", "sandbox_python_file"].filter(name => available.has(name)),
     ...(computer ? desktopTools : [])];
-  await writeFile(join(root, "tool-grants.json"), JSON.stringify({ extension, desktopImage, enabledTools }, null, 2));
+  const config = { attempt: Number(attempt), profile: extension, desktop_image: desktopImage, enabled_tools: enabledTools,
+    model: model.name, model_url: model.url.href, concurrency, run_timeout_ms: deadlineMs || null };
+  await promisify(execFile)(python, ["tests/support/gaia-provenance.py", root, attemptDir, JSON.stringify(config)]);
+  await writeFile(join(attemptDir, "tool-grants.json"), JSON.stringify({ extension, desktopImage, enabledTools }, null, 2));
   chat = createChatApp({ baseUrl: host.address, credential: apiToken, accessKey });
   const chatUrl = await chat.listen({ host: "127.0.0.1", port: 0 });
   browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined });
-  await mkdir(join(root, "outcomes"), { recursive: true });
   let cursor = 0;
-  await Promise.all(Array.from({ length: Math.min(concurrency, selected.length) }, async () => {
-    for (let entry; (entry = selected[cursor++]);) {
-      t.signal.throwIfAborted();
-      const exists = await stat(join(root, "outcomes", `${entry.id}.json`)).then(() => true, () => false);
-      if (exists && process.env.HYPERBOT_GAIA_OFFICIAL_RESUME === "1") continue;
-      const owner = await client.createBot("GAIA evaluator", instructions, { enabledTools });
-      const result = await recordCase({ entry, client, botId: owner.id, browser, chatUrl, accessKey, dbPath, computer, enabledTools, signal: t.signal });
-      if (computer) {
-        const desktop = await client.botComputer(owner.id);
-        const name = desktopContainerName(desktop.id);
-        if (desktop.state !== "sleeping" || result.tools?.some(tool => tool.name.startsWith("computer_"))) {
-          await client.sleepComputer(owner.id);
-          const docker = promisify(execFile);
-          for (const args of [["rm", "-f", name], ["volume", "rm", name + "-home"], ["network", "rm", name + "-network"]]) {
-            await docker(process.env.HYPERBOT_DOCKER_COMMAND || "docker", args).catch(error => {
-              if (!/no such|not found/i.test(error.stderr || "")) throw error;
-            });
+  let laneFailed = false;
+  const lanes = await Promise.allSettled(Array.from({ length: Math.min(concurrency, pending.length) }, async () => {
+    try {
+      for (let entry; !laneFailed && (entry = pending[cursor++]);) {
+        t.signal.throwIfAborted();
+        const owner = await client.createBot("GAIA evaluator", instructions, { enabledTools });
+        const result = await recordCase({ entry, client, botId: owner.id, browser, chatUrl, accessKey, dbPath, computer,
+          enabledTools, signal: t.signal, deadlineMs, attemptDir });
+        if (computer) {
+          const desktop = await client.botComputer(owner.id);
+          const name = desktopContainerName(desktop.id);
+          if (desktop.state !== "sleeping" || result.tools?.some(tool => tool.name.startsWith("computer_"))) {
+            await client.sleepComputer(owner.id);
+            const docker = promisify(execFile);
+            for (const args of [["rm", "-f", name], ["volume", "rm", name + "-home"], ["network", "rm", name + "-network"]]) {
+              await docker(process.env.HYPERBOT_DOCKER_COMMAND || "docker", args).catch(error => {
+                if (!/no such|not found/i.test(error.stderr || "")) throw error;
+              });
+            }
           }
         }
+        console.log(`${result.id} L${result.level} ${result.state} ${result.elapsedMs}ms`);
       }
-      console.log(`${result.id} L${result.level} ${result.state} ${result.elapsedMs}ms`);
+    } catch (error) {
+      laneFailed = true;
+      throw error;
     }
   }));
+  const failed = lanes.find(lane => lane.status === "rejected");
+  if (failed) throw failed.reason;
 });
