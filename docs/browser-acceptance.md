@@ -108,6 +108,7 @@ Nightly uploads JUnit and elapsed time as `advanced-sdk-e2e-results` and `deskto
 
 | Case | Nightly assertion |
 | --- | --- |
+| HX-20 | The native Worker reads the attached material, receives the audience restriction on the existing task, and writes the selected briefs after Chat restores the pending choice. |
 | HX-22 | A London weekly schedule survives a restart and crosses daylight saving time. Pausing the old rule and its replacement prevents the second delivery. |
 | HX-41 | Two Bots run in parallel. Chat routes a quote by the original message and current membership, with Bot memories isolated. |
 | HX-42 | Desktop and narrow Chat restore previews, approvals and files from event cursors and render one result after replay. |

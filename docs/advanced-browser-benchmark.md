@@ -12,7 +12,7 @@
 
 ## 已自动化的产品回归
 
-Nightly 的 `advanced-product-e2e-results` 当前覆盖 HX-22 和 HX-41–HX-48。测试使用可控模型或连接器响应驱动真实的 Hyperbot API、存储和相关插件，涉及 Chat 操作的用例通过 Chromium 执行并保留录屏。看板在 **E2E → E2E 最近执行与耗时** 展示该套件的结果。运行方法见 [浏览器验收](browser-acceptance.md#advanced-product-e2e)。
+Nightly 的 `advanced-product-e2e-results` 当前覆盖 HX-20、HX-22 和 HX-41–HX-48。测试使用可控模型或连接器响应驱动真实的 Hyperbot API、存储和相关插件，涉及 Chat 操作的用例通过 Chromium 执行并保留录屏。看板在 **E2E → E2E 最近执行与耗时** 展示该套件的结果。运行方法见 [浏览器验收](browser-acceptance.md#advanced-product-e2e)。
 
 ## 信息汇聚与核对
 

@@ -118,6 +118,7 @@ test("HX-48 restoring a backup retries existing delivery and catches up a missed
   const missed = await eventually(async () => (await client.scheduleHistory(missedRule.id)).find(({ status }) => status === "missed"));
   assert.deepEqual([missed.mode, missed.scheduledAt, missed.runId], ["automatic", offlineDue, null]);
   assert.deepEqual(await client.listResultDeliveries(pending.runId), pendingReceipts);
+  const { eventCursor } = await client.groupChat(room.id);
 
   const open = await browserHarness(t, address);
   const { page } = await open("HX-48", `/#group/${room.id}`);
@@ -131,6 +132,17 @@ test("HX-48 restoring a backup retries existing delivery and catches up a missed
   const recovered = await client.listResultDeliveries(pending.runId);
   assert.deepEqual(recovered.map(({ id, status, attempts }) => [id, status, attempts]),
     pendingReceipts.map(({ id }) => [id, "published", 2]));
+  const deliveryEvents = [];
+  const publicEvents = [];
+  for await (const event of client.groupEvents(room.id, eventCursor, AbortSignal.timeout(6_000), { includeDeliveries: true })) {
+    if (event.type === "group.message.created") publicEvents.push(event.message.id);
+    if (event.type === "group.run.delivery_changed" && event.runId === pending.runId) {
+      deliveryEvents.push(event.delivery);
+      if (deliveryEvents.length === recovered.length) break;
+    }
+  }
+  assert.deepEqual(deliveryEvents, recovered.map(({ id, artifactId, status }) => ({ id, artifactId, status })));
+  assert.deepEqual(publicEvents, recovered.map(({ messageId }) => messageId));
   assert.deepEqual((await client.listGroupMessages(room.id)).filter(({ runId }) => runId === sent.runId), sentMessages);
   assert.deepEqual(await client.listResultDeliveries(sent.runId), sentReceipts);
   assert.deepEqual(executions, [sent.runId, pending.runId]);
