@@ -88,3 +88,9 @@ If a provider trigger is reused for a new rule destination, Hyperbot records whe
 Operator retries reuse the run ID and keep the original event or schedule context. Use `retryAutomation(runId, key, expectedAttempt)` for eligible runs. If output already exists, retry its delivery. If external writes or computer inputs have already been sent and their outcome is uncertain, inspect the external state first. The runtime surfaces these cases without replaying the operation.
 
 The history APIs can return the latest status with `{ includeLatest: true }`. A run can be successful with its group reply still pending. Use `listResultDeliveries` and `retryResultDelivery`, or open the corresponding task in Chat or the Workbench.
+
+## Application profile acceptance
+
+- Group scenarios verify the selected Bot's reply identity and its visible context. A handoff limits the second Bot to the selected artifacts. After an interrupted publication, replay delivers one reply and one attachment to the initiating group. [Group routing](../apps/chat/test/advanced-product-group.e2e.mjs) · [Handoff and recovery](../tests/handoff.test.mjs)
+- The conversational follow-up test approves a weekly schedule in `Asia/Shanghai` and advances the scheduler through two automatic occurrences. Each result appears in the proposing group with the same Bot identity. Removing and re-adding the Bot leaves a pending proposal closed. [Conversational schedules](../tests/conversation-schedules.test.mjs)
+- Signed Webhook and simulated Composio requests reject invalid signatures. Concurrent retries of a valid delivery return the same run ID. Revoking a connection or grant stops affected queued work and prevents paused tools from executing. [Webhooks](../tests/webhooks.test.mjs) · [Composio](../tests/composio.test.mjs)
