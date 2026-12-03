@@ -224,7 +224,7 @@ index 9d06248..98368ae 100644
              return {"tests": None, "coverage": coverage, "tagged": tagged, "scores": scores[:100]}
      return None
 diff --git a/single-repo/static/app.js b/single-repo/static/app.js
-index 87eda85..ccffeae 100644
+index 87eda85..e0dd448 100644
 --- a/single-repo/static/app.js
 +++ b/single-repo/static/app.js
 @@ -727,15 +727,20 @@
@@ -301,7 +301,7 @@ index 87eda85..ccffeae 100644
    // Source-tagged tests: the collector evaluates every CI profile on the latest
    // default-branch catalog; this only lays the answer out.
    const PROFILE_NAME = { pr: 'PR', daily: 'Daily', release: 'Release' };
-@@ -2392,6 +2439,31 @@
+@@ -2392,6 +2439,33 @@
    }
    // --- End UI E2E Full ---
 
@@ -315,6 +315,7 @@ index 87eda85..ccffeae 100644
 +      'desktop-st-results': 'Linux 桌面 ST',
 +      'desktop-test-results': 'Linux 桌面 ST',
 +    };
++    const triggers = { schedule: 'Nightly', push: '推送', pull_request: 'PR', workflow_dispatch: '手动', merge_group: '合并队列' };
 +    const rows = (history || []).filter((row) => row.layer === layer);
 +    const columns = [
 +      { key: 'artifact', label: '套件', render: (row) => esc(labels[row.artifact] || row.artifact) },
@@ -322,6 +323,7 @@ index 87eda85..ccffeae 100644
 +      { key: 'failed', label: '失败', num: true, render: (row) => n(row.counts.failed), sort: (row) => row.counts.failed },
 +      ...(layer === 'e2e' ? [{ key: 'duration_ms', label: '实际耗时', num: true, render: (row) => row.duration_ms == null ? '—' : msText(row.duration_ms) }] : []),
 +      { key: 'branch', label: '分支', render: (row) => esc(row.branch || '—') },
++      ...(layer === 'e2e' ? [{ key: 'event', label: '触发方式', render: (row) => esc(triggers[row.event] || row.event || '—') }] : []),
 +      { key: 'updated_at', label: '完成时间', render: (row) => date(row.updated_at) },
 +      { key: 'run_id', label: 'Run', render: (row) => link(row.url, `#${n(row.run_id)}${row.attempt > 1 ? ` · 第 ${n(row.attempt)} 次` : ''}`) },
 +    ];
@@ -333,7 +335,7 @@ index 87eda85..ccffeae 100644
    function renderTests(sec, line) {
      const d = sec?.data;
      const isDigitalMate = String(STATE.snap?.repo || '').toLowerCase() === 'openjiuwen-ai/digitalmate';
-@@ -2408,6 +2480,7 @@
+@@ -2408,6 +2482,7 @@
      }
      html += uiE2eFullSection();
      if (!d) return html;
@@ -341,7 +343,7 @@ index 87eda85..ccffeae 100644
      const tree = d.tree;
      html += `<div id="legacy-nightly-perf">${nightlyCollectionEntry()}${performanceSection()}</div>`;
      if (STATE.e2e || !isDigitalMate) html += e2eRecordsSection();
-@@ -2614,16 +2687,11 @@
+@@ -2614,16 +2689,11 @@
      for (const [name, src] of Object.entries(DIGITALMATE_TABS)) {
        const tab = document.querySelector(`[data-tab="${name}"]`);
        if (!tab) continue;
@@ -361,7 +363,7 @@ index 87eda85..ccffeae 100644
      }
      btn.disabled=!!STATE.status?.refreshing;
      btn.textContent=btn.disabled?'读取中…':'刷新视图';
-@@ -2652,7 +2720,7 @@
+@@ -2652,7 +2722,7 @@
      const snap = STATE.snap;
      const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
      if (!snap) {
@@ -370,7 +372,7 @@ index 87eda85..ccffeae 100644
        return;
      }
      document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`));
-@@ -2664,9 +2732,13 @@
+@@ -2664,9 +2734,13 @@
      safe('prs', () => renderPRs(snap.sections.prs));
      const line = currentLine(snap);
      safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
@@ -386,7 +388,7 @@ index 87eda85..ccffeae 100644
      try { if (window.GSBBoard) window.GSBBoard.onSnapshot(snap); } catch (err) { console.error(err); }
      mountBoard();
 diff --git a/single-repo/static/index.html b/single-repo/static/index.html
-index 2dbdc5e..0a22586 100644
+index 2dbdc5e..f99642b 100644
 --- a/single-repo/static/index.html
 +++ b/single-repo/static/index.html
 @@ -18,13 +18,14 @@
@@ -418,7 +420,7 @@ index 2dbdc5e..0a22586 100644
  <dialog id="board-settings" class="settings"></dialog>
  <div id="tooltip" class="tooltip hidden"></div>
 -<script src="./board-local.js?v=20261203.10"></script><script src="./app.js?v=20261203.10"></script>
-+<script src="./board-local.js?v=20261203.10"></script><script src="./app.js?v=20261203.11"></script>
++<script src="./board-local.js?v=20261203.10"></script><script src="./app.js?v=20261203.12"></script>
  <script src="./board.js?v=20261203.10"></script>
  <script src="./gitcode-sync.js?v=20261203.10"></script>
  </body>

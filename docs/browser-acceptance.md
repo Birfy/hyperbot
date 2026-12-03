@@ -38,6 +38,8 @@ HYPERBOT_BROWSER_RECORDINGS=test-results/chat/recorded pnpm test:chat
 
 Each numbered case has a `browser.webm` and `result.json`, plus a screenshot on failure. Set `HYPERBOT_BROWSER_CASE='^65-'` to repeat an individual numbered case. The reference Chat and Linux desktop CI jobs publish their recordings as artifacts.
 
+Pull request CI and the nightly `Hyperbot trusted integration` workflow both run the full reference Chat and Task browser suites. Chat and Task report independently so a Chat failure still produces Task results. Find each suite's JUnit counts and elapsed time under **E2E → E2E 最近执行与耗时** and use the trigger column to find Nightly runs. Live-provider browser scenarios have their own reports.
+
 ## GAIA-inspired browser workflows
 
 The [case manifest](../apps/chat/test/gaia-100-cases.mjs) contains 100 original prompts. The active suite selects 90 functional workflows and excludes 10 standalone reasoning prompts. The Chromium suite covers attachments, vision, search and citations, mail, multi-source questions, code artifacts, approvals, in-flight steering, Bot memory, handoffs, scheduling, and Computer handback. It uses the actual Chat, Hyperbot API and Jiuwen Agent Core. Search and mail use isolated data fixtures in both modes. The last three cases use a real Linux desktop.
