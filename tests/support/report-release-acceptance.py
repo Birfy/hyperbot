@@ -1,35 +1,12 @@
 """Verify the named acceptance cases and publish only their public verdicts."""
 
 import argparse
-from collections import defaultdict
 import json
 from pathlib import Path
 import re
-from xml.etree import ElementTree
+from junit_evidence import read_junit
 
 MANIFEST = Path(__file__).with_name("release-acceptance.json")
-
-
-def read_verdicts(path):
-    try:
-        root = ElementTree.parse(path).getroot()
-    except FileNotFoundError:
-        return {}, "missing_report"
-    except (OSError, ElementTree.ParseError):
-        return {}, "invalid_report"
-    if root.tag not in {"testsuite", "testsuites"}:
-        return {}, "invalid_report"
-
-    verdicts = defaultdict(list)
-    for case in root.iter("testcase"):
-        if case.find("failure") is not None or case.find("error") is not None:
-            state = "failed"
-        elif case.find("skipped") is not None:
-            state = "skipped"
-        else:
-            state = "passed"
-        verdicts[case.get("name")].append(state)
-    return verdicts, None
 
 
 def build_report(lane, definition, directory, availability):
@@ -38,7 +15,7 @@ def build_report(lane, definition, directory, availability):
     reports = {}
     if availability == "true":
         for name in sorted({case["report"] for case in cases}):
-            reports[name] = read_verdicts(directory / name)
+            reports[name] = read_junit(directory / name)
 
     results = []
     for case in cases:
@@ -54,7 +31,7 @@ def build_report(lane, definition, directory, availability):
             elif len(matches) != 1:
                 observed = "duplicate_case"
             else:
-                observed = matches[0]
+                observed = matches[0][1]
         results.append({**case, "observed": observed})
     return {"schema": 1, "lane": lane, "mode": mode, "cases": results}
 

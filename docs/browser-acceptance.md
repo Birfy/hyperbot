@@ -177,6 +177,21 @@ Every PR runs the headless unit and SDK suite, Chromium Chat and reference app s
 
 The feature matrix tracks behavioral coverage. The V8 report measures exercised JavaScript lines and branches. The live GAIA benchmark measures answer accuracy independently.
 
+## GAIA capability UT and ST evidence
+
+The [GAIA capability matrix](../tests/support/gaia-capability-cases.json) maps each `GC-*` ID to its capability, covered outcomes, test source, exact JUnit case, and suite. Unit tests cover provider policy, research budgets and evidence accounting, sandbox validation, native reader boundaries, archive paths and cancellation. System tests use the public SDK or Chromium for native page extraction and scoped download, approval and Docker sandbox delivery, attachment authorization, long runs and recovery, and collaboration. The [Python reader suite](../tests/support/worker-readers.test.py) runs through the headless JUnit suite so its result is included in UT evidence.
+
+The PR gate verifies headless, Chromium, Docker sandbox, and Linux desktop evidence from the existing jobs. Trusted Nightly also checks selected advanced Chat workflows. Each report shows planned, executed, and passed counts by level. A matched assertion failure counts as executed and fails the gate. A missing, skipped, or duplicate required test also fails the gate. Each case must come from its registered file. The `gaia-capabilities-*.json` artifacts contain case metadata and verdicts without raw fixture or provider output.
+
+After installing the Worker dependencies and running `pnpm build` and `pnpm build:chat`, the CI commands and exact JUnit file names are in [CI](../.github/workflows/ci.yml), [Chromium E2E](../.github/workflows/reference-e2e.yml), [Linux desktops](../.github/workflows/desktops.yml), and [trusted Nightly](../.github/workflows/integration.yml). To validate one lane with collected reports, run:
+
+```sh
+python3 tests/support/report-gaia-capabilities.py headless \
+  --reports . --output test-results/gaia-capabilities-headless.json
+```
+
+Deterministic UT/ST use local fixtures and require no provider credentials. Chromium needs its browser runtime, and the sandbox and desktop jobs need their Linux Docker images. The sandbox dependency-installation case also uses Debian and PyPI to build its dependency image, then executes the calculation offline. Official scoring uses the separate `Hyperbot GAIA nightly` workflow and its own dataset and provider credentials.
+
 The dedicated `Hyperbot GAIA nightly` workflow runs the pinned 165-question validation split at 18:40 UTC and on manual runs from `main`. Pull requests and pushes to `main` run regular CI with model fixtures. Set repository secret `HF_TOKEN` with approved GAIA dataset access, plus `DEEPSEEK_API_KEY` for official inference and web search. For local runs with the official API, set `HYPERBOT_GAIA_MODEL_KEY` to the same DeepSeek key. The workflow fails on missing credentials, incomplete runs, missing model usage on any question, browser harness errors, or a score below 100/165 unless `HYPERBOT_GAIA_MIN_CORRECT` overrides the floor.
 
 The workflow publishes first-pass `summary.json`, `scores.csv` and `provenance.json` in `gaia-validation-aggregate`, test counts in `gaia-validation-results`, and the Daily verdict in `ci-gates-reports`. When setup or browser execution fails before scoring, the Daily verdict reports an error and GAIA counts are unavailable. Gated questions, per-question answers, logs and recordings stay in the runner's private directory.
