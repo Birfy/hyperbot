@@ -3,8 +3,8 @@ import { Ajv } from "ajv";
 import { gmailSearchTool, type ConnectorToolkit, type ToolDefinition } from "@hyperbot/contracts";
 import { platformServices, type BoundTool, type ConnectorTransport, type ToolContext, type ToolResult, type ToolScope } from "@hyperbot/core";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
-import { connectorServices, persistenceServices, type ConnectorGateway, type ConnectorPolicy,
-  type ConnectorToolkitPolicy, type RuntimeStore } from "@hyperbot/persistence";
+import { connectorServices, type ConnectorGateway, type ConnectorPolicy, type ConnectorToolkitPolicy } from "@hyperbot/persistence/connector-gateway";
+import { persistenceServices, type RuntimeStore } from "@hyperbot/persistence/ports";
 import type { AccountRecord, GrantRecord } from "@hyperbot/persistence/connections";
 
 function isObject(value: unknown): value is Record<string, unknown> {

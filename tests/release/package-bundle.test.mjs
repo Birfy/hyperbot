@@ -42,6 +42,18 @@ test("the release archives form an installable TypeScript distribution outside t
   await writeFile(join(consumer, "pnpm-workspace.yaml"), `overrides: ${JSON.stringify(dependencies)}\n`);
   await run("pnpm", ["install", "--prefer-offline", "--ignore-scripts"], { cwd: consumer, timeout: 40_000 });
 
+  await run(process.execPath, ["--input-type=module", "--eval", `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === "node:sqlite") throw new Error("A plugin imported the SQLite implementation");
+      return next(specifier, context);
+    } });
+    for (const specifier of ["@hyperbot/persistence/ports", "@hyperbot/sandbox", "@hyperbot/web-search",
+      "@hyperbot/pptx", "@hyperbot/composio", "@hyperbot/composio/gateway"]) {
+      await import(specifier);
+    }
+  `], { cwd: consumer, timeout: 10_000 });
+
   const modules = join(await realpath(consumer), "node_modules");
   const resolve = createRequire(consumerManifest).resolve;
   for (const { manifest } of manifests) {
@@ -67,4 +79,8 @@ test("the release archives form an installable TypeScript distribution outside t
     "@hyperbot/web-search/upstream/dsh.mjs",
   ]) await access(join(modules, path));
   assert.throws(() => resolve("@hyperbot/local-app"), { code: "MODULE_NOT_FOUND" });
+  const load = (specifier) => import(pathToFileURL(resolve(specifier)).href);
+  const { persistenceServices } = await load("@hyperbot/persistence/ports");
+  assert.equal((await load("@hyperbot/persistence")).persistenceServices, persistenceServices);
+  assert.equal((await load("@hyperbot/persistence/sqlite-store-plugin")).storeFactoryService, persistenceServices.storeFactory);
 });

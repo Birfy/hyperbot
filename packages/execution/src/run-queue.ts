@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { isArtifactImage, maxUploadBytes, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
-import { KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched } from "@hyperbot/core";
+import { ContinuationUnavailable, KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched,
+  WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./context.js";
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
@@ -15,7 +16,6 @@ import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.j
 import { ComputerBackendChanged, type ComputerService } from "./computers.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
-import { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/agent-core";
 
 import { maxStoredToolResult, toolReply } from "./tool-results.js";
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BotModel, BotModelCatalog, ExecutionRequest, ExecutionResult, WorkerToolReply } from "@hyperbot/contracts";
 import type { AgentCoreRuntime, ExecutionTarget, ModelBudgetGrant, McpConnection, McpCatalogTool, McpCatalogResource, McpCallReply, SkillResource, SummarizeContext } from "@hyperbot/core";
-import { maxDownloadedArtifactBytes } from "@hyperbot/core";
+import { ContinuationUnavailable, maxDownloadedArtifactBytes, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 import { isWorkerMessage, type WorkerMessages } from "./worker-protocol.js";
 
 const WORKER_STREAM = "application/x-ndjson";
@@ -28,13 +28,7 @@ const REQUEST_SCHEMA = {
 
 type WorkerRoute = keyof typeof REQUEST_SCHEMA;
 
-export class ContinuationUnavailable extends Error {}
-export class WorkerUnavailable extends Error {}
-export class WorkerInterrupted extends Error {
-  constructor(readonly code: "worker_disconnected" | "worker_timeout", cause?: unknown) {
-    super(code, { cause });
-  }
-}
+export { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 
 export class WorkerRuntime implements AgentCoreRuntime {
   readonly usesPersistentAgent = true;

@@ -1,6 +1,6 @@
 import { platformServices, toolServices, type ArtifactStore, type AttachmentTextReader, type MemoryStore, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
 import { pluginService, type activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import type { FeatureSwitches } from "@hyperbot/persistence/features";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ComputerService } from "./computers.js";

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { SteeringPolicy } from "@hyperbot/core";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import { AgentStateConflict, InvalidAgentState } from "@hyperbot/persistence/agent-state";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { agentServices, runHookServices, ToolNotDispatched, toolServices, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 import type { PptxRenderer } from "./render.js";
 

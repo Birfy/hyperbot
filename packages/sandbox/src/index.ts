@@ -1,7 +1,7 @@
 import type { ToolDefinition } from "@hyperbot/contracts";
 import { toolServices, type ToolProvider } from "@hyperbot/core";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { defaultOutputBytes, outputLimit } from "./output.js";
 import { dockerPythonRunner } from "./docker.js";

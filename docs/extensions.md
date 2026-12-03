@@ -89,6 +89,8 @@ Add a plugin in the profile for each service you supply. Use the exported `acces
 
 ### Transaction-bound state providers
 
+Import `persistenceServices` from `@hyperbot/persistence/ports` to declare dependencies on host storage without loading SQLite. The package root also exports the same service identifiers for existing plugins.
+
 `@hyperbot/persistence` exports `stateServices.conversation`, `stateServices.approvals`, and `stateServices.agentSession`. The default plugins are `sqlite-conversations`, `sqlite-approvals`, and `sqlite-agent-sessions`. A replacement provides a synchronous factory that receives the host’s opened SQLite connection after migrations. Reuse `sqliteStateFactories` to delegate to the standard implementation. Keep writes, receipts, and event cursors on the supplied connection so they commit with the host transaction.
 
 ## Native Agent Core Skills
@@ -315,6 +317,8 @@ For MP3 and WAV, configure the Agent Core Worker with `AUDIO_API_KEY`, `AUDIO_TR
 The reader handles files up to 8 MiB and exposes up to 100,000 Unicode characters per document. The PDF reader caps documents at 200 pages. On the first read, it also renders a preview when the first page contains images or drawings or has no extractable text. Vision-capable models receive the preview alongside the extracted text. Text-only models still receive the text. The workbook reader caps the parsed grid at 50,000 cells.
 
 ## Ports
+
+An alternate `AgentRuntime` can import the recovery errors from `@hyperbot/core`. Throw `WorkerUnavailable` when execution was never accepted so the queue can retry dispatch. Use `WorkerInterrupted` when execution may have started and `ContinuationUnavailable` when the saved continuation cannot be reopened.
 
 | Port | Contract and replacement behavior |
 | --- | --- |

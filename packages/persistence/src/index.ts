@@ -1,14 +1,14 @@
 import { dirname, join } from "node:path";
-import { accessServices, automationServices, groupServices, storageServices, usageServices, type ArtifactStore, type MemoryStore } from "@hyperbot/core";
-import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import { accessServices, automationServices, groupServices, storageServices, usageServices } from "@hyperbot/core";
+import type { HyperbotPlugin } from "@hyperbot/runtime";
 import { eventServices } from "@hyperbot/events";
 import { FileArtifactStore, MemoryArtifactStore } from "./artifacts.js";
 import { dataFile, lockDataDirectory, requireRestoredDirectory } from "./data-directory.js";
 import { storageSelection } from "./data-storage.js";
 import type { FeatureSwitches } from "./features.js";
 import { sqliteStatePlugins as sqliteTransactionPlugins } from "./state-plugins.js";
-import { sqliteRuntimeStorePlugin, storeFactoryService } from "./sqlite-store-plugin.js";
-import type { RuntimeStore } from "./runtime-store.js";
+import { sqliteRuntimeStorePlugin } from "./sqlite-store-plugin.js";
+import { persistenceServices } from "./ports.js";
 
 export { Store } from "./store.js";
 export { defaultGroupRouterPlugin } from "./group-router.js";
@@ -16,25 +16,18 @@ export { connectorServices, publicConnectorAuthConfigId, type ConnectorGateway, 
 export type { ClaimedRun, ComputerHandbackAction, ContextSnapshot, MemoryCaptureJob, NativeAgentSnapshot } from "./store.js";
 export { stateServices, sqliteStateFactories } from "./state-plugins.js";
 export { openSqliteRuntimeStorage, sqliteRuntimeStorePlugin } from "./sqlite-store-plugin.js";
-export type { RuntimeStore, RuntimeStorage, RuntimeStorageOptions, RuntimeStoreFactory } from "./runtime-store.js";
+export { persistenceServices, type RuntimeStore, type RuntimeStorage, type RuntimeStorageOptions, type RuntimeStoreFactory } from "./ports.js";
 export { Sqlite } from "./database.js";
 export { storageSelection } from "./data-storage.js";
 export const sqliteStatePlugins = [...sqliteTransactionPlugins, sqliteRuntimeStorePlugin] as const;
 
-export const persistenceServices = Object.freeze({
-  storeFactory: storeFactoryService,
-  store: pluginService<RuntimeStore>("state-store"),
-  artifacts: pluginService<ArtifactStore>("artifact-store"),
-  memories: pluginService<MemoryStore>("memory-store"),
-});
-
 export function runtimePersistencePlugin(configuredPath: string, features: FeatureSwitches): HyperbotPlugin {
-  const { store, artifacts, memories } = persistenceServices;
+  const { storeFactory, store, artifacts, memories } = persistenceServices;
   const optional = [accessServices.authorization, groupServices.router, groupServices.team, groupServices.handoff, groupServices.publisher,
     storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy, eventServices.transport];
   return {
     id: "runtime-persistence", version: "1", provides: [store, artifacts, memories],
-    optional, requires: [storeFactoryService],
+    optional, requires: [storeFactory],
     async activate(host) {
       const path = configuredPath === ":memory:" ? configuredPath : dataFile(configuredPath);
       const directory = dirname(path);
@@ -47,7 +40,7 @@ export function runtimePersistencePlugin(configuredPath: string, features: Featu
         || typeof publisher.publish !== "function")) {
         throw new Error("Group publisher requires a stable ID, version and publish method");
       }
-      const storage = await host.require(storeFactoryService)({
+      const storage = await host.require(storeFactory)({
         path, features, publisher, adapters: storageSelection(host), policies: {
           authorization: host.get(accessServices.authorization),
           messageRouter: host.get(groupServices.router),

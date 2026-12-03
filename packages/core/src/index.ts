@@ -35,6 +35,19 @@ export interface AgentRuntime {
   cancelExecution?(runId: string, executionId: string, workerId?: string): Promise<void>;
 }
 
+/** The original execution state is unavailable for resumption. */
+export class ContinuationUnavailable extends Error {}
+
+/** The backend was unavailable before it accepted the dispatch. The queue may retry it. */
+export class WorkerUnavailable extends Error {}
+
+/** The execution was interrupted. The queue treats its outcome as uncertain. */
+export class WorkerInterrupted extends Error {
+  constructor(readonly code: "worker_disconnected" | "worker_timeout", cause?: unknown) {
+    super(code, { cause });
+  }
+}
+
 export interface McpEndpoint {
   name: string;
   url: string;

@@ -1,5 +1,5 @@
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import { createQueue, type QueueFactory } from "./session.js";
 import { memoryCaptureRunnerService } from "./memory-capture.js";
 import { agentStateChannelService } from "./agent-channel.js";

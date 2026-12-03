@@ -1,10 +1,11 @@
-import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
+import type { HyperbotPlugin } from "@hyperbot/runtime";
 import { openServerStorage } from "./data-storage.js";
+import { persistenceServices } from "./ports.js";
 import { sqliteStateFactories, stateServices, type StateFactories } from "./state-plugins.js";
 import { Store } from "./store.js";
-import type { RuntimeStorage, RuntimeStorageOptions, RuntimeStoreFactory } from "./runtime-store.js";
+import type { RuntimeStorage, RuntimeStorageOptions } from "./runtime-store.js";
 
-export const storeFactoryService = pluginService<RuntimeStoreFactory>("runtime-store-factory");
+export const storeFactoryService = persistenceServices.storeFactory;
 
 export function openSqliteRuntimeStorage({ path, features, publisher, policies, adapters }: RuntimeStorageOptions,
                                          factories: StateFactories = sqliteStateFactories): RuntimeStorage {
