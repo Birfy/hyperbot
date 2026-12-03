@@ -4,9 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { createChatApp } from "../../apps/chat/dist/server.js";
-import { Store } from "../../packages/persistence/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { documentation, emailTool, fixtureAnswer, gaiaExtension } from "./gaia-fixtures.mjs";
 import { modelReply } from "./openai.mjs";
@@ -23,9 +21,9 @@ export const browserGaia = {
   joined: "GAIA-JOIN. Search Gmail for the confirmed Orchid order and read the attached price list. Return SHIPMENT-REFERENCE | GBP 0.00 using the actual reference and total.",
 };
 
-export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false, seedMailbox = true,
-  existingGmailDatabase, accessKey = "gaia-browser-fixture-access" } = {}) {
+export async function startGaiaBrowser(t, { liveSearch = false, seedMailbox = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-gaia-browser-"));
+  const accessKey = "gaia-browser-fixture-access";
   const tasks = [
     ["Code exercise", browserGaia.code, "invoice-rules.txt"],
     ["Web lookup", browserGaia.web],
@@ -40,21 +38,6 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
   const mailCalls = join(directory, "mail-calls.jsonl");
   const model = "gaia-browser-model";
   let chat, worker, api;
-  const callbackProxy = liveMail ? createServer(async (request, response) => {
-    const url = new URL(request.url, api?.address ?? "http://127.0.0.1");
-    if (!api || request.method !== "GET" || url.pathname !== "/v1/connections/callback") {
-      response.writeHead(404).end();
-      return;
-    }
-    try {
-      const upstream = await fetch(url);
-      response.writeHead(upstream.status, Object.fromEntries(upstream.headers)).end(await upstream.text());
-    } catch {
-      response.writeHead(502).end();
-    }
-  }) : undefined;
-  if (callbackProxy) await new Promise((resolve) => callbackProxy.listen(0, "127.0.0.1", resolve));
-  const callbackBase = callbackProxy ? `http://127.0.0.1:${callbackProxy.address().port}` : "http://127.0.0.1";
   const upstream = createServer(async (request, response) => {
     try {
       const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
@@ -70,43 +53,19 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
   });
   t.after(async () => {
     await chat?.close();
-    if (callbackProxy) {
-      callbackProxy.closeAllConnections();
-      await new Promise((resolve) => callbackProxy.close(resolve));
-    }
     if (api) await stop(api.child);
     if (worker) await stop(worker.child);
     upstream.closeAllConnections();
     await new Promise((resolve) => upstream.close(resolve));
     await rm(directory, { recursive: true, force: true });
   });
-  if (existingGmailDatabase) {
-    assert(liveMail, "An existing Gmail connection requires the live connector");
-    const schema = new Store(database);
-    schema.close();
-    const source = new DatabaseSync(existingGmailDatabase, { readOnly: true });
-    const target = new DatabaseSync(database);
-    try {
-      const connections = source.prepare(`SELECT id, owner_id, toolkit, auth_config_id, remote_account_id, status, connected_at
-        FROM connector_accounts WHERE owner_id = 'local-owner' AND toolkit = 'gmail' AND status = 'active'`).all();
-      assert.equal(connections.length, 1, "Expected one active Gmail connection owned by the local owner");
-      const row = connections[0];
-      target.prepare(`INSERT INTO connector_accounts
-        (id, owner_id, toolkit, auth_config_id, remote_account_id, status, connected_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.owner_id, row.toolkit, row.auth_config_id, row.remote_account_id, row.status, row.connected_at);
-    } finally {
-      source.close();
-      target.close();
-    }
-  }
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${upstream.address().port}`;
   const extension = join(directory, "extension.mjs");
   await writeFile(extension, gaiaExtension(new URL("../../packages/web-search/dist/index.js", import.meta.url).href,
-    { baseURL: liveSearch ? undefined : origin, mailCallback, mailCalls, liveMail }, reference));
+    { baseURL: liveSearch ? undefined : origin, mailCallback, mailCalls }, reference));
   await writeFile(join(directory, "invoice-rules.txt"), "Each invoice line = quantity × unitCents × (100 − discountPercent) / 100. Default discountPercent to zero; round each line with Math.round and sum. Empty rows total zero.");
   await writeFile(join(directory, "catalog.txt"), "ORCHID: GBP 30.00 per unit. TULIP: GBP 18.00 per unit. No shipping fee.");
-  if (liveMail) assert(process.env.HYPERBOT_COMPOSIO_API_KEY, "Set the Composio project credential");
   const profile = await writeProfile(directory, [extension], ["desktop-cua"], "personal");
   const token = randomUUID();
   const workerToken = randomUUID();
@@ -118,36 +77,31 @@ export async function startGaiaBrowser(t, { liveSearch = false, liveMail = false
   assert(searchKey, "The live browser search needs DEEPSEEK_API_KEY");
   api = await start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: token, HYPERBOT_WORKER_URL: worker.address, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_PROFILE: profile, HYPERBOT_DB: database, HYPERBOT_PUBLIC_URL: callbackBase,
-    HYPERBOT_COMPOSIO_API_KEY: liveMail ? process.env.HYPERBOT_COMPOSIO_API_KEY : "", DEEPSEEK_API_KEY: searchKey,
-    HYPERBOT_COMPOSIO_TOOLKITS: liveMail ? "" : JSON.stringify({ gmail: { authConfigId: "gaia-gmail", tools: { [emailTool]: "read" } } }),
+    HYPERBOT_PROFILE: profile, HYPERBOT_DB: database, HYPERBOT_PUBLIC_URL: "http://127.0.0.1",
+    HYPERBOT_COMPOSIO_API_KEY: "", DEEPSEEK_API_KEY: searchKey,
+    HYPERBOT_COMPOSIO_TOOLKITS: JSON.stringify({ gmail: { authConfigId: "gaia-gmail", tools: { [emailTool]: "read" } } }),
   }, "Hyperbot API listening at ");
   const admin = new HyperbotClient(api.address, token);
-  let ownerId;
-  let credential = token;
-  if (!existingGmailDatabase) {
-    const owner = await admin.createUser("GAIA Browser");
-    ownerId = owner.id;
-    const application = await admin.createApplication("GAIA Browser", ["bots", "connections"]);
-    credential = await admin.issueAppCredential(application.id, owner.id);
-  }
+  const owner = await admin.createUser("GAIA Browser");
+  const application = await admin.createApplication("GAIA Browser", ["bots", "connections"]);
+  const credential = await admin.issueAppCredential(application.id, owner.id);
   const client = new HyperbotClient(api.address, credential);
   let connectionId;
   async function approveFixtureConnection({ valid = true } = {}) {
     const callback = new URL(await readFile(mailCallback, "utf8"));
     const local = new URL(callback.pathname + callback.search, api.address);
     local.searchParams.set("status", "success");
-    local.searchParams.set("connected_account_id", valid ? `gaia-mail-${ownerId}` : "unrelated-account");
+    local.searchParams.set("connected_account_id", valid ? `gaia-mail-${owner.id}` : "unrelated-account");
     const result = await fetch(local);
     await result.body.cancel();
     return result.status;
   }
-  if (!liveMail && seedMailbox) {
+  if (seedMailbox) {
     const link = await client.connectToolkit("gmail");
     assert.equal(await approveFixtureConnection(), 200);
     ({ connectionId } = await client.connectionLinkStatus(link.id));
   }
-  for (const [name] of liveMail ? [["Gmail authorization"]] : tasks) {
+  for (const [name] of tasks) {
     const bot = await client.createBot(name, "Complete the scenario using the provided tools.");
     if (name === "Code exercise") await client.setBotTool(bot.id, "save_text_artifact", true);
     if (name.startsWith("Web ")) await client.setBotTool(bot.id, "web_search", true);

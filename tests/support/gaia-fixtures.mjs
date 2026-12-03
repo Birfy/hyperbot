@@ -34,7 +34,8 @@ const marker = ${JSON.stringify(marker)};
 export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
   deepSeekSearchPlugin({ baseURL: ${JSON.stringify(searchOptions.baseURL)}, apiKey: () => process.env.DEEPSEEK_API_KEY }),
   webSearchToolPlugin(),
-  ...(${Boolean(searchOptions.liveMail)} ? [] : [{ id: "gaia-mail-transport", version: "1", provides: [platformServices.connectorTransport], activate(host) {
+  { id: "gaia-mail-transport", version: "1", provides: [platformServices.connectorTransport], activate(host) {
+    const disabled = new Set();
     host.provide(platformServices.connectorTransport, {
       async link(userId, authConfigId, callbackUrl) {
         if (authConfigId !== "gaia-gmail") throw new Error("Unexpected mailbox setup");
@@ -42,8 +43,9 @@ export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
         return { remoteId: "gaia-mail-" + userId, url: "https://example.org/mail-consent" };
       },
       async isActive({ userId, toolkit, authConfigId, remoteId }) {
-        return toolkit === "gmail" && authConfigId === "gaia-gmail" && remoteId === "gaia-mail-" + userId;
+        return toolkit === "gmail" && authConfigId === "gaia-gmail" && remoteId === "gaia-mail-" + userId && !disabled.has(remoteId);
       },
+      async disableAccount(remoteId) { disabled.add(remoteId); },
       async loadTool(slug) {
         if (slug !== "${emailTool}") throw new Error("Mailbox tool outside fixture scope");
         return { toolkit: "gmail", description: "Search the authorized Gmail inbox for messages matching a query.",
@@ -52,7 +54,7 @@ export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
       async execute(account, slug, input, signal, stillAuthorized) {
         signal.throwIfAborted();
         if (!stillAuthorized() || account.toolkit !== "gmail" || slug !== "${emailTool}"
-          || account.remoteId !== "gaia-mail-" + account.userId) throw new Error("Wrong mailbox authorization");
+          || disabled.has(account.remoteId) || account.remoteId !== "gaia-mail-" + account.userId) throw new Error("Wrong mailbox authorization");
         if (${JSON.stringify(searchOptions.mailCalls ?? "")}) {
           await (await import("node:fs/promises")).appendFile(${JSON.stringify(searchOptions.mailCalls ?? "")}, JSON.stringify({ slug, input }) + "\\n");
         }
@@ -64,7 +66,7 @@ export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
         ] };
       },
     });
-  } }]),
+  } },
 ] };`;
 }
 
