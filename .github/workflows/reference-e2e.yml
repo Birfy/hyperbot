@@ -40,6 +40,18 @@ jobs:
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/chat/recorded
+      - name: Record simulated Gmail integration evidence
+        if: ${{ !cancelled() }}
+        run: |
+          python tests/support/report-integration-evidence.test.py
+          python tests/support/report-integration-evidence.py gmail --output test-results/integration-gmail.json
+      - name: Upload simulated Gmail integration evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: composio-gmail-integration-evidence
+          path: test-results/integration-gmail.json
+          if-no-files-found: warn
       - name: Run reference Task application system tests
         if: ${{ !cancelled() && steps.build-task.outcome == 'success' }}
         run: |

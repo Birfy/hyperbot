@@ -80,6 +80,14 @@ Use `HYPERBOT_TEST_PYTHON` to select a Python interpreter that has the worker re
 
 Set `DEEPSEEK_API_KEY` and run `pnpm test:deepseek` to verify clarification, memory, approval, recovery, and input boundaries through the official DeepSeek API. Run `pnpm test:composio` with the configured Composio test account for the real read-only smoke scenario.
 
+### Computer Use and connector evidence
+
+The Computer Use job publishes `computer-use-integration-evidence` for the real Linux Chromium handback and isolation cases (`INT-01` and `INT-02`). Reference Chromium publishes `composio-gmail-integration-evidence` for the simulated app catalog, verified Gmail callback, approved read, empty result, decline, and revocation (`INT-03`–`INT-07`). The GitHub toolkit is the second Composio app. Its `INT-08` live case verifies one [repository metadata read](https://docs.composio.dev/toolkits/github) from a dedicated account through Agent Core. The read is bound to the configured repository and only the selected app, Bot, and group can use it. The unscoped and revoked attempts must make zero provider calls.
+
+In the `composio` Actions environment, configure the secret `HYPERBOT_COMPOSIO_API_KEY` and the variables `HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID`, `HYPERBOT_COMPOSIO_LIVE_USER_ID`, `HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID`, and `HYPERBOT_COMPOSIO_LIVE_REPO` (`owner/repo`). Use a dedicated test account and test repository. Run the Composio workflow from `main` for the live check. It also runs in trusted Nightly. Local runs can use the same environment variables or a local `.env`.
+
+The `composio-github-integration-evidence` artifact distinguishes `passed`, `unsupported` (the provider catalog lacks the read tool), `credential_blocked` (missing configuration, inactive account, or an authentication or permission response), and `failed`. A configured case that cannot complete fails the job. The public integration reports contain fixed scenario IDs, provider, backend, execution mode and outcome. They contain no account IDs, response bodies or message content.
+
 ### GAIA-style workflow acceptance
 
 Run `pnpm test:gaia` for four original scenarios with exact answers or executable grading, inspired by GAIA. The suite starts the Python worker and TypeScript API with temporary SQLite storage. CI runs it with fixture providers as part of the regular regression suite. [GAIA paper](https://proceedings.iclr.cc/paper_files/paper/2024/hash/25ae35b5b1738d80f1f03a8713e405ec-Abstract-Conference.html)

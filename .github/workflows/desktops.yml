@@ -60,6 +60,16 @@ jobs:
             --test-reporter=junit --test-reporter-destination=desktop-e2e-results.xml tests/live/desktops.test.mjs
         env:
           HYPERBOT_BROWSER_RECORDINGS: test-results/desktop-e2e
+      - name: Record Computer Use integration evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-integration-evidence.py desktop --output test-results/integration-desktop.json
+      - name: Upload Computer Use integration evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: computer-use-integration-evidence
+          path: test-results/integration-desktop.json
+          if-no-files-found: warn
       - name: Upload desktop E2E results for Dashboard
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
