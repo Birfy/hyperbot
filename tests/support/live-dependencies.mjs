@@ -7,6 +7,21 @@ import { pipeline } from "node:stream/promises";
 const githubTrigger = "GITHUB_COMMIT_EVENT";
 const commitSha = /^[0-9a-f]{40}$/i;
 const acceptanceFile = "hyperbot-acceptance-event.txt";
+const deepSeekConfiguration = ["DEEPSEEK_API_KEY"];
+const composioConfiguration = ["HYPERBOT_COMPOSIO_API_KEY", "HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID",
+  "HYPERBOT_COMPOSIO_LIVE_USER_ID", "HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID", "HYPERBOT_COMPOSIO_LIVE_REPO"];
+const liveConfiguration = new Map([
+  ["deepseek", deepSeekConfiguration],
+  ["composio", composioConfiguration],
+  ["live-group", [...deepSeekConfiguration, ...composioConfiguration,
+    "HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID", "HYPERBOT_GITHUB_ACCEPTANCE_TOKEN"]],
+]);
+
+export function missingLiveConfiguration(scenario, env = process.env) {
+  const required = liveConfiguration.get(scenario);
+  assert.ok(required, "Unknown live acceptance scenario");
+  return required.filter((name) => !env[name]?.trim());
+}
 
 function composioTriggers(apiKey) {
   const requireComposio = createRequire(new URL("../../packages/composio/package.json", import.meta.url));
@@ -88,10 +103,7 @@ export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repo
 }
 
 export async function verifyLiveGroupSetup(env = process.env, { triggers, request = fetch } = {}) {
-  const required = ["DEEPSEEK_API_KEY", "HYPERBOT_COMPOSIO_API_KEY",
-    "HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID", "HYPERBOT_COMPOSIO_LIVE_USER_ID", "HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID",
-    "HYPERBOT_COMPOSIO_LIVE_REPO", "HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID", "HYPERBOT_GITHUB_ACCEPTANCE_TOKEN"];
-  const missing = required.filter((name) => !env[name]?.trim());
+  const missing = missingLiveConfiguration("live-group", env);
   assert.ok(!missing.length, `Missing live group configuration: ${missing.join(", ")}`);
   deepSeekSettings(env);
   const connection = composioSettings(env);

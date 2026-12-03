@@ -12,6 +12,10 @@ on:
       reference_e2e_already_verified:
         type: boolean
         default: false
+      exclude_live_group:
+        description: Omit the separate live GitHub write acceptance from the release gate
+        type: boolean
+        default: false
     secrets:
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
@@ -43,7 +47,7 @@ jobs:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
 
   live-group:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.exclude_live_group }}
     uses: ./.github/workflows/live-group.yml
     secrets:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -110,14 +114,35 @@ jobs:
     steps:
       - env:
           MODEL: ${{ needs.model.result }}
+          MODEL_AVAILABLE: ${{ needs.model.outputs.available }}
           CONNECTOR: ${{ needs.connector.result }}
+          CONNECTOR_AVAILABLE: ${{ needs.connector.outputs.available }}
           DESKTOPS: ${{ needs.desktops.result }}
           LIVE_GROUP: ${{ needs.live-group.result }}
+          LIVE_GROUP_AVAILABLE: ${{ needs.live-group.outputs.available }}
+          EXCLUDE_LIVE_GROUP: ${{ inputs.exclude_live_group }}
           REFERENCE_E2E: ${{ needs.reference-e2e.result }}
           ADVANCED_E2E: ${{ needs.advanced-e2e.result }}
           EARLIER_DESKTOP_TEST: ${{ inputs.desktop_already_verified }}
           EARLIER_REFERENCE_E2E: ${{ inputs.reference_e2e_already_verified }}
         run: |
+          live_status() {
+            if [ "$1" = success ]; then
+              case "$2" in
+                true) printf 'passed' ;;
+                false) printf 'skipped (missing configuration)' ;;
+                *) printf 'missing configuration check result' ;;
+              esac
+            else
+              printf '%s' "$1"
+            fi
+          }
+          model_status="$(live_status "$MODEL" "$MODEL_AVAILABLE")"
+          connector_status="$(live_status "$CONNECTOR" "$CONNECTOR_AVAILABLE")"
+          group_status="$(live_status "$LIVE_GROUP" "$LIVE_GROUP_AVAILABLE")"
+          if [ "$EXCLUDE_LIVE_GROUP" = true ] && [ "$LIVE_GROUP" = skipped ]; then
+            group_status="outside the release gate"
+          fi
           desktop_status="$DESKTOPS"
           if [ "$EARLIER_DESKTOP_TEST" = true ] && [ "$DESKTOPS" = skipped ]; then
             desktop_status="covered by candidate CI"
@@ -127,10 +152,13 @@ jobs:
             reference_status="covered by candidate CI"
           fi
           printf '| Check | Result |\n| --- | --- |\n| DeepSeek API | %s |\n| Composio | %s |\n| Linux desktops | %s |\n| Live group briefing | %s |\n| Reference Chat and Task E2E | %s |\n| Advanced SDK and Chat E2E | %s |\n' \
-            "$MODEL" "$CONNECTOR" "$desktop_status" "$LIVE_GROUP" "$reference_status" "$ADVANCED_E2E" >> "$GITHUB_STEP_SUMMARY"
-          test "$MODEL" = success
-          test "$CONNECTOR" = success
+            "$model_status" "$connector_status" "$desktop_status" "$group_status" "$reference_status" "$ADVANCED_E2E" >> "$GITHUB_STEP_SUMMARY"
+          check_live_result() {
+            test "$1" = success && { test "$2" = true || test "$2" = false; }
+          }
+          check_live_result "$MODEL" "$MODEL_AVAILABLE"
+          check_live_result "$CONNECTOR" "$CONNECTOR_AVAILABLE"
           test "$DESKTOPS" = success || test "$desktop_status" = "covered by candidate CI"
-          test "$LIVE_GROUP" = success
+          check_live_result "$LIVE_GROUP" "$LIVE_GROUP_AVAILABLE" || test "$group_status" = "outside the release gate"
           test "$REFERENCE_E2E" = success || test "$reference_status" = "covered by candidate CI"
           test "$ADVANCED_E2E" = success

@@ -3,6 +3,9 @@ name: Composio live connector smoke
 on:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      available:
+        value: ${{ jobs.live-connector.outputs.available }}
     secrets:
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
@@ -17,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: composio
     timeout-minutes: 8
+    outputs:
+      available: ${{ steps.availability.outputs.available }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,20 +29,39 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: packages/agent-core/worker/requirements.txt
-      - run: npm install --global pnpm@11.25.0
-      - run: pnpm install --frozen-lockfile
-      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
-      - run: pnpm build
-      - run: pnpm test:composio
-        env:
+      - name: Check live Composio configuration
+        id: availability
+        env: &connector_env
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
           HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID }}
           HYPERBOT_COMPOSIO_LIVE_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_USER_ID }}
           HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID }}
           HYPERBOT_COMPOSIO_LIVE_REPO: ${{ vars.HYPERBOT_COMPOSIO_LIVE_REPO }}
+        run: node tests/live/record-availability.mjs composio
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.availability.outputs.available == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packages/agent-core/worker/requirements.txt
+      - run: npm install --global pnpm@11.25.0
+        if: steps.availability.outputs.available == 'true'
+      - run: pnpm install --frozen-lockfile
+        if: steps.availability.outputs.available == 'true'
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
+        if: steps.availability.outputs.available == 'true'
+      - run: pnpm build
+        if: steps.availability.outputs.available == 'true'
+      - name: Verify the configured read-only tool
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=composio-results.xml tests/live/composio.test.mjs
+        if: steps.availability.outputs.available == 'true'
+        env: *connector_env
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: composio-live-results
+          path: composio-results.xml
+          if-no-files-found: ignore

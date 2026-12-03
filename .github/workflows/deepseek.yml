@@ -3,6 +3,9 @@ name: DeepSeek official API acceptance
 on:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      available:
+        value: ${{ jobs.live-model.outputs.available }}
     secrets:
       DEEPSEEK_API_KEY:
         required: false
@@ -17,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: deepseek
     timeout-minutes: 12
+    outputs:
+      available: ${{ steps.availability.outputs.available }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,22 +29,38 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
+      - name: Check live DeepSeek configuration
+        id: availability
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: node tests/live/record-availability.mjs deepseek
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.availability.outputs.available == 'true'
         with:
           python-version: "3.12"
       - run: npm install --global pnpm@11.25.0
+        if: steps.availability.outputs.available == 'true'
       - run: pnpm install --frozen-lockfile
+        if: steps.availability.outputs.available == 'true'
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
+        if: steps.availability.outputs.available == 'true'
       - run: pnpm build
-      - run: pnpm test:deepseek
+        if: steps.availability.outputs.available == 'true'
+      - name: Verify the official DeepSeek scenarios
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=deepseek-results.xml tests/live/deepseek.test.mjs
+        if: steps.availability.outputs.available == 'true'
         env:
           HYPERBOT_TEST_PYTHON: python
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       - name: Run the minimal installation against the official API
+        if: steps.availability.outputs.available == 'true'
         run: |
           export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal-live"
           pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy "$HYPERBOT_MINIMAL_DIR"
-          node --test tests/release/minimal-install.test.mjs
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=deepseek-minimal-results.xml tests/release/minimal-install.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_MINIMAL_LIVE: "1"
@@ -49,6 +70,8 @@ jobs:
         with:
           name: deepseek-performance-baseline
           path: |
+            deepseek-results.xml
+            deepseek-minimal-results.xml
             test-results/performance/deepseek.json
             test-results/diagnostics/deepseek.json
           if-no-files-found: ignore
