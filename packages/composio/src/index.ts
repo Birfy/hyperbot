@@ -1,7 +1,7 @@
 import { Composio } from "@composio/core";
 import { Ajv } from "ajv";
 import type { ConnectorAccount, ConnectorTransport } from "@hyperbot/core";
-import { publicConnectorAuthConfigId } from "@hyperbot/persistence";
+import { publicConnectorAuthConfigId } from "@hyperbot/persistence/connector-gateway";
 
 import { toolkitCatalogFile, type CatalogToolkit } from "./catalog-cache.js";
 

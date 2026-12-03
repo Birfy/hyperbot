@@ -11,10 +11,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { writeProfile } from "./support/profiles.mjs";
 import { createApi } from "../packages/http/dist/api.js";
-import { WorkerRuntime } from "../packages/agent-core/dist/index.js";
+import { WorkerRuntime, ContinuationUnavailable as WorkerContinuationUnavailable,
+  WorkerInterrupted as AgentWorkerInterrupted, WorkerUnavailable as AgentWorkerUnavailable } from "../packages/agent-core/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { ToolRegistry } from "../packages/execution/dist/tools.js";
-import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
+import { ContinuationUnavailable, KeywordMemories, RecentTurns, WorkerInterrupted, WorkerUnavailable } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start } from "./support/process.mjs";
 
@@ -90,6 +91,36 @@ async function workbench(t, runtime, { tools, logger, store = new Store(":memory
 function done(client, id) {
   return client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
 }
+
+test("a replacement runtime can signal recovery through the shared execution contract", { timeout: 15_000 }, async (t) => {
+  assert.equal(WorkerContinuationUnavailable, ContinuationUnavailable);
+  assert.equal(AgentWorkerInterrupted, WorkerInterrupted);
+  assert.equal(AgentWorkerUnavailable, WorkerUnavailable);
+  const attempts = [];
+  const canceled = [];
+  const client = await workbench(t, {
+    async execute({ runId, input }, { executionId }) {
+      attempts.push([runId, executionId]);
+      if (input === "Retry dispatch" && attempts.length === 1) throw new WorkerUnavailable();
+      if (input === "Interrupted execution") throw new WorkerInterrupted("worker_disconnected");
+      return { protocol: 1, runId, output: "Completed by replacement" };
+    },
+    async cancelExecution(runId, executionId) { canceled.push([runId, executionId]); },
+  });
+  const bot = await client.createBot("Replacement runtime", "Follow the task.");
+  const retried = await client.createRun(bot.id, "Retry dispatch", randomUUID());
+  const completed = await done(client, retried.id);
+  assert.deepEqual([completed.id, completed.state, completed.output, completed.attempt],
+    [retried.id, "succeeded", "Completed by replacement", 0]);
+  assert.deepEqual(attempts.map(([runId]) => runId), [retried.id, retried.id]);
+  assert.notEqual(attempts[0][1], attempts[1][1]);
+
+  const interrupted = await client.createRun(bot.id, "Interrupted execution", randomUUID());
+  const result = await done(client, interrupted.id);
+  assert.deepEqual([result.state, result.error], ["interrupted", "worker_disconnected"]);
+  assert.deepEqual(attempts.map(([runId]) => runId), [retried.id, retried.id, interrupted.id]);
+  assert.deepEqual(canceled, [attempts[2]]);
+});
 
 async function verifyUndispatchedRecovery(t, stopSignal) {
   const model = await fixtureModel(t);

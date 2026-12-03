@@ -3,7 +3,7 @@ import { pluginService, withDeadline, type BackgroundRunner, type HyperbotPlugin
 import { isContextStrategy } from "./context.js";
 import type { MemoryCaptureJob, RuntimeStore } from "@hyperbot/persistence";
 import { eligibleStatements, safeMemoryReviewText } from "@hyperbot/persistence/memory-eligibility";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import { agentStateChannelService } from "./agent-channel.js";
 
 export type MemoryCaptureRunner = (options: {

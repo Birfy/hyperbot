@@ -1,5 +1,5 @@
 import { agentServices, toolServices, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
-import { persistenceServices } from "@hyperbot/persistence";
+import { persistenceServices } from "@hyperbot/persistence/ports";
 import { type HyperbotPlugin } from "@hyperbot/runtime";
 import { webSearchService } from "./service.js";
 import { searchTool as registerDshSearch } from "./search-tool.js";
