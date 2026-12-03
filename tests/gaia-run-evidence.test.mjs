@@ -1,6 +1,30 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { awaitOfficialRun, evidenceOutcomes } from "./support/gaia-run-evidence.mjs";
+import { awaitOfficialRun, evidenceOutcomes, lockOfficialAttempt, officialAttemptDirectory, pendingOfficialCases } from "./support/gaia-run-evidence.mjs";
+
+test("GAIA first-pass receipts survive a restart and retries have a separate destination", async t => {
+  const root = await mkdtemp(join(tmpdir(), "gaia-attempt-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = officialAttemptDirectory(root);
+  const retry = officialAttemptDirectory(root, "2");
+  assert.equal(first, root);
+  assert.equal(retry, join(root, "attempts", "2"));
+  assert.throws(() => officialAttemptDirectory(root, "../other"), /positive integer/);
+
+  const cases = [{ id: "existing" }, { id: "unstarted" }];
+  const unlockFirst = await lockOfficialAttempt(first);
+  await assert.rejects(lockOfficialAttempt(first), /already running/);
+  await writeFile(join(first, "outcomes", "existing.json"), "{}");
+  await assert.rejects(pendingOfficialCases(cases, first, false), /already has case receipts/);
+  assert.deepEqual(await pendingOfficialCases(cases, first, true), [cases[1]]);
+  await unlockFirst();
+  await (await lockOfficialAttempt(first))();
+  await (await lockOfficialAttempt(retry))();
+  assert.deepEqual(await pendingOfficialCases(cases, retry, false), cases);
+});
 
 test("the case clock aborts a pending SDK poll and reports the run deadline", async () => {
   const abort = new AbortController();

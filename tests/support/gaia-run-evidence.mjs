@@ -1,8 +1,38 @@
+import { mkdir, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const researchTools = new Set(["web_search", "fetch_webpage"]);
 const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
+
+export function officialAttemptDirectory(root, attempt = "1") {
+  const number = Number(attempt);
+  if (!/^[1-9][0-9]*$/.test(attempt) || !Number.isSafeInteger(number)) {
+    throw new Error("HYPERBOT_GAIA_OFFICIAL_ATTEMPT must be a positive integer");
+  }
+  return number === 1 ? root : join(root, "attempts", attempt);
+}
+
+export async function lockOfficialAttempt(directory) {
+  await mkdir(join(directory, "outcomes"), { recursive: true, mode: 0o700 });
+  const lock = join(directory, ".running");
+  await mkdir(lock).catch(error => {
+    if (error.code === "EEXIST") throw new Error("This GAIA attempt is already running");
+    throw error;
+  });
+  return () => rm(lock, { recursive: true });
+}
+
+export async function pendingOfficialCases(entries, directory, resume) {
+  const pending = [];
+  for (const entry of entries) {
+    const receipt = await stat(join(directory, "outcomes", `${entry.id}.json`), { throwIfNoEntry: false });
+    if (!receipt) pending.push(entry);
+    else if (!resume) throw new Error("GAIA attempt already has case receipts; use resume or start a separate attempt");
+  }
+  return pending;
+}
 
 export async function awaitOfficialRun(client, id, signal, { computer = false, fileGrants = [], onApproval } = {}) {
   try {

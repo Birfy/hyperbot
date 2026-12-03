@@ -23,6 +23,10 @@ class OfficialGaiaGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "all 165 questions"):
             check(dict(self.summary, finished=164), 0)
 
+    def test_full_retry_cannot_pass_the_first_pass_gate(self):
+        with self.assertRaisesRegex(ValueError, "first pass"):
+            check(dict(self.summary, attempt=2), 0)
+
     def test_missing_model_usage_fails(self):
         for calls in [0, 164]:
             with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, "real model usage for all 165"):
@@ -64,6 +68,12 @@ class OfficialGaiaGateTest(unittest.TestCase):
             report = json.loads((output / "daily.json").read_text())
             self.assertEqual(report["verdict"], "error")
             self.assertEqual(report["run"]["attempt"], 2)
+            publish(source, output, dict(env, BROWSER_OUTCOME="failure"))
+            report = json.loads((output / "daily.json").read_text())
+            self.assertEqual(report["results"][0]["reason"], "The GAIA browser job failed before scoring")
+            source.write_text(json.dumps(dict(self.summary, attempt=2)))
+            publish(source, output, dict(env, SCORE_OUTCOME="success"))
+            self.assertEqual(json.loads((output / "dashboard-summary.json").read_text()), {"status": "not_scored"})
 
 
 if __name__ == "__main__":

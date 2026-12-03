@@ -7,6 +7,8 @@ import sys
 
 
 def check(summary, floor):
+    if summary.get("attempt", 1) != 1:
+        raise ValueError("The GAIA gate requires the first pass")
     if summary["total"] != 165 or summary["finished"] != 165:
         raise ValueError("GAIA did not finish all 165 questions")
     if summary["with_model_calls"] != 165:

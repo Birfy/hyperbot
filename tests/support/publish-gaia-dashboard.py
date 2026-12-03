@@ -11,6 +11,8 @@ def test_counts(path):
         return None
     try:
         summary = json.loads(path.read_text())
+        if not isinstance(summary, dict) or summary.get("attempt", 1) != 1:
+            return None
         total, finished, correct = (summary[key] for key in ("total", "finished", "correct"))
     except (ValueError, KeyError, TypeError):
         return None
@@ -32,6 +34,10 @@ def publish(summary, output, env):
     counts = test_counts(summary)
     if env.get("CREDENTIALS_OUTCOME") == "failure":
         status, reason = "error", "Missing authorized GAIA evaluation credentials"
+    elif env.get("PREPARE_OUTCOME") == "failure":
+        status, reason = "error", "The pinned GAIA dataset or scorer could not be prepared"
+    elif env.get("BROWSER_OUTCOME") == "failure":
+        status, reason = "error", "The GAIA browser job failed before scoring"
     elif counts is None:
         status, reason = "error", "No usable GAIA score was produced"
     elif env.get("SCORE_OUTCOME") == "success":
