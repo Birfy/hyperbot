@@ -1,0 +1,7 @@
+{
+  "workflows": {
+    "gate": ["^Hyperbot CI$"],
+    "daily": ["^Hyperbot GAIA nightly$"],
+    "release": ["release"]
+  }
+}
