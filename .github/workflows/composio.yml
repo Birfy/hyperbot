@@ -38,6 +38,7 @@ jobs:
           HYPERBOT_COMPOSIO_LIVE_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_USER_ID }}
           HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID }}
           HYPERBOT_COMPOSIO_LIVE_REPO: ${{ vars.HYPERBOT_COMPOSIO_LIVE_REPO }}
+          HYPERBOT_COMPOSIO_ACCEPTANCE_RESULT: composio-github-status.txt
         run: node tests/live/record-availability.mjs composio
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: steps.availability.outputs.available == 'true'
@@ -53,11 +54,11 @@ jobs:
         if: steps.availability.outputs.available == 'true'
       - run: pnpm build
         if: steps.availability.outputs.available == 'true'
-      - name: Verify the configured read-only tool
-        run: |
-          node --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=composio-results.xml tests/live/composio.test.mjs
-        if: steps.availability.outputs.available == 'true'
+      - name: Verify and report the GitHub read-only integration
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/composio-read-acceptance
+        with:
+          available: ${{ steps.availability.outputs.available }}
         env: *connector_env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

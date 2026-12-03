@@ -22,12 +22,32 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
   let worker;
   let store;
   let model;
+  let credentialFailure;
   try {
     const tool = githubRepositoryReader;
     const expectedName = `${repository.owner}/${repository.repo}`.toLowerCase();
     const answer = "Repository verified through the connected account.";
     const unavailable = "The repository tool is unavailable.";
     const prompts = [];
+    let remoteCalls = 0;
+    let incorrectScope = false;
+    const observedTransport = {
+      isActive: transport.isActive.bind(transport),
+      loadTool: transport.loadTool.bind(transport),
+      async execute(account, slug, input, signal, stillAuthorized) {
+        remoteCalls++;
+        incorrectScope ||= account.userId !== userId || account.remoteId !== remoteId || account.authConfigId !== authConfigId
+          || account.toolkit !== "github" || slug !== tool || input.owner !== repository.owner || input.repo !== repository.repo
+          || Object.keys(input).length !== 2;
+        if (incorrectScope) throw new Error("Connector acceptance scope changed");
+        try {
+          return await transport.execute(account, slug, input, signal, stillAuthorized);
+        } catch (error) {
+          if (isComposioCredentialFailure(error)) credentialFailure = error;
+          throw error;
+        }
+      },
+    };
     const modelName = "composio-deterministic-model";
     model = createServer(async (req, res) => {
       const chunks = [];
@@ -78,9 +98,9 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
 
     const apiToken = randomBytes(32).toString("hex");
     const policy = readConnectorPolicy(JSON.stringify({ github: { authConfigId, tools: { [tool]: "read" } } }));
-    app = createApi({ store, token: apiToken, memories: store,
+    app = createApi({ store, token: apiToken, memories: store, logger: false,
       compressor: new RecentTurns(), retriever: new KeywordMemories(),
-      connector: new ComposioProvider(store, transport, policy, new URL("http://127.0.0.1")),
+      connector: new ComposioProvider(store, observedTransport, policy, new URL("http://127.0.0.1")),
       runtime: new WorkerRuntime(new URL(worker.address), workerToken),
     });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -102,6 +122,7 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
     assert.equal(accounts.length, 1);
     const [account] = accounts;
     assert.equal(account.status, "active");
+    assert.equal(account.toolkit, "github");
     assert.equal(account.remoteId, undefined, "The public API must not return the provider account ID");
     assert.deepEqual(await owner.connectorToolkits(), [{ slug: "github", tools: [tool], triggers: [] }]);
 
@@ -109,24 +130,27 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
     const group = await owner.createGroup("Connector acceptance");
     await owner.addGroupMember(group.id, "bot", bot.id);
     const grant = await owner.grantConnection(account.id, { botId: bot.id, groupId: group.id, tool, fixedArguments: repository });
+    assert.equal(grant.effect, "read");
 
-    async function dispatch(client) {
+    async function dispatch(client, target = group) {
       const startAt = prompts.length;
-      const message = await client.postGroupMessage(group.id, {
+      const message = await client.postGroupMessage(target.id, {
         input: "Verify the repository using its granted connection.", mentionedBotIds: [bot.id],
       }, randomUUID());
       assert.equal(message.runs.length, 1);
       const final = await client.waitForRun(message.runs[0].id, undefined, AbortSignal.timeout(40_000));
       assert.equal(final.state, "succeeded", `Connector check failed in Hyperbot run ${final.id}`);
-      assert.equal(final.groupId, group.id);
+      assert.equal(final.groupId, target.id);
       assert.equal(final.botId, bot.id);
-      const published = (await client.listGroupMessages(group.id)).filter(({ runId }) => runId === final.id);
+      const published = (await client.listGroupMessages(target.id)).filter(({ runId }) => runId === final.id);
       assert.deepEqual(published.map(({ authorId, text }) => [authorId, text]), [[bot.id, final.output]]);
       return { run: final, requests: prompts.slice(startAt).filter(({ participation }) => !participation) };
     }
 
     const authorized = await dispatch(owner);
+    if (credentialFailure) throw credentialFailure;
     assert.equal(authorized.run.output, answer, `Connector tool result was not verified in run ${authorized.run.id}`);
+    assert(!incorrectScope && remoteCalls === 1, "Expected one read through the configured account and fixed repository");
     assert.equal(authorized.requests.filter(({ offer, completedCall }) => offer && !completedCall).length, 1);
     assert.equal(authorized.requests.filter(({ completedCall }) => completedCall).length, 1);
     for (const { offer } of authorized.requests) {
@@ -138,11 +162,18 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
     assert.equal(unscoped.run.output, unavailable, "An application without connection scope must not execute the tool");
     assert(unscoped.requests.length && unscoped.requests.every(({ offer, completedCall }) => !offer && !completedCall));
 
+    const otherGroup = await owner.createGroup("Outside the grant scope");
+    await owner.addGroupMember(otherGroup.id, "bot", bot.id);
+    const other = await dispatch(owner, otherGroup);
+    assert.equal(other.run.output, unavailable, "The same Bot outside the granted group must not execute the tool");
+    assert(other.requests.length && other.requests.every(({ offer, completedCall }) => !offer && !completedCall));
+
     await owner.removeConnectionGrant(account.id, grant.id);
     assert.deepEqual(await owner.listConnectionGrants(account.id), []);
     const revoked = await dispatch(owner);
     assert.equal(revoked.run.output, unavailable, "Revoking a local grant must stop future tool calls");
     assert(revoked.requests.length && revoked.requests.every(({ offer, completedCall }) => !offer && !completedCall));
+    assert.equal(remoteCalls, 1, "Unscoped and revoked runs must not reach Composio");
     assert.equal((await owner.listConnections())[0].status, "active", "The test must leave the external account connected");
   } finally {
     try {
@@ -156,5 +187,24 @@ export async function verifyComposioAgentRun(t, { transport, userId, remoteId, a
       }
       await rm(directory, { recursive: true, force: true });
     }
+  }
+}
+
+export function isComposioCredentialFailure(error) {
+  return [401, 403].includes(error?.statusCode ?? error?.status);
+}
+
+export async function composioReadOutcome(transport, configuration, verify) {
+  try {
+    const toolkit = "github";
+    const listed = await transport.listToolkitTools(toolkit);
+    if (!listed.includes(githubRepositoryReader)) return "unsupported";
+    const { userId, remoteId, authConfigId } = configuration;
+    const active = await transport.isActive({ toolkit, userId, remoteId, authConfigId });
+    if (!active) return "credential_blocked";
+    await verify();
+    return "passed";
+  } catch (error) {
+    return isComposioCredentialFailure(error) ? "credential_blocked" : "failed";
   }
 }
