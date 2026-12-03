@@ -3,7 +3,7 @@ import type { ActionResolution, Artifact, ToolDefinition, WorkerToolCall } from 
 import type { ArtifactStore } from "@hyperbot/core";
 import type { Sqlite } from "./database.js";
 
-export type SavedArtifact = Artifact & { sha256: string };
+export type SavedArtifact = Artifact & { sha256: string; intermediate?: boolean };
 type ArtifactUpload = { id: string; userId: string; appId: string; groupId: string | null };
 
 export interface ToolPause { runId: string; continuation: string; expiresAt: number; workerId: string | null; nativeExecutionId: string | null }
@@ -172,10 +172,10 @@ export class ToolStore {
       .run(status, content, id).changes === 1;
   }
 
-  registerArtifact(artifact: Artifact, sha256?: string): void {
+  registerArtifact(artifact: Artifact & { intermediate?: boolean }, sha256?: string): void {
     this.db.prepare(`
-      INSERT INTO artifacts (id, run_id, name, media_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)
-    `).run(artifact.id, artifact.runId, artifact.name, artifact.mediaType, artifact.size, artifact.createdAt);
+      INSERT INTO artifacts (id, run_id, name, media_type, size, created_at, intermediate) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(artifact.id, artifact.runId, artifact.name, artifact.mediaType, artifact.size, artifact.createdAt, Number(!!artifact.intermediate));
     if (sha256) this.db.prepare("INSERT INTO artifact_digests VALUES (?, ?)").run(artifact.id, sha256);
   }
 
@@ -207,17 +207,17 @@ export class ToolStore {
   }
 
   publishArtifact(id: string): boolean {
-    return this.db.prepare("UPDATE artifacts SET published = 1 WHERE id = ? AND published = 0").run(id).changes === 1;
+    return this.db.prepare("UPDATE artifacts SET published = 1 WHERE id = ? AND published = 0 AND intermediate = 0").run(id).changes === 1;
   }
 
   artifact(id: string): Artifact | undefined {
-    const row = this.db.get<Artifact>(`${artifactSelect} WHERE a.id = ?`, id);
+    const row = this.db.get<Artifact>(`${artifactSelect} WHERE a.id = ? AND a.intermediate = 0`, id);
     return row && { ...row, published: !!row.published };
   }
 
-  artifacts(runId: string, includePrivate: boolean): Artifact[] {
-    return this.db.all<Artifact>(`${artifactSelect} WHERE a.run_id = ? AND (? = 1 OR a.published = 1) ORDER BY a.rowid`,
-      runId, Number(includePrivate)).map((item) => ({ ...item, published: !!item.published }));
+  artifacts(runId: string, includePrivate: boolean, includeIntermediate = false): Artifact[] {
+    return this.db.all<Artifact>(`${artifactSelect} WHERE a.run_id = ? AND (? = 1 OR a.intermediate = 0) AND (? = 1 OR a.published = 1) ORDER BY a.rowid`,
+      runId, Number(includeIntermediate), Number(includePrivate)).map((item) => ({ ...item, published: !!item.published }));
   }
 
   groupArtifacts(groupId: string): Artifact[] {

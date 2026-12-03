@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@hyperbot/contracts";
 import { toolServices, type ToolProvider } from "@hyperbot/core";
+import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { persistenceServices } from "@hyperbot/persistence";
 import { pluginService, type HyperbotPlugin } from "@hyperbot/runtime";
 import { dockerPythonRunner } from "./docker.js";
@@ -37,9 +38,9 @@ const code = { type: "string", minLength: 1, maxLength: 12_000 };
 const filename = "[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}";
 const outputName = new RegExp(`^${filename}$`);
 const calculate = {
-  name: "sandbox_python", version: "1", effect: "read",
-  description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. Networking is unavailable.",
-  parameters: { type: "object", properties: { code, artifact_ids: inputs }, required: ["code"], additionalProperties: false },
+  name: "sandbox_python", version: "3", effect: "read",
+  description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. To inspect a derived file in a later step, set intermediate_filename and write output/<that name>. The artifact ID is private to this task. Networking is unavailable.",
+  parameters: { type: "object", properties: { code, artifact_ids: inputs, intermediate_filename: { type: "string", pattern: "^" + filename + "$" } }, required: ["code"], additionalProperties: false },
 } satisfies ToolDefinition;
 const shell = {
   name: "sandbox_bash", version: "1", effect: "read",
@@ -48,7 +49,7 @@ const shell = {
 } satisfies ToolDefinition;
 const exportFile = {
   name: "sandbox_python_file", version: "1", effect: "write",
-  description: "With approval, run Python in an isolated task sandbox and deliver one generated file. Read scoped files in inputs/ and write the requested filename under output/.",
+  description: "For final delivery only. For temporary analysis use sandbox_python with intermediate_filename. With approval, run Python in an isolated task sandbox and deliver one generated file. Read scoped files in inputs/ and write the requested filename under output/.",
   parameters: { type: "object", properties: { code, artifact_ids: inputs, filename: { type: "string", pattern: `^${filename}$` } },
     required: ["code", "filename"], additionalProperties: false },
 } satisfies ToolDefinition;
@@ -96,9 +97,9 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
         definitions: () => defaultReadTools ? [fileTool] : [...readTools, fileTool],
         async execute(name, parameters, { runId, signal }) {
           signal.throwIfAborted();
-          const output = name === exportFile.name ? parameters.filename : undefined;
+          const output = name === exportFile.name ? parameters.filename : name === calculate.name ? parameters.intermediate_filename : undefined;
           if (typeof parameters.code !== "string" || parameters.code.length > 12_000
-            || (name === exportFile.name && (typeof output !== "string" || !outputName.test(output)))) {
+            || ((name === exportFile.name || output !== undefined) && (typeof output !== "string" || !outputName.test(output)))) {
             return { content: JSON.stringify({ status: "invalid_request" }) };
           }
           const packages = parameters.packages === undefined && runner.supportsPackages
@@ -111,7 +112,7 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             || ids.some(id => typeof id !== "string")) {
             return { content: JSON.stringify({ status: "invalid_artifact_ids" }) };
           }
-          const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true)];
+          const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true, true)];
           const staged: SandboxRequest["inputs"] = [];
           let bytes = 0;
           for (const id of ids) {
@@ -134,7 +135,8 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
             const content = JSON.stringify(receipt);
             if (typeof output === "string" && file !== undefined && result.status === "completed" && result.exitCode === 0) {
               const data = Buffer.from(file, "base64");
-              if (data.length <= maxOutput) return { content, artifact: { name: output, mediaType: "application/octet-stream", bytes: data } };
+              if (data.length <= maxOutput) return { content, artifact: { name: output, mediaType: (name === calculate.name && imageMediaType(data)) || "application/octet-stream", bytes: data,
+                ...(name === calculate.name && { intermediate: true }) } };
             }
             return { content: typeof output === "string" && result.exitCode === 0
               ? JSON.stringify({ ...receipt, status: "output_unavailable" }) : content };

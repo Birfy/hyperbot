@@ -1088,3 +1088,12 @@ export function migrateGroupTeamTasks(db: Sqlite): void {
     PRAGMA user_version = 62;
   `));
 }
+
+export function migrateTaskIntermediates(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('artifacts') WHERE name = 'intermediate'")) {
+      db.exec("ALTER TABLE artifacts ADD COLUMN intermediate INTEGER NOT NULL DEFAULT 0 CHECK(intermediate IN (0, 1))");
+    }
+    db.exec("PRAGMA user_version = 63");
+  });
+}

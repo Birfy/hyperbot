@@ -61,7 +61,10 @@ export class AttachmentTools implements ScopedToolProvider {
   }
 
   definitions(scope: ToolScope): BoundTool[] {
-    if (!this.store.authorizedInputArtifacts(scope.runId).length) return [];
+    const tools = this.store.tools;
+    const enabled = tools.enabled(scope.botId);
+    if (!this.store.authorizedInputArtifacts(scope.runId).length && !tools.artifacts(scope.runId, true, true).length
+        && !enabled.has("sandbox_python") && !enabled.has("computer_read_task_file")) return [];
     return [this.reader ? {
       binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
       definition: { ...readArtifact,
@@ -76,7 +79,8 @@ export class AttachmentTools implements ScopedToolProvider {
   async execute(_tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     context.signal.throwIfAborted();
 
-    const file = this.store.authorizedInputArtifacts(context.runId).find(({ id }) => id === parameters.artifact_id);
+    const local = this.store.tools.artifacts(context.runId, true, true).find(({ id }) => id === parameters.artifact_id);
+    const file = local ?? this.store.authorizedInputArtifacts(context.runId).find(({ id }) => id === parameters.artifact_id);
     if (!file) throw new Error("Artifact is unavailable to this task");
     const { id, name, size, mediaType } = file;
     const reference = Object.freeze({ id, name, size, mediaType });
@@ -94,7 +98,7 @@ export class AttachmentTools implements ScopedToolProvider {
     if (reader) {
       const page = await reader.read(reference, bytes, offset, context.signal, member, context.runId);
       context.signal.throwIfAborted();
-      if (!this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
+      if (!local && !this.store.inputArtifactContextAvailable(context.runId, [id])) throw new Error("Artifact is unavailable to this task");
       const textLimit = size > maxUploadBytes && name.toLowerCase().endsWith(".pdf") ? 6000 : pageSize;
       if (typeof page?.text !== "string" || page.text.length > 2 * textLimit || Array.from(page.text).length > textLimit
           || (page.nextOffset !== null && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > maxOffset))) {

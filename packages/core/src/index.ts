@@ -212,7 +212,7 @@ export class ToolNotDispatched extends Error {}
 
 export interface ToolResult {
   content: string;
-  artifact?: Pick<Artifact, "name" | "mediaType"> & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
+  artifact?: Pick<Artifact, "name" | "mediaType"> & { intermediate?: boolean } & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;
   image?: Uint8Array;
   imageFallbackContent?: string;

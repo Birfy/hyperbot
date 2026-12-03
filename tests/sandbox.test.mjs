@@ -63,6 +63,10 @@ test("sandbox tools stage only authorized input, and file delivery uses a write 
   assert.equal(seen[0].inputs[0].name, "1-values.csv");
   assert.deepEqual(Buffer.from(seen[0].inputs[0].data, "base64"), csv);
   assert.equal(result.artifact, undefined);
+  const local = await tools.execute("sandbox_python", { code: "save()", intermediate_filename: "crop.png" }, scope);
+  assert.equal(local.artifact.intermediate, true);
+  assert.equal(local.artifact.name, "crop.png");
+  assert.equal(JSON.parse((await tools.execute("sandbox_python", { code: "save()", intermediate_filename: "../bad" }, scope)).content).status, "invalid_request");
   assert.equal(tools.definitions().find(tool => tool.name === "sandbox_python_file").effect, "write");
   const exported = await tools.execute("sandbox_python_file", { code: "save()", filename: "result.txt" }, scope);
   assert.equal(exported.artifact.name, "result.txt");
@@ -92,6 +96,7 @@ test("sandbox rejects malformed input and never publishes failed, missing or exc
     const result = await tools.execute(name, params, scope);
     assert.equal(JSON.parse(result.content).status, expected);
     assert.equal(result.artifact, undefined);
+
   };
   await check("sandbox_python", { code: 123 }, "invalid_request");
   await check("sandbox_python", { code: "x".repeat(12_001) }, "invalid_request");
@@ -208,4 +213,20 @@ test("the Bot can request Debian tools and Python wheels for offline calculation
   assert.equal(recovered.stdout.trim(), "1.17.0");
   const fresh = await execute("sandbox_bash", { code: "command -v tree" }, "fresh-run");
   assert.notEqual(fresh.exitCode, 0);
+});
+
+test("intermediate artifacts stay within the task through delivery and lookup", async t => {
+  const { Store } = await import("../packages/persistence/dist/store.js");
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const run = name => store.enqueue(store.createBot(name, "Check the file").id, null, "task", crypto.randomUUID()).run;
+  const mine = run("Scout"), other = run("Review");
+  const id = crypto.randomUUID();
+  store.tools.registerArtifact({ id, runId: mine.id, name: "crop.png", mediaType: "image/png", size: 9,
+    createdAt: new Date().toISOString(), intermediate: true });
+  assert.equal(store.tools.artifacts(mine.id, true, true)[0].id, id);
+  assert.deepEqual(store.tools.artifacts(other.id, true, true), []);
+  assert.deepEqual(store.tools.artifacts(mine.id, true), []);
+  assert.equal(store.tools.artifact(id), undefined);
+  assert.equal(store.tools.publishArtifact(id), false);
 });

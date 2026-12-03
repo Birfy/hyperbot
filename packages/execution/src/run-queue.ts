@@ -747,7 +747,7 @@ export class Queue {
     if (bytes.byteLength > (value.bytes ? maxDownloadedArtifactBytes : 100_000)) throw new Error("Artifact is too large");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     this.artifacts.put(id, bytes);
-    return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength, sha256,
+    return { id, runId: run.id, groupId: run.groupId, name, mediaType: value.mediaType, size: bytes.byteLength, sha256, intermediate: value.intermediate,
       createdAt: new Date().toISOString(), published: false };
   }
 
