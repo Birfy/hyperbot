@@ -68,29 +68,31 @@ class GaiaBenchTest(unittest.TestCase):
         self.assertCountEqual(actions.downloaded, [208, 210])
 
 
-    def test_advanced_product_e2e_keeps_nightly_counts_and_elapsed_time(self):
+    def test_advanced_product_and_desktop_e2e_keep_nightly_counts_and_elapsed_time(self):
+        names = {221: "advanced-product-e2e", 222: "advanced-desktop-e2e"}
+
         class IntegrationActions:
             def paginate(self, _path, key, **_):
-                return [{"id": 221, "name": "advanced-product-e2e-results"}] if key == "artifacts" else []
+                return [{"id": number, "name": name + "-results"} for number, name in names.items()] if key == "artifacts" else []
 
             def download_artifact(self, _repo, artifact_id, **_):
-                assert artifact_id == 221
+                name = names[artifact_id]
                 output = BytesIO()
                 with ZipFile(output, "w") as archive:
-                    archive.writestr("advanced-product-e2e-results.xml",
+                    archive.writestr(name + "-results.xml",
                         '<testsuites><testsuite><testcase name="HX-41"/>'
                         '<testcase name="HX-42"><failure/></testcase></testsuite></testsuites>')
-                    archive.writestr("advanced-product-e2e-timing.json", '{"duration_ms": 1842}')
+                    archive.writestr(name + "-timing.json", json.dumps({"duration_ms": artifact_id * 8}))
                 return output.getvalue()
 
         config = SimpleNamespace(repo="Test/hyperbot", artifact_max_bytes=8000)
         raw = {**workflow_run(25), "name": "Hyperbot trusted integration"}
         history = test_history([run_details(IntegrationActions(), config, slim_run(raw, {}))])
-        self.assertEqual(len(history), 1)
-        row = history[0]
-        self.assertEqual((row["artifact"], row["layer"], row["event"], row["duration_ms"]),
-                         ("advanced-product-e2e-results", "e2e", "schedule", 1842))
-        self.assertEqual(row["counts"], {"tests": 2, "passed": 1, "failed": 1, "skipped": 0, "flaky": 0})
+        self.assertEqual(len(history), 2)
+        for row, (number, name) in zip(history, names.items()):
+            self.assertEqual((row["artifact"], row["layer"], row["event"], row["duration_ms"]),
+                             (name + "-results", "e2e", "schedule", number * 8))
+            self.assertEqual(row["counts"], {"tests": 2, "passed": 1, "failed": 1, "skipped": 0, "flaky": 0})
 
 
 if __name__ == "__main__":

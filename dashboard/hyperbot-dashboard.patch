@@ -224,7 +224,7 @@ index 9d06248..98368ae 100644
              return {"tests": None, "coverage": coverage, "tagged": tagged, "scores": scores[:100]}
      return None
 diff --git a/single-repo/static/app.js b/single-repo/static/app.js
-index 87eda85..42f7acd 100644
+index 87eda85..fc80fa2 100644
 --- a/single-repo/static/app.js
 +++ b/single-repo/static/app.js
 @@ -727,15 +727,20 @@
@@ -301,7 +301,7 @@ index 87eda85..42f7acd 100644
    // Source-tagged tests: the collector evaluates every CI profile on the latest
    // default-branch catalog; this only lays the answer out.
    const PROFILE_NAME = { pr: 'PR', daily: 'Daily', release: 'Release' };
-@@ -2392,6 +2439,34 @@
+@@ -2392,6 +2439,35 @@
    }
    // --- End UI E2E Full ---
 
@@ -310,6 +310,7 @@ index 87eda85..42f7acd 100644
 +      'chat-e2e-results': 'Chat 浏览器 E2E',
 +      'task-e2e-results': 'Task 浏览器 E2E',
 +      'advanced-product-e2e-results': '高阶产品 E2E',
++      'advanced-desktop-e2e-results': '高阶 Linux 桌面 E2E',
 +      'gaia-100-browser-results': 'GAIA-inspired 浏览器用例',
 +      'bot-basics-live-results': 'Bot 基础功能',
 +      'sandbox-system-test-results': 'Python 沙箱 ST',
@@ -336,7 +337,7 @@ index 87eda85..42f7acd 100644
    function renderTests(sec, line) {
      const d = sec?.data;
      const isDigitalMate = String(STATE.snap?.repo || '').toLowerCase() === 'openjiuwen-ai/digitalmate';
-@@ -2408,6 +2483,7 @@
+@@ -2408,6 +2484,7 @@
      }
      html += uiE2eFullSection();
      if (!d) return html;
@@ -344,7 +345,7 @@ index 87eda85..42f7acd 100644
      const tree = d.tree;
      html += `<div id="legacy-nightly-perf">${nightlyCollectionEntry()}${performanceSection()}</div>`;
      if (STATE.e2e || !isDigitalMate) html += e2eRecordsSection();
-@@ -2614,16 +2690,11 @@
+@@ -2614,16 +2691,11 @@
      for (const [name, src] of Object.entries(DIGITALMATE_TABS)) {
        const tab = document.querySelector(`[data-tab="${name}"]`);
        if (!tab) continue;
@@ -364,7 +365,7 @@ index 87eda85..42f7acd 100644
      }
      btn.disabled=!!STATE.status?.refreshing;
      btn.textContent=btn.disabled?'读取中…':'刷新视图';
-@@ -2652,7 +2723,7 @@
+@@ -2652,7 +2724,7 @@
      const snap = STATE.snap;
      const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
      if (!snap) {
@@ -373,7 +374,7 @@ index 87eda85..42f7acd 100644
        return;
      }
      document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`));
-@@ -2664,9 +2735,13 @@
+@@ -2664,9 +2736,13 @@
      safe('prs', () => renderPRs(snap.sections.prs));
      const line = currentLine(snap);
      safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));

@@ -27,8 +27,9 @@ async function openChat(t, { address, accessKey, directory }) {
     if (file) {
       const chooser = page.waitForEvent("filechooser");
       await page.getByRole("button", { name: "Attach files" }).click();
-      await (await chooser).setFiles([join(directory, file)]);
-      await page.getByRole("button", { name: `Remove reference ${file}` }).waitFor();
+      const files = [file].flat();
+      await (await chooser).setFiles(files.map((item) => join(directory, item)));
+      for (const item of files) await page.getByRole("button", { name: `Remove reference ${item}`, exact: true }).waitFor();
     }
     await page.getByRole("textbox", { name: "Message" }).fill(prompt);
     await page.getByRole("button", { name: /^Send/ }).click();
@@ -179,4 +180,62 @@ test("Composio Gmail blocks a one-shot approval after the simulated account is r
   await page.getByRole("button", { name: "Review Gmail access" }).click();
   await dialog.getByRole("button", { name: "Connect Gmail", exact: true }).waitFor();
   assert.equal(await search.count(), 0);
+});
+
+test("HX-05 Gmail authorization resumes the original refund reconciliation and searches exactly once", { timeout: 55_000 }, async (t) => {
+  const setup = await startGaiaBrowser(t, { seedMailbox: false });
+  const { page, select, send } = await openChat(t, setup);
+  const { client, approveFixtureConnection, mailCalls } = setup;
+  await select("Refund review");
+  await send("GAIA-REFUND. Reconcile the current refund batch with the finance mail. Do not send email.", "refund-batch.csv");
+  const card = page.getByRole("region", { name: "Gmail search request" });
+  await card.waitFor();
+  const [action] = await client.listActions();
+  const thread = new URL(page.url()).hash;
+  await card.getByRole("button", { name: "Review Gmail access" }).click();
+  const dialog = page.getByRole("dialog", { name: "Gmail through Composio" });
+  await dialog.getByRole("button", { name: "Connect Gmail" }).click();
+  await dialog.getByRole("link", { name: "Open Gmail authorization" }).waitFor();
+  assert.equal(await approveFixtureConnection(), 200);
+  assert.equal(await approveFixtureConnection(), 200);
+  assert.equal((await client.listConnections()).length, 1);
+  await page.reload();
+  await card.getByRole("button", { name: "Review Gmail access" }).click();
+  assert.equal((await client.listActions())[0].id, action.id);
+  const search = dialog.getByRole("button", { name: "Search once" });
+  await search.waitFor();
+  await assert.rejects(readFile(mailCalls), { code: "ENOENT" });
+  await search.click();
+  const expected = "T2 duplicates T1 | GBP 70.00 | CSV rows 2, 3, 4 | finance-refund-thread-17";
+  await page.getByText(expected, { exact: true }).waitFor();
+  assert.equal((await client.waitForRun(action.runId, undefined, AbortSignal.timeout(10_000))).output, expected);
+  assert.equal(new URL(page.url()).hash, thread);
+  assert.deepEqual((await readFile(mailCalls, "utf8")).trim().split("\n").map(JSON.parse), [{
+    slug: "GMAIL_FETCH_EMAILS", input: { query: 'from:finance@example.org subject:"refund reconciliation"', max_results: 5 },
+  }]);
+});
+
+
+test("HX-01 approved mail, invoice credits and actual receipts reconcile North purchases in Chat", { timeout: 58_000 }, async (t) => {
+  const setup = await startGaiaBrowser(t);
+  const { page, select, send } = await openChat(t, setup);
+  await select("Mail and invoices");
+  for (const [file, expected] of [
+    ["warehouse-receipts.csv", "PO-17,540,-108,0,432,0,approval-north-17|INV17|CN17|W17-A|W17-B"],
+    ["warehouse-return.csv", "PO-17,540,-108,-36,396,0,approval-north-17|INV17|CN17|W17-B|W17-A|W17-R|deduction-17"],
+  ]) {
+    if (file === "warehouse-return.csv") await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    const response = page.waitForResponse((response) =>
+      response.request().method() === "POST" && response.url().endsWith("/dispatch"));
+    await send("GAIA-PAYABLE. Reconcile November North purchases. Prepare an evidence CSV and do not pay.",
+      ["purchase-invoices.pdf", file]);
+    const { runs: [run] } = await (await response).json();
+    await page.getByRole("region", { name: "Approval required" }).getByRole("button", { name: "Allow once" }).click();
+    assert.equal((await setup.client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000))).output, "Reconciliation ready for review.");
+    const [report] = await setup.client.listArtifacts(run.id);
+    assert.equal(await (await setup.client.downloadArtifact(report.id)).text(),
+      ["order,invoice,credit,deduction,net,held,evidence", expected, "PO-18,108,0,0,0,108,INV18|no-receipt"].join("\n"));
+  }
+  const calls = (await readFile(setup.mailCalls, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(calls.map(({ slug }) => slug), ["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
 });
