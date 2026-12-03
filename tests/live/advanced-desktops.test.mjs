@@ -170,10 +170,13 @@ async function pendingDesktop(client, id, type, timeout = 80_000) {
   }
 }
 
-async function authorizeExport(lab, page, task, name) {
+async function authorizeExport(lab, page, task, name, container) {
   const approval = await pendingDesktop(lab.client, task.id, "computer_export_file");
   assert.equal(approval.toolName, "computer_export_file");
   assert.equal(approval.parameters.path, "Downloads/" + name);
+  if (container) {
+    await eventually(() => run("exec", container, "test", "-s", `/home/desktop/Downloads/${name}`).then(() => true, () => false));
+  }
   await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
 }
 
@@ -204,19 +207,20 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
       if (!/Signed invoice/.test(yield* look(record))) missing.push(id);
     }
     assert.match(current, /Export CSV/);
-    const download = JSON.parse(succeeded(yield navigator("/audit-export")));
-    assert.equal(download.suggested_filename, "april-exceptions.csv");
-    succeeded(yield exportFile(download.suggested_filename));
+    const download = JSON.parse(succeeded(yield navigator(`/audit-export?variant=${variant}`)));
+    assert.equal(download.status, "download_started");
+    assert.match(succeeded(yield exportFile(download.suggested_filename)), /^Artifact ID: [a-f0-9-]{36}\n/);
     return "Missing original invoices: " + missing.sort().join(", ") + ".";
   });
   const { actor, container } = await lab.bot("Warehouse auditor");
   await launchSite(container);
-  for (const variant of ["original", "reordered"]) {
-    if (variant === "reordered") await run("exec", container, "rm", "-f", "/home/desktop/Downloads/april-exceptions.csv");
+  for (const [variant, filename] of [["original", "april-exceptions.csv"], ["reordered", "april-exceptions-reordered.csv"]]) {
     const { task, page } = await startChat(t, lab, actor, `HX-09 ${variant}`);
-    await authorizeExport(lab, page, task, "april-exceptions.csv");
+    await authorizeExport(lab, page, task, filename, container);
     assert.equal((await finish(lab.client, task.id)).output, "Missing original invoices: B12, B25.");
-    const [file] = await lab.client.listArtifacts(task.id);
+    const files = await lab.client.listArtifacts(task.id);
+    assert.deepEqual(files.map(({ name }) => name), [filename]);
+    const [file] = files;
     assert.equal(await (await lab.client.downloadArtifact(file.id)).text(), "branch,id,amount\nNorth,A04,600\nSouth,B12,801\nSouth,B25,510\n");
   }
   const log = await browserEvents(container);

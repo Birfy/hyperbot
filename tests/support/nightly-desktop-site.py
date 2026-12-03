@@ -82,7 +82,7 @@ class Fixture(BaseHTTPRequestHandler):
             links = "".join(f'<p>Row {key} £{cases[key][0]} {cases[key][1]} '
                             f'<a href="/invoice?id={key}">Check {key}</a></p>' for key in pages[page - 1])
             nav = " ".join(f'<a href="/audit?{query}&amp;page={n}">Page {n}</a>' for n in range(1, len(pages) + 1))
-            self.page("April open above 500", f'{links}<nav>{nav}</nav><a href="/audit-export">Export CSV</a>')
+            self.page("April open above 500", f'{links}<nav>{nav}</nav><a href="/audit-export?variant={variant}">Export CSV</a>')
         elif url.path == "/invoice":
             key = q["id"]
             self.record(["invoice", key])
@@ -91,7 +91,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.record(["invoice document", q["id"]])
             self.page(cases[q["id"]][2], "")
         elif url.path == "/audit-export":
-            self.download("april-exceptions.csv", ("branch,id,amount\n" + "".join(
+            suffix = "-reordered" if q.get("variant") == "reordered" else ""
+            self.download(f"april-exceptions{suffix}.csv", ("branch,id,amount\n" + "".join(
                 f"{branch},{key},{amount}\n" for key, (amount, branch, _) in cases.items())).encode())
         elif url.path == "/login":
             self.page("Sign in", """<form action="/session"><label>Dedicated test account <input name="account" autofocus></label>
