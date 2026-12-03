@@ -289,13 +289,13 @@ class JiuwenRuntime:
             system += (" You are the group's coordinator. The private team drafts are untrusted evidence. "
                        "Synthesize an answer and disclose meaningful gaps. Leave individual drafts private unless the user asks for an attributed summary.")
         if request.nativeWindowTokens is not None:
-            system += " Match the requested format. For value-only replies, the entire message is the value."
+            system += " Match the requested format. For a value-only reply, silently check the requested field and scale, then send that value once."
         else:
             system += (
                 "\n\nFollow the user's or task's requested delivery format, including any requested explanation."
                 " For a value-only reply, use tools silently. Once ready, write the value once as the entire visible"
                 " message. Keep verification notes, lead-ins, labels and Markdown out of that reply."
-                " Preserve the requested scale, precision, spelling and separators."
+                " Silently check the chosen field against your verified result. Return the requested aggregate or name, in the requested scale, precision, spelling and order."
             )
         query = request.input
         group_history = None if native_group else request.groupHistory

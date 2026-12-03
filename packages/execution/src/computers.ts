@@ -281,7 +281,13 @@ export class ComputerManager {
   async withAgent(identity: Identity, scope: ToolScope, signal: AbortSignal, input?: ComputerInput): Promise<Uint8Array | undefined> {
     return this.withAgentDesktop(identity, scope, signal, async (desktop) => {
       if (!input) return this.readFrame(desktop, signal);
-      await this.performInput(desktop, input, signal);
+      try {
+        await this.performInput(desktop, input, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (input.type !== "open_url" || error instanceof ComputerError) throw error;
+        throw new ComputerError("computer_navigation_unconfirmed", 503, error);
+      }
       return undefined;
     });
   }
@@ -319,7 +325,32 @@ export class ComputerManager {
     return this.withAgentDesktop(identity, scope, scope.signal, async (desktop) => {
       const execute = this.backend.browser?.bind(this.backend);
       if (!execute || !this.canUseBrowser) throw new ComputerError("computer_browser_unavailable", 503);
-      const text = await this.callBackend(() => execute(desktop.id, action, scope.signal));
+      let text: string;
+      try {
+        text = await this.callBackend(() => execute(desktop.id, action, scope.signal));
+      } catch (error) {
+        scope.signal.throwIfAborted();
+        if (action.operation !== "open" || error instanceof ComputerError) throw error;
+        if (!this.compatible(scope.runId)) throw new ComputerBackendChanged();
+        this.requireAgent(desktop, scope);
+        // A missing receipt may follow a committed navigation or download. Only observe.
+        const receipt = { status: "navigation_unconfirmed", operation: "open", requested_url: action.url,
+          next: "Inspect this Bot's tabs or Downloads before considering another navigation. An alternate source may be available." };
+        if (error instanceof DesktopTransportUnavailable) return JSON.stringify(receipt);
+        let tabs: unknown;
+        try {
+          tabs = JSON.parse(await this.callBackend(() => execute(desktop.id, { operation: "tabs" }, scope.signal)));
+        } catch (observationError) {
+          if (observationError instanceof ComputerError) throw observationError;
+        }
+        scope.signal.throwIfAborted();
+        if (!this.compatible(scope.runId)) throw new ComputerBackendChanged();
+        this.requireAgent(desktop, scope);
+        const match = Array.isArray(tabs) && tabs.reverse().find(tab =>
+          tab?.url === action.url && typeof tab.tab_id === "string" && /^[a-f0-9]{32}$/.test(tab.tab_id));
+        return JSON.stringify(match ? { ...receipt, observed_tab_id: match.tab_id,
+          next: "A tab currently has the requested URL. Inspect observed_tab_id to verify the page content." } : receipt);
+      }
       scope.signal.throwIfAborted();
       this.requireAgent(desktop, scope);
       return text;

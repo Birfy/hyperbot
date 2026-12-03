@@ -151,6 +151,10 @@ export class DesktopTools implements ToolProvider {
       return frame ? { content: "Current screen of the assigned Bot computer.", image: frame } : { content: "Desktop input sent." };
     } catch (error) {
       if (error instanceof ComputerError && !(error instanceof ComputerBackendChanged)) {
+        if (error.code === "computer_navigation_unconfirmed") {
+          return { content: JSON.stringify({ status: "navigation_unconfirmed", operation: "open_url",
+            next: "Inspect this Bot's tabs or Downloads to check whether navigation occurred before trying another route." }) };
+        }
         if (error.code === "computer_window_unavailable") {
           return { content: JSON.stringify({ error: error.code,
             message: "No readable application window was found.",
