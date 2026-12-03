@@ -4,11 +4,13 @@ Build against `@hyperbot/core` and `@hyperbot/runtime`. A default export impleme
 
 Load only modules supplied by the deployment operator. They execute inside the server process. Each singleton port has one owner. Multiple custom tool providers can coexist when their tool names are distinct.
 
-Release candidates publish a `typescript-server-extensions` artifact containing the server package tarballs and their Hyperbot dependencies. The separate `typescript-sdk` artifact contains the SDK and shared contracts. CI installs the TypeScript archives in a project outside the Hyperbot workspace and verifies the exported modules, declarations, and supporting files.
+Release candidates publish `typescript-server-extensions` with server-side package tarballs and `typescript-sdk` with the SDK and shared contracts. Use packages from the same candidate and resolve their `@hyperbot/*` dependencies against that set of tarballs. The headless candidate also includes the Python Worker. The [package bundle check](../tests/release/package-bundle.test.mjs) installs the archives outside the workspace and verifies exports, declarations, and supporting files. The [headless release check](../tests/release/headless.test.mjs) compiles and packs a third-party module, installs it in a separate consumer, then loads its installed entry point through the profile.
 
 ## Profiles
 
 Set `HYPERBOT_PROFILE` to `personal`, `application`, `minimal`, or a local JSON filename. The shared profile loader defaults to `personal` with private conversations. Select `application` for group chat and shared workspaces. `minimal` provides private chat and direct runs with Agent Core, model selection, context, Bot memory, files, and local tools. It omits Computer execution and connected apps, and disables groups, schedules, and webhooks. Persisted Bot computer IDs and integration records stay in the data directory.
+
+A minimal embedding installs the `@hyperbot/platform` archive and its required dependencies with `--no-optional`. Start the Python Worker separately and select `minimal` when opening the platform. The package check creates a Bot, conversation and memory in that installation, then reopens the same database with `application` from the full archives and continues the conversation.
 
 ```json
 {
