@@ -368,6 +368,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   }
   assert.equal((await event("msg_invalid", {}, undefined, true)).status, 401);
   assert.equal((await event("msg_wrong_account", { connected_account_id: links[1].remoteId })).status, 204);
+  assert.deepEqual(await owner.connectorTriggerHistory(rule.id), []);
   const signedEvent = JSON.stringify({
     id: "msg_execution", type: "composio.trigger.message",
     metadata: { log_id: "log_test", trigger_slug: commit, trigger_id: "ti_repo", connected_account_id: links[0].remoteId,
@@ -382,10 +383,11 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
       "webhook-signature": `v1,${signature}`, "x-composio-webhook-version": "V3",
     }, body });
   }
-  const accepted = await deliver();
-  assert.equal(accepted.status, 202);
-  const receipt = await accepted.json();
-  assert.equal((await deliver()).status, 200);
+  const simultaneous = await Promise.all([deliver(), deliver()]);
+  assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200, 202]);
+  const [accepted, replayed] = [202, 200].map((status) => simultaneous.find((response) => response.status === status));
+  const [receipt, duplicate] = await Promise.all([accepted.json(), replayed.json()]);
+  assert.deepEqual(duplicate, { runId: receipt.runId, duplicate: true });
   assert.equal((await deliver(signedEvent.replace('"Ship"', '"Sail"'))).status, 409);
   const abandoned = { id: "msg_abandoned", started: Promise.withResolvers(), release: Promise.withResolvers() };
   pendingVerification = abandoned;
