@@ -74,17 +74,30 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
-      - run: pnpm build && pnpm build:chat
+      - id: build_advanced
+        run: pnpm build && pnpm build:chat
       - name: Run advanced SDK and Chat E2E cases
         run: |
           started=$(date +%s%3N)
           trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > advanced-sdk-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=advanced-sdk-e2e-results.xml \
-            apps/chat/test/advanced-*.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs
+            apps/chat/test/advanced-sdk.e2e.mjs apps/chat/test/advanced-runtime.e2e.mjs \
+            apps/chat/test/advanced-native.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/advanced-sdk-e2e
+      - name: Run advanced product E2E cases
+        if: ${{ !cancelled() && steps.build_advanced.outcome == 'success' }}
+        run: |
+          started=$(date +%s%3N)
+          trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > advanced-product-e2e-timing.json' EXIT
+          node --test --test-name-pattern='^HX-' --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=advanced-product-e2e-results.xml \
+            apps/chat/test/advanced-product-*.e2e.mjs tests/server-extension.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_BROWSER_RECORDINGS: test-results/advanced-product-e2e
       - name: Upload advanced E2E results for Dashboard
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -100,6 +113,23 @@ jobs:
         with:
           name: advanced-sdk-recordings
           path: test-results/advanced-sdk-e2e/
+          if-no-files-found: ignore
+
+      - name: Upload advanced product E2E results for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: advanced-product-e2e-results
+          path: |
+            advanced-product-e2e-results.xml
+            advanced-product-e2e-timing.json
+          if-no-files-found: warn
+      - name: Upload advanced product E2E recordings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: advanced-product-recordings
+          path: test-results/advanced-product-e2e/
           if-no-files-found: ignore
 
   integration-gate:

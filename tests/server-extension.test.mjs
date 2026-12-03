@@ -258,7 +258,7 @@ test("an incompatible extension prevents the normal server entry point from acce
   }, "Hyperbot API listening at "), /Invalid or duplicate service: application-identity/);
 });
 
-test("switching components preserves grants and idempotency and binds approvals to their original tool module", { timeout: 65_000 }, async (t) => {
+test("HX-47 restarting with replacement plugins preserves grants and binds approvals to the original tool module", { timeout: 65_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-extension-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "hyperbot.sqlite");
@@ -496,8 +496,13 @@ test("switching components preserves grants and idempotency and binds approvals 
   assert.deepEqual(await admin.listActions(preserved.run.id), [preserved.action]);
   await admin.resolveAction(preserved.action.id, { decision: "approve" });
   const saved = await finish(admin, preserved.run.id);
+  const receipts = async (id, kind) => (await Array.fromAsync(admin.events(id)))
+    .filter(({ type }) => type === kind).map(({ actionId }) => actionId);
+  assert.deepEqual(await receipts(saved.id, "action.resolved"), [preserved.action.id]);
   assert.equal(saved.state, "succeeded");
-  const [originalFile] = await admin.listArtifacts(saved.id);
+  const originalArtifacts = await admin.listArtifacts(saved.id);
+  assert.equal(originalArtifacts.length, 1);
+  const [originalFile] = originalArtifacts;
   assert.equal(await (await admin.downloadArtifact(originalFile.id)).text(), "1");
   assert.deepEqual(await admin.runContext(saved.id), savedContext);
   const resumed = requests.filter(({ context }) => context.current_request === preserved.run.input).at(-1).context;
@@ -518,13 +523,18 @@ test("switching components preserves grants and idempotency and binds approvals 
     assert.deepEqual([closed.state, closed.error], ["interrupted", "continuation_unavailable"]);
     await assert.rejects(admin.resolveAction(action.id, { decision: "approve" }), { status: 409 });
     assert.deepEqual(await admin.listArtifacts(run.id), []);
+    assert.deepEqual(await receipts(run.id, "action.required"), [action.id]);
+    assert.deepEqual(await receipts(run.id, "action.resolved"), []);
   }
   assert.equal(requests.length, beforeSwitch);
   assert.equal((await admin.listArtifacts(saved.id))[0].id, originalFile.id);
   const fresh = await startApproval("additional");
   await admin.resolveAction(fresh.action.id, { decision: "approve" });
   assert.equal((await finish(admin, fresh.run.id)).state, "succeeded");
-  const [replacementFile] = await admin.listArtifacts(fresh.run.id);
+  const replacementArtifacts = await admin.listArtifacts(fresh.run.id);
+  assert.equal(replacementArtifacts.length, 1);
+  const [replacementFile] = replacementArtifacts;
+  assert.deepEqual(await receipts(fresh.run.id, "action.resolved"), [fresh.action.id]);
   assert.equal(await (await admin.downloadArtifact(replacementFile.id)).text(), "2");
 
   const unchangedVersion = await startApproval("additional");
