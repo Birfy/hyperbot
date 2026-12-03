@@ -9,7 +9,7 @@ export const bulletinUri = "memo://fixture/bulletin";
 export const resourceToolName = "mcp_bulletin_resource_notes";
 
 export async function mcpFixture(directory, { output = "Notes from MCP.", authorization = "Bearer fixture-mcp",
-                                           transport, withResource = false, resourceOnly = false } = {}) {
+                                           transport, withResource = false, resourceOnly = false, audit = false } = {}) {
   const database = join(directory, "mcp.sqlite");
   const store = new Store(database);
   let allowed, other;
@@ -68,6 +68,10 @@ export async function mcpFixture(directory, { output = "Notes from MCP.", author
           inputSchema: { ...inputSchema, properties: { text: { type: "string" } }, required: ["text"] },
           annotations: { readOnlyHint: true },
         };
+        if (audit && state.schemaChanged) {
+          write.inputSchema = { ...inputSchema, required: ["project", "entries"],
+            properties: { project: { const: "alpha" }, entries: { type: "array", minItems: 2, maxItems: 2, items: { type: "string" } } } };
+        }
         result = rpc.params?.cursor === "page-2"
           ? { tools: [write] }
           : { tools: [{ name: "read", description: "Read the team bulletin.", inputSchema }], nextCursor: "page-2" };
@@ -75,7 +79,7 @@ export async function mcpFixture(directory, { output = "Notes from MCP.", author
       }
       case "tools/call":
         if (rpc.params.name === "append") {
-          state.writes.push(rpc.params.arguments.text);
+          state.writes.push(audit ? rpc.params.arguments : rpc.params.arguments.text);
           if (state.dropWrite) {
             request.socket.destroy();
             return;
@@ -89,7 +93,7 @@ export async function mcpFixture(directory, { output = "Notes from MCP.", author
       case "resources/list":
         result = rpc.params?.cursor === "resources-2" ? { resources: [{ uri: bulletinUri, name: "Bulletin notes",
           description: state.resourceChanged ? "Changed notes description." : "Read the team bulletin notes.", mimeType: "text/plain" }] }
-          : { resources: [{ uri: "memo://fixture/other", name: "Unlisted notes" }], nextCursor: "resources-2" };
+          : { resources: [{ uri: "memo://fixture/other", name: audit ? "Finance only" : "Unlisted notes" }], nextCursor: "resources-2" };
         break;
       case "resources/read":
         state.resourceReads.push(rpc.params.uri);

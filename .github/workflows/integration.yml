@@ -73,10 +73,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: packages/agent-core/worker/requirements.txt
+          cache-dependency-path: |
+            packages/agent-core/worker/requirements.txt
+            tests/support/nightly-office-requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
-      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt -r tests/support/nightly-office-requirements.txt
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
       - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
       - id: build_advanced
         run: pnpm build && pnpm build:chat
@@ -96,9 +101,10 @@ jobs:
         run: |
           started=$(date +%s%3N)
           trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > advanced-product-e2e-timing.json' EXIT
-          node --test --test-name-pattern='^HX-' --test-reporter=spec --test-reporter-destination=stdout \
+          node --test --test-concurrency=3 --test-name-pattern='^HX-' --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=advanced-product-e2e-results.xml \
-            apps/chat/test/advanced-product-*.e2e.mjs tests/server-extension.test.mjs
+            apps/chat/test/advanced-product-*.e2e.mjs apps/chat/test/gaia.test.mjs tests/server-extension.test.mjs
+          python tests/support/verify-advanced-e2e.py product advanced-product-e2e-results.xml
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/advanced-product-e2e

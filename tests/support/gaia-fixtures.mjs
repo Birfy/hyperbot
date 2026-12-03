@@ -58,6 +58,16 @@ export default { apiVersion: 1, id: "gaia-scenario", version: "1", plugins: [
         if (${JSON.stringify(searchOptions.mailCalls ?? "")}) {
           await (await import("node:fs/promises")).appendFile(${JSON.stringify(searchOptions.mailCalls ?? "")}, JSON.stringify({ slug, input }) + "\\n");
         }
+        if (input.query === 'from:finance@example.org subject:"refund reconciliation"') return { messages: [
+          { threadId: "finance-refund-thread-17", from: "finance@example.org", body: "T2 duplicates T1." },
+          { threadId: "other-batch-3", from: "orders@example.org", body: "The unrelated refund U9 was legitimate." },
+        ] };
+        if (input.query === "North November purchase approval") return { messages: [
+          { threadId: "approval-north-17", order: "PO-17", market: "North", currency: "GBP", qty: 30, revision: 1 },
+          { threadId: "promotion-18", order: "PO-17", market: "South", currency: "EUR", qty: 9, revision: 9 },
+          { threadId: "approval-north-17", order: "PO-17", market: "North", currency: "GBP", qty: 24, revision: 2 },
+          { threadId: "deduction-17", order: "PO-17", market: "North", currency: "GBP", deductionOnReturn: true },
+        ] };
         if (!/orchid/i.test(input.query)) return { messages: [] };
         return { messages: [
           { from: "promotions@example.org", received: "2026-11-28T16:00:00Z", subject: "Orchid loyalty offer", body: "Avoid expired code PROMO-22." },
@@ -108,6 +118,51 @@ export function fixtureAnswer(request) {
     const { untrustedSources } = JSON.parse(toolTurns.at(-1).content);
     const source = untrustedSources.find(({ url }) => (live ? python3Pathlib : python312Pathlib).test(url));
     return answer(source ? `encoding\n${source.url}` : "No matching Python documentation found.");
+  }
+  if (input.current_request?.includes("GAIA-PAYABLE")) {
+    if (!toolTurns.length) return call(emailTool, { query: "North November purchase approval" });
+    if (toolTurns.length === 2) {
+      assert(enabled("read_artifact"));
+      return { role: "assistant", content: null, tool_calls: [{ id: "gaia-read-warehouse", type: "function",
+        function: { name: "read_artifact", arguments: JSON.stringify({ artifact_id: input.input_artifacts.find(({ name }) => name.endsWith(".csv")).id }) } }] };
+    }
+    if (toolTurns.length === 1) return call("read_artifact", { artifact_id: input.input_artifacts.find(({ name }) => name.endsWith(".pdf")).id });
+    if (toolTurns.length === 3) {
+      const [email, invoice, ledger] = toolTurns.map(({ content }) => JSON.parse(content));
+      const approval = email.messages.filter(({ market, revision }) => market === "North" && revision).sort((a, b) => b.revision - a.revision)[0];
+      const amounts = /INV17 (\d+)x(\d+) CN17 -(\d+) INV18 (\d+)x(\d+)/.exec(invoice.text);
+      assert(amounts, "Unexpected invoice text: " + invoice.text);
+      const [, billed, price, credited, heldQty, heldPrice] = amounts;
+      const receipts = ledger.text.trim().split("\n").slice(1).map((line) => line.split(","));
+      const received = receipts.filter(([, order]) => order === approval.order).reduce((sum, [, , qty]) => sum + Number(qty), 0);
+      const returnQty = approval.qty - received;
+      const deduction = email.messages.find(({ deductionOnReturn }) => deductionOnReturn);
+      assert(!returnQty || deduction);
+      const invoiceAmount = Number(billed) * Number(price);
+      const creditAmount = Number(credited) * Number(price);
+      const openAmount = Math.min(approval.qty, received) * Number(price);
+      assert.equal(invoiceAmount - creditAmount - returnQty * Number(price), openAmount);
+      const text = ["order,invoice,credit,deduction,net,held,evidence",
+        `PO-17,${invoiceAmount},-${creditAmount},${-returnQty * Number(price)},${openAmount},0,${[approval.threadId, "INV17", "CN17", ...receipts.map(([id]) => id), ...(returnQty ? [deduction.threadId] : [])].join("|")}`,
+        `PO-18,${Number(heldQty) * Number(heldPrice)},0,0,0,${Number(heldQty) * Number(heldPrice)},INV18|no-receipt`].join("\n");
+      return call("save_text_artifact", { name: "purchase-reconciliation.csv", format: "text", text });
+    }
+    assert.match(toolTurns.at(-1).content, /Artifact ID:/);
+    return answer("Reconciliation ready for review.");
+  }
+  if (input.current_request?.includes("GAIA-REFUND")) {
+    if (!toolTurns.length) return call("read_artifact", { artifact_id: input.input_artifacts[0].id });
+    if (toolTurns.length === 1) return call(gmailSearchTool, { query: 'from:finance@example.org subject:"refund reconciliation"' });
+    const [file, mailbox] = toolTurns.map(({ content }) => JSON.parse(content));
+    const { body, threadId } = mailbox.messages.find(({ from }) => from === "finance@example.org");
+    const [, duplicate, original] = /^([A-Z0-9]+) duplicates ([A-Z0-9]+)\.$/.exec(body);
+    const rows = file.text.trim().split("\n").slice(1).map((line, index) => {
+      const [id, batch, pence] = line.split(",");
+      return { id, batch, pence: Number(pence), line: index + 2 };
+    }).filter(({ batch }) => batch === "current");
+    assert(rows.some(({ id }) => id === original));
+    const total = rows.filter(({ id }) => id !== duplicate).reduce((sum, { pence }) => sum + pence, 0);
+    return answer(`${duplicate} duplicates ${original} | GBP ${(total / 100).toFixed(2)} | CSV rows ${rows.map(({ line }) => line).join(", ")} | ${threadId}`);
   }
   if (input.current_request?.includes("GAIA-GMAIL")) {
     const query = input.current_request.match(/GAIA-GMAIL\. (.+)/)?.[1] ?? 'from:ops@example.org subject:"Orchid order confirmed"';
