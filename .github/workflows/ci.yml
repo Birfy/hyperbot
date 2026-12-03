@@ -122,6 +122,8 @@ jobs:
           trap 'printf "{\"duration_ms\":%d}\n" "$(((SECONDS - started) * 1000))" > task-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=task-results.xml examples/task-app/test/*.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
       - name: Upload Chat E2E results for Dashboard
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
