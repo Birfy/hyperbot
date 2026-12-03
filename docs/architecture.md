@@ -88,9 +88,17 @@ A fresh enqueue has attempt `0`. Eligible retries retain the run ID and create a
 
 Private chats pass authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. When older history needs compaction, the default strategy invokes Agent Core's `ContextEngine` with `FullCompactProcessor`. The API validates sources, stores the resulting summary alongside exact recent turns, and can carry the summary between private runs. An extension can replace the host context policy. Run context records the selected policy, budget, and references.
 
+The TypeScript history budget applies before the run and estimates input size from the encoded bytes of retained history. Within an active run, the optional `nativeWindowPlugin` gives PersistentAgent its own model-window limit for long tool sequences. The Worker manages rollover and stores the native checkpoint through the host's window port. [Window plugin configuration](extensions.md)
+
 Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. The host selects eligible notes and promotes pinned entries. Agent Core ranks the remaining notes and their tags in memory with BM25. Selected notes travel with the current request as background data, following OpenMausBot's per-turn recall pattern. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running. Native compaction and background preference extraction use the model recorded on the source run. [OpenMausBot recall design](https://github.com/milind-soni/OpenMausBot/blob/main/docs/memory.md#recall-before-each-turn)
 
 When an owner opts into automatic preference capture, Agent Core checks a bounded set of that Bot's private notes for semantic duplicates and conflicts. A clear conflict can revise one previously auto-captured note in place. The store records the source run and checks the previous version before writing. Notes edited or pinned by a person, shared notes, and manually approved proposals are protected from automatic revision. New notes and revisions retain the owner's original wording.
+
+### Native memory rail evaluation
+
+The openJiuwen 0.1.21 ReAct `MemoryRail` was evaluated with the real rail callbacks and a recording in-memory backend. Two rail instances with the same user and distinct scope IDs requested separate recall results. On the resume path the rail skipped a fresh lookup. After a successful answer, it submitted the original request and assistant output to a background `LongTermMemory.add_messages` call even with its long-term memory features disabled. The probe stopped at that backend call.
+
+Hyperbot keeps the native extraction, conflict checking, and ranking components behind its memory ports. The host checks a Bot's capture setting, filters the source to grounded user preferences, applies writes through version checks, and revalidates the selected note IDs before resuming a task. A future rail adapter needs to preserve those checks and the source-run links when reading or writing through the host.
 
 ## Execution and recovery
 
@@ -109,3 +117,14 @@ The SwarmChat AI colleague execution driver uses the same openJiuwen PersistentA
 Queued jobs keep their IDs after restart. The server resumes a dispatched attempt when it has a committed result or a compatible checkpoint. If the API restarts during a stream and the attempt has neither, the server records the interruption, clears the preview, and keeps both events available to the SDK from its prior cursor. After committing that state, startup asks the Worker to cancel the original execution ID. A process-local continuation becomes unavailable when its worker exits. A write or desktop operation with an unknown result is recorded for verification. Inspect the external result before taking another action.
 
 SQLite stores metadata, leases, messages, and events. Artifacts use separate byte storage with a digest. A desktop profile is stored in its own volume. See [operations](operations.md) for backups and [extensions](extensions.md) for alternative providers.
+
+### Agent Core boundary checks
+
+| Area | Runtime boundary and evidence |
+| --- | --- |
+| Execution and rollover | The Worker runs native streaming, suspension, continuation, and cancellation. The host checks permissions and records checkpoints, tool receipts, and terminal state. The opt-in `nativeWindowPlugin` test checks the archived window and counts actual tool invocations across the rollover. [Execution tests](../tests/persistent-agent.test.mjs) |
+| Model, context, and budget | The host binds the model and authorized history. The Worker runs `FullCompactProcessor` under a scoped budget grant. The API stores summary source IDs and can use exact recent turns when the helper is denied. The regression checks that a blocked helper makes zero provider calls while the task still answers. [Context](../tests/context.test.mjs), [model selection](../tests/bot-profiles.test.mjs), and [usage](../tests/usage.test.mjs) |
+| Memory | Per-Bot recall, provenance, opt-in capture, conflict updates, deletion, and revocation are exercised through the API. In-flight continuations recheck their selected memory before sending another prompt. [Memory tests](../tests/memory.test.mjs) |
+| Scoped capabilities | Agent Core loads Skills, runs hooks, invokes MCP, accepts steering, and parses attachments through profile-selected services. Tests exercise Bot and application grants, approval and lifecycle checks, and authorized PDF, DOCX, and XLSX contents with real Worker processes. [Skills](../tests/skills.test.mjs), [hooks](../tests/run-hooks.test.mjs), [MCP](../tests/mcp.test.mjs), [steering](../tests/steering.test.mjs), and [attachments](../tests/attachment-reader.test.mjs) |
+
+Required PR CI publishes the deterministic cases as `base-test-results`. The separate [official DeepSeek workflow](../.github/workflows/deepseek.yml) verifies native compaction, memory capture and recall, budget limits, and granted tools against `deepseek-flash` when configured.
