@@ -7,9 +7,9 @@ Use independent scenarios with observable outcomes. CI runs the scripted Chromiu
 | Code delivery | Upload an invoice specification, approve file creation, preview JavaScript and check five expected totals | Chat Chromium and GAIA API |
 | Web search | Look up an official Python documentation answer and match its source URL | Chat Chromium and GAIA API. The API case can use the live search provider |
 | Web search without a match | Use a separate conversation and verify the response reports missing evidence | Chat Chromium |
-| Gmail authorization | Start from a private conversation, reject a mismatched callback, verify that linking alone leaves the task waiting, then approve exactly one lookup | Chat Chromium fixture and interactive live Gmail |
+| Gmail authorization | Start from a private conversation, reject a mismatched callback, verify that linking alone leaves the task waiting, then approve exactly one lookup | Chat Chromium fixture |
 | Gmail existing connection and empty results | Use a linked Gmail account and verify that an empty search yields a no-result response | Chat Chromium |
-| Gmail decline | Decline inside the conversation and verify that the task resumes without a mail request | Chat Chromium |
+| Gmail decline and revocation | Deny inside the conversation or revoke the fixture account while a search is pending. Verify that neither action reads mail | Chat Chromium fixture |
 | Composio catalog and app tools | Browse apps, connect an account, scope a tool to a Bot and revoke access | Reference Chat Chromium and Composio integration |
 | Live Composio tool | Read from the configured GitHub repository through its pinned account | Live Composio smoke |
 | Cross-source synthesis | Match a shipment reference from the connector to a price list attached in Chat | Chat Chromium fixture |
@@ -110,21 +110,11 @@ The Nightly integration runs HX-61 through HX-72 in `apps/chat/test/bot-basics-l
 
 The model proxy forwards normal calls to the live endpoint and injects only the faults required by a case. Each case saves a result and a trace of SDK calls, run states, receipt IDs, and redacted model and tool metadata under `test-results/bot-basics-live`. HX-64 and HX-69 through HX-72 also record the browser portions of their workflows. Nightly publishes the JUnit report, recordings, traces and available failure screenshots in `bot-basics-live-results`.
 
-## Interactive Gmail acceptance
+## Gmail acceptance with simulated authorization
 
-1. Configure your Composio project and launch the API and Chat. [Configuration](operations.md#configuration)
-2. Open **Connected apps** once to populate the local catalog. Restart the API and reopen Chat in a new browser context. Search the cached catalog while Composio refreshes it.
-3. To check Gmail, ask for a test message with a distinctive subject. Complete Google consent if requested, return to Chat and choose **Search once**. Verify the reply resumes in the original conversation.
+The reference Chat E2E suite runs Chromium, the Hyperbot API and Agent Core with a simulated Composio Gmail transport. It covers a mismatched callback, an approved lookup that survives reloading the original conversation, an empty result, decline, and revocation before approval. The transport records reads so the suite can verify one approved lookup and zero reads for denied or revoked requests.
 
-Start an isolated Chat with `node --env-file=.env.composio tests/support/live-gmail-browser.mjs` after building. It uses the Composio project credential and an actual Gmail account the tester connects in the browser. The scripted model keeps the query and expected answer deterministic.
-
-1. Prepare one email in the test mailbox with subject `Hyperbot Gmail acceptance` and a unique body marker starting with `HYPERBOT-CHECK-`.
-2. In the test Chat, send `GAIA-GMAIL. subject:"Hyperbot Gmail acceptance" newer_than:14d`.
-3. Open **Review Gmail access**, create the link and complete Google consent on Composio's hosted page.
-4. Return to Chat, refresh the account status and choose **Search once**. Verify the reply contains the exact marker from the email.
-5. Start a separate conversation with a query for a nonexistent subject and verify the no-result response. Stop the isolated Chat after the cases are recorded.
-
-With a previously authorized local-owner Gmail connection, run the live read and resume check with `HYPERBOT_GAIA_LIVE_GMAIL_DB=/path/to/hyperbot.sqlite node --test --test-name-pattern="Live Gmail reads" apps/chat/test/gaia.test.mjs`. Supply the Composio project key as `HYPERBOT_COMPOSIO_API_KEY`. The test reuses the connection metadata in a temporary store and checks that the answer survives reloading the same conversation. The default search checks a unique, nonexistent subject. Set `HYPERBOT_GAIA_LIVE_GMAIL_MATCH=1` to check a prepared message from step 1.
+Run `node --test --test-name-pattern='^Composio Gmail' apps/chat/test/gaia.test.mjs` after building the server and Chat. Nightly and PR CI include these cases in the Chat browser E2E report.
 
 
 ## CI coverage

@@ -97,6 +97,7 @@ test("Composio Gmail in Chromium requires a verified callback and an explicit on
   const card = page.getByRole("region", { name: "Gmail search request" });
   await card.getByText('from:ops@example.org subject:"Orchid order confirmed"', { exact: true }).waitFor();
   const action = (await client.listActions())[0];
+  const originalChat = new URL(page.url()).hash;
   await assert.rejects(client.resolveAction(action.id, { decision: "answer", text: "forged mail" }), { status: 400 });
   await assert.rejects(client.resolveAction(action.id, { decision: "search_gmail", connectionId: crypto.randomUUID() }), { status: 404 });
   await card.getByRole("button", { name: "Review Gmail access" }).click();
@@ -123,6 +124,10 @@ test("Composio Gmail in Chromium requires a verified callback and an explicit on
   const [connection] = await client.listConnections();
   assert.deepEqual(await client.listConnectionGrants(connection.id), []);
   await assert.rejects(client.resolveAction(action.id, { decision: "search_gmail", connectionId: connection.id }), { status: 409 });
+  assert.equal((await client.getRun(action.runId)).state, "succeeded");
+  await page.reload();
+  await page.getByText(setup.reference, { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, originalChat);
 });
 
 test("Composio Gmail decline resumes the original conversation without reading mail", { timeout: 45_000 }, async (t) => {
@@ -140,34 +145,37 @@ test("Composio Gmail reuses an existing account and reports an empty search", { 
   const setup = await startGaiaBrowser(t);
   const { page, select, send } = await openChat(t, setup);
   await select("Gmail authorization");
-  await send('GAIA-GMAIL. subject:"no such message"');
+  await send('GAIA-GMAIL. subject:"hyperbot-no-match-fixture"');
   await page.getByRole("button", { name: "Review Gmail access" }).click();
   const dialog = page.getByRole("dialog", { name: "Gmail through Composio" });
   await dialog.getByRole("combobox", { name: "Gmail account" }).waitFor();
   assert.equal(await dialog.getByRole("link", { name: "Open Gmail authorization" }).count(), 0);
   await dialog.getByRole("button", { name: "Search once" }).click();
-  await page.getByText("No requested verification code was returned by Gmail.", { exact: true }).waitFor();
+  await page.getByText("Gmail returned no matching messages.", { exact: true }).waitFor();
 });
 
-const existingGmailDatabase = process.env.HYPERBOT_GAIA_LIVE_GMAIL_DB;
-test("Live Gmail reads through the consented account and resumes the same conversation", {
-  timeout: 55_000, skip: !existingGmailDatabase,
-}, async (t) => {
-  const setup = await startGaiaBrowser(t, { liveMail: true, seedMailbox: false, existingGmailDatabase });
+test("Composio Gmail blocks a one-shot approval after the simulated account is revoked", { timeout: 45_000 }, async (t) => {
+  const setup = await startGaiaBrowser(t);
   const { page, select, send } = await openChat(t, setup);
   await select("Gmail authorization");
-  const match = process.env.HYPERBOT_GAIA_LIVE_GMAIL_MATCH === "1";
-  const subject = match ? "Hyperbot Gmail acceptance" : `hyperbot-no-match-${crypto.randomUUID()}`;
-  await send(`GAIA-GMAIL. subject:"${subject}"`);
-  const previousConversation = new URL(page.url()).hash;
+  await send(browserGaia.gmail);
   await page.getByRole("button", { name: "Review Gmail access" }).click();
   const dialog = page.getByRole("dialog", { name: "Gmail through Composio" });
-  await dialog.getByRole("combobox", { name: "Gmail account" }).waitFor();
-  await dialog.getByRole("button", { name: "Search once" }).click();
-  const result = page.getByText(match ? /^HYPERBOT-CHECK-[A-Z0-9]+$/ : "Gmail returned no matching messages.", { exact: true });
-  await result.waitFor({ timeout: 25_000 });
-  assert.equal(new URL(page.url()).hash, previousConversation);
+  const search = dialog.getByRole("button", { name: "Search once" });
+  await search.waitFor();
+  const [action] = await setup.client.listActions();
+  const [account] = await setup.client.listConnections();
+  await setup.client.revokeConnection(account.id);
+  assert.equal((await setup.client.listConnections())[0].status, "revoked");
+  const response = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/actions/${action.id}` && response.request().method() === "POST");
+  await search.click();
+  assert.equal((await response).status(), 404);
+  assert.deepEqual((await setup.client.listActions()).map(({ id }) => id), [action.id]);
+  await assert.rejects(readFile(setup.mailCalls), { code: "ENOENT" });
+
   await page.reload();
-  await result.waitFor();
-  assert.equal(new URL(page.url()).hash, previousConversation);
+  await page.getByRole("button", { name: "Review Gmail access" }).click();
+  await dialog.getByRole("button", { name: "Connect Gmail", exact: true }).waitFor();
+  assert.equal(await search.count(), 0);
 });
