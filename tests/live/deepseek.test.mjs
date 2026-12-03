@@ -283,7 +283,7 @@ test("DeepSeek recalls an old fact through the rolling context plugin", { timeou
   assert.equal(result.state, "succeeded", result.error);
   const context = await client.runContext(run.id);
   assert(compactionCalls.some(({ selectedModel, forwarded }) => selectedModel && forwarded),
-    `Agent Core's native compactor must call the selected Huawei model (${JSON.stringify(compactionCalls)})`);
+    `Agent Core's native compactor must call the selected official DeepSeek model (${JSON.stringify(compactionCalls)})`);
   assert.equal(context.strategy.id, "custom-agent-core-context");
   assert.equal(context.tokenBudget, 4_000);
   assert(context.fragments[0].sourceIds.includes(oldRunId));

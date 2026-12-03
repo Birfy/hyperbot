@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -716,6 +716,7 @@ test("optional Agent Core window management rolls over a large tool reply inside
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-native-window-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "state.sqlite");
+  const toolInvocations = join(directory, "tool-invocations.txt");
   const modelName = "deepseek-v4-flash";
   const calls = [];
   const denseReply = "entry_" + Array.from({ length: 8100 }, (_, index) => String.fromCodePoint(0x5200 + index)).join("");
@@ -730,6 +731,7 @@ test("optional Agent Core window management rolls over a large tool reply inside
   }));
   const extension = join(directory, "window.mjs");
   await writeFile(extension, `
+    import { appendFile } from "node:fs/promises";
     import { nativeWindowPlugin } from ${JSON.stringify(new URL("../packages/agent-core/dist/index.js", import.meta.url).href)};
     import { toolServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
     export default { apiVersion: 1, id: "window-fixture", version: "1", plugins: [
@@ -738,7 +740,10 @@ test("optional Agent Core window management rolls over a large tool reply inside
         host.contribute(toolServices.registered, {
           definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
             description: "Read the long fixture.", parameters: { type: "object", additionalProperties: false } }],
-          async execute() { return { content: ${JSON.stringify(denseReply)} }; },
+          async execute() {
+            await appendFile(${JSON.stringify(toolInvocations)}, "read_file\\n");
+            return { content: ${JSON.stringify(denseReply)} };
+          },
         });
       } },
     ] };
@@ -775,5 +780,6 @@ test("optional Agent Core window management rolls over a large tool reply inside
     assert(archive?.value.includes("entry_"));
     assert.equal(JSON.parse(JSON.parse(archive.value).data).trigger_kind, "capacity_fallback");
     assert.equal(db.prepare("SELECT count(*) AS count FROM tool_calls WHERE run_id = ? AND name = ?").get(id, toolName).count, 1);
+    assert.equal(await readFile(toolInvocations, "utf8"), `${toolName}\n`);
   } finally { db.close(); }
 });

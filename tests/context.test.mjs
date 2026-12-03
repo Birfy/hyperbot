@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import { KeywordMemories, RecentTurns, RollingSummary, estimateContextTokens } f
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
+import { writeProfile } from "./support/profiles.mjs";
 
 test("context strategies enforce the history budget, persist provenance, and protect the current input", { timeout: 45_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-context-"));
@@ -294,6 +295,104 @@ test("rolling summaries carry validated private sources beyond the raw window an
   assert.equal((await ask(isolated.id)).modelHistory.historySummaries, undefined);
 });
 
+
+test("native compaction uses the selected history and falls back when its model budget is denied", { timeout: 35_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-compaction-budget-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const database = join(directory, "state.sqlite");
+  const modelName = "compaction-fixture";
+  const code = "AST-1543";
+  const store = new Store(database);
+  function seed(name, evidence) {
+    const bot = store.createBot(name, "Use only the supplied history.");
+    const chat = store.createConversation(bot.id, localAdmin.userId);
+    const ids = [];
+    for (let index = 0; index < 6; index++) {
+      const input = `Turn ${index + 1} ${index === 0 ? evidence : "routine update"} ${"x".repeat(2_500)}`;
+      const { run } = store.enqueue(bot.id, chat.id, input, randomUUID(), localAdmin);
+      const lease = store.claim();
+      assert.equal(lease.id, run.id);
+      store.finish(run.id, "succeeded", "Acknowledged.", null);
+      store.releaseRunLease(lease);
+      ids.push(run.id);
+    }
+    return { bot, chat, ids };
+  }
+  let allowed, denied;
+  try {
+    allowed = seed("Compaction allowed", code);
+    denied = seed("Compaction denied", "OTHER-BOT-820");
+  } finally { store.close(); }
+  const extension = join(directory, "budget.mjs");
+  const core = new URL("../packages/core/dist/index.js", import.meta.url);
+  await writeFile(extension, `import { usageServices } from ${JSON.stringify(core.href)};
+    export default { apiVersion: 1, id: "compaction-budget-fixture", version: "1", plugins: [{
+      id: "compaction-budget", version: "1", provides: [usageServices.policy], activate(host) {
+        host.provide(usageServices.policy, { id: "compaction-budget", version: "1", limits({ botId, purpose }) {
+          return botId === ${JSON.stringify(denied.bot.id)} && purpose === "context_compaction"
+            ? [{ scope: "bot", period: "attempt", calls: 0 }] : [];
+        } });
+      },
+    }] };`);
+
+  const calls = [];
+  const model = createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    const compacting = body.messages.some(({ role, content }) => role === "system" && content.includes("Respond with TEXT ONLY"));
+    const prompt = body.messages.map(({ content }) => content).join("\n");
+    calls.push({ compacting, prompt, model: body.model });
+    const content = compacting ? `<summary>The recorded reference is ${code}.</summary>` : "Completed the current turn.";
+    modelReply(response, body, { role: "assistant", content }, {
+      id: randomUUID(), model: modelName, usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => model.close(resolve)));
+  const workerToken = randomUUID();
+  const apiToken = randomUUID();
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: modelName,
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const server = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: apiToken, HYPERBOT_PORT: "0", HYPERBOT_DB: database,
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_PROFILE: await writeProfile(directory, [extension], [], "minimal"),
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(server.address, apiToken);
+
+  const send = async ({ chat }, input) => {
+    const run = await client.sendMessage(chat.id, input, randomUUID());
+    const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+    assert.deepEqual([result.state, result.output], ["succeeded", "Completed the current turn."], result.error);
+    const usage = await client.runUsage(run.id);
+    return { context: await client.runContext(run.id), helper: usage.buckets.find(({ key }) => key === "context_compaction") };
+  };
+  const summarized = await send(allowed, "Continue the first conversation.");
+  assert.equal(summarized.context.strategy.id, "agent-core-full-compact");
+  assert.equal(summarized.context.fragments[0].kind, "summary");
+  assert(summarized.context.fragments[0].sourceIds.includes(allowed.ids[0]));
+  assert(summarized.context.modelHistory.historySummaries[0].includes(code));
+  assert.equal(summarized.helper.measuredCalls, 1);
+  const helperCalls = calls.filter(({ compacting }) => compacting);
+  assert.equal(helperCalls.length, 1);
+  assert.equal(helperCalls[0].model, modelName);
+  assert(helperCalls[0].prompt.includes(code));
+  assert(!helperCalls[0].prompt.includes("OTHER-BOT-820"));
+
+  const recovered = await send(denied, "Continue the second conversation.");
+  assert.deepEqual(recovered.context.fallbackFrom, summarized.context.strategy);
+  assert.equal(recovered.context.strategy.id, "recent-turns");
+  assert.equal(recovered.context.fragments.at(-1).sourceId, denied.ids.at(-1));
+  assert(recovered.context.fragments.every(({ kind, sourceId }) => kind === "source" && denied.ids.includes(sourceId)));
+  assert(recovered.context.estimatedTokens <= recovered.context.tokenBudget);
+  assert.deepEqual([recovered.helper.calls, recovered.helper.deniedCalls], [0, 1]);
+  assert.equal(calls.filter(({ compacting }) => compacting).length, 1);
+  assert(calls.at(-1).prompt.includes("Continue the second conversation."));
+  assert(calls.at(-1).prompt.includes("Turn 6 routine update"));
+  assert(!calls.at(-1).prompt.includes("OTHER-BOT-820"));
+  assert(!calls.at(-1).prompt.includes(code));
+});
 
 test("a short private reply follows the preceding assistant turn across a native tool continuation", { timeout: 40_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-followup-"));
