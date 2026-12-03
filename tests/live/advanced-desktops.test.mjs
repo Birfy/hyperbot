@@ -309,7 +309,13 @@ test("HX-12 real browser corrects the order count and exports the selected date 
 test("HX-33 separate Linux desktops keep conflicting same-name files isolated while handing off only the sanitized workbook", { timeout: 125_000 }, async (t) => {
   let reviewer, actualStage;
   const lab = await desktopSuite(t, function* ({ bot, inputArtifacts }) {
-    if (bot.id !== reviewer.id) {
+    const analyst = bot.id !== reviewer.id;
+    const account = analyst ? "quote-analyst" : "quote-reviewer";
+    const login = yield* open("/quotes");
+    const form = yield* look(login);
+    yield* enter(login, form, "Quotes account", account);
+    assert.match(yield* press(login, form, "Sign in to Quotes"), new RegExp(`Signed in as ${account}`));
+    if (analyst) {
       const file = JSON.parse(succeeded(yield navigator("/fixture-file?name=quotes.xlsx")));
       assert.equal(file.suggested_filename, "quotes.xlsx");
       const artifact = /Artifact ID: ([a-f0-9-]{36})/.exec(succeeded(yield exportFile(file.suggested_filename)))?.[1];
@@ -322,7 +328,7 @@ test("HX-33 separate Linux desktops keep conflicting same-name files isolated wh
     assert.equal(inputArtifacts[0].name, "quotes.xlsx");
     actualStage = succeeded(yield value("computer_stage_artifact", { artifact_id: inputArtifacts[0].id })).split(": ").at(-1);
     assert.match(actualStage, /^\/tmp\/hyperbot-inputs\//);
-    succeeded(yield* look(yield* open("/lease")));
+    assert.match(yield* look(yield* open("/quotes")), /Signed in as quote-reviewer/);
     return "Reviewer checked the sanitized quotes on the Reviewer desktop.";
   });
   const a = await lab.bot("Analyst");
@@ -380,12 +386,17 @@ test("HX-33 separate Linux desktops keep conflicting same-name files isolated wh
   assert.equal(await hash(b.container, actualStage), sourceHash);
   assert.notEqual(await hash(b.container, "/home/desktop/Downloads/quotes.xlsx"), sourceHash);
   assert.notEqual(await hash(a.container, "/home/desktop/raw-customer-quotes.xlsx"), sourceHash);
-  assert((await browserEvents(b.container)).some(([event]) => event === "lease page"));
+  const reviewed = join(lab.directory, "reviewed-quotes.xlsx");
+  await run("cp", `${b.container}:${actualStage}`, reviewed);
+  assert.deepEqual(await runOffice("inspect", reviewed), { Quotes: [["Supplier", "Amount"], ["approved", 900]] });
+  assert.deepEqual((await browserEvents(a.container)).filter(([event]) => event === "quotes login"), [["quotes login", "quote-analyst"]]);
+  assert.deepEqual((await browserEvents(b.container)).filter(([event]) => event === "quotes login"), [["quotes login", "quote-reviewer"]]);
 });
 
 test("HX-34 the desktop wait releases the only worker slot while a separate Chat task finishes", { timeout: 110_000 }, async (t) => {
   const lab = await desktopSuite(t, function* ({ input }) {
     if (input === "Read the contract without using a desktop.") return "Contract verified.";
+    assert.deepEqual(JSON.parse(succeeded(yield value("computer_browser_read", { operation: "tabs" }))), []);
     succeeded(yield exportFile("stock-audit.csv"));
     return "One stock audit exported.";
   }, { capacity: 1 });
@@ -467,6 +478,7 @@ test("HX-35 two Chromium sessions contend for one real desktop, expire the old l
   await second.sendComputerInput(actor.id, leaseB.token, { type: "text", text: "VIEW-B" });
   await eventually(async () => (await browserEvents(container)).some((event) => event[1] === "VIEW-B"));
   assert(!((await browserEvents(container)).some((event) => event[1]?.includes("STALE-A"))));
+  assert.equal(await run("exec", container, "xclip", "-out", "-selection", "clipboard"), "VIEW-B");
   await pb.getByRole("button", { name: "Return computer" }).click();
   await second.returnComputer(actor.id, leaseB.token);
   assert.equal((await first.waitForRun(task.id, undefined, AbortSignal.timeout(35_000))).output, "Review form returned.");

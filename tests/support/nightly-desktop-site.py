@@ -143,6 +143,18 @@ Test traffic breakdown</button><p id="traffic-details" hidden>95 production, 25 
 <a href="/orders-export">Export report CSV</a>""")
         elif url.path == "/orders-export":
             self.download("order-counts.csv", b"period,type,count\nNov 2-8,production,95\nNov 2-8,test,25\n")
+        elif url.path == "/quotes":
+            account = next((name for name in ("quote-analyst", "quote-reviewer")
+                            if f"quotes={name}" in self.headers.get("Cookie", "")), None)
+            if account:
+                self.page(f"Signed in as {account}", "")
+            else:
+                self.page("Quotes sign-in", """<form action="/quotes-session">
+<label>Quotes account <input name="account"></label><button>Sign in to Quotes</button></form>""")
+        elif url.path == "/quotes-session" and q.get("account") in {"quote-analyst", "quote-reviewer"}:
+            account = q["account"]
+            self.record(["quotes login", account])
+            self.page(f"Signed in as {account}", "", f"quotes={account}")
         elif url.path == "/fixture-file":
             name = Path(q["name"]).name
             self.download(name, (home / "fixtures" / name).read_bytes())
