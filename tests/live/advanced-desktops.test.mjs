@@ -170,17 +170,27 @@ async function pendingDesktop(client, id, type, timeout = 80_000) {
   }
 }
 
-async function authorizeExport(lab, page, task, name, container) {
+async function authorizeExport(lab, page, task, name, download) {
   const approval = await pendingDesktop(lab.client, task.id, "computer_export_file");
   assert.equal(approval.toolName, "computer_export_file");
   assert.equal(approval.parameters.path, "Downloads/" + name);
-  if (container) {
-    await eventually(() => run("exec", container, "test", "-s", `/home/desktop/Downloads/${name}`).then(() => true, () => false));
+  if (download) {
+    // Chromium can expose the final filename before releasing its temporary hard link.
+    const probe = `from pathlib import Path
+import stat, sys, time
+path = Path(sys.argv[1])
+info = path.lstat()
+ready = (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+         time.time_ns() - info.st_mtime_ns >= 500_000_000 and path.read_bytes() == sys.argv[2].encode())
+sys.exit(0 if ready else 1)`;
+    await eventually(() => run("exec", download.container, "python3", "-c", probe,
+      `/home/desktop/Downloads/${name}`, download.csv).then(() => true, () => false));
   }
   await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
 }
 
 test("HX-09 real Chromium filters, paginates, checks invoice frames and exports open April exceptions", { timeout: 150_000 }, async (t) => {
+  const csv = "branch,id,amount\nNorth,A04,600\nSouth,B12,801\nSouth,B25,510\n";
   const lab = await desktopSuite(t, function* ({ input }) {
     const variant = input.includes("reordered") ? "reordered" : "original";
     const tab = yield* open("/audit?variant=" + variant);
@@ -214,12 +224,12 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     const { actor, container } = await lab.bot(`Warehouse auditor (${variant})`);
     await launchSite(container);
     const { task, page } = await startChat(t, lab, actor, `HX-09 ${variant}`);
-    await authorizeExport(lab, page, task, filename, container);
+    await authorizeExport(lab, page, task, filename, { container, csv });
     assert.equal((await finish(lab.client, task.id)).output, "Missing original invoices: B12, B25.");
     const files = await lab.client.listArtifacts(task.id);
     assert.deepEqual(files.map(({ name }) => name), [filename]);
     const [file] = files;
-    assert.equal(await (await lab.client.downloadArtifact(file.id)).text(), "branch,id,amount\nNorth,A04,600\nSouth,B12,801\nSouth,B25,510\n");
+    assert.equal(await (await lab.client.downloadArtifact(file.id)).text(), csv);
     const log = await browserEvents(container);
     assert(log.some(([kind, page, filtered]) => kind === "audit" && page === lastPage && filtered));
     for (const id of ["A04", "B12", "B25"]) assert(log.some(([kind, key]) => kind === "invoice document" && key === id));

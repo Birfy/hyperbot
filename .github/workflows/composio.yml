@@ -59,9 +59,16 @@ jobs:
             --test-reporter=junit --test-reporter-destination=composio-results.xml tests/live/composio.test.mjs
         if: steps.availability.outputs.available == 'true'
         env: *connector_env
+      - name: Verify public Composio acceptance evidence
+        if: ${{ !cancelled() }}
+        env:
+          AVAILABLE: ${{ steps.availability.outputs.available }}
+        run: |
+          python3 tests/support/report-release-acceptance.py composio --availability "${AVAILABLE:-unknown}" \
+            --output test-results/acceptance-composio.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: composio-live-results
-          path: composio-results.xml
-          if-no-files-found: ignore
+          path: test-results/acceptance-composio.json
+          if-no-files-found: warn

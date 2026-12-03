@@ -1,0 +1,277 @@
+{
+  "chat": {
+    "mode": "fixture",
+    "cases": [
+      {
+        "id": "RA-01",
+        "report": "chat-results.xml",
+        "test": "Chromium GAIA implements, checks and downloads code from an uploaded specification",
+        "setup": "Chromium and Agent Core with an uploaded invoice specification",
+        "expected": "Approval yields invoice.js. The downloaded bytes match the preview and pass five executable checks."
+      },
+      {
+        "id": "RA-02",
+        "report": "chat-results.xml",
+        "test": "23-image-preview An attached PNG is displayed and decodes",
+        "setup": "Private Chat with a synthetic PNG",
+        "expected": "The sent attachment renders and decodes."
+      },
+      {
+        "id": "RA-03",
+        "report": "chat-results.xml",
+        "test": "35-deny-file Denying file creation resumes without the artifact",
+        "setup": "A pending file creation card in Chat",
+        "expected": "The run resumes after denial and no artifact is delivered."
+      },
+      {
+        "id": "RA-04",
+        "report": "chat-results.xml",
+        "test": "Chromium GAIA web search cites the official Python documentation",
+        "setup": "Chromium and Agent Core with a fixture search of official Python documentation",
+        "expected": "The answer reports the encoding argument and cites the matching official source URL."
+      },
+      {
+        "id": "RA-05",
+        "report": "chat-results.xml",
+        "test": "Chromium GAIA web search reports a query without official matches",
+        "setup": "The search provider returns zero results for a new Chat task",
+        "expected": "Chat reports that no official documentation matched."
+      },
+      {
+        "id": "RA-06",
+        "report": "chat-results.xml",
+        "test": "Composio Gmail in Chromium requires a verified callback and an explicit one-shot search",
+        "setup": "Unlinked simulated Gmail account and a pending search in Chromium",
+        "expected": "A verified callback and one-shot approval produce one read, and the original conversation restores the reply."
+      },
+      {
+        "id": "RA-07",
+        "report": "chat-results.xml",
+        "test": "Composio Gmail reuses an existing account and reports an empty search",
+        "setup": "Linked simulated Gmail account containing no matching messages",
+        "expected": "One approved search reports an empty result."
+      },
+      {
+        "id": "RA-08",
+        "report": "chat-results.xml",
+        "test": "Composio Gmail decline resumes the original conversation without reading mail",
+        "setup": "Pending Gmail request in an unlinked private Chat",
+        "expected": "Decline resumes the original chat with zero Gmail reads."
+      },
+      {
+        "id": "RA-09",
+        "report": "chat-results.xml",
+        "test": "Composio Gmail blocks a one-shot approval after the simulated account is revoked",
+        "setup": "A linked simulated Gmail account is revoked while the approval is open",
+        "expected": "The stale approval is rejected and performs zero Gmail reads."
+      },
+      {
+        "id": "RA-10",
+        "report": "chat-results.xml",
+        "test": "48-add-member Add an existing Bot to a group",
+        "setup": "A group with an eligible Bot outside the roster",
+        "expected": "Adding the Bot updates group membership in Chat."
+      },
+      {
+        "id": "RA-11",
+        "report": "chat-results.xml",
+        "test": "50-mention-bot A selected group mention reaches the run dispatch",
+        "setup": "A Chat group with an explicit Bot mention",
+        "expected": "Dispatch targets the mentioned Bot."
+      },
+      {
+        "id": "RA-12",
+        "report": "chat-results.xml",
+        "test": "an application group answers without a mention and hands off to a teammate named in chat",
+        "setup": "Chromium, Agent Core and a two-Bot application group",
+        "expected": "The requested teammate receives the handoff and returns a group reply."
+      },
+      {
+        "id": "RA-13",
+        "report": "task-results.xml",
+        "test": "task workbench and chat continue the same authorized Agent Core run across independent app credentials",
+        "setup": "Task and Chat use separate app credentials for an authorized run",
+        "expected": "The same Agent Core run continues across both applications."
+      }
+    ]
+  },
+  "headless": {
+    "mode": "fixture",
+    "cases": [
+      {
+        "id": "RA-14",
+        "report": "base-results.xml",
+        "test": "the default profile reads authorized documents and reports images to a text-only model",
+        "setup": "Native Agent Core with scoped PDF, DOCX, XLSX and image artifacts",
+        "expected": "Authorized documents are read and unsupported image input is reported."
+      },
+      {
+        "id": "RA-15",
+        "report": "base-results.xml",
+        "test": "reader distinguishes overlap across pages, empty records and transport errors",
+        "setup": "The webpage reader receives overlapping, empty and HTTP 429 responses",
+        "expected": "Unique evidence, empty content and a failed page load are reported separately."
+      },
+      {
+        "id": "RA-16",
+        "report": "base-results.xml",
+        "test": "rolling summaries carry validated private sources beyond the raw window and across restarts",
+        "setup": "A long conversation with a bounded raw history and a host restart",
+        "expected": "Compaction retains the relevant source references after restart."
+      },
+      {
+        "id": "RA-17",
+        "report": "base-results.xml",
+        "test": "Bot memory preserves provenance, scopes recall, and gates Agent Core proposals by owner approval",
+        "setup": "Two Bots, an owner approval and private preference memory",
+        "expected": "The originating Bot recalls the approved preference with provenance, and the other Bot cannot recall it."
+      },
+      {
+        "id": "RA-18",
+        "report": "base-results.xml",
+        "test": "native approval and attachment access are rechecked after a cold Worker and host replacement",
+        "setup": "A paused native approval, a cold replacement, and an attachment permission change",
+        "expected": "Valid work resumes after restart and stale authorization prevents access or a second write."
+      },
+      {
+        "id": "RA-19",
+        "report": "base-results.xml",
+        "test": "approved follow-ups create one schedule in the originating conversation across restarts",
+        "setup": "An approved follow-up and a restart of the schedule host",
+        "expected": "Exactly one schedule delivers to the original conversation."
+      },
+      {
+        "id": "RA-20",
+        "report": "base-results.xml",
+        "test": "signed webhook enqueues exactly once and delivers through the original group handoff",
+        "setup": "A signed webhook is sent and replayed for a two-Bot group",
+        "expected": "One run is enqueued and its result is delivered through the original group handoff."
+      },
+      {
+        "id": "RA-21",
+        "report": "base-results.xml",
+        "test": "a profile can replace conversation storage while retaining the SQLite transaction and run state",
+        "setup": "A profile injects an independent conversation storage plugin",
+        "expected": "The replacement shares the SQLite transaction and retains persisted run state."
+      },
+      {
+        "id": "RA-22",
+        "report": "minimal-results.xml",
+        "test": "the deployed minimal profile runs Agent Core without optional packages",
+        "setup": "Fresh production install of the minimal profile with optional adapters omitted",
+        "expected": "Agent Core completes a task and the omitted packages are unavailable."
+      },
+      {
+        "id": "RA-23",
+        "report": "package-results.xml",
+        "test": "the release archives form an installable TypeScript distribution outside the workspace",
+        "setup": "An external project installs packed workspace archives",
+        "expected": "The installed distribution resolves and runs outside the source workspace."
+      },
+      {
+        "id": "RA-30",
+        "report": "base-results.xml",
+        "test": "tool and app revocation close approvals and preserve in-flight writes as unknown outcomes",
+        "setup": "A granted write tool with pending approvals and a separate in-flight write",
+        "expected": "Revocation closes the pending approval without a write. An in-flight write has an unknown outcome and cannot be replayed."
+      }
+    ]
+  },
+  "desktop": {
+    "mode": "real-desktop",
+    "cases": [
+      {
+        "id": "RA-24",
+        "report": "desktop-e2e-results.xml",
+        "test": "HX-55 SDK and Chromium share the real desktop lease lifecycle",
+        "setup": "Chromium and SDK workbench both interact with a real Docker Linux desktop",
+        "expected": "Only lease-holder input reaches the page. A duplicate handback resumes the Bot once."
+      },
+      {
+        "id": "RA-25",
+        "report": "desktop-results.xml",
+        "test": "two real Linux desktops isolate files and login through host restart, sleep and disaster recovery",
+        "setup": "Two real Linux desktops with separate login state, files and leases",
+        "expected": "Each Bot retains its own browser and file state across host restart and sleep."
+      }
+    ]
+  },
+  "candidate": {
+    "mode": "fixture",
+    "cases": [
+      {
+        "id": "RA-26",
+        "report": "release-results.xml",
+        "test": "previous and installed SDKs and independently built extensions work with the packaged headless server",
+        "setup": "An extracted release, independently built extensions and a v1 database seeded with the previous SDK",
+        "expected": "Both the previous and installed SDK can use upgraded data and invoke application capabilities."
+      }
+    ]
+  },
+  "deepseek": {
+    "mode": "live",
+    "cases": [
+      {
+        "id": "RA-27",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core",
+        "setup": "An official DeepSeek account with deepseek-flash and synthetic Bot tasks",
+        "expected": "Agent Core completes the personal Bot acceptance prompts through the official API."
+      },
+      {
+        "id": "RA-28",
+        "report": "deepseek-minimal-results.xml",
+        "test": "the deployed minimal profile runs Agent Core without optional packages",
+        "setup": "A fresh minimal-profile install and official DeepSeek deepseek-flash credentials",
+        "expected": "The installed runtime completes a task via the official API."
+      },
+      {
+        "id": "RA-31",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek finishes a group handoff between two Bots on the application profile",
+        "setup": "The application profile with two Bots, Agent Core and official inference",
+        "expected": "The child Bot completes the handoff and the result reaches the original group."
+      },
+      {
+        "id": "RA-32",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek recalls an old fact through the rolling context plugin",
+        "setup": "An extended conversation with a known early fact and official inference",
+        "expected": "The rolling context preserves and recalls the early fact."
+      },
+      {
+        "id": "RA-33",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek captures a grounded Bot preference and recalls it in a new conversation",
+        "setup": "A private preference and two conversations with the same Bot",
+        "expected": "The model recalls the saved preference in the new conversation."
+      },
+      {
+        "id": "RA-34",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek proposes an approved follow-up and delivers it back to the originating chat",
+        "setup": "An approved scheduled follow-up with official inference",
+        "expected": "The follow-up executes and returns its result to the original chat."
+      },
+      {
+        "id": "RA-35",
+        "report": "deepseek-results.xml",
+        "test": "DeepSeek reads image pixels through PersistentAgent",
+        "setup": "A synthetic two-color PNG attached to a live Agent Core run",
+        "expected": "The model receives the exact image and returns both colors in order."
+      }
+    ]
+  },
+  "composio": {
+    "mode": "live",
+    "cases": [
+      {
+        "id": "RA-29",
+        "report": "composio-results.xml",
+        "test": "Agent Core reads the configured GitHub repository through the live Composio account",
+        "setup": "A dedicated Composio test account with one scoped read tool",
+        "expected": "Agent Core reads the configured repository using the granted account."
+      }
+    ]
+  }
+}

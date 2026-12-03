@@ -171,3 +171,13 @@ jobs:
           name: desktop-st-results
           path: desktop-results.xml
           if-no-files-found: ignore
+      - name: Verify real desktop release acceptance evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-release-acceptance.py desktop --output test-results/acceptance-desktop.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload real desktop release acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-release-acceptance
+          path: test-results/acceptance-desktop.json
+          if-no-files-found: warn

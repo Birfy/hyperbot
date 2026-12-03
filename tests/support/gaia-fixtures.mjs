@@ -99,7 +99,13 @@ export function fixtureAnswer(request) {
   }
   if (input.current_request?.includes("GAIA-CODE")) {
     if (toolTurns.length === 0) return call("read_artifact", { artifact_id: input.input_artifacts[0].id });
-    if (toolTurns.length === 1) return call("save_text_artifact", { name: "invoice.js", format: "text", text: code });
+    if (toolTurns.length === 1) {
+      const { text } = JSON.parse(toolTurns[0].content);
+      for (const term of ["quantity", "unitCents", "discountPercent", "Math.round"]) {
+        assert(text.includes(term), "The uploaded invoice specification must be read before writing code");
+      }
+      return call("save_text_artifact", { name: "invoice.js", format: "text", text: code });
+    }
     return answer(toolTurns.at(-1).content.includes("denied") ? "File delivery declined." : "Saved invoice.js.");
   }
   if (input.current_request?.includes("GAIA-WEB")) {

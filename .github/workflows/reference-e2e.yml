@@ -49,6 +49,9 @@ jobs:
             --test-reporter=junit --test-reporter-destination=task-results.xml examples/task-app/test/*.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
+      - name: Verify reference application release acceptance evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-release-acceptance.py chat --output test-results/acceptance-chat.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload Chat E2E results for Dashboard
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -78,4 +81,5 @@ jobs:
             task-results.xml
             test-results/chat/
             test-results/task/
+            test-results/acceptance-chat.json
           if-no-files-found: ignore
