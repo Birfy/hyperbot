@@ -136,7 +136,7 @@
       {
         "id": "RA-19",
         "report": "base-results.xml",
-        "test": "approved follow-ups create one schedule in the originating conversation across restarts",
+        "test": "approved private and recurring group follow-ups deliver in the originating conversation across restarts",
         "setup": "An approved follow-up and a restart of the schedule host",
         "expected": "Exactly one schedule delivers to the original conversation."
       },
