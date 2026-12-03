@@ -331,9 +331,6 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
-      '@hyperbot/sandbox':
-        specifier: workspace:*
-        version: link:../sandbox
       '@hyperbot/steering':
         specifier: workspace:*
         version: link:../steering
@@ -344,6 +341,9 @@ importers:
       '@hyperbot/computer':
         specifier: workspace:*
         version: link:../computer
+      '@hyperbot/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
 
   packages/pptx:
     dependencies:

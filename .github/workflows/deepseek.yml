@@ -35,6 +35,15 @@ jobs:
         env:
           HYPERBOT_TEST_PYTHON: python
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      - name: Run the minimal installation against the official API
+        run: |
+          export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal-live"
+          pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy "$HYPERBOT_MINIMAL_DIR"
+          node --test tests/release/minimal-install.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_MINIMAL_LIVE: "1"
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:

@@ -47,7 +47,7 @@ The `@hyperbot/events` package makes notifications independently replaceable. SQ
 
 The profile resolves a runtime store factory before migration or activation. Execution and transport consumers use the public state operations. The bundled SQLite factory keeps its schema and transaction-bound state providers, and a replacement can open its own backend.
 
-The minimal embedded deployment runs without the optional desktop host, Composio SDK, HTTP adapter, and reference applications installed. The shared desktop validation lives in the lightweight protocol package. CI deploys the base without optional dependencies and runs a task through the native Worker.
+The minimal embedded deployment runs without the task sandbox, desktop host, Composio SDK, HTTP adapter, and reference applications installed. The shared desktop validation lives in the lightweight protocol package. CI deploys the base without optional dependencies and runs a task through the native Worker. The trusted DeepSeek workflow exercises that installation with the official API.
 
 The server and embedded runtime share the `personal` default. Operators choose the `application` profile for group chat and shared workspaces. Profile switching retains the stored conversations and group records.
 

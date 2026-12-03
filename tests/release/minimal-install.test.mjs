@@ -12,14 +12,14 @@ import { deepSeekSettings } from "../support/live-dependencies.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
-test("a deployed minimal profile runs Agent Core without desktop, connector, or application packages", { timeout: 85_000 }, async (t) => {
+test("a deployed minimal profile runs Agent Core without sandbox, desktop, connector, or application packages", { timeout: 85_000 }, async (t) => {
   const directory = process.env.HYPERBOT_MINIMAL_DIR;
   assert(directory, "Deploy @hyperbot/platform with --no-optional and set HYPERBOT_MINIMAL_DIR");
   const entrypoint = join(directory, "dist", "index.js");
   const installed = await readdir(join(directory, "node_modules", ".pnpm"));
-  assert(!installed.some((name) => /^@hyperbot\+(computer|composio|http|chat|local-app|task-app)@|^@composio\+|^fastify@/.test(name)));
+  assert(!installed.some((name) => /^@hyperbot\+(sandbox|computer|composio|http|chat|local-app|task-app)@|^@composio\+|^fastify@/.test(name)));
   const resolve = createRequire(entrypoint).resolve;
-  for (const name of ["@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/http", "@hyperbot/chat", "fastify"]) {
+  for (const name of ["@hyperbot/sandbox", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/http", "@hyperbot/chat", "fastify"]) {
     assert.throws(() => resolve(name), { code: "MODULE_NOT_FOUND" });
   }
   const { openHyperbot } = await import(pathToFileURL(entrypoint).href);
