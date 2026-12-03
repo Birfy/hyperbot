@@ -169,9 +169,12 @@ test("the chat composer uploads files and shows images in the sent message", { t
   await page.getByLabel("Access key").fill("incorrect-fixture-key");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("status").filter({ hasText: "The app access key is incorrect." }).waitFor();
+  const initialInbox = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/actions" && response.ok());
   await page.getByLabel("Access key").fill(accessKey);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.locator(".navigation .brand-mark").evaluate((image) => image.decode());
+  await initialInbox;
   const inboxButton = page.getByRole("button", { name: "Needs attention" });
   await page.route("**/api/actions", (route) =>
     route.fulfill({ status: 503, json: { error: "server_shutting_down" } }), { times: 1 });
