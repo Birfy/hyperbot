@@ -250,8 +250,13 @@ test("HX-55 SDK and Chromium share the real desktop lease lifecycle", { timeout:
     { status: 409, code: "computer_lease_invalid" });
 
   await page.getByRole("button", { name: "Computer", exact: true }).click();
-  await dialog.getByText("This computer is under takeover elsewhere.", { exact: false }).waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Take over", exact: true }).isDisabled(), true);
+  const competing = page.waitForResponse((response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname === `/api/bots/${bot.id}/computer/lease`);
+  await dialog.getByRole("button", { name: "Take over", exact: true }).click();
+  const rejectedLease = await competing;
+  assert.equal(rejectedLease.status(), 409);
+  assert.equal((await rejectedLease.json()).error, "computer_already_leased");
+  assert.equal(await dialog.getByRole("button", { name: "Return computer" }).count(), 0);
   await dialog.getByRole("button", { name: "Close" }).click();
   await client.sendComputerInput(bot.id, lease.token, { type: "open_url", url: `${fixtureUrl}/set` });
   const workbenchText = `SDK-${randomUUID()}`;
