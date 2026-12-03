@@ -91,75 +91,7 @@ jobs:
     uses: ./.github/workflows/desktops.yml
 
   reference-chat:
-    name: Reference application browser flows
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "24"
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: packages/agent-core/worker/requirements.txt
-      - run: npm install --global pnpm@11.25.0
-      - run: pnpm install --frozen-lockfile
-      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
-      - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
-      - run: pnpm build
-      - run: pnpm build:chat
-      - run: pnpm build:task
-      - name: Record Chat system tests
-        run: |
-          started=$SECONDS
-          trap 'printf "{\"duration_ms\":%d}\n" "$(((SECONDS - started) * 1000))" > chat-e2e-timing.json' EXIT
-          node --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=chat-results.xml apps/chat/test/*.test.mjs
-        env:
-          HYPERBOT_TEST_PYTHON: python
-          HYPERBOT_BROWSER_RECORDINGS: test-results/chat/recorded
-      - name: Run reference Task application system tests
-        run: |
-          started=$SECONDS
-          trap 'printf "{\"duration_ms\":%d}\n" "$(((SECONDS - started) * 1000))" > task-e2e-timing.json' EXIT
-          node --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=task-results.xml examples/task-app/test/*.test.mjs
-        env:
-          HYPERBOT_TEST_PYTHON: python
-      - name: Upload Chat E2E results for Dashboard
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: chat-e2e-results
-          path: |
-            chat-results.xml
-            chat-e2e-timing.json
-          if-no-files-found: ignore
-      - name: Upload Task E2E results for Dashboard
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: task-e2e-results
-          path: |
-            task-results.xml
-            task-e2e-timing.json
-          if-no-files-found: ignore
-        env:
-          HYPERBOT_TEST_PYTHON: python
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: reference-application-browser-evidence
-          path: |
-            chat-results.xml
-            task-results.xml
-            test-results/chat/
-            test-results/task/
-          if-no-files-found: ignore
+    uses: ./.github/workflows/reference-e2e.yml
 
   sandbox:
     name: Python sandbox system tests
