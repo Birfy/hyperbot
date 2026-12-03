@@ -79,7 +79,10 @@ test("local publication rolls back partial effects and replays the saved result 
   let approval;
   const deadline = AbortSignal.timeout(4_000);
   while (!(approval = (await owner.listActions(run.id))[0])) await sleep(25, undefined, { signal: deadline });
-  await owner.resolveAction(approval.id, { decision: "approve" });
+  const [accepted, replayed] = await Promise.all([
+    owner.resolveAction(approval.id, { decision: "approve" }), owner.resolveAction(approval.id, { decision: "approve" }),
+  ]);
+  assert.deepEqual(accepted, replayed);
   const final = await owner.waitForRun(run.id, undefined, AbortSignal.timeout(5_000));
   assert.equal(final.state, "succeeded");
   assert.equal(final.output, output);
@@ -162,6 +165,7 @@ test("local publication rolls back partial effects and replays the saved result 
   assert.deepEqual(await owner.getRun(run.id), final);
   assert.deepEqual([executes, resumes], [1, 1]);
   const updates = await Array.fromAsync(owner.events(run.id));
+  assert.deepEqual(updates.filter(({ type }) => type === "action.resolved").map(({ actionId }) => actionId), [approval.id]);
   assert.equal(updates.filter(({ type }) => type === "artifact.published").length, 1);
   assert(!updates.some(({ type }) => type === "run.delivery_changed"));
   const deliveryEvents = [];

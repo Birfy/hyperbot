@@ -51,10 +51,37 @@ index 790d8ed..48a38c2 100644
              counts = cases.get("catalog") if isinstance(cases.get("catalog"), dict) else None
              if counts:
 diff --git a/single-repo/gsb/project.py b/single-repo/gsb/project.py
-index f32ecc1..89b57b7 100644
+index f32ecc1..c5f72f6 100644
 --- a/single-repo/gsb/project.py
 +++ b/single-repo/gsb/project.py
-@@ -132,7 +132,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
+@@ -8,7 +8,7 @@ import re
+ import zipfile
+ from urllib.parse import quote
+
+-from .ci_lanes import build_lanes
++from .ci_lanes import build_lanes, duration
+ from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
+ from .tagged import TaggedStore
+ from .collectors import Context, collect_issues, collect_prs
+@@ -51,7 +51,7 @@ def slim_run(run, rules):
+             "reports_status": "not_inspected"}
+
+
+-def run_details(gh, cfg, run, *, cache=None, parser_version=None):
++def run_details(gh, cfg, run, *, cache=None, parser_version=None, only_artifact=None):
+     base = f"/repos/{cfg.repo}/actions/runs/{run['id']}"
+     try:
+         jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
+@@ -75,6 +75,8 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
+     summarized = any(COVERAGE_SUMMARY.match(artifact["name"]) for artifact in artifacts)
+     for artifact in artifacts:
+         name = artifact["name"]
++        if only_artifact is not None and name != only_artifact:
++            continue
+         if GATE_REPORT.search(name):
+             if artifact.get("expired") or artifact.get("size_in_bytes", 0) > cfg.artifact_max_bytes:
+                 continue
+@@ -132,7 +134,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                          inspected[str(artifact["id"])] = identity
                          continue
                      entry.update(status="available", counts={k: parsed[k] for k in ("tests", "passed", "failed", "skipped", "flaky")},
@@ -63,6 +90,59 @@ index f32ecc1..89b57b7 100644
                      for key in ("commands", "packages"):
                          if key in parsed:
                              entry[key] = parsed[key]
+@@ -157,6 +159,39 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
+     return run
+
+
++def collect_gaia_bench(gh, cfg, workflow, branch, known_runs):
++    artifact_name = "gaia-validation-results"
++    workflow = quote(workflow, safe="")
++    base = f"/repos/{cfg.repo}/actions/workflows/{workflow}"
++    raw_runs = gh.get(f"{base}/runs", {"branch": branch, "per_page": 12}).get("workflow_runs", [])
++    inspected = {(r["id"], r["attempt"]): r for r in known_runs
++                 if r["status"] == "completed" and r["reports_status"] in {"available", "partial"}}
++
++    def row(raw):
++        run = slim_run(raw, {})
++        detail = run
++        if run["status"] == "completed":
++            detail = inspected.get((run["id"], run["attempt"])) or run_details(gh, cfg, run, only_artifact=artifact_name)
++        counts = next((report["counts"] for report in detail["tests"] if report["name"] == artifact_name and report.get("counts")), None)
++        score = None
++        if counts and counts["tests"] == 165 and counts["passed"] + counts["failed"] > 0:
++            score = {"correct": counts["passed"], "finished": counts["passed"] + counts["failed"], "total": counts["tests"]}
++        failed = {step for job in detail["jobs"] for step in job.get("failed_steps", [])}
++        failure_stage = next((stage for step, stage in (
++            ("Require authorized evaluation credentials", "credentials"),
++            ("Prepare the pinned authorized validation split and official scorer", "dataset"),
++            ("Run all 165 questions through the browser with the real model", "execution"),
++            ("Publish aggregate metrics and enforce the score gate", "scoring"),
++        ) if step in failed), None)
++        return {key: run[key] for key in ("id", "attempt", "url", "event", "status", "conclusion", "created_at")} | {
++            "score": score, "duration_s": duration(run), "failure_stage": failure_stage,
++        }
++
++    with ThreadPoolExecutor(max_workers=3) as pool:
++        runs = list(pool.map(row, raw_runs))
++    return {"runs": runs, "workflow_url": f"https://github.com/{cfg.repo}/actions/workflows/{workflow}"}
++
++
+ def build_project(gh, repo, settings=None):
+     if not REPO_RE.fullmatch(repo):
+         raise ValueError("expected owner/repository")
+@@ -235,8 +270,11 @@ def build_project(gh, repo, settings=None):
+     except GitHubError:
+         doc["notices"].append({"section": "releases", "message": "版本列表读取失败。"})
+     # Never accidentally include the collector credential in public output.
+-    from .public_sections import extend_project
++    from .public_sections import envelope, extend_project
+     extend_project(doc, context)
++    if gaia_workflow := settings.get("gaia_workflow"):
++        doc["sections"]["bench"] = envelope(lambda: collect_gaia_bench(
++            gh, cfg, gaia_workflow, meta["default_branch"], doc["quality"]["runs"]))
+     ci = doc["sections"]["ci"].get("data")
+     if ci is not None:
+         runs = doc["quality"]["runs"]
 diff --git a/single-repo/gsb/public_sections.py b/single-repo/gsb/public_sections.py
 index 85f5e13..7fc251a 100644
 --- a/single-repo/gsb/public_sections.py
@@ -144,7 +224,7 @@ index 9d06248..98368ae 100644
              return {"tests": None, "coverage": coverage, "tagged": tagged, "scores": scores[:100]}
      return None
 diff --git a/single-repo/static/app.js b/single-repo/static/app.js
-index 87eda85..6d55d1c 100644
+index 87eda85..ccffeae 100644
 --- a/single-repo/static/app.js
 +++ b/single-repo/static/app.js
 @@ -727,15 +727,20 @@
@@ -172,7 +252,7 @@ index 87eda85..6d55d1c 100644
      }
      html += `<div class="grid wide" style="margin-top:12px">
        ${card(`最近一次${trunk} run`, d.latest_main ? `${kv([
-@@ -780,6 +785,13 @@
+@@ -780,6 +785,48 @@
      return html;
    }
 
@@ -183,10 +263,45 @@ index 87eda85..6d55d1c 100644
 +      : '');
 +  }
 +
++  function renderBench(sec) {
++    const data = sec.data;
++    const head = sectionHead('GAIA 2023 Validation', '官方验证集 · 165 题');
++    let html = head + sectionState(sec, 'Bench');
++    if (!data) return html;
++    const latest = data.runs[0];
++    if (!latest) return html + card('GAIA nightly', empty('暂无评测运行'), { sub: link(data.workflow_url, '查看工作流') });
++    const labels = { credentials: '凭据检查失败', dataset: '数据集准备失败', execution: '浏览器评测失败', scoring: '评分或门槛检查失败' };
++    const events = { schedule: '定时', push: '推送', workflow_dispatch: '手动' };
++    const scoreText = (score) => score ? `${n(score.correct)} / ${n(score.total)}` : '—';
++    const accuracy = (score) => score ? 100 * score.correct / score.total : null;
++    const finishedText = (score) => score ? `${n(score.finished)} / ${n(score.total)}` : '—';
++    const status = (run) => conclusionBadge(run.status === 'completed' ? run.conclusion : run.status);
++    const runLink = (run) => link(run.url, `#${n(run.id)}${run.attempt > 1 ? ` · 第 ${n(run.attempt)} 次` : ''}`);
++    const note = (run) => labels[run.failure_stage] || (run.status === 'completed' && !run.score ? '暂无评分' : '—');
++    html += tiles([
++      { label: '最近一次运行', value: status(latest), sub: `${date(latest.created_at)} · ${runLink(latest)}` },
++      { label: '答对题数', value: scoreText(latest.score), sub: latest.score ? pct(accuracy(latest.score)) : note(latest) },
++      { label: '已评题数', value: finishedText(latest.score) },
++      { label: '运行耗时', value: dur(latest.duration_s) },
++    ]);
++    const columns = [
++      { key: 'created_at', label: '运行时间', render: (run) => date(run.created_at) },
++      { key: 'event', label: '触发方式', render: (run) => esc(events[run.event] || run.event || '—') },
++      { key: 'conclusion', label: '运行结果', render: status },
++      { key: 'score', label: '答对 / 总数', num: true, render: (run) => scoreText(run.score), sort: (run) => run.score?.correct },
++      { key: 'finished', label: '已评题数', num: true, render: (run) => finishedText(run.score), sort: (run) => run.score?.finished },
++      { key: 'accuracy', label: '准确率', num: true, render: (run) => pct(accuracy(run.score)), sort: (run) => accuracy(run.score) },
++      { key: 'duration_s', label: '耗时', num: true, render: (run) => dur(run.duration_s) },
++      { key: 'failure_stage', label: '说明', sortable: false, render: (run) => esc(note(run)) },
++      { key: 'id', label: 'Run', render: runLink },
++    ];
++    return html + card('GAIA nightly 历史', table('gaia-bench', columns, data.runs), { sub: link(data.workflow_url, '查看工作流') });
++  }
++
    // Source-tagged tests: the collector evaluates every CI profile on the latest
    // default-branch catalog; this only lays the answer out.
    const PROFILE_NAME = { pr: 'PR', daily: 'Daily', release: 'Release' };
-@@ -2392,6 +2404,31 @@
+@@ -2392,6 +2439,31 @@
    }
    // --- End UI E2E Full ---
 
@@ -218,7 +333,7 @@ index 87eda85..6d55d1c 100644
    function renderTests(sec, line) {
      const d = sec?.data;
      const isDigitalMate = String(STATE.snap?.repo || '').toLowerCase() === 'openjiuwen-ai/digitalmate';
-@@ -2408,6 +2445,7 @@
+@@ -2408,6 +2480,7 @@
      }
      html += uiE2eFullSection();
      if (!d) return html;
@@ -226,20 +341,27 @@ index 87eda85..6d55d1c 100644
      const tree = d.tree;
      html += `<div id="legacy-nightly-perf">${nightlyCollectionEntry()}${performanceSection()}</div>`;
      if (STATE.e2e || !isDigitalMate) html += e2eRecordsSection();
-@@ -2619,12 +2657,6 @@
+@@ -2614,16 +2687,11 @@
+     for (const [name, src] of Object.entries(DIGITALMATE_TABS)) {
+       const tab = document.querySelector(`[data-tab="${name}"]`);
+       if (!tab) continue;
+-      tab.hidden = !isDigitalMate;
++      const localBench = name === 'bench' && !!snap?.sections?.bench;
++      tab.hidden = !isDigitalMate && !localBench;
+       if (snap && tab.hidden && STATE.tab === name) { STATE.tab = 'overview'; history.replaceState(history.state, '', location.pathname + location.search + '#overview'); }
        const frame = document.querySelector(`#tab-${name} iframe`);
-       if (!tab.hidden && STATE.tab === name && frame.getAttribute('src') === 'about:blank') frame.src = src;
-     }
+-      if (!tab.hidden && STATE.tab === name && frame.getAttribute('src') === 'about:blank') frame.src = src;
+-    }
 -    // ST renders inside the shell (no iframe), but is still DigitalMate-only.
 -    const stTab = document.querySelector('[data-tab="st"]');
 -    if (stTab) {
 -      stTab.hidden = !isDigitalMate;
 -      if (snap && stTab.hidden && STATE.tab === 'st') { STATE.tab = 'overview'; history.replaceState(history.state, '', location.pathname + location.search + '#overview'); }
--    }
++      if (isDigitalMate && STATE.tab === name && frame?.getAttribute('src') === 'about:blank') frame.src = src;
+     }
      btn.disabled=!!STATE.status?.refreshing;
      btn.textContent=btn.disabled?'读取中…':'刷新视图';
-     if(snap){
-@@ -2652,7 +2684,7 @@
+@@ -2652,7 +2720,7 @@
      const snap = STATE.snap;
      const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
      if (!snap) {
@@ -248,12 +370,13 @@ index 87eda85..6d55d1c 100644
        return;
      }
      document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${STATE.tab}`));
-@@ -2664,9 +2696,12 @@
+@@ -2664,9 +2732,13 @@
      safe('prs', () => renderPRs(snap.sections.prs));
      const line = currentLine(snap);
      safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
 +    safe('timeline', () => lineBar(snap) + renderTimeline(lineSection(snap, 'ci')));
      safe('tests', () => lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
++    if (snap.sections.bench) safe('bench', () => renderBench(snap.sections.bench));
      safe('coverage', () => lineBar(snap) + renderCoverage(lineSection(snap, 'tests'), line));
 -    safe('st', () => renderSt());
 +    safe('st', () => String(snap.repo || '').toLowerCase() === 'openjiuwen-ai/digitalmate'
@@ -263,17 +386,25 @@ index 87eda85..6d55d1c 100644
      try { if (window.GSBBoard) window.GSBBoard.onSnapshot(snap); } catch (err) { console.error(err); }
      mountBoard();
 diff --git a/single-repo/static/index.html b/single-repo/static/index.html
-index 2dbdc5e..0c5d45c 100644
+index 2dbdc5e..0a22586 100644
 --- a/single-repo/static/index.html
 +++ b/single-repo/static/index.html
-@@ -18,6 +18,7 @@
+@@ -18,13 +18,14 @@
      <a href="#issues" data-tab="issues">Issue</a>
      <a href="#prs" data-tab="prs">PR</a>
      <a href="#ci" data-tab="ci">CI</a>
 +    <a href="#timeline" data-tab="timeline">Timeline</a>
      <a href="#tests" data-tab="tests">E2E</a>
++    <a href="#bench" data-tab="bench" hidden>Bench</a>
      <a href="#st" data-tab="st">ST</a>
      <a href="#coverage" data-tab="coverage">Coverage</a>
+     <a href="#sync" data-tab="sync">GitCode 同步</a>
+     <a href="#production-metrics" data-tab="production-metrics" hidden>现网指标统计</a>
+     <a href="#test-matrix" data-tab="test-matrix" hidden>用例矩阵</a>
+-    <a href="#bench" data-tab="bench" hidden>Bench</a>
+     <a href="#runners" data-tab="runners" hidden>Runners</a>
+   </nav>
+   <div class="topbar-status">
 @@ -40,6 +41,7 @@
    <section id="tab-issues" class="tab"></section>
    <section id="tab-prs" class="tab"></section>
@@ -282,3 +413,12 @@ index 2dbdc5e..0c5d45c 100644
    <section id="tab-tests" class="tab"></section>
    <section id="tab-st" class="tab"></section>
    <section id="tab-coverage" class="tab"></section>
+@@ -54,7 +56,7 @@
+ <aside id="drawer" class="drawer hidden" aria-label="卡片详情"></aside>
+ <dialog id="board-settings" class="settings"></dialog>
+ <div id="tooltip" class="tooltip hidden"></div>
+-<script src="./board-local.js?v=20261203.10"></script><script src="./app.js?v=20261203.10"></script>
++<script src="./board-local.js?v=20261203.10"></script><script src="./app.js?v=20261203.11"></script>
+ <script src="./board.js?v=20261203.10"></script>
+ <script src="./gitcode-sync.js?v=20261203.10"></script>
+ </body>

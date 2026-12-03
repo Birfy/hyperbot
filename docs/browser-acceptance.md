@@ -81,6 +81,17 @@ Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. Each 
 
 The [advanced benchmark design](advanced-browser-benchmark.md) covers 72 multi-step scenarios, including 12 public SDK integration cases and 12 automated cases for memory, context compaction, and adaptive replies.
 
+The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the following cases nightly on `main` and on manual runs of that workflow. It uses a real API, SQLite storage and the public SDK with a deterministic runtime and loopback fault injection. HX-52 also submits the same approval from Chat in Chromium. This job can run with just the regular CI dependencies.
+
+| Case | Observable outcome |
+| --- | --- |
+| HX-49 | The SDK recovers a lost submission receipt after a server restart. Concurrent retries return one run and only one report. |
+| HX-50 | The workbench replays interrupted conversation and inbox streams using independent cursors. A partial UTF-8 frame and a duplicate event leave the final timeline intact. |
+| HX-52 | A browser and the SDK agree on the approval receipt, and conflicting decisions result in at most one artifact. |
+| HX-53 | Two PDFs with the same name retain distinct IDs. Upload retries preserve bytes, and access ends when the application-specific share is revoked. |
+
+After installing Playwright Chromium and running `pnpm build` and `pnpm build:chat`, run `node --test apps/chat/test/advanced-sdk.e2e.mjs` locally. Nightly publishes JUnit and wall-clock suite time as `advanced-sdk-e2e-results`, shown under **E2E → E2E 最近执行与耗时**. The `advanced-sdk-recordings` artifact holds the Chromium recording. The Bot fundamentals live suite and the official GAIA validation publish their own results.
+
 ## Bot fundamentals with a live model
 
 The Nightly integration runs HX-61 through HX-72 in `apps/chat/test/bot-basics-live.browser.mjs`. Build the server and Chat with `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_GAIA_MODEL_MODE=live` and `HYPERBOT_GAIA_MODEL_KEY`, then run `node --test apps/chat/test/bot-basics-live.browser.mjs`. Select individual cases with `HYPERBOT_BASICS_CASE`, for example `^HX-69$`. Model and endpoint overrides use the same settings as the GAIA workflows. HX-68 selects a second model from the provider's model catalog. Set `HYPERBOT_BASICS_SECOND_MODEL` locally or as a repository variable to choose a specific model from that catalog.
