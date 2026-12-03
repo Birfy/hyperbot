@@ -88,10 +88,11 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   });
   const workerToken = "handoff-test-worker-token-local";
   const apiToken = "handoff-test-owner-token-local";
-  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+  const startWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "handoff-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
+  let worker = await startWorker();
   const extension = join(folder, "publisher.mjs");
   await writeFile(extension, `
     const port = { id: "group-result-publisher" };
@@ -174,7 +175,7 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   observer = new HyperbotClient(host.address, observerKey);
   assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
   const retryKey = randomUUID();
-  const workbench = new HyperbotClient(host.address, apiToken);
+  let workbench = new HyperbotClient(host.address, apiToken);
   const retried = await Promise.all([owner.retryHandoff(child.id, retryKey, 0), workbench.retryHandoff(child.id, retryKey, 0)]);
   assert.deepEqual(retried.map(({ id, attempt }) => [id, attempt]), [[child.id, 1], [child.id, 1]]);
   await retryStarted.promise;
@@ -190,7 +191,11 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   let reviewApproval;
   while (!(reviewApproval = (await owner.listActions(child.id))[0])) await sleep(30, undefined, { signal: approvalDeadline });
   assert.equal(reviewApproval.parameters.name, "Review.md");
-  await owner.resolveAction(reviewApproval.id, { decision: "approve" });
+  await assert.rejects(observer.resolveAction(reviewApproval.id, { decision: "approve" }), { status: 404 });
+  const [approvalReceipt, repeatedApproval] = await Promise.all([
+    owner.resolveAction(reviewApproval.id, { decision: "approve" }), workbench.resolveAction(reviewApproval.id, { decision: "approve" }),
+  ]);
+  assert.deepEqual(approvalReceipt, repeatedApproval);
   const final = await finish(parent.id);
   assert.equal(final.state, "succeeded", worker.diagnostics());
   assert.equal(final.attempt, 1);
@@ -199,8 +204,9 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   assert.equal((await owner.runContext(child.id)).attempt, 1);
   assert.equal((await owner.retryHandoff(child.id, retryKey)).state, "succeeded");
   assert.equal((await owner.runSummary(child.id)).canRetryHandoff, false);
-  const states = (await Array.fromAsync(owner.events(child.id))).filter(({ type }) => type === "run.state_changed");
-  assert.deepEqual(states.filter(({ state }) => state === "failed" || state === "succeeded")
+  const childEvents = await Array.fromAsync(owner.events(child.id));
+  assert.equal(childEvents.filter(({ type, actionId }) => type === "action.resolved" && actionId === reviewApproval.id).length, 1);
+  assert.deepEqual(childEvents.filter(({ type, state }) => type === "run.state_changed" && (state === "failed" || state === "succeeded"))
     .map(({ state, attempt }) => [state, attempt ?? 0]), [["failed", 0], ["succeeded", 1]]);
   const groupAttempts = [];
   for await (const event of observer.groupEvents(group.id, 0, AbortSignal.timeout(8_000))) {
@@ -220,7 +226,9 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   assert.equal(JSON.parse(first).next_offset, 1000);
   assert.equal(JSON.parse(first).text + JSON.parse(rest).text, chosenText);
   assert.equal(JSON.parse(rest).next_offset, null);
-  const [review] = await owner.listArtifacts(child.id);
+  const reviews = await owner.listArtifacts(child.id);
+  assert.equal(reviews.length, 1);
+  const [review] = reviews;
   const [reply] = await owner.listResultDeliveries(child.id);
   assert.deepEqual([reply.status, reply.attempts, reply.artifactId], ["pending", 1, null]);
   assert.equal((await observer.listGroupMessages(group.id)).length, 1);
@@ -228,14 +236,41 @@ test("HX-54 Agent Core retries one child and restores only its pending group del
   await assert.rejects(owner.publishArtifact(review.id), { status: 503, code: "result_delivery_pending" });
   const deliveries = await owner.listResultDeliveries(child.id);
   assert.deepEqual(deliveries.map(({ artifactId, status }) => [artifactId, status]), [[null, "pending"], [review.id, "pending"]]);
+  const { eventCursor: deliveryCursor } = await owner.runs({ includeEventCursor: true });
+  assert(deliveryCursor);
   const beforeDelivery = requests.length;
+  await stop(host.child);
+  await stop(worker.child);
+  worker = await startWorker();
+  host = await openHost(child.id);
+  owner = new HyperbotClient(host.address, apiToken);
+  observer = new HyperbotClient(host.address, observerKey);
+  workbench = new HyperbotClient(host.address, apiToken);
+  assert.equal((await owner.getRun(child.id)).state, "succeeded");
+  assert.deepEqual(await owner.listResultDeliveries(child.id), deliveries);
+  assert.deepEqual(await owner.listArtifacts(child.id), [review]);
+  await assert.rejects(observer.downloadArtifact(review.id), { status: 404 });
+  await assert.rejects(observer.retryResultDelivery(child.id, deliveries[0].id), { status: 404 });
   for (const delivery of deliveries) {
-    const [published, replay] = await Promise.all([
+    const [published, replay, approval] = await Promise.all([
       owner.retryResultDelivery(child.id, delivery.id), workbench.retryResultDelivery(child.id, delivery.id),
+      workbench.resolveAction(reviewApproval.id, { decision: "approve" }),
     ]);
     assert.deepEqual(published, replay);
     assert.deepEqual([published.status, published.attempts], ["published", 2]);
+    assert.deepEqual(approval, approvalReceipt);
   }
+  const publishedEvents = [];
+  for await (const event of owner.events(child.id, deliveryCursor, AbortSignal.timeout(8_000), { follow: true })) {
+    if (event.type !== "run.delivery_changed") continue;
+    publishedEvents.push(event.delivery);
+    if (publishedEvents.length === deliveries.length) break;
+  }
+  assert.deepEqual(publishedEvents,
+    deliveries.map(({ id, artifactId }) => ({ id, artifactId, status: "published" })));
+  const deliveryEvents = await Array.fromAsync(owner.events(child.id, deliveryCursor));
+  assert.deepEqual(deliveryEvents.filter(({ type }) => type === "artifact.published").map(({ artifactId }) => artifactId), [review.id]);
+  assert(!deliveryEvents.some(({ type }) => type === "action.resolved" || type === "run.state_changed"));
   assert.equal(requests.length, beforeDelivery);
   assert.equal(await (await observer.downloadArtifact(review.id)).text(), reviewedText);
   assert.deepEqual((await owner.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")

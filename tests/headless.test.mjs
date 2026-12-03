@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { HyperbotClient, HyperbotHttpError } from "../packages/sdk/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
+import { seedLegacyDatabase } from "./support/legacy-db.mjs";
 import { start, stop } from "./support/process.mjs";
 
 const apiToken = "test-api-token-for-local-ci";
@@ -52,6 +53,7 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
     HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
   const db = join(folder, "hyperbot.sqlite");
+  seedLegacyDatabase(db);
   const serverEnv = {
     HYPERBOT_PORT: "0",
     HYPERBOT_API_TOKEN: apiToken,
@@ -66,6 +68,13 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   const capabilities = await client.capabilities();
   assert.equal(capabilities.execution, "openjiuwen");
   assert(capabilities.features.includes("persistent-agent"));
+  const legacy = await client.getRun("legacy-run");
+  assert.deepEqual([legacy.conversationId, legacy.state, legacy.output], ["legacy-private", "succeeded", "old answer"]);
+  assert.deepEqual((await client.listRuns("legacy-private")).map(({ id }) => id), [legacy.id]);
+  assert.equal((await client.sendMessage("legacy-private", "hello", "old-key")).id, legacy.id);
+  const legacyEvents = await Array.fromAsync(client.events(legacy.id));
+  assert.deepEqual(legacyEvents.map(({ type, state }) => [type, state]), [["run.state_changed", "succeeded"]]);
+  assert.deepEqual(upstreamRequests, []);
   await assert.rejects(new HyperbotClient(server.address, "wrong").listBots(), (error) =>
     error instanceof HyperbotHttpError && error.status === 401);
   const badWorkerRequest = await fetch(new URL("/internal/v1/execute", worker.address), {
@@ -130,6 +139,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   const restarted = await startServer();
   const reopened = new HyperbotClient(restarted.address, apiToken);
   assert.equal((await reopened.getRun(first.id)).output, "reply-1");
+  assert.deepEqual(await Array.fromAsync(reopened.events(legacy.id)), legacyEvents);
+  assert.deepEqual(await Array.fromAsync(reopened.events(legacy.id, legacyEvents[0].id)), []);
   assert.deepEqual(await reopened.listMemories(a.id), []);
   assert.equal((await reopened.getRun(interrupted.id)).state, "interrupted");
   assert.equal((await reopened.waitForRun(beforeDispatch.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
@@ -148,6 +159,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   await assert.rejects(aliceDesk.createBot("unauthorized", "only group scope"), { status: 403 });
   assert.deepEqual(await aliceChat.listBots(), []);
   await assert.rejects(aliceChat.listRuns(conversation.id), { status: 404 });
+  await assert.rejects(aliceChat.listRuns("legacy-private"), { status: 404 });
+  await assert.rejects(aliceChat.events(legacy.id, legacyEvents[0].id).next(), { status: 404 });
 
   const researcher = await aliceChat.createBot("Researcher", "Collect facts.");
   const editor = await aliceChat.createBot("Editor", "Write the final result.");
