@@ -157,7 +157,7 @@
       {
         "id": "RA-22",
         "report": "minimal-results.xml",
-        "test": "a deployed minimal profile runs Agent Core without sandbox, desktop, connector, or application packages",
+        "test": "the deployed minimal profile runs Agent Core without optional packages",
         "setup": "Fresh production install of the minimal profile with optional adapters omitted",
         "expected": "Agent Core completes a task and the omitted packages are unavailable."
       },
@@ -221,7 +221,7 @@
       {
         "id": "RA-28",
         "report": "deepseek-minimal-results.xml",
-        "test": "a deployed minimal profile runs Agent Core without sandbox, desktop, connector, or application packages",
+        "test": "the deployed minimal profile runs Agent Core without optional packages",
         "setup": "A fresh minimal-profile install and official DeepSeek deepseek-flash credentials",
         "expected": "The installed runtime completes a task via the official API."
       },

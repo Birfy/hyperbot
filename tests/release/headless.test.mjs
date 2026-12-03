@@ -162,7 +162,28 @@ test("previous and installed SDKs and independently built extensions work with t
   await runCommand(process.execPath, [tsc, "--strict", "--module", "nodenext", "extension.mts"], {
     cwd: extensionDirectory, timeout: 10_000,
   });
-  const extensionPath = join(extensionDirectory, "extension.mjs");
+  const pluginManifests = await Promise.all(pluginPacks.map(async (file) => {
+    const { stdout } = await runCommand("tar", ["-xOf", join(packs, file), "package/package.json"]);
+    const { name, version } = JSON.parse(stdout);
+    return { file, name, version };
+  }));
+  const extensionName = "hyperbot-external-extension";
+  const extensionVersion = "1.0.0";
+  await writeFile(join(extensionDirectory, "package.json"), JSON.stringify({
+    name: extensionName, version: extensionVersion, private: true, type: "module",
+    exports: "./extension.mjs", files: ["extension.mjs", "SKILL.md"],
+    dependencies: Object.fromEntries(pluginManifests.map(({ name, version }) => [name, version])),
+  }));
+  await runCommand("pnpm", ["pack", "--pack-destination", consumer], { cwd: extensionDirectory, timeout: 10_000 });
+  await Promise.all(pluginPacks.filter((file) => file !== contracts).map((file) => copyFile(join(packs, file), join(consumer, file))));
+  const overrides = Object.fromEntries(pluginManifests.map(({ name, file }) => [name, `file:./${file}`]));
+  await writeFile(join(consumer, "pnpm-workspace.yaml"), `overrides: ${JSON.stringify(overrides)}\n`);
+  await runCommand("pnpm", ["add", "--offline", "--ignore-scripts", `./${extensionName}-${extensionVersion}.tgz`], {
+    cwd: consumer, timeout: 15_000,
+  });
+  const extensionPath = await realpath(createRequire(join(consumer, "package.json")).resolve(extensionName));
+  assert(extensionPath.startsWith(consumerModules));
+  await rm(extensionDirectory, { recursive: true });
   seedLegacyDatabase(db);
 
   let modelCalls = 0;

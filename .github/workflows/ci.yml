@@ -37,6 +37,8 @@ jobs:
           pnpm --filter './packages/**' --filter '!@hyperbot/local-app' -r pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=package-results.xml tests/release/package-bundle.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
       - name: Verify the minimal installation without optional adapters
         run: |
           export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal"

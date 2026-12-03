@@ -7,15 +7,14 @@ import { join, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { verifyMinimalInstallation } from "../support/minimal-install.mjs";
 
 const run = promisify(execFile);
 const workspacePackages = fileURLToPath(new URL("../../packages/", import.meta.url));
 
-test("the release archives form an installable TypeScript distribution outside the workspace", { timeout: 50_000 }, async (t) => {
+test("the release archives form an installable TypeScript distribution outside the workspace", { timeout: 120_000 }, async (t) => {
   assert(process.env.HYPERBOT_SDK_PACKS_DIR, "Set HYPERBOT_SDK_PACKS_DIR to the packed release directory");
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
-  const consumer = await mkdtemp(join(tmpdir(), "hyperbot-pack-consumer-"));
-  t.after(() => rm(consumer, { recursive: true, force: true }));
 
   const folders = (await readdir(workspacePackages, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory() && entry.name !== "local-app");
@@ -36,11 +35,17 @@ test("the release archives form an installable TypeScript distribution outside t
       if (name.startsWith("@hyperbot/")) assert(name in dependencies, `${manifest.name} requires missing archive ${name}`);
     }
   }
-  await Promise.all(archives.map((file) => copyFile(join(packs, file), join(consumer, file))));
+  async function installConsumer(installed, options = []) {
+    const root = await mkdtemp(join(tmpdir(), "hyperbot-pack-consumer-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await Promise.all(archives.map((file) => copyFile(join(packs, file), join(root, file))));
+    await writeFile(join(root, "package.json"), JSON.stringify({ name: "hyperbot-package-consumer", private: true, dependencies: installed }));
+    await writeFile(join(root, "pnpm-workspace.yaml"), `overrides: ${JSON.stringify(dependencies)}\n`);
+    await run("pnpm", ["install", "--prefer-offline", "--ignore-scripts", ...options], { cwd: root, timeout: 40_000 });
+    return root;
+  }
+  const consumer = await installConsumer(dependencies);
   const consumerManifest = join(consumer, "package.json");
-  await writeFile(consumerManifest, JSON.stringify({ name: "hyperbot-package-consumer", private: true, dependencies }));
-  await writeFile(join(consumer, "pnpm-workspace.yaml"), `overrides: ${JSON.stringify(dependencies)}\n`);
-  await run("pnpm", ["install", "--prefer-offline", "--ignore-scripts"], { cwd: consumer, timeout: 40_000 });
 
   await run(process.execPath, ["--input-type=module", "--eval", `
     import { registerHooks } from "node:module";
@@ -83,4 +88,8 @@ test("the release archives form an installable TypeScript distribution outside t
   const { persistenceServices } = await load("@hyperbot/persistence/ports");
   assert.equal((await load("@hyperbot/persistence")).persistenceServices, persistenceServices);
   assert.equal((await load("@hyperbot/persistence/sqlite-store-plugin")).storeFactoryService, persistenceServices.storeFactory);
+
+  const platform = "@hyperbot/platform";
+  const minimal = await installConsumer({ [platform]: dependencies[platform] }, ["--no-optional"]);
+  await verifyMinimalInstallation(t, { directory: minimal, application: consumer });
 });
