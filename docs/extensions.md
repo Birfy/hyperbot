@@ -4,6 +4,8 @@ Build against `@hyperbot/core` and `@hyperbot/runtime`. A default export impleme
 
 Load only modules supplied by the deployment operator. They execute inside the server process. Each singleton port has one owner. Multiple custom tool providers can coexist when their tool names are distinct.
 
+Release candidates publish a `typescript-server-extensions` artifact containing the server package tarballs and their Hyperbot dependencies. The separate `typescript-sdk` artifact contains the SDK and shared contracts. CI installs the TypeScript archives in a project outside the Hyperbot workspace and verifies the exported modules, declarations, and supporting files.
+
 ## Profiles
 
 Set `HYPERBOT_PROFILE` to `personal`, `application`, `minimal`, or a local JSON filename. The shared profile loader defaults to `personal` with private conversations. Select `application` for group chat and shared workspaces. `minimal` provides private chat and direct runs with Agent Core, model selection, context, Bot memory, files, and local tools. It omits Computer execution and connected apps, and disables groups, schedules, and webhooks. Persisted Bot computer IDs and integration records stay in the data directory.

@@ -30,6 +30,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm build
+      - name: Verify the TypeScript release bundle from an external project
+        run: |
+          export HYPERBOT_SDK_PACKS_DIR="$RUNNER_TEMP/hyperbot-sdk-packs"
+          mkdir -p "$HYPERBOT_SDK_PACKS_DIR"
+          pnpm --filter './packages/**' --filter '!@hyperbot/local-app' -r pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
+          node --test tests/release/package-bundle.test.mjs
       - name: Verify the minimal installation without optional adapters
         run: |
           export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal"
