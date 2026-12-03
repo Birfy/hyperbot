@@ -12,7 +12,7 @@
 
 ## 已自动化的产品回归
 
-Nightly 的 `advanced-product-e2e-results` 当前覆盖 HX-20、HX-22 和 HX-41–HX-48。测试使用可控模型或连接器响应驱动真实的 Hyperbot API、存储和相关插件，涉及 Chat 操作的用例通过 Chromium 执行并保留录屏。看板在 **E2E → E2E 最近执行与耗时** 展示该套件的结果。运行方法见 [浏览器验收](browser-acceptance.md#advanced-product-e2e)。
+Nightly 按编号运行 HX-01–HX-48。Chat、SDK、连接器及 Office 文件用例发布为 `advanced-product-e2e-results`。HX-09–HX-12、HX-24、HX-33–HX-35 在真实 Linux 桌面运行，发布为 `advanced-desktop-e2e-results`。看板在 **E2E → E2E 最近执行与耗时** 展示两套报告。编号缺失、重复或跳过会使对应检查失败。测试模型和外部服务使用隔离夹具，官方 DeepSeek 实服验收仍由受信 Nightly 单独运行。运行方法见 [浏览器验收](browser-acceptance.md#advanced-product-e2e)。
 
 ## 信息汇聚与核对
 

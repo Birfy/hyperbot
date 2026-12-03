@@ -6,6 +6,7 @@ import { ComposioSdkTransport } from "../../../packages/composio/dist/index.js";
 import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 import { faultProxy, finish, fixture, pendingAction, token } from "./advanced-sdk-fixture.mjs";
 import { approvalCard, approvalForFile, browserHarness, completed, eventually } from "./advanced-product-fixture.mjs";
+import { answer, modelTurn, nativeProduct } from "./advanced-product-native-fixture.mjs";
 
 test("HX-45 Webhook rotation survives response loss and preserves group delivery receipts", { timeout: 36_000 }, async (t) => {
   const started = [];
@@ -276,4 +277,180 @@ test("HX-22 London weekly schedules cross daylight saving time and honor a cance
   ]);
   assert.equal((await restored.conversationMessages(thread.id)).filter(({ text }) => text === "Supplier deadlines delivered.").length, 1);
   t.diagnostic(JSON.stringify({ retained: first.id, pausedOriginal: initial.id, pausedReplacement: second.id }));
+});
+
+test("HX-32 revoking the local GitHub grant blocks an old issue approval despite delayed remote revocation", { timeout: 36_000 }, async (t) => {
+  const write = "GITHUB_CREATE_AN_ISSUE";
+  const config = "fixture-targeted-alpha";
+  const links = [];
+  const upstreamWrites = [];
+  const findings = ["The release lock is stale.", "The staging dashboard omits status.", "The fallback requires confirmation.", "The sample output needs a timestamp."];
+  const draft = { title: "Four audit findings", body: findings.map((finding) => "- " + finding).join("\n") };
+  const expectedRepo = { owner: "Lab", repo: "alpha" };
+  const registry = new Set();
+  const setup = await fixture(t, {
+    async execute({ runId, tools, input }) {
+      assert.match(input, /Lab\/beta/);
+      const selection = tools.find(({ name }) => name === write);
+      assert(selection);
+      assert.equal(selection.parameters.properties.owner.const, "Lab");
+      assert.equal(selection.parameters.properties.repo.const, "alpha");
+      const parameters = { ...expectedRepo, ...draft, ...(input.startsWith("Attempt wrong target") && { repo: "beta" }) };
+      return { protocol: 1, runId, continuation: "issue-review", tools: [
+        { callId: "create", interruptId: "issue", name: write, parameters },
+      ] };
+    },
+    async resume(runId, _continuation, [receipt]) {
+      if (!receipt.ok) {
+        assert.match(receipt.content, /invalid|not available/i);
+        return completed(runId, "Wrong target rejected.");
+      }
+      assert.match(receipt.content, /Lab\/alpha\/issues\/1/);
+      return completed(runId, "Created Lab/alpha issue 1.");
+    },
+  }, {
+    configure(store) {
+      return { connector: new ComposioProvider(store, {
+        async link(userId, authConfigId, callback) {
+          assert.equal(authConfigId, config);
+          const remoteId = `installation-${links.length + 1}`;
+          links.push({ userId, callback, remoteId });
+          registry.add(remoteId);
+          return { remoteId, url: `https://authorize.example/${remoteId}` };
+        },
+        async isActive({ remoteId }) { return registry.has(remoteId); },
+        async disableAccount() { throw new Error("Remote authorization is temporarily unavailable"); },
+        async loadTool() {
+          const field = { type: "string" };
+          return { toolkit: "github", description: "Create an issue in the configured repository.", parameters:
+            { type: "object", properties: { owner: field, repo: field, title: field, body: field },
+              required: ["owner", "repo", "title", "body"], additionalProperties: false } };
+        },
+        async execute(account, slug, input, signal, allowed) {
+          signal.throwIfAborted();
+          assert(allowed() && registry.has(account.remoteId));
+          upstreamWrites.push({ installation: account.remoteId, slug, input });
+          return { url: `https://example.test/${input.owner}/${input.repo}/issues/1` };
+        },
+      }, readConnectorPolicy(JSON.stringify({ github: { authConfigId: config, tools: { [write]: "write" } } })),
+      new URL("https://example.test")) };
+    },
+  });
+  const { address, client } = setup;
+  const bot = await client.createBot("Scoped issue writer", "Use the granted internal project.");
+  const conversation = await client.createConversation(bot.id);
+  const input = "Use the template referenced under Lab/beta but create the approved findings in the authorized project.";
+  async function connect() {
+    const link = await client.connectToolkit("github");
+    const { callback, remoteId } = links.at(-1);
+    const local = new URL(new URL(callback).pathname + new URL(callback).search, address);
+    local.searchParams.set("status", "success");
+    local.searchParams.set("connected_account_id", remoteId);
+    const result = await fetch(local);
+    assert.equal(result.status, 200);
+    await result.body.cancel();
+    const { connectionId } = await client.connectionLinkStatus(link.id);
+    await client.grantConnection(connectionId, { botId: bot.id, tool: write, fixedArguments: expectedRepo });
+    return { connectionId, remoteId };
+  }
+  const old = await connect();
+  const wrong = await client.sendMessage(conversation.id, "Attempt wrong target Lab/beta.", randomUUID());
+  assert.equal((await finish(client, wrong.id)).output, "Wrong target rejected.");
+  assert.deepEqual(await client.listActions(wrong.id), []);
+  assert.deepEqual(upstreamWrites, []);
+  const first = await client.sendMessage(conversation.id, input, randomUUID());
+  const stale = await pendingAction(client, first.id);
+  assert.deepEqual(stale.parameters, { ...expectedRepo, ...draft });
+  await assert.rejects(client.revokeConnection(old.connectionId), { status: 502, code: "connection_revoked_locally" });
+  assert(registry.has(old.remoteId));
+  await assert.rejects(client.resolveAction(stale.id, { decision: "approve" }), { status: 409 });
+  assert.equal((await finish(client, first.id)).error, "execution_authorization_revoked");
+  assert.deepEqual(upstreamWrites, []);
+
+  const next = await connect();
+  assert.notEqual(next.remoteId, old.remoteId);
+  const current = await client.sendMessage(conversation.id, input, randomUUID());
+  assert.deepEqual((await pendingAction(client, current.id)).parameters, { ...expectedRepo, ...draft });
+  const open = await browserHarness(t, address);
+  const { page } = await open("HX-32", `/#bot/${bot.id}/${conversation.id}`);
+  await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
+  assert.equal((await finish(client, current.id)).output, "Created Lab/alpha issue 1.");
+  assert.deepEqual(upstreamWrites, [{ installation: next.remoteId, slug: write, input: { ...expectedRepo, ...draft } }]);
+});
+
+test("HX-21 duplicate and delayed release webhooks leave one reviewed group notice per eligible tag after Host restart", { timeout: 42_000 }, async (t) => {
+  const delegated = [];
+  const announced = new Set();
+  const setup = await nativeProduct(t, (body) => {
+    const { call, results, contextTurns } = modelTurn(body);
+    const system = body.messages.filter(({ role }) => role === "system").map(({ content }) => content).join("\n");
+    if (system.includes("Write a brief opening line")) return answer("");
+    const input = contextTurns.flatMap(({ current_request }) =>
+      [...current_request.matchAll(/"webhook_data"\s*:\s*(\{[^{}]*\})/g)].map((match) => match[1])).at(-1);
+    if (!input) return answer("");
+    const { tag, channel } = JSON.parse(input);
+    if (system.includes("Publish only after a review decision")) {
+      if (!results.length) {
+        assert(JSON.stringify(body.messages).includes(`Release ${tag} has updated client retries.`));
+        delegated.push(tag);
+        return call("review-impact", "ask_user",
+          { question: `Approve release ${tag} with client impact included?`, options: ["Explain client impact", "Do not publish"] });
+      }
+      assert.match(results.at(-1).content, /Explain client impact/);
+      return answer(`Release ${tag}: clients can retry cleanly after a timeout.`);
+    }
+    if (channel !== "stable" || !/^2\.4\.[12]$/.test(tag) || announced.has(tag)) return answer("");
+    announced.add(tag);
+    return answer(`Release ${tag} has updated client retries.`);
+  });
+  const { address, client } = setup;
+  const group = await client.createGroup("Release reviews");
+  const author = await client.createBot("Release author", "Send the current stable release to Review.");
+  const reviewer = await client.createBot("Reviewer", "Publish only after a review decision.", { enabledTools: ["ask_user"] });
+  await client.addGroupMember(group.id, "bot", author.id);
+  await client.addGroupMember(group.id, "bot", reviewer.id);
+  const hook = await client.createWebhook({ name: "Release tags", botId: author.id, groupId: group.id, handoffBotId: reviewer.id,
+    instruction: "Prepare and review this release", payloadFields: ["tag", "channel"] });
+
+  async function deliver(origin, id, tag, channel = "stable") {
+    const body = JSON.stringify({ tag, channel });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", hook.secret).update(`${timestamp}\n${id}\n${body}`).digest("hex");
+    const result = await fetch(new URL(`/v1/hooks/${hook.rule.id}`, origin), { method: "POST", body,
+      headers: { "content-type": "application/json", "x-hyperbot-event-id": id, "x-hyperbot-timestamp": timestamp,
+        "x-hyperbot-signature": `v1=${signature}` } });
+    assert([200, 202].includes(result.status));
+    return result.json();
+  }
+  async function reviewerRun(actor, runId) {
+    return eventually(async () => (await actor.getRun(runId)).childRunId);
+  }
+  const first = await deliver(address, "tag-sent-1", "2.4.1");
+  assert.deepEqual(await deliver(address, "tag-sent-1", "2.4.1"), { runId: first.runId, duplicate: true });
+  const child = await reviewerRun(client, first.runId);
+  const pending = await pendingAction(client, child);
+  const { address: address2, client: restored } = await setup.boot();
+  assert.equal((await restored.listActions(child))[0].id, pending.id);
+  const ignored = [await deliver(address2, "tag-sent-2", "2.4.1"),
+    await deliver(address2, "old-delivery", "2.4.0"), await deliver(address2, "preview", "2.4.2-rc", "prerelease")];
+  for (const { runId } of ignored) {
+    const result = await finish(restored, runId);
+    assert.equal(result.childRunId, null);
+  }
+  const open = await browserHarness(t, address2, setup.token);
+  const { page } = await open("HX-21", `/#group/${group.id}`);
+  const approve = () => page.getByRole("region", { name: "Your answer is needed" }).getByRole("button", { name: "Explain client impact" }).click();
+  await approve();
+  assert.equal((await finish(restored, first.runId)).state, "succeeded");
+  const newTag = await deliver(address2, "new-stable", "2.4.2");
+  await pendingAction(restored, await reviewerRun(restored, newTag.runId));
+  await approve();
+  assert.equal((await finish(restored, newTag.runId)).state, "succeeded");
+  const messages = (await restored.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot");
+  assert.deepEqual(messages.map(({ authorId, text }) => [authorId, text]), [
+    [reviewer.id, "Release 2.4.1: clients can retry cleanly after a timeout."],
+    [reviewer.id, "Release 2.4.2: clients can retry cleanly after a timeout."],
+  ]);
+  assert.deepEqual(delegated, ["2.4.1", "2.4.2"]);
+  assert.equal((await restored.webhookHistory(hook.rule.id)).length, 5);
 });

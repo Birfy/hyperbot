@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createChatApp } from "../../apps/chat/dist/server.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
+import { pdfWithText } from "./attachment-reader.mjs";
 import { documentation, emailTool, fixtureAnswer, gaiaExtension } from "./gaia-fixtures.mjs";
 import { modelReply } from "./openai.mjs";
 import { start, stop } from "./process.mjs";
@@ -31,6 +32,8 @@ export async function startGaiaBrowser(t, { liveSearch = false, seedMailbox = tr
     ["Mail lookup", browserGaia.mail],
     ["Mail and file", browserGaia.joined, "catalog.txt"],
     ["Gmail authorization", browserGaia.gmail],
+    ["Mail and invoices", "GAIA-PAYABLE. Reconcile the North warehouse purchases. Do not pay."],
+    ["Refund review", "GAIA-REFUND. Reconcile this refund batch with the finance email. Do not send mail."],
   ];
   const reference = "SHIP-" + randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase();
   const database = join(directory, "state.sqlite");
@@ -66,6 +69,10 @@ export async function startGaiaBrowser(t, { liveSearch = false, seedMailbox = tr
     { baseURL: liveSearch ? undefined : origin, mailCallback, mailCalls }, reference));
   await writeFile(join(directory, "invoice-rules.txt"), "Each invoice line = quantity × unitCents × (100 − discountPercent) / 100. Default discountPercent to zero; round each line with Math.round and sum. Empty rows total zero.");
   await writeFile(join(directory, "catalog.txt"), "ORCHID: GBP 30.00 per unit. TULIP: GBP 18.00 per unit. No shipping fee.");
+  await writeFile(join(directory, "refund-batch.csv"), "id,batch,pence\nT1,current,4990\nT2,current,4990\nT3,current,2010\nU9,previous,4990\n");
+  await writeFile(join(directory, "purchase-invoices.pdf"), pdfWithText("INV17 30x18 CN17 -6 INV18 12x9"));
+  await writeFile(join(directory, "warehouse-receipts.csv"), "id,order,quantity\nW17-A,PO-17,17\nW17-B,PO-17,7\n");
+  await writeFile(join(directory, "warehouse-return.csv"), "id,order,quantity\nW17-B,PO-17,7\nW17-A,PO-17,17\nW17-R,PO-17,-2\n");
   const profile = await writeProfile(directory, [extension], ["desktop-cua"], "personal");
   const token = randomUUID();
   const workerToken = randomUUID();
@@ -103,7 +110,7 @@ export async function startGaiaBrowser(t, { liveSearch = false, seedMailbox = tr
   }
   for (const [name] of tasks) {
     const bot = await client.createBot(name, "Complete the scenario using the provided tools.");
-    if (name === "Code exercise") await client.setBotTool(bot.id, "save_text_artifact", true);
+    if (["Code exercise", "Mail and invoices"].includes(name)) await client.setBotTool(bot.id, "save_text_artifact", true);
     if (name.startsWith("Web ")) await client.setBotTool(bot.id, "web_search", true);
     if (connectionId && name.startsWith("Mail")) await client.grantConnection(connectionId, { botId: bot.id, tool: emailTool });
   }
