@@ -10,6 +10,14 @@ export interface ResearchProgress {
   updatedAt: number;
 }
 
+// Keep recent evidence available for reuse even when a run has no retrieval quota.
+export function trimResearchCache(cache: { size: number; keys(): IterableIterator<string>; delete(key: string): boolean }, size: number) {
+  for (const key of cache.keys()) {
+    if (cache.size <= size) break;
+    cache.delete(key);
+  }
+}
+
 export class ResearchSessions {
   private readonly runs = new Map<string, ResearchProgress>();
 

@@ -9,12 +9,16 @@ test("the case clock aborts a pending SDK poll and reports the run deadline", as
       assert.equal(signal, abort.signal);
       return new Promise((resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        abort.abort();
+        abort.abort(new DOMException("Deadline reached", "TimeoutError"));
       });
     },
   };
   await assert.rejects(awaitOfficialRun(client, "run", abort.signal), /run_deadline/);
-  await assert.rejects(awaitOfficialRun({ getRun: async () => ({ state: "waiting_user" }) }, "run"), /waiting_user/);
+  await assert.rejects(awaitOfficialRun(client, "run", AbortSignal.abort()), /run_cancelled/);
+  await assert.rejects(awaitOfficialRun({ getRun: async (_id, signal) => {
+    assert.equal(signal, undefined);
+    return { state: "waiting_user" };
+  } }, "run"), /waiting_user/);
 });
 
 test("the desktop evaluator waits for capacity and approves staging only the authorized task artifact", async () => {

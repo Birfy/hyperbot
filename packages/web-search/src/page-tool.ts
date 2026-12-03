@@ -38,7 +38,7 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
     }
     const page = await pending;
     signal.throwIfAborted();
-    return { status: page.status, reused: !!earlier, remainingPages: budget - progress.pages.size,
+    return { status: page.status, reused: !!earlier, remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined,
       untrustedPage: page.status === "ok" ? { url: page.url, title: page.title, text: page.text, truncated: page.truncated } : null };
   }
 
@@ -54,6 +54,6 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
   }
   const summary = pages.map(({ requestedUrl, status, reused, untrustedPage }) =>
     ({ requestedUrl, status, reused, truncated: untrustedPage?.truncated ?? false }));
-  return { content: JSON.stringify({ pages: summary, next: "Pass the returned Artifact ID in artifact_ids to sandbox_python or sandbox_bash. Read inputs/1-web-pages.json (first staged file). Each entry has requestedUrl, status and untrustedPage.text. Each sandbox call starts with an empty workspace.", remainingPages: budget - progress.pages.size }),
+  return { content: JSON.stringify({ pages: summary, next: "Pass the returned Artifact ID in artifact_ids to sandbox_python or sandbox_bash. Read inputs/1-web-pages.json (first staged file). Each entry has requestedUrl, status and untrustedPage.text. Each sandbox call starts with an empty workspace.", remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined }),
     artifact: { name: "web-pages.json", mediaType: "text/plain", bytes: Buffer.from(JSON.stringify(pages)) } };
 }

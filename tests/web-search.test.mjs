@@ -56,6 +56,33 @@ test("native research reuses a run's evidence and gives search and reading separ
   assert.equal(queried, 2);
 });
 
+test("GAIA accepts fresh queries and pages after the evidence cache fills", async t => {
+  const fixtures = { id: "uncapped-research", version: "1", provides: [agentServices.runtime, webSearchService],
+    activate(host) {
+      host.provide(agentServices.runtime, { async readWebpage(url) {
+        return { status: "ok", url, title: "Test", text: "Evidence", truncated: false };
+      } });
+      host.provide(webSearchService, { id: "fixture", async search(query) {
+        return { status: "ok", sources: [{ url: "https://example.org/" + query, title: query, snippet: "Test" }] };
+      } });
+    },
+  };
+  const host = await activatePlugins([fixtures, webSearchToolPlugin({
+    nativeReader: true, searchQueries: Infinity, fetchedPages: Infinity,
+  })]);
+  t.after(() => host.close());
+  const [{ value: provider }] = host.collect(toolServices.registered);
+  const scope = { runId: randomUUID(), signal: t.signal };
+  for (let i = 0; i < 130; i++) {
+    const search = JSON.parse((await provider.execute("web_search", { queries: [String(i)] }, scope)).content);
+    assert.equal(search.status, "ok");
+    assert.equal(search.research.remainingQueries, undefined);
+    const page = JSON.parse((await provider.execute("fetch_webpage", { url: "https://example.org/" + i }, scope)).content);
+    assert.equal(page.status, "ok");
+    assert.equal(page.remainingPages, undefined);
+  }
+});
+
 test("independent search queries share a bounded result without losing their lower-ranked evidence", async t => {
   const sources = {
     id: "batch-search", version: "1", provides: [webSearchService],
