@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/gaia-nightly.yml
+      - tests/support/publish-gaia-dashboard.py
 
 permissions:
   contents: read
@@ -36,9 +37,10 @@ jobs:
       - name: Set the protected evaluation directory
         run: printf 'HYPERBOT_GAIA_OFFICIAL_DIR=%s/gaia-private\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Require authorized evaluation credentials
+        id: credentials
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
         run: |
           for requirement in HF_TOKEN HYPERBOT_GAIA_MODEL_KEY DEEPSEEK_API_KEY; do
@@ -76,7 +78,7 @@ jobs:
           python tests/support/gaia-provenance.py "$HYPERBOT_GAIA_OFFICIAL_DIR/provenance.json"
       - name: Run all 165 questions through the browser with the real model
         env:
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
         run: |
           umask 077
@@ -85,6 +87,7 @@ jobs:
             exit 1
           fi
       - name: Publish aggregate metrics and enforce the score gate
+        id: score
         env:
           HYPERBOT_GAIA_MIN_CORRECT: ${{ vars.HYPERBOT_GAIA_MIN_CORRECT || '100' }}
         run: |
@@ -98,6 +101,31 @@ jobs:
             ${{ runner.temp }}/gaia-private/summary.json
             ${{ runner.temp }}/gaia-private/provenance.json
           if-no-files-found: ignore
+          overwrite: true
+      - name: Write the Dashboard test and daily gate reports
+        if: ${{ !cancelled() }}
+        env:
+          CREDENTIALS_OUTCOME: ${{ steps.credentials.outcome }}
+          SCORE_OUTCOME: ${{ steps.score.outcome }}
+        run: |
+          python3 tests/support/publish-gaia-dashboard.py \
+            "$RUNNER_TEMP/gaia-private/summary.json" "$RUNNER_TEMP/gaia-dashboard"
+      - name: Upload GAIA test counts for Dashboard
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gaia-validation-results
+          path: ${{ runner.temp }}/gaia-dashboard/dashboard-summary.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Upload the daily gate report for Dashboard
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-gates-reports
+          path: ${{ runner.temp }}/gaia-dashboard/daily.json
+          if-no-files-found: error
+          overwrite: true
       - name: Remove protected GAIA files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/gaia-private"

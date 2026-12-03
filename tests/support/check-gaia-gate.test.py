@@ -1,11 +1,14 @@
 """Unit tests for the CI gate without accessing GAIA or its credentials."""
 
 from pathlib import Path
+import json
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 
 check = runpy.run_path(str(Path(__file__).with_name("check-gaia-gate.py")))["check"]
+publish = runpy.run_path(str(Path(__file__).with_name("publish-gaia-dashboard.py")))["publish"]
 
 
 class OfficialGaiaGateTest(unittest.TestCase):
@@ -34,6 +37,33 @@ class OfficialGaiaGateTest(unittest.TestCase):
             check(self.summary, 101)
         with self.assertRaisesRegex(ValueError, "0 to 165"):
             check(self.summary, 166)
+
+    def test_dashboard_records_score_and_gate_outcome_independently(self):
+        env = {
+            "GITHUB_REPOSITORY": "Birfy/hyperbot", "GITHUB_SHA": "a" * 40,
+            "GITHUB_EVENT_NAME": "schedule", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SERVER_URL": "https://github.com", "CREDENTIALS_OUTCOME": "success",
+        }
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "summary.json", root / "dashboard"
+            source.write_text(json.dumps({**self.summary, "errors": {"private diagnostic": 1}}))
+            for outcome, verdict in [("success", "pass"), ("failure", "fail")]:
+                with self.subTest(outcome=outcome):
+                    publish(source, output, dict(env, SCORE_OUTCOME=outcome))
+                    counts = json.loads((output / "dashboard-summary.json").read_text())
+                    report = json.loads((output / "daily.json").read_text())
+                    self.assertEqual(counts, {"planned": 165, "executed": 165, "passed": 100,
+                                              "tests": 165, "failed": 65, "skipped": 0, "flaky": 0})
+                    self.assertEqual(report["verdict"], verdict)
+                    self.assertNotIn("private diagnostic", json.dumps(report))
+
+            source.unlink()
+            publish(source, output, dict(env, CREDENTIALS_OUTCOME="failure", GITHUB_RUN_ATTEMPT="2"))
+            self.assertEqual(json.loads((output / "dashboard-summary.json").read_text()), {"status": "not_scored"})
+            report = json.loads((output / "daily.json").read_text())
+            self.assertEqual(report["verdict"], "error")
+            self.assertEqual(report["run"]["attempt"], 2)
 
 
 if __name__ == "__main__":
