@@ -100,9 +100,32 @@ The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the
 | HX-59 | Concurrent memory edits produce one new version and preserve source history. A denied revision and a separate application cannot change or read the private preference. |
 | HX-60 | An API and Worker restart preserves a pending approval and one final artifact. Native usage accounting keeps missing provider usage separate from measured tokens. |
 
-Install Playwright Chromium and the Python Worker dependencies, then run `pnpm build` and `pnpm build:chat`. Run the SDK and Chat E2E cases with `node --test apps/chat/test/advanced-*.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs`. With the Linux desktop image available, run HX-55 with `node --test --test-name-pattern='^HX-55 ' tests/live/desktops.test.mjs`.
+Install Playwright Chromium and the Python Worker dependencies, then run `pnpm build` and `pnpm build:chat`. Run the SDK and Chat E2E cases with `node --test apps/chat/test/advanced-sdk.e2e.mjs apps/chat/test/advanced-runtime.e2e.mjs apps/chat/test/advanced-native.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs`. With the Linux desktop image available, run HX-55 with `node --test --test-name-pattern='^HX-55 ' tests/live/desktops.test.mjs`.
 
 Nightly uploads JUnit and elapsed time as `advanced-sdk-e2e-results` and `desktop-e2e-results`, shown under **E2E → E2E 最近执行与耗时**. Chromium recordings are uploaded with the corresponding evidence. Live Bot fundamentals and official GAIA publish separate results.
+
+## Advanced product E2E
+
+| Case | Nightly assertion |
+| --- | --- |
+| HX-20 | The native Worker reads the attached material, receives the audience restriction on the existing task, and writes the selected briefs after Chat restores the pending choice. |
+| HX-22 | A London weekly schedule survives a restart and crosses daylight saving time. Pausing the old rule and its replacement prevents the second delivery. |
+| HX-41 | Two Bots run in parallel. Chat routes a quote by the original message and current membership, with Bot memories isolated. |
+| HX-42 | Desktop and narrow Chat restore previews, approvals and files from event cursors and render one result after replay. |
+| HX-43 | Chat and an SDK workbench use the same Bot with independent users, file access and credentials. Chat completes publication after the workbench loses access. |
+| HX-44 | Two Chromium tabs retry failed delivery before or after a write. Each run produces one reply, one file and one approval. |
+| HX-45 | Webhook rotation survives a lost receipt and Host restart, preserving prior accepted event IDs and rejecting stale credentials. |
+| HX-46 | The Composio callback and signature verifier keep historical trigger receipts scoped to the original group after rebinding. |
+| HX-47 | The native Agent Core Worker and restarted API preserve compatible approval receipts and reject stale plugin bindings, including same-version schema changes. |
+| HX-48 | The backup CLI restores schedule history and bytes. Chromium retries the saved delivery and runs the missed occurrence once. |
+
+Install Node, Playwright Chromium and the Python Worker dependencies, then run `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_TEST_PYTHON` to the Python interpreter with Worker dependencies.
+
+```sh
+node --test --test-name-pattern='^HX-' apps/chat/test/advanced-product-*.e2e.mjs tests/server-extension.test.mjs
+```
+
+Nightly publishes the JUnit file and elapsed time as `advanced-product-e2e-results` and Chromium recordings as `advanced-product-recordings`. See **E2E → E2E 最近执行与耗时 → 高阶产品 E2E** on the Dashboard. The suite uses deterministic local model responses and a loopback Composio fixture. The trusted integration workflow runs separate live DeepSeek and Composio checks.
 
 ## Bot fundamentals with a live model
 

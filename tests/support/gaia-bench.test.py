@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import unittest
 from zipfile import ZipFile
 
-from gsb.project import collect_gaia_bench
+from gsb.project import collect_gaia_bench, run_details, slim_run
+from gsb.public_sections import test_history
 
 
 def workflow_run(run_id, *, conclusion="failure", status="completed", attempt=1):
@@ -65,6 +66,31 @@ class GaiaBenchTest(unittest.TestCase):
         self.assertIsNone(running["duration_s"])
         self.assertIsNone(running["score"])
         self.assertCountEqual(actions.downloaded, [208, 210])
+
+
+    def test_advanced_product_e2e_keeps_nightly_counts_and_elapsed_time(self):
+        class IntegrationActions:
+            def paginate(self, _path, key, **_):
+                return [{"id": 221, "name": "advanced-product-e2e-results"}] if key == "artifacts" else []
+
+            def download_artifact(self, _repo, artifact_id, **_):
+                assert artifact_id == 221
+                output = BytesIO()
+                with ZipFile(output, "w") as archive:
+                    archive.writestr("advanced-product-e2e-results.xml",
+                        '<testsuites><testsuite><testcase name="HX-41"/>'
+                        '<testcase name="HX-42"><failure/></testcase></testsuite></testsuites>')
+                    archive.writestr("advanced-product-e2e-timing.json", '{"duration_ms": 1842}')
+                return output.getvalue()
+
+        config = SimpleNamespace(repo="Test/hyperbot", artifact_max_bytes=8000)
+        raw = {**workflow_run(25), "name": "Hyperbot trusted integration"}
+        history = test_history([run_details(IntegrationActions(), config, slim_run(raw, {}))])
+        self.assertEqual(len(history), 1)
+        row = history[0]
+        self.assertEqual((row["artifact"], row["layer"], row["event"], row["duration_ms"]),
+                         ("advanced-product-e2e-results", "e2e", "schedule", 1842))
+        self.assertEqual(row["counts"], {"tests": 2, "passed": 1, "failed": 1, "skipped": 0, "flaky": 0})
 
 
 if __name__ == "__main__":

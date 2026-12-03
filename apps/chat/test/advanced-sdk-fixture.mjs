@@ -13,7 +13,7 @@ import { HyperbotClient } from "../../../packages/sdk/dist/index.js";
 
 export const token = "nightly-e2e-api-fixture";
 
-export async function fixture(t, runtime, options = {}) {
+export async function fixture(t, runtime, { publisher, policies, configure, ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-nightly-e2e-"));
   let app;
   t.after(async () => {
@@ -21,9 +21,10 @@ export async function fixture(t, runtime, options = {}) {
   });
   async function boot() {
     await app?.close();
-    const store = new Store(join(directory, "state.sqlite"));
+    const store = new Store(join(directory, "state.sqlite"), undefined, publisher, policies);
     app = createApi({ store, runtime, token, memories: store, logger: false,
-      artifacts: new FileArtifactStore(join(directory, "files")), compressor: new RecentTurns(), retriever: new KeywordMemories(), ...options });
+      artifacts: new FileArtifactStore(join(directory, "files")), compressor: new RecentTurns(), retriever: new KeywordMemories(),
+      ...options, ...configure?.(store) });
     return app.listen({ host: "127.0.0.1", port: 0 });
   }
   const address = await boot();
