@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
     secrets:
-      HYPERBOT_GAIA_MODEL_KEY:
+      DEEPSEEK_API_KEY:
         required: false
 
 permissions:
@@ -55,8 +55,8 @@ jobs:
           HYPERBOT_BROWSER_RECORDINGS: test-results/bot-basics-live
           HYPERBOT_GAIA_MODEL_MODE: live
           HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL }}
-          HYPERBOT_GAIA_MODEL_URL: ${{ vars.HYPERBOT_GAIA_MODEL_URL }}
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           HYPERBOT_BASICS_SECOND_MODEL: ${{ vars.HYPERBOT_BASICS_SECOND_MODEL }}
       - name: Upload Bot fundamentals evidence
         if: ${{ always() && inputs.run_gaia100 }}
@@ -77,8 +77,8 @@ jobs:
           HYPERBOT_BROWSER_RECORDINGS: test-results/gaia-100/cases
           HYPERBOT_GAIA_MODEL_MODE: live
           HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL }}
-          HYPERBOT_GAIA_MODEL_URL: ${{ vars.HYPERBOT_GAIA_MODEL_URL }}
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
@@ -99,3 +99,10 @@ jobs:
             gaia-100-results.xml
             test-results/gaia-100/cases/
           if-no-files-found: warn
+      - name: Upload desktop ST results for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-st-results
+          path: desktop-results.xml
+          if-no-files-found: ignore

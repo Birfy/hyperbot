@@ -25,16 +25,16 @@ import { openPersonalBot } from "../../examples/personal-profile.mjs";
 import { platformServices } from "../../packages/core/dist/index.js";
 import { openHyperbot } from "../../packages/platform/dist/index.js";
 import { runtimeStorageFixture } from "../support/runtime-storage.mjs";
-import { forwardModelArts, modelArtsSettings } from "../support/live-dependencies.mjs";
+import { forwardDeepSeek, deepSeekSettings } from "../support/live-dependencies.mjs";
 import { writePerformanceReport } from "../support/performance.mjs";
 import { start, stop } from "../support/process.mjs";
 
 if (existsSync(".env")) process.loadEnvFile();
 
-test("Huawei Cloud reads a Bot's Computer through the private channel without starting the public API", { timeout: 85_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+test("DeepSeek reads a Bot's Computer through the private channel without starting the public API", { timeout: 85_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
   const token = randomBytes(32).toString("hex");
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-embedded-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-embedded-"));
   let embedded;
   t.after(async () => {
     await embedded?.close();
@@ -82,9 +82,9 @@ test("Huawei Cloud reads a Bot's Computer through the private channel without st
   assert.deepEqual(issues, []);
 });
 
-test("Huawei Cloud finishes a group handoff between two Bots on the application profile", { timeout: 145_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-handoff-"));
+test("DeepSeek finishes a group handoff between two Bots on the application profile", { timeout: 145_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-handoff-"));
   let worker, host;
   t.after(async () => {
     if (host) await stop(host.child);
@@ -122,11 +122,11 @@ test("Huawei Cloud finishes a group handoff between two Bots on the application 
   assert.deepEqual(published.map(({ authorId, runId, text }) => [authorId, runId, text.trim()]), [[reviewer.id, child.id, marker]]);
 });
 
-test("Huawei Cloud runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+test("DeepSeek runs schedules and webhooks through deployed automation plugins", { timeout: 150_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-automation-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-automation-"));
   const topics = join(folder, "event-topics.txt");
   let worker, server;
   t.after(async () => {
@@ -214,9 +214,9 @@ export default { apiVersion: 1, id: "live-automation", version: "1", plugins: [{
   assert(notifications.includes(`run:${history[0].runId}`));
 });
 
-test("Huawei Cloud recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {
-  const cloud = modelArtsSettings();
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-rolling-"));
+test("DeepSeek recalls an old fact through the rolling context plugin", { timeout: 150_000 }, async (t) => {
+  const cloud = deepSeekSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-rolling-"));
   const database = join(folder, "history.sqlite");
   const extension = join(folder, "context.mjs");
   const core = new URL("../../packages/core/dist/index.js", import.meta.url);
@@ -239,7 +239,7 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
     const body = JSON.parse(raw);
     const isCompaction = body.messages.some(({ role, content }) => role === "system" && typeof content === "string"
       && content.includes("Respond with TEXT ONLY")) && !body.tools?.length;
-    const forwarded = await forwardModelArts(cloud, request, response, raw, body);
+    const forwarded = await forwardDeepSeek(cloud, request, response, raw, body);
     if (isCompaction) compactionCalls.push({ selectedModel: body.model === cloud.model, forwarded, status: response.statusCode });
   });
   await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
@@ -296,10 +296,10 @@ test("Huawei Cloud recalls an old fact through the rolling context plugin", { ti
 
 });
 
-test("Huawei Cloud captures a grounded Bot preference and recalls it in a new conversation", { timeout: 145_000 }, async (t) => {
-  const { model, key, url, endpointType } = modelArtsSettings();
-  const deploymentDefault = endpointType === "maas" ? "hyperbot-live-unused-default" : model;
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-capture-"));
+test("DeepSeek captures a grounded Bot preference and recalls it in a new conversation", { timeout: 145_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const deploymentDefault = "hyperbot-live-unused-default";
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-capture-"));
   const workerToken = randomBytes(32).toString("hex");
   const token = randomBytes(32).toString("hex");
   let worker, server;
@@ -320,7 +320,7 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   const bot = await client.createBot("Preference guide", "Use the available Bot notes when asked. Follow the reply format.");
   const catalog = await client.listModels();
   assert.equal(catalog.defaultModelId, deploymentDefault);
-  assert(catalog.models.some(({ id }) => id === model), "Huawei must expose the configured live model");
+  assert(catalog.models.some(({ id }) => id === model), "DeepSeek must expose the configured live model");
   await client.updateBot(bot.id, { modelId: model, expectedVersion: bot.profileVersion });
   await client.setMemoryCapture(bot.id, true);
   const original = await client.createConversation(bot.id);
@@ -351,9 +351,9 @@ test("Huawei Cloud captures a grounded Bot preference and recalls it in a new co
   assert.equal(result.output?.trim(), uniqueLabel);
 });
 
-test("Huawei Cloud usage reaches a configured token cap before the next provider call", { timeout: 70_000 }, async (t) => {
-  const cloud = modelArtsSettings();
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-caps-"));
+test("DeepSeek usage reaches a configured token cap before the next provider call", { timeout: 70_000 }, async (t) => {
+  const cloud = deepSeekSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-caps-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const profile = await usageProfile(folder, { server: [{ period: "month", tokens: 1 }] });
   const token = randomBytes(32).toString("hex");
@@ -362,7 +362,7 @@ test("Huawei Cloud usage reaches a configured token cap before the next provider
   const relay = createServer(async (request, response) => {
     const raw = Buffer.concat(await Array.fromAsync(request));
     providerRequests++;
-    await forwardModelArts(cloud, request, response, raw, JSON.parse(raw));
+    await forwardDeepSeek(cloud, request, response, raw, JSON.parse(raw));
   });
   await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => relay.close(resolve)));
@@ -391,11 +391,11 @@ test("Huawei Cloud usage reaches a configured token cap before the next provider
   assert.deepEqual([monthly.totals.calls, monthly.totals.deniedCalls], [1, 1]);
 });
 
-test("Huawei Cloud proposes an approved follow-up and delivers it back to the originating chat", { timeout: 95_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+test("DeepSeek proposes an approved follow-up and delivers it back to the originating chat", { timeout: 95_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-follow-up-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-follow-up-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const database = join(folder, "state.sqlite");
   const store = new Store(database);
@@ -435,11 +435,11 @@ test("Huawei Cloud proposes an approved follow-up and delivers it back to the or
   assert((await client.conversationChat(chat.id)).messages.some(({ text, runId }) => text === marker && runId === result.id));
 });
 
-test("Huawei Cloud answers from text extracted by the Agent Core PDF reader", { timeout: 65_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
+test("DeepSeek answers from text extracted by the Agent Core PDF reader", { timeout: 65_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-pdf-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-pdf-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const profile = await attachmentReaderProfile(folder);
   const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON || ".venv/bin/python", "packages/agent-core/worker/worker.py", {
@@ -461,8 +461,8 @@ test("Huawei Cloud answers from text extracted by the Agent Core PDF reader", { 
   assert.equal(result.output?.trim(), marker);
 });
 
-test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {
-  const cloud = modelArtsSettings();
+test("DeepSeek reads image pixels through PersistentAgent", { timeout: 95_000 }, async (t) => {
+  const cloud = deepSeekSettings();
   const colors = [["red", [255, 0, 0]], ["green", [0, 180, 0]], ["blue", [0, 60, 255]]];
   const [left] = colors.splice(randomInt(colors.length), 1);
   const right = colors[randomInt(colors.length)];
@@ -490,14 +490,14 @@ test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_00
     const includesImage = body.messages.some(({ role, content }) => role === "user" && Array.isArray(content)
       && content.some((part) => part.image_url?.url === imageUrl));
     if (includesImage) response.once("finish", () => { forwardedImage = response.statusCode >= 200 && response.statusCode < 300; });
-    await forwardModelArts(cloud, request, response, raw, body);
+    await forwardDeepSeek(cloud, request, response, raw, body);
   });
   await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
   t.after(() => {
     relay.closeAllConnections();
     return new Promise((resolve) => relay.close(resolve));
   });
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-image-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-image-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
@@ -525,9 +525,9 @@ test("Huawei Cloud reads image pixels through PersistentAgent", { timeout: 95_00
   assert.equal(result.output?.trim().toLowerCase(), `${left[0]} ${right[0]}`);
 });
 
-test("Huawei Cloud follows an instruction submitted during a PersistentAgent model call", { timeout: 100_000 }, async (t) => {
-  const settings = modelArtsSettings();
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-steering-"));
+test("DeepSeek follows an instruction submitted during a PersistentAgent model call", { timeout: 100_000 }, async (t) => {
+  const settings = deepSeekSettings();
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-steering-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const { allowed, database, profile } = await steeringFixture(folder);
   const firstCall = Promise.withResolvers();
@@ -541,7 +541,7 @@ test("Huawei Cloud follows an instruction submitted during a PersistentAgent mod
       firstCall.resolve();
       await release.promise;
     }
-    if (!response.destroyed) await forwardModelArts(settings, request, response, raw, body);
+    if (!response.destroyed) await forwardDeepSeek(settings, request, response, raw, body);
   });
   await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
@@ -575,9 +575,9 @@ test("Huawei Cloud follows an instruction submitted during a PersistentAgent mod
   assert.equal((await client.runSteering(run.id))[0].status, "received");
 });
 
-test("Huawei Cloud follows a native Agent Core Skill granted to one Bot", { timeout: 120_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-skill-"));
+test("DeepSeek follows a native Agent Core Skill granted to one Bot", { timeout: 120_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-skill-"));
   const marker = `SKILL-${randomBytes(6).toString("hex")}`;
   const { allowed, other, database, profile } = await skillFixture(directory, marker);
   const token = randomBytes(32).toString("hex");
@@ -608,9 +608,9 @@ test("Huawei Cloud follows a native Agent Core Skill granted to one Bot", { time
   assert.match(otherRun.output?.trim() ?? "", /^Unavailable\.?$/);
 });
 
-test("Huawei Cloud follows an Agent Core run hook scoped to one Bot", { timeout: 120_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-hooks-"));
+test("DeepSeek follows an Agent Core run hook scoped to one Bot", { timeout: 120_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-hooks-"));
   const marker = `HOOK-${randomBytes(6).toString("hex")}`;
   const { scoped, other, database, configure } = await hookFixture(directory);
   const profile = await configure(marker);
@@ -641,9 +641,9 @@ test("Huawei Cloud follows an Agent Core run hook scoped to one Bot", { timeout:
   assert.match(unmatched.output?.trim() ?? "", /^Unavailable\.?$/);
 });
 
-test("Huawei Cloud reads a granted tool through Agent Core native MCP", { timeout: 120_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-mcp-"));
+test("DeepSeek reads a granted tool through Agent Core native MCP", { timeout: 120_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-mcp-"));
   const output = `North Gallery bulletin ${randomInt(100, 1_000)}`;
   const fixture = await mcpFixture(directory, { output });
   const token = randomBytes(32).toString("hex");
@@ -677,9 +677,9 @@ test("Huawei Cloud reads a granted tool through Agent Core native MCP", { timeou
   assert.deepEqual(fixture.state.writes, []);
 });
 
-test("Huawei Cloud reads an explicitly granted MCP resource over SSE", { timeout: 95_000 }, async (t) => {
-  const { model, key, url } = modelArtsSettings();
-  const directory = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-mcp-resource-"));
+test("DeepSeek reads an explicitly granted MCP resource over SSE", { timeout: 95_000 }, async (t) => {
+  const { model, key, url } = deepSeekSettings();
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-mcp-resource-"));
   const marker = `MCP-NOTES-${randomBytes(4).toString("hex").toUpperCase()}`;
   const fixture = await mcpFixture(directory, { output: marker, transport: "sse", withResource: true, resourceOnly: true });
   const token = randomBytes(32).toString("hex");
@@ -722,18 +722,18 @@ async function requestClarification(client, conversationId, states) {
       if (event.type === "action.required") return { run, actionEventId: event.id, attempt };
     }
     const final = await client.getRun(run.id);
-    assert.equal(final.state, "succeeded", `ModelArts clarification stopped with ${final.error ?? final.state}`);
+    assert.equal(final.state, "succeeded", `DeepSeek clarification stopped with ${final.error ?? final.state}`);
     // A direct text reply ends this attempt without executing any tool. Try a new standalone run once.
   }
   assert.fail("The live model answered twice without pausing for the requested tool");
 }
 
-test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent Core", { timeout: 420_000 }, async (t) => {
-  const { model, key, url, endpointType } = modelArtsSettings();
+test("DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core", { timeout: 420_000 }, async (t) => {
+  const { model, key, url, endpointType } = deepSeekSettings();
   const states = [];
-  t.after(() => writePerformanceReport("test-results/diagnostics/modelarts.json", { states }));
+  t.after(() => writePerformanceReport("test-results/diagnostics/deepseek.json", { states }));
 
-  const folder = await mkdtemp(join(tmpdir(), "hyperbot-modelarts-"));
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-deepseek-"));
   const apiToken = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   let activeWorker;
@@ -767,7 +767,7 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
         HYPERBOT_BOT_ID: bot.id, HYPERBOT_MODEL_KEY: "" },
     });
     const conversation = await client.createConversation(bot.id);
-    const marker = `HYPERBOT_MAAS_${randomBytes(4).toString("hex")}`;
+    const marker = `HYPERBOT_DEEPSEEK_${randomBytes(4).toString("hex")}`;
     const submitted = performance.now();
     const run = await client.sendMessage(conversation.id, `Reply with only this ID: ${marker}`, randomUUID());
     const chunks = [];
@@ -786,9 +786,9 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
       }
     }, AbortSignal.timeout(105_000));
     const completedMs = performance.now() - submitted;
-    assert.equal(final.state, "succeeded", `ModelArts execution failed with ${final.error ?? final.state}`);
+    assert.equal(final.state, "succeeded", `DeepSeek execution failed with ${final.error ?? final.state}`);
     assert.equal(final.output?.trim(), marker, "The Bot should follow the simple response format directly");
-    assert.ok(chunks.join("").includes(marker), "ModelArts did not produce the smoke test marker in streamed output");
+    assert.ok(chunks.join("").includes(marker), "DeepSeek did not produce the smoke test marker in streamed output");
     assert.ok(Number.isFinite(runningAt) && Number.isFinite(firstOutputAt) && firstOutputMs !== undefined);
 
     const startedTool = performance.now();
@@ -806,7 +806,7 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
     const toolResult = await client.waitForRun(toolRun.id, (event) => {
       if (event.id > actionEventId && event.type === "run.state_changed") states.push(event);
     }, AbortSignal.timeout(105_000));
-    assert.equal(toolResult.state, "succeeded", `ModelArts tool resume failed with ${toolResult.error ?? toolResult.state}`);
+    assert.equal(toolResult.state, "succeeded", `DeepSeek tool resume failed with ${toolResult.error ?? toolResult.state}`);
     assert.equal(toolResult.output?.trim(), code, "The model should use the answer returned by the tool");
     const toolAnswerToCompleteMs = Math.round(performance.now() - resumed);
     assert.equal((await terminal("--resume", toolRun.id)).stdout.trim(), code);
@@ -865,8 +865,8 @@ test("Huawei Cloud verifies the personal Bot prompts through Hyperbot and Agent 
     assert.equal((await restartedClient.listConversations(bot.id))[0].id, memoryChat.id);
     assert.equal((await terminal("What is my standing default newsletter heading? Reply only with the default heading.")).stdout.trim(), defaultReference);
 
-    await writePerformanceReport("test-results/performance/modelarts.json", {
-      model, regionEndpoint: url.hostname, endpointType,
+    await writePerformanceReport("test-results/performance/deepseek.json", {
+      model, endpoint: url.hostname, endpointType,
       execution: "api-and-agent-core",
       submitToFirstOutputMs: Math.round(firstOutputMs),
       submitToCompleteMs: Math.round(completedMs),

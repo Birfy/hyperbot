@@ -24,7 +24,7 @@ jobs:
     with:
       desktop_already_verified: true
     secrets:
-      HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
 
   headless:
@@ -70,12 +70,7 @@ jobs:
       - name: Package the public SDK, contracts and server extension ports
         run: |
           mkdir -p "$HYPERBOT_SDK_PACKS_DIR"
-          pnpm --dir packages/contracts pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          pnpm --dir packages/sdk pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          pnpm --dir packages/core pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          for plugin in runtime events agent-core automation computer computer-protocol composio persistence execution platform http skills hooks mcp steering usage web-search; do
-            pnpm --dir "packages/$plugin" pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          done
+          pnpm --filter './packages/**' --filter '!@hyperbot/local-app' -r pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
       - name: Build the previous SDK from its original commit
         env:
           PREVIOUS_SDK_SHA: ${{ inputs.previous_sdk_sha }}
@@ -114,21 +109,8 @@ jobs:
         with:
           name: typescript-server-extensions-${{ github.sha }}
           path: |
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-contracts-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-core-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-runtime-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-events-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-agent-core-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-automation-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-computer-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-composio-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-persistence-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-execution-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-platform-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-http-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-skills-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-hooks-*.tgz
-            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-mcp-*.tgz
+            ${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-*.tgz
+            !${{ env.HYPERBOT_SDK_PACKS_DIR }}/hyperbot-sdk-*.tgz
           if-no-files-found: error
           retention-days: 7
 

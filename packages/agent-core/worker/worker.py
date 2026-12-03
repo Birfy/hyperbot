@@ -121,11 +121,18 @@ class ExecutionReceipt:
         await asyncio.gather(self.task, return_exceptions=True)
 
 
+def is_official_deepseek(api_base: str) -> bool:
+    url = urlparse(api_base)
+    return (url.scheme == "https" and url.netloc.lower() == "api.deepseek.com"
+            and url.path.rstrip("/") in {"", "/v1"} and not url.query and not url.fragment)
+
+
 class JiuwenRuntime:
     def __init__(self, model_name: str, api_base: str, api_key: str, accepts_images: bool = True):
         self.model_name = model_name
         self.api_base = api_base
         self.api_key = api_key
+        self.official_deepseek = is_official_deepseek(api_base)
         self.accepts_images = accepts_images
         try:
             self.default_model = ModelSelection(id=model_name, acceptsImages=accepts_images)
@@ -179,7 +186,10 @@ class JiuwenRuntime:
             if not isinstance(model_id, str) or model_id in models:
                 continue
             try:
-                models[model_id] = ModelSelection(id=model_id, acceptsImages=False)
+                vision = self.official_deepseek and model_id in {
+                    "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
+                }
+                models[model_id] = ModelSelection(id=model_id, acceptsImages=vision)
             except ValueError:
                 continue
             if len(models) >= 128:
@@ -333,7 +343,10 @@ class JiuwenRuntime:
         return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key, native_group)
 
     def selected_name(self, model: ModelSelection | None) -> str:
-        return model.id if model else self.model_name
+        name = model.id if model else self.model_name
+        if self.official_deepseek and name == "deepseek-v4.1-flash-1017":
+            return "deepseek-flash"
+        return name
 
     def supports_images(self, request: ExecutionRequest) -> bool:
         return request.model.acceptsImages if request.model else self.accepts_images
@@ -680,22 +693,38 @@ class WorkerHandler(BaseHTTPRequestHandler):
             pass
 
 
+def model_settings(env):
+    explicit_url = env.get("HYPERBOT_MODEL_URL", "").strip()
+    api_base = explicit_url or "https://api.deepseek.com"
+    model_url = urlparse(api_base)
+    if model_url.scheme not in {"https", "http"} or not model_url.hostname:
+        raise SystemExit("Set a valid HYPERBOT_MODEL_URL")
+    if model_url.scheme == "http" and model_url.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        raise SystemExit("HYPERBOT_MODEL_URL must use HTTPS for remote models")
+    official = is_official_deepseek(api_base)
+    model_name = env.get("HYPERBOT_MODEL", "").strip()
+    explicit_key = env.get("HYPERBOT_MODEL_KEY", "").strip()
+    if official:
+        model_name = "deepseek-flash" if model_name in {"", "deepseek-v4.1-flash-1017"} else model_name
+        api_key = env.get("DEEPSEEK_API_KEY", "").strip() or (explicit_key if explicit_url else "")
+        if not api_key:
+            raise SystemExit("Set DEEPSEEK_API_KEY for the official DeepSeek API")
+    else:
+        api_key = explicit_key
+        if not model_name or not api_key:
+            raise SystemExit("Set HYPERBOT_MODEL and HYPERBOT_MODEL_KEY for the configured model endpoint")
+    text_only = model_name == ("deepseek-v4-pro" if official else "deepseek-v4-flash")
+    accepts_images = env.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "0" if text_only else "1")
+    if accepts_images not in {"0", "1"}:
+        raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
+    return model_name, api_base, api_key, accepts_images == "1"
+
+
 def main():
     token = os.environ.get("HYPERBOT_WORKER_TOKEN", "")
     if len(token) < 24 or not all(33 <= ord(char) <= 126 for char in token):
         raise SystemExit("HYPERBOT_WORKER_TOKEN requires at least 24 printable characters")
-    model_name = os.environ.get("HYPERBOT_MODEL", "")
-    api_base = os.environ.get("HYPERBOT_MODEL_URL", "")
-    api_key = os.environ.get("HYPERBOT_MODEL_KEY", "")
-    model_url = urlparse(api_base)
-    if not model_name or not api_key or model_url.scheme not in {"https", "http"} or not model_url.hostname:
-        raise SystemExit("Set HYPERBOT_MODEL, HYPERBOT_MODEL_URL and HYPERBOT_MODEL_KEY")
-    if model_url.scheme == "http" and model_url.hostname not in {"127.0.0.1", "::1", "localhost"}:
-        raise SystemExit("HYPERBOT_MODEL_URL must use HTTPS for remote models")
-    accepts_images = os.environ.get("HYPERBOT_MODEL_ACCEPTS_IMAGES", "0" if model_name == "deepseek-v4-flash" else "1")
-    if accepts_images not in {"0", "1"}:
-        raise SystemExit("HYPERBOT_MODEL_ACCEPTS_IMAGES must be 0 or 1")
-    runtime = JiuwenRuntime(model_name, api_base, api_key, accepts_images=accepts_images == "1")
+    runtime = JiuwenRuntime(*model_settings(os.environ))
     # Agent Core can reuse model clients. Keep their event loop alive across requests.
     with asyncio.Runner() as runner, ThreadingHTTPServer(
         ("127.0.0.1", int(os.environ.get("HYPERBOT_WORKER_PORT", "8702"))),

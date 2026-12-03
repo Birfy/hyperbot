@@ -13,6 +13,18 @@ from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessage
 
 
 class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
+    def test_deepseek_defaults_and_credential_scope(self):
+        self.assertEqual(worker.model_settings({"DEEPSEEK_API_KEY": "official"}),
+                         ("deepseek-flash", "https://api.deepseek.com", "official", True))
+        custom = {"HYPERBOT_MODEL": "fixture", "HYPERBOT_MODEL_URL": "http://127.0.0.1:42/v1",
+                  "DEEPSEEK_API_KEY": "official"}
+        with self.assertRaisesRegex(SystemExit, "HYPERBOT_MODEL_KEY"):
+            worker.model_settings(custom)
+        self.assertEqual(worker.model_settings({**custom, "HYPERBOT_MODEL_KEY": "fixture"})[2], "fixture")
+        runtime = worker.JiuwenRuntime("deepseek-flash", "https://api.deepseek.com", "official")
+        self.assertEqual(runtime.selected_name(worker.ModelSelection(id="deepseek-v4.1-flash-1017", acceptsImages=True)),
+                         "deepseek-flash")
+
     async def test_step_outlives_previous_deadline_and_emits_only_negotiated_heartbeats(self):
         started, finish = asyncio.Event(), asyncio.Event()
 
