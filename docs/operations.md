@@ -95,6 +95,8 @@ The scenarios use a local model fixture by default. Set `HYPERBOT_GAIA_LIVE_WEB=
 
 The trusted integration uses GitHub environments `deepseek`, `composio`, and `live-acceptance`. Set the repository Actions secret `DEEPSEEK_API_KEY` for official inference and search. The full group test requires a dedicated GitHub test repository, the Composio account, authorization config and enabled commit trigger, and a GitHub token with write access scoped to that repository. The read-only group scenario uses a signed fixture event and never creates a repository commit.
 
+The trusted integration summary records live passes, live failures and scenarios skipped because configuration is missing. A configured scenario must pass the provider checks. The release candidate requires CI, the advanced SDK E2E suite, and the headless distribution and previous SDK checks. It runs configured DeepSeek and read-only Composio checks. The separate live GitHub write scenario runs only in the trusted integration workflow outside the release gate. Gmail acceptance uses the Chromium fixture in reference E2E.
+
 ```sh
 HYPERBOT_LIVE_GROUP_CONNECTOR_READ=1 node --env-file=.env.composio --test \
   --test-name-pattern='^DeepSeek and read-only Composio' tests/live/desktops.test.mjs

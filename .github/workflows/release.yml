@@ -24,6 +24,7 @@ jobs:
     with:
       desktop_already_verified: true
       reference_e2e_already_verified: true
+      exclude_live_group: true
     secrets:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
@@ -31,7 +32,7 @@ jobs:
   headless:
     name: Headless distribution and previous SDK
     if: github.ref == 'refs/heads/main'
-    needs: [ci, integration]
+    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
