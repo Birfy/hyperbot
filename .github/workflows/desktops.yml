@@ -66,7 +66,10 @@ jobs:
           if-no-files-found: warn
       - name: Check official DeepSeek configuration for live browser evidence
         id: availability
-        if: ${{ !cancelled() && inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+              (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+              inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: node tests/live/record-availability.mjs deepseek

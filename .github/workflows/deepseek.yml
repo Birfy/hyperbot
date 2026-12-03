@@ -16,7 +16,7 @@ permissions:
 jobs:
   live-model:
     name: Agent Core with DeepSeek
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     environment: deepseek
     timeout-minutes: 12
