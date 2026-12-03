@@ -35,7 +35,7 @@ test("previous and installed SDKs and independently built extensions work with t
   const requireAgent = createRequire(requirePlatform.resolve("@hyperbot/agent-core"));
   assert((await realpath(requireAgent.resolve("@hyperbot/contracts"))).startsWith(installedModules));
   for (const name of ["@hyperbot/core", "@hyperbot/runtime", "@hyperbot/events", "@hyperbot/agent-core", "@hyperbot/automation",
-    "@hyperbot/computer-protocol", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution"]) {
+    "@hyperbot/computer-protocol", "@hyperbot/computer/remote", "@hyperbot/composio", "@hyperbot/persistence", "@hyperbot/execution", "@hyperbot/sandbox"]) {
     assert((await realpath(requirePlatform.resolve(name))).startsWith(installedModules), name);
   }
   const requireHttp = createRequire(require.resolve("@hyperbot/http"));

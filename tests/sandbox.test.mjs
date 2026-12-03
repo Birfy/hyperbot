@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { toolServices } from "../packages/core/dist/index.js";
 import { persistenceServices } from "../packages/persistence/dist/index.js";
+import { activateHyperbotProfile } from "../packages/platform/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
 import {
   dockerPythonSandboxPlugin, sandboxRunnerService, sandboxToolsPlugin,
@@ -34,6 +38,37 @@ async function provider(t, backend) {
   t.after(() => host.close());
   return host.collect(toolServices.registered)[0].value;
 }
+
+test("the application profile composes an installed sandbox with either runner", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-sandbox-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const docker = join(directory, "docker");
+  await writeFile(docker, `#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1 $2 $3 $4 $5" = "image inspect --format {{.Id}} hyperbot-sandbox:python3.12" ] || exit 1
+printf '%s\n' 'sha256:${"a".repeat(64)}'
+`, { mode: 0o700 });
+  const custom = {
+    id: "custom-sandbox", version: "1", provides: [sandboxRunnerService],
+    activate(host) {
+      host.provide(sandboxRunnerService, { id: "custom-sandbox",
+        async run() { return { status: "completed", exitCode: 0, stdout: "", stderr: "" }; } });
+    },
+  };
+  const options = { database: ":memory:", profile: "application", worker: { url: "http://127.0.0.1:1", token: "fixture" } };
+  const cases = [
+    { dockerCommand: docker, plugins: [], runner: "docker-task-sandbox", tools: ["sandbox_python", "sandbox_bash"] },
+    { dockerCommand: join(directory, "missing-docker"), plugins: [custom], runner: custom.id, tools: ["sandbox_python"] },
+    { dockerCommand: join(directory, "missing-docker"), plugins: [], runner: undefined, tools: [] },
+  ];
+  for (const { dockerCommand, plugins, runner, tools } of cases) {
+    const { host } = await activateHyperbotProfile({ ...options, plugins, env: { HYPERBOT_DOCKER_COMMAND: dockerCommand } });
+    try {
+      assert.equal(host.provider(sandboxRunnerService)?.id, runner);
+      const provided = host.collect(toolServices.scoped).find(({ owner }) => owner.id === "task-sandbox-tools");
+      assert.deepEqual(provided?.value.definitions(scope).map(({ definition }) => definition.name) ?? [], tools);
+    } finally { await host.close(); }
+  }
+});
 
 test("sandbox tools stage only authorized input, and file delivery uses a write tool", async t => {
   const seen = [];

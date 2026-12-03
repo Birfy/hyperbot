@@ -33,6 +33,16 @@ export interface HyperbotProfileOptions extends ProfileConfiguration {
   shutdownDrainMs?: number;
 }
 
+function hasSandboxPackage(): boolean {
+  try {
+    import.meta.resolve("@hyperbot/sandbox");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") return false;
+    throw error;
+  }
+}
+
 async function assemble({ database, profile, env = {}, plugins: additional = [] }: ProfileConfiguration, run?: HyperbotProfileOptions) {
   const { features, extensions } = await loadProfile({ HYPERBOT_PROFILE: profile ?? env.HYPERBOT_PROFILE });
   const { modules, plugins } = await loadServerExtensions(extensions);
@@ -59,7 +69,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
     const provides = (service: PluginService<unknown>) =>
       [...plugins.values()].some((plugin) => plugin.provides?.some(({ id }) => id === service.id));
-    if (features.enabled("local-tools") && !external.has("task-sandbox-tools")) {
+    if (features.enabled("local-tools") && !external.has("task-sandbox-tools") && hasSandboxPackage()) {
       const { dockerPythonSandboxPlugin, hasDefaultSandboxImage, sandboxRunnerService, sandboxToolsPlugin } =
         await import("@hyperbot/sandbox");
       if (provides(sandboxRunnerService)) replaceable.push(sandboxToolsPlugin({ defaultReadTools: true }));

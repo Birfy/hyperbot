@@ -17,11 +17,11 @@
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
-    "@hyperbot/sandbox": "workspace:*",
     "@hyperbot/steering": "workspace:*"
   },
   "optionalDependencies": {
     "@hyperbot/composio": "workspace:*",
-    "@hyperbot/computer": "workspace:*"
+    "@hyperbot/computer": "workspace:*",
+    "@hyperbot/sandbox": "workspace:*"
   }
 }

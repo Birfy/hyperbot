@@ -225,7 +225,7 @@ To use a different backend, supply a plugin that provides `webSearchService`. Ke
 
 ## Task sandbox
 
-When Docker and the local `hyperbot-sandbox:python3.12` image are available, the default profile offers `sandbox_python` and `sandbox_bash` to each Bot. Tasks run in disposable containers with no network or access to the host filesystem. Explicit artifact IDs stage files granted to the current task. Applications can replace the sandbox runner with a plugin. To add the local image, run `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image`.
+When the optional `@hyperbot/sandbox` package, Docker and the local `hyperbot-sandbox:python3.12` image are available, the default profile offers `sandbox_python` and `sandbox_bash` to each Bot. Tasks run in disposable containers with no network or access to the host filesystem. Explicit artifact IDs stage files granted to the current task. Applications can replace the sandbox runner with a plugin. To add the local image, run `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image`. Minimal deployments built with `--no-optional` can run Agent Core and built-in local tools without the sandbox package.
 
 In private conversations, files delivered in the Bot's immediately preceding reply or quoted Bot reply are in scope for the follow-up. Jiuwen Agent Core reads PDFs up to 32 MiB in that path.
 
