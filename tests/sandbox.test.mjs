@@ -123,8 +123,8 @@ test("sandbox rejects malformed input and never publishes failed, missing or exc
           if (code === "unavailable") throw new Error("backend failed");
           const failed = code === "failed";
           const file = code === "excessive" ? Buffer.alloc(256 * 1024 + 1).toString("base64") : undefined;
-          return { status: code === "timeout" ? "timed_out" : "completed",
-            exitCode: failed ? 1 : code === "timeout" ? null : 0, stdout: "", stderr: "", file };
+          const status = code === "timeout" ? "timed_out" : code === "no-package" ? "package_install_failed" : "completed";
+          return { status, exitCode: failed ? 1 : status === "completed" ? 0 : null, stdout: "", stderr: "", file };
         },
       });
     },
@@ -132,9 +132,11 @@ test("sandbox rejects malformed input and never publishes failed, missing or exc
   const tools = await provider(t, runner);
   const check = async (name, params, expected) => {
     const result = await tools.execute(name, params, scope);
-    assert.equal(JSON.parse(result.content).status, expected);
+    const receipt = JSON.parse(result.content);
+    assert.equal(receipt.status, expected);
+    assert.match(receipt.next, /\S/);
+    assert(!result.content.includes("backend failed"));
     assert.equal(result.artifact, undefined);
-
   };
   await check("sandbox_python", { code: 123 }, "invalid_request");
   await check("sandbox_python", { code: "x".repeat(12_001) }, "invalid_request");
@@ -142,7 +144,7 @@ test("sandbox rejects malformed input and never publishes failed, missing or exc
   await check("sandbox_python_file", { code: "x", filename: "../out" }, "invalid_request");
   assert.deepEqual(calls, []);
   for (const [code, status] of [["failed", "completed"], ["missing", "output_unavailable"], ["excessive", "output_too_large"],
-    ["timeout", "timed_out"], ["unavailable", "sandbox_unavailable"]]) {
+    ["timeout", "timed_out"], ["no-package", "package_install_failed"], ["unavailable", "sandbox_unavailable"]]) {
     await check("sandbox_python_file", { code, filename: "result.txt" }, status);
   }
   await assert.rejects(() => tools.execute("sandbox_python", { code: "must not run" },

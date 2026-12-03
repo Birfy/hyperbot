@@ -8,7 +8,7 @@ import { reviewGmail } from "./gmail.js";
 import { automations } from "./automation-settings.js";
 import { botAvatarUrl, botSettings, connections, loadConnectorCatalog, resetConnectorCatalog } from "./settings.js";
 import { addRunInstruction, clearSteeringSubmissions } from "./steering.js";
-import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels, mergeRunPreview, notice, observeEvents,
+import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, errorMessage, formValues, h, isDone, labels, mergeRunPreview, notice, noticeError, observeEvents,
   PendingSubmissions, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 import type { RunEvent } from "@hyperbot/contracts";
 
@@ -91,7 +91,7 @@ async function start() {
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
     root.innerHTML = `<main class="sign-in"><section>${brand}
-      <h1>Could not open chat</h1><p>${h(error instanceof Error ? error.message : error)}</p><button data-cmd="reload" type="button">Retry</button></section></main>`;
+      <h1>Could not open chat</h1><p>${h(errorMessage(error))}</p><button data-cmd="reload" type="button">Retry</button></section></main>`;
     root.setAttribute("aria-busy", "false");
     return;
   }
@@ -271,7 +271,7 @@ async function select(selection: Selection, history: "push" | "replace" = "repla
     }
   } catch (error) {
     if (thread === current) {
-      $("#chat-log").innerHTML = `<div class="empty"><p>${h(error instanceof Error ? error.message : error)}</p>
+      $("#chat-log").innerHTML = `<div class="empty"><p>${h(errorMessage(error))}</p>
         <button data-cmd="refresh-thread" type="button">Retry</button></div>`;
     }
   }
@@ -307,7 +307,7 @@ function drawWorkspace(current: Thread) {
     composer.setAttribute("aria-busy", "true");
     updateSendButton(current);
     try { await operation(); }
-    catch (error) { if (thread === current) notice(error); }
+    catch (error) { if (thread === current) noticeError(error); }
     finally {
       composer.removeAttribute("aria-busy");
       updateSendButton(current);
@@ -600,7 +600,7 @@ function subscribe(current: Thread, path: string, cursor = 0) {
       current.reload = undefined;
       if (thread !== current) return;
       if (current.kind === "bot") void refreshPrivate(current).catch((error: unknown) => {
-        if (!(error instanceof ChatError) || error.code !== "network_offline") notice(error);
+        if (!(error instanceof ChatError) || error.code !== "network_offline") noticeError(error);
       });
       else drawLog(current);
       if (!inboxFeed) void refreshInbox();
@@ -746,7 +746,7 @@ function removePendingDelivery(current: Thread, runId: string, artifactId: strin
   else current.pendingDeliveries.delete(runId);
 }
 
-async function refreshArtifacts(current: Thread, ids: string[]) {
+async function refreshArtifacts(current: Thread, ids: string[], { requireFiles = false } = {}) {
   await Promise.all(ids.map(async (id) => {
     const path = `/api/runs/${segment(id)}`;
     const run = current.runs.get(id);
@@ -756,7 +756,10 @@ async function refreshArtifacts(current: Thread, ids: string[]) {
       && source?.authorKind === "user" && source.authorId === overview.user.id;
     const shouldCheckReply = canReadReceipts && run?.state === "succeeded" && !run.childRunId
       && !Array.from(current.messages.values()).some(({ runId }) => runId === id);
-    const files = api<Artifact[]>(`${path}/artifacts`).catch(() => undefined);
+    const files = api<Artifact[]>(`${path}/artifacts`).catch((error: unknown) => {
+      if (requireFiles) throw error;
+      return undefined;
+    });
     const [artifacts, deliveries] = await Promise.all([
       files,
       canReadReceipts ? files.then((items) =>
@@ -792,12 +795,15 @@ function updateInbox(items: ActionRequest[]) {
   if (openInbox) drawInbox(openInbox);
 }
 
-async function refreshInbox() {
+async function refreshInbox({ requireSnapshot = false } = {}) {
   const version = ++inboxVersion;
   try {
     const items = await api<ActionRequest[]>("/api/actions");
     if (version === inboxVersion) updateInbox(items);
-  } catch { /* The next event or opening the inbox retries the snapshot. */ }
+  } catch (error) {
+    if (requireSnapshot) throw error;
+    // The next event or opening the inbox retries the snapshot.
+  }
 }
 
 async function startInbox() {
@@ -1098,12 +1104,12 @@ function showMembers(current: Thread) {
     };
   }
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-member-id]")) button.onclick = () => {
-    void api(`${path}/${segment(button.dataset.kind!)}/${segment(button.dataset.memberId!)}`, undefined, "DELETE").then(updated).catch(notice);
+    void api(`${path}/${segment(button.dataset.kind!)}/${segment(button.dataset.memberId!)}`, undefined, "DELETE").then(updated).catch(noticeError);
   };
 }
 
 async function showInbox() {
-  await refreshInbox();
+  await refreshInbox({ requireSnapshot: true });
   const dialog = controls("Needs attention", '<div class="sheet-body" id="inbox-items"></div>');
   drawInbox($("#inbox-items", dialog));
 }
@@ -1212,7 +1218,7 @@ async function openAction(id: string) {
       render(current, actions, files);
       if (isDone(current.run.state)) close();
     } catch (error) {
-      if (detail.isConnected && dialog.open && request === revision) notice(error);
+      if (detail.isConnected && dialog.open && request === revision) noticeError(error);
     }
   }
   dialog.addEventListener("close", close, { once: true });
@@ -1454,7 +1460,8 @@ async function perform(button: HTMLButtonElement) {
       break;
     case "artifacts":
       if (current) {
-        await refreshArtifacts(current, [id]);
+        await refreshArtifacts(current, [id], { requireFiles: true });
+        if (thread !== current) break;
         const items = current.artifacts.get(id) ?? [];
         if (!items.length) notice("There are no files for this task yet.");
       }
@@ -1489,7 +1496,7 @@ document.addEventListener("click", (event) => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cmd]") : null;
   if (!button || button.disabled) return;
   button.disabled = button.dataset.cmd !== "preview-artifact";
-  void perform(button).catch(notice).finally(() => { button.disabled = false; });
+  void perform(button).catch(noticeError).finally(() => { button.disabled = false; });
 });
 matchMedia("(max-width: 730px)").addEventListener("change", ({ matches }) => {
   if (!matches && root.querySelector(".layout.nav-open")) setNavigationOpen(false);

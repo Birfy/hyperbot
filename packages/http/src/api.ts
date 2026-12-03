@@ -1,5 +1,4 @@
 import { timingSafeEqual } from "node:crypto";
-import { STATUS_CODES } from "node:http";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { nativeIdentity, type Principal } from "@hyperbot/persistence/access";
 import { registerAdminApi } from "./admin-api.js";
@@ -53,12 +52,19 @@ export function createApi(options: Options) {
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
-      return reply.code(status).send({ statusCode: status, code: value(error, "code"), error: STATUS_CODES[status],
-        message: error instanceof Error ? error.message : STATUS_CODES[status] });
+      const code = value(error, "code");
+      if (code === "FST_ERR_CTP_INVALID_JSON_BODY" || code === "FST_ERR_CTP_EMPTY_JSON_BODY") {
+        return issue(reply, status, "invalid_json");
+      }
+      if (status === 413) return issue(reply, status,
+        request.routeOptions.url === "/v1/artifacts/uploads" ? "upload_too_large" : "request_too_large");
+      if (status === 415) return issue(reply, status, "unsupported_media_type");
+      return issue(reply, status, status === 400 ? "invalid_request" : "request_failed");
     }
     app.log.error({ event: "http.error", route: request.routeOptions.url, status: 500 }, "HTTP request failed");
     return issue(reply, 500, "internal_error");
   });
+  app.setNotFoundHandler((_request, reply) => issue(reply, 404, "route_not_found"));
   store.observeRuns((diagnostic) => {
     if (diagnostic.event === "run.issue") {
       const level = diagnostic.code === "context_compressor_fallback" || diagnostic.code === "memory_retriever_fallback" ? "warn" : "error";

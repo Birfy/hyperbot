@@ -2,7 +2,7 @@ import type { AppConnection, AutomationDelivery, AutomationDestination, Automati
   Group, GroupMember, ResultDelivery, RunFailureStage, RunState, Schedule, ScheduleCadence, ScheduleOccurrence, ScheduleSpec, WebhookAuthentication, WebhookCreation,
   WebhookRule, WebhookSpec } from "@hyperbot/contracts";
 import { failure, failureStageName } from "@hyperbot/local-app/actions";
-import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
+import { $, api, ChatError, choiceOptions, controls, formValues, h, labels, notice, noticeError, privateConversationLabel, segment, submitted } from "@hyperbot/local-app/view";
 
 import { bindPanelTabs, panelTabBar } from "./panel-tabs.js";
 
@@ -178,7 +178,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         if (candidates.some(({ id }) => id === previous)) selection.value = previous;
         handoffField.hidden = false;
       } catch (error) {
-        if (current === handoffRevision && form?.isConnected) notice(error);
+        if (current === handoffRevision && form?.isConnected) noticeError(error);
       }
     }
     target.onchange = () => void refreshHandoff();
@@ -204,7 +204,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
           if (current !== revision || !form.isConnected) return;
           target.innerHTML = destinationOptions();
           target.disabled = false;
-          notice(error);
+          noticeError(error);
         } finally {
           if (current === revision && form.isConnected) submit.disabled = false;
         }
@@ -221,7 +221,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
         target.innerHTML = destinationOptions(conversations);
         target.value = previous;
       } catch (error) {
-        if (current === revision && form.isConnected) notice(error);
+        if (current === revision && form.isConnected) noticeError(error);
       }
     };
   }
@@ -283,7 +283,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       event.preventDefault();
       void submitted(triggerForm, async () => {
         const value = formValues(triggerForm);
-        const triggerConfig = jsonObject(value("triggerConfig"), "Event configuration must be a JSON object.");
+        const triggerConfig = triggerConfiguration(value("triggerConfig"));
         await actions.createConnectorTrigger({
           ...inputFields(value), connectionId: value("connectionId"), trigger: value("trigger"),
           triggerConfig, payloadFields: payloadFields(value("payload")),
@@ -313,7 +313,7 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
           }));
         });
       }
-    } catch (error) { notice(error); }
+    } catch (error) { noticeError(error); }
     finally { button.disabled = false; }
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("button[data-event-history], button[data-disable-event], button[data-rotate-hook]")) {
@@ -351,16 +351,16 @@ export async function automations(bots: Bot[], groups: Group[], features: readon
       } catch (error) {
         if (error instanceof ChatError && error.status >= 400 && error.status < 500
           && error.status !== 408 && error.status !== 429) rotation = undefined;
-        notice(error);
+        noticeError(error);
       } finally { button.disabled = false; }
     };
   }
 }
 
-function jsonObject(source: string, message: string): Record<string, unknown> {
+function triggerConfiguration(source: string): Record<string, unknown> {
   let value: unknown;
-  try { value = source ? JSON.parse(source) : {}; } catch { throw new Error(message); }
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(message);
+  try { value = source ? JSON.parse(source) : {}; } catch { throw new ChatError(400, "invalid_trigger_config"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ChatError(400, "invalid_trigger_config");
   return value as Record<string, unknown>;
 }
 
@@ -422,7 +422,7 @@ async function showAutomationHistory(button: HTMLButtonElement, load: () => Prom
         try {
           await api(`/api/runs/${segment(runId)}/retry-automation`, { key, expectedAttempt });
           await showAutomationHistory(button, load, list.childElementCount, runId);
-        } catch (error) { notice(error); }
+        } catch (error) { noticeError(error); }
         finally { retry.disabled = false; }
       };
     }

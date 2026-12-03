@@ -23,6 +23,8 @@ For a standalone task, use `createRun(botId, input, key)`. Add `{ conversationId
 
 From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives produced by the candidate workflow. The SDK imports `@hyperbot/contracts` from its own package dependency.
 
+For the HTTP error contract, run diagnostics, and recovery guidance, see [Errors and recovery](errors.md).
+
 ## API map
 
 | Use | Main endpoints | SDK |

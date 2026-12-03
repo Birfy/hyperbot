@@ -11,11 +11,45 @@ import { createApi } from "../packages/http/dist/api.js";
 import { Sqlite } from "../packages/persistence/dist/database.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
-import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { HyperbotClient, HyperbotHttpError } from "../packages/sdk/dist/index.js";
 import { EventUpdates, eventServices } from "../packages/events/dist/index.js";
 import { activatePlugins } from "../packages/runtime/dist/index.js";
 import { persistenceServices, runtimePersistencePlugin, sqliteStatePlugins } from "../packages/persistence/dist/index.js";
 import { FeatureSwitches } from "../packages/persistence/dist/features.js";
+
+test("SDK reports safe typed errors for malformed HTTP bodies and event frames", async (t) => {
+  const marker = "unexpected upstream output for fake credential";
+  const responses = new Map([
+    ["no-json", [502, "<html>upstream unavailable</html>", "request_failed", undefined]],
+    ["null", [502, "null", "request_failed", undefined]],
+    ["wrong-types", [503, JSON.stringify({ error: [marker], feature: { marker } }), "request_failed", undefined]],
+    ["unsafe-text", [502, JSON.stringify({ error: marker }), "request_failed", undefined]],
+    ["bad-success", [200, marker, "invalid_response", undefined]],
+    ["no-result", [200, "null", "invalid_response", undefined]],
+    ["known", [503, '{"error":"capability_unavailable","feature":"desktop-cua"}', "capability_unavailable", "desktop-cua"]],
+  ]);
+  const server = createServer((request, response) => {
+    if (request.url.endsWith("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${marker}\n\n`);
+      return;
+    }
+    const [status, body] = responses.get(request.url.split("/").at(-1));
+    response.writeHead(status, { "content-type": "application/json" }).end(body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const client = new HyperbotClient(`http://127.0.0.1:${server.address().port}`, "fixture");
+  for (const [runId, [status, , code, feature]] of responses) {
+    await assert.rejects(client.getRun(runId), (error) => {
+      assert(error instanceof HyperbotHttpError);
+      assert.deepEqual([error.status, error.code, error.feature], [status === 200 ? 502 : status, code, feature]);
+      assert(!error.message.includes(marker));
+      return true;
+    });
+  }
+  await assert.rejects(client.events("malformed").next(),
+    (error) => error instanceof HyperbotHttpError && error.status === 502 && error.code === "invalid_response" && !error.message.includes(marker));
+});
 
 test("SDK wait resumes from the last delivered event after a transient disconnect", { timeout: 8_000 }, async (t) => {
   const firstEvent = { id: 11, type: "run.state_changed", runId: "fixture", state: "running" };

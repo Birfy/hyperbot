@@ -6,6 +6,7 @@
 | Understand API, worker, and storage responsibilities | [Architecture](architecture.md) |
 | Follow the plugin architecture migration | [Development goal](development-goal.md) |
 | Integrate an application or use the TypeScript SDK | [API and SDK](api.md) |
+| Diagnose request, task, and delivery failures | [Errors and recovery](errors.md) |
 | Set up triggers, deliveries, or connected apps | [Automation and integrations](automation.md) |
 | Give bots persistent browsers or Linux desktops | [Bot computers](computers.md) |
 | Implement a custom tool, policy, retriever, or storage adapter | [Server extensions](extensions.md) |

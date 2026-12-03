@@ -166,9 +166,22 @@ test("the chat composer uploads files and shows images in the sent message", { t
   assert.equal(iconResponse.status(), 200);
   assert.match(iconResponse.headers()["content-type"], /^image\/png\b/);
   await page.locator(".sign-in .brand-mark").evaluate((image) => image.decode());
+  await page.getByLabel("Access key").fill("incorrect-fixture-key");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("status").filter({ hasText: "The app access key is incorrect." }).waitFor();
   await page.getByLabel("Access key").fill(accessKey);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.locator(".navigation .brand-mark").evaluate((image) => image.decode());
+  const inboxButton = page.getByRole("button", { name: "Needs attention" });
+  await page.route("**/api/actions", (route) =>
+    route.fulfill({ status: 503, json: { error: "server_shutting_down" } }), { times: 1 });
+  await inboxButton.click();
+  await page.getByText("Hyperbot is restarting or shutting down.", { exact: false }).waitFor();
+  const inbox = page.getByRole("dialog", { name: "Needs attention" });
+  assert.equal(await inbox.count(), 0);
+  await inboxButton.click();
+  await inbox.getByText("Nothing needs your attention.").waitFor();
+  await inbox.getByRole("button", { name: "Close" }).click();
   await addBot(page, "Reader", "Review attached files.");
   const choose = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Attach files" }).click();
@@ -183,7 +196,20 @@ test("the chat composer uploads files and shows images in the sent message", { t
   const thumbnail = page.getByRole("img", { name: "sample.png" });
   await thumbnail.waitFor();
   await thumbnail.evaluate((img) => img.decode());
+  const previewPath = "**/api/artifacts/*/preview";
+  const marker = "private upstream fixture text";
+  await page.route(previewPath, (route) =>
+    route.fulfill({ status: 429, json: { error: marker } }), { times: 1 });
+  await page.route(previewPath, (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: marker }), { times: 1 });
   await page.getByRole("button", { name: "Preview notes.txt" }).click();
+  const preview = page.getByRole("dialog", { name: "File preview" });
+  await preview.getByText("Hyperbot returned an unreadable response.", { exact: false }).waitFor();
+  assert.equal(await preview.getByText(marker).count(), 0);
+  await preview.getByRole("button", { name: "Retry preview" }).click();
+  await preview.getByText("Too many requests. Wait a moment and try again.", { exact: true }).waitFor();
+  assert.equal(await preview.getByText(marker).count(), 0);
+  await preview.getByRole("button", { name: "Retry preview" }).click();
   await page.getByText("Review this note.", { exact: true }).waitFor();
   const [bot] = await admin.listBots();
   const [conversation] = await admin.listConversations(bot.id);
@@ -888,7 +914,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   assert.equal(await triggerRow.getByText(externalId, { exact: true }).count(), 0);
   await triggerRow.getByRole("button", { name: "Show more", exact: true }).press("Enter");
   const older = triggerRow.locator(".history p").filter({ hasText: externalId });
-  await older.getByText("The worker reported a failure.", { exact: true }).waitFor();
+  await older.getByText("The worker reported a failure.", { exact: false }).waitFor();
   assert.equal(await triggerRow.getByRole("button", { name: "Open task" }).count(), 12);
   assert.match(await page.locator(":focus").textContent(), /msg_newer_commit_1\b/);
   await page.route("**/api/runs/" + runId + "/retry-automation", async (route) => {
@@ -928,7 +954,7 @@ test("chat adapts when schedules and Bot memory are disabled separately from web
   const connections = page.getByRole("dialog", { name: "Connected apps" });
   await connections.getByRole("button", { name: "Disconnect account" }).click();
   await connections.getByText("No connected accounts yet.", { exact: true }).waitFor();
-  await connections.getByText("Local access was revoked.Composio has not confirmed revocation.", { exact: true }).waitFor();
+  await connections.getByText("Local access was revoked. Check Composio to confirm the remote account was disconnected.", { exact: true }).waitFor();
   assert.equal((await sdk.listConnections())[0].status, "revoked");
   await connections.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Connected apps" }).click();

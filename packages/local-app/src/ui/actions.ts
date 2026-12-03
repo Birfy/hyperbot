@@ -1,6 +1,6 @@
 import { gmailSearchTool, type ActionRequest, type Artifact, type ArtifactPreview, type ArtifactReference, type RunFailureStage } from "@hyperbot/contracts";
 import { desktopButton } from "./desktop.js";
-import { $, ChatError, controls, h, request, segment } from "./view.js";
+import { $, ChatError, controls, errorMessage, h, readJson, request, segment, UserInputError } from "./view.js";
 
 export function actionCard(action: ActionRequest, botName: string, { reviewGmail = false } = {}) {
   if (action.toolName === gmailSearchTool) return `<section class="action-card" data-action-id="${h(action.id)}"
@@ -48,10 +48,10 @@ export function artifactThumbnail(file: ArtifactReference) {
 
 export async function uploadAttachments(files: File[], count: number, add: (file: Artifact) => void,
                                         { groupId, signal }: { groupId?: string; signal?: AbortSignal } = {}) {
-  if (files.length + count > 8) throw new Error("You can attach up to 8 files.");
+  if (files.length + count > 8) throw new UserInputError("You can attach up to 8 files.");
   const query = groupId ? `?groupId=${segment(groupId)}` : "";
   for (const file of files) {
-    if (file.size > 8 * 1024 * 1024) throw new Error(`${file.name} exceeds 8 MB.`);
+    if (file.size > 8 * 1024 * 1024) throw new UserInputError(`${file.name} exceeds 8 MB.`);
   }
   for (const file of files) {
     const headers = { "Idempotency-Key": crypto.randomUUID(), "X-Hyperbot-File-Name": encodeURIComponent(file.name) };
@@ -60,7 +60,7 @@ export async function uploadAttachments(files: File[], count: number, add: (file
       if (!signal?.aborted && error instanceof ChatError && [0, 502, 503, 504].includes(error.status)) return upload();
       throw error;
     });
-    const uploaded = await response.json() as Artifact;
+    const uploaded = await readJson<Artifact>(response, signal);
     signal?.throwIfAborted();
     add(uploaded);
   }
@@ -95,7 +95,7 @@ export async function openArtifactPreview(id: string) {
   dialog.addEventListener("close", cancel, { once: true });
   try {
     const response = await request(`${path}/preview`, { signal: controller.signal });
-    const preview: ArtifactPreview = await response.json();
+    const preview = await readJson<ArtifactPreview>(response, controller.signal);
     if (!dialog.open || controller.signal.aborted) return;
     $("h2", dialog).textContent = preview.name;
     status.textContent = preview.truncated ? "This preview shows the start of the file. Download it to read the rest." : "";
@@ -107,7 +107,7 @@ export async function openArtifactPreview(id: string) {
     download.hidden = false;
   } catch (error) {
     if (dialog.open && !controller.signal.aborted) {
-      status.textContent = error instanceof Error ? error.message : String(error);
+      status.textContent = errorMessage(error);
       const retryable = !(error instanceof ChatError) || error.status === 0 || error.status === 429 || error.status >= 500;
       retry.hidden = !retryable;
       download.hidden = !(retryable || (error instanceof ChatError && error.status === 415));
@@ -118,26 +118,36 @@ export async function openArtifactPreview(id: string) {
   }
 }
 
+const runFailures: Record<string, string> = {
+  agent_context_unfit: "The current context is too large for this model. Start a new task with less history or fewer attachments.",
+  agent_iteration_limit: "The Bot reached its execution limit. Check partial results and split the remaining work into smaller tasks.",
+  execution_failed: "The worker reported a failure. Review the execution history and saved results before starting another run.",
+  model_budget_exceeded: "This task reached a model usage limit. Check the usage and model budget before continuing.",
+  execution_authorization_revoked: "Execution access was revoked. Ask the owner or an administrator to review access to the Bot and task.",
+  worker_unavailable: "The worker is temporarily unavailable. Check that the Worker is running.",
+  action_expired: "Timed out waiting for a reply. Start a new task and answer the request when it appears.",
+  tool_outcome_unknown: "The tool’s outcome needs verification. Check the destination before repeating the action.",
+  computer_backend_changed: "The desktop backend changed. Review saved files, then continue in a new task.",
+  continuation_unavailable: "The original task can no longer resume. Check partial results before starting another task.",
+  host_restarted: "The server restarted during execution. Check partial results before starting another task.",
+  memory_context_unavailable: "A Bot memory linked to this task changed. Start a new task with the current memory.",
+  input_artifact_context_unavailable: "The original files are no longer accessible. Restore access or attach fresh copies in a new task.",
+  run_hooks_changed: "The task’s execution configuration changed. Review partial results and start a new task if needed.",
+  worker_disconnected: "The Worker disconnected. Check saved results and Worker availability before starting another task.",
+  worker_timeout: "Execution timed out. Check saved results and try a smaller task if needed.",
+  handoff_invalid: "The handoff target or inputs are unavailable. Check the receiving Bot and saved files.",
+  handoff_bot_unavailable: "The receiving Bot is no longer available. Check the group’s Bot list.",
+  handoff_policy_denied: "The current policy does not allow this handoff. Choose a permitted recipient.",
+  steering_unavailable: "The task’s ability to receive additional instructions changed. Review its latest state before continuing.",
+  group_chat_unavailable: "Group chat is unavailable in this deployment. Ask an administrator to check the profile.",
+  bot_handoff_unavailable: "Bot handoffs are unavailable in this deployment. Ask an administrator to check the profile.",
+  app_connections_unavailable: "App connections are unavailable in this deployment. Ask an administrator to check the profile.",
+};
+
 export function failure(error: string) {
-  const explanations: Record<string, string> = {
-    agent_context_unfit: "The current context is too large for this model.",
-    agent_iteration_limit: "The Bot reached its execution limit before completing the task.",
-    execution_failed: "The worker reported a failure.",
-    model_budget_exceeded: "This task reached a model usage limit.",
-    execution_authorization_revoked: "Execution access was revoked.",
-    worker_unavailable: "The worker is temporarily unavailable.",
-    action_expired: "Timed out waiting for a reply.", tool_outcome_unknown: "The tool's outcome needs verification.",
-    computer_backend_changed: "The desktop backend changed. Review saved files, then continue in a new task.",
-    continuation_unavailable: "The original task can no longer resume.", host_restarted: "Interrupted by a server restart.",
-    memory_context_unavailable: "A bot memory linked to this task has changed. The task cannot resume.",
-    input_artifact_context_unavailable: "The original task's files are no longer accessible.",
-    worker_disconnected: "Execution was interrupted. Delivered results are still available.",
-    worker_timeout: "Execution timed out. Delivered results are still available.",
-    handoff_invalid: "The handoff target or inputs are unavailable. Any saved intermediate files remain in the file list.",
-    handoff_bot_unavailable: "Handoff Bot is no longer in the group.",
-    handoff_policy_denied: "The current policy does not allow a handoff between these bots.",
-  };
-  return explanations[error] ?? error;
+  return Object.hasOwn(runFailures, error)
+    ? runFailures[error]
+    : "The task ended unexpectedly. Check the execution history and saved results before starting another run.";
 }
 
 export const failureStageName: Record<RunFailureStage, string> = {
