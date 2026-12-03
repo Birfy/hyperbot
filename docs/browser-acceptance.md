@@ -83,16 +83,26 @@ Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. Each 
 
 The [advanced benchmark design](advanced-browser-benchmark.md) covers 72 multi-step scenarios, including 12 public SDK integration cases and 12 automated cases for memory, context compaction, and adaptive replies.
 
-The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the following cases nightly on `main` and on manual runs of that workflow. It uses a real API, SQLite storage and the public SDK with a deterministic runtime and loopback fault injection. HX-52 also submits the same approval from Chat in Chromium. This job can run with just the regular CI dependencies.
+The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the following cases nightly on `main` and on manual runs of that workflow. They exercise the public SDK, HTTP API and SQLite. The suite uses deterministic runtime and loopback faults, including the native Agent Core Worker. HX-52 submits an approval from Chat in Chromium. The desktop job runs HX-55 against a real Linux desktop image.
 
 | Case | Observable outcome |
 | --- | --- |
 | HX-49 | The SDK recovers a lost submission receipt after a server restart. Concurrent retries return one run and only one report. |
 | HX-50 | The workbench replays interrupted conversation and inbox streams using independent cursors. A partial UTF-8 frame and a duplicate event leave the final timeline intact. |
+| HX-51 | Aborting one SDK wait leaves the run active. A stale cancellation cannot stop the next automation attempt. |
 | HX-52 | A browser and the SDK agree on the approval receipt, and conflicting decisions result in at most one artifact. |
 | HX-53 | Two PDFs with the same name retain distinct IDs. Upload retries preserve bytes, and access ends when the application-specific share is revoked. |
+| HX-54 | Two clients retry the same handoff child. After publication fails, delivery retries produce one group reply and one attachment without invoking the model again. |
+| HX-55 | An SDK workbench holds the Linux desktop while Chromium reconnects. Only valid inputs reach the form, and repeating handback resumes the run once. |
+| HX-56 | Two SDK clients race a Bot profile edit. Explicit and inherited models stay pinned at their recorded selection boundaries across a Worker restart. |
+| HX-57 | A lost manual schedule receipt is recovered, disabling the schedule stops new occurrences, and paginated runs stay linked to their own schedule or webhook. |
+| HX-58 | A workbench distinguishes disabled capabilities, revoked application credentials and a model authorization failure injected at the provider boundary. |
+| HX-59 | Concurrent memory edits produce one new version and preserve source history. A denied revision and a separate application cannot change or read the private preference. |
+| HX-60 | An API and Worker restart preserves a pending approval and one final artifact. Native usage accounting keeps missing provider usage separate from measured tokens. |
 
-After installing Playwright Chromium and running `pnpm build` and `pnpm build:chat`, run `node --test apps/chat/test/advanced-sdk.e2e.mjs` locally. Nightly publishes JUnit and wall-clock suite time as `advanced-sdk-e2e-results`, shown under **E2E → E2E 最近执行与耗时**. The `advanced-sdk-recordings` artifact holds the Chromium recording. The Bot fundamentals live suite and the official GAIA validation publish their own results.
+Install Playwright Chromium and the Python Worker dependencies, then run `pnpm build` and `pnpm build:chat`. Run the SDK and Chat E2E cases with `node --test apps/chat/test/advanced-*.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs`. With the Linux desktop image available, run HX-55 with `node --test --test-name-pattern='^HX-55 ' tests/live/desktops.test.mjs`.
+
+Nightly uploads JUnit and elapsed time as `advanced-sdk-e2e-results` and `desktop-e2e-results`, shown under **E2E → E2E 最近执行与耗时**. Chromium recordings are uploaded with the corresponding evidence. Live Bot fundamentals and official GAIA publish separate results.
 
 ## Bot fundamentals with a live model
 

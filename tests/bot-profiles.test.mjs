@@ -15,7 +15,7 @@ import { start, stop } from "./support/process.mjs";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwN1/1HwAEGQIobSx3vgAAAABJRU5ErkJggg==";
 
-test("Bot profile edits keep the computer and freeze instructions and models for queued and paused tasks", { timeout: 45_000 }, async (t) => {
+test("HX-56 concurrent Bot profile edits keep the computer and frozen models across a Worker restart", { timeout: 45_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-profiles-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const model = createServer(async (request, response) => {
@@ -37,7 +37,8 @@ test("Bot profile edits keep the computer and freeze instructions and models for
       role: "assistant", content: null, tool_calls: [{ id: "profile-question", type: "function",
         function: { name: "ask_user", arguments: JSON.stringify({ question: "Which format?", options: ["Short", "Long"] }) } }],
     };
-    modelReply(response, body, message, { id: randomUUID(), model: body.model });
+    modelReply(response, body, message, { id: randomUUID(), model: body.model,
+      usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => model.close(resolve)));
@@ -153,8 +154,18 @@ test("Bot profile edits keep the computer and freeze instructions and models for
   const corrupt = Buffer.from(png, "base64");
   corrupt[48] ^= 1;
   await assert.rejects(client.updateBot(bot.id, { avatar: corrupt.toString("base64") }), { status: 400 });
-  const edited = await client.updateBot(bot.id, { name: "Field Scout", instructions: "Updated instruction.", avatar: png,
-    modelId: null, expectedVersion: selected.profileVersion });
+  assert.equal((await scoped.getBot(bot.id)).profileVersion, selected.profileVersion);
+  const instructions = ["Updated instruction. First workbench.", "Updated instruction. Second workbench."];
+  const edits = await Promise.allSettled([client, scoped].map((sdk, index) => sdk.updateBot(bot.id, {
+    name: "Field Scout", instructions: instructions[index], avatar: png, modelId: null, expectedVersion: selected.profileVersion,
+  })));
+  const winningIndex = edits.findIndex(({ status }) => status === "fulfilled");
+  const stale = edits.find(({ status }) => status === "rejected");
+  assert(winningIndex >= 0 && stale);
+  assert.equal(stale.reason.status, 409);
+  const edited = edits[winningIndex].value;
+  assert.equal(edited.instructions, instructions[winningIndex]);
+  assert.deepEqual(await scoped.getBot(bot.id), edited);
   assert.equal(edited.profileVersion, 3);
   assert.equal(edited.modelId, undefined);
   assert.equal(edited.hasAvatar, true);
@@ -196,6 +207,8 @@ test("Bot profile edits keep the computer and freeze instructions and models for
     assert.equal(completed.state, "succeeded", worker.diagnostics());
     assert.equal(completed.output, `${expected} via ${modelId}`);
     assert.equal((await client.runContext(run.id)).model.id, modelId);
+    const usage = await client.runUsage(run.id);
+    assert(usage.totals.calls > 0);
   }
   const dispatch = await peer.postGroupMessage(group.id, { input: "Group profile task", mentionedBotIds: [bot.id] }, randomUUID());
   assert.equal((await finish(dispatch.runs[0])).output, "Updated profile via replacement-default");

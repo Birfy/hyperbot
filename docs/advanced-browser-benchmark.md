@@ -639,4 +639,4 @@
 
 先实现 HX-01、HX-05、HX-09、HX-14、HX-17 和 HX-24，分别建立多源对账、授权恢复、真实桌面、文档校验、短回复与故障恢复的验收路径。其余用例复用这些基础。第二批优先接入 HX-25、HX-29、HX-35、HX-42、HX-44、HX-48，用同一套测试控制器注入真实状态变化并验收远端效果。Word、Excel、PDF 需要对应的生成插件或受控桌面生成能力。缺能力、环境未准备和模型失败分别报告。
 
-Bot 基础功能 HX-61–HX-72 有独立的真实模型套件、SDK 调用轨迹和浏览器录屏，并纳入 Nightly。SDK 的 HX-49、HX-50、HX-52 和 HX-53 同样在 Nightly 的 Advanced SDK and Chat E2E 作业中运行，分别验证提交幂等、续流、并发审批和二进制附件。看板 E2E 页分别显示两个套件的通过数和耗时。测试命令与制品见 [浏览器验收文档](browser-acceptance.md#advanced-browser-benchmark)。其余高阶场景仍需按题补充测试资产与运行脚本。
+SDK 场景 HX-49–HX-60 全部纳入 Nightly。HX-55 使用真实 Linux 桌面，由桌面作业单独发布 E2E 报告。其余 11 条由 Advanced SDK and Chat E2E 作业执行，覆盖公开 SDK、HTTP、SQLite 和 Worker 的恢复路径。Bot 基础功能 HX-61–HX-72 使用独立的真实模型套件。看板 E2E 页显示各套件的结果和耗时。测试命令与制品见 [浏览器验收文档](browser-acceptance.md#advanced-browser-benchmark)。HX-01–HX-48 还需要按题补齐测试资产与业务验收条件。

@@ -9,13 +9,15 @@ import test from "node:test";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
+import { writeProfile } from "./support/profiles.mjs";
 
-test("Agent Core delegates named artifacts, retries the same child, and keeps unpublished files private", { timeout: 50_000 }, async (t) => {
+test("HX-54 Agent Core retries one child and restores only its pending group delivery", { timeout: 55_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "hyperbot-handoff-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const privateTask = "Write using the selected file only";
   const privateSummary = "Summarize the selected report";
   const chosenText = `${"Data🌱".repeat(340)}Selected data`;
+  const reviewedText = "Verified the selected data.";
   let editorId;
   let omittedId;
   let childStarts = 0;
@@ -68,6 +70,8 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
       if (!results.has("deny-read")) call("deny-read", "read_artifact", { artifact_id: omittedId });
       else if (!results.has("first-page")) call("first-page", "read_artifact", { artifact_id: selected });
       else if (!results.has("next-page")) call("next-page", "read_artifact", { artifact_id: selected, offset: 1000 });
+      else if (!results.has("review-artifact")) call("review-artifact", "save_text_artifact",
+        { name: "Review.md", format: "markdown", text: reviewedText });
       else toolResults.push([...results.values()]);
     } else if (context.current_request === "Check the content version of the referenced file") {
       if (!results.has("check-version")) call("check-version", "read_artifact", { artifact_id: context.input_artifacts[0].id });
@@ -88,9 +92,29 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: "handoff-fixture",
     HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
   }, "Hyperbot worker listening at ");
-  const openHost = () => start(t, process.execPath, "apps/server/dist/main.js", {
+  const extension = join(folder, "publisher.mjs");
+  await writeFile(extension, `
+    const port = { id: "group-result-publisher" };
+    export default { apiVersion: 1, id: "delivery-fault", version: "1", plugins: [{
+      id: "review-publisher", version: "1", provides: [port],
+      activate(host) {
+        host.provide(port, { id: "review-publisher", version: "1",
+          publish({ delivery }, commit) {
+            const messageId = commit();
+            if (delivery.runId === process.env.HYPERBOT_TEST_DELIVERY_RUN && delivery.attempts === 0) {
+              throw new Error("Injected failure after writing the local message");
+            }
+            return messageId;
+          },
+        });
+      },
+    }] };
+  `);
+  const profile = await writeProfile(folder, [extension]);
+  const openHost = (deliveryRun = "") => start(t, process.execPath, "apps/server/dist/main.js", {
     HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken,
-    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PROFILE: "application",
+    HYPERBOT_WORKER_URL: worker.address, HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PROFILE: profile,
+    HYPERBOT_TEST_DELIVERY_RUN: deliveryRun,
   }, "Hyperbot API listening at ");
   let host = await openHost();
   let owner = new HyperbotClient(host.address, apiToken);
@@ -107,6 +131,7 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   await owner.addGroupMember(group.id, "bot", editor.id);
   await owner.addGroupMember(group.id, "user", observerUser.id);
   await owner.setBotTool(scout.id, "save_text_artifact", true);
+  await owner.setBotTool(editor.id, "save_text_artifact", true);
   const finish = (runId) => owner.waitForRun(runId, undefined, AbortSignal.timeout(12_000));
   const parent = (await owner.postGroupMessage(group.id, {
     input: "Research, then hand off", mentionedBotIds: [scout.id], handoffBotId: editor.id,
@@ -144,12 +169,14 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   assert.equal((await owner.listGroupMessages(group.id)).length, 1);
 
   await stop(host.child);
-  host = await openHost();
+  host = await openHost(child.id);
   owner = new HyperbotClient(host.address, apiToken);
   observer = new HyperbotClient(host.address, observerKey);
   assert.deepEqual((await owner.listInputArtifacts(child.id)).map(({ id }) => id), [chosen.id]);
   const retryKey = randomUUID();
-  assert.equal((await owner.retryHandoff(child.id, retryKey)).id, child.id);
+  const workbench = new HyperbotClient(host.address, apiToken);
+  const retried = await Promise.all([owner.retryHandoff(child.id, retryKey, 0), workbench.retryHandoff(child.id, retryKey, 0)]);
+  assert.deepEqual(retried.map(({ id, attempt }) => [id, attempt]), [[child.id, 1], [child.id, 1]]);
   await retryStarted.promise;
   try {
     await assert.rejects(observer.cancelRun(child.id, 0), { status: 404, code: "run_not_found" });
@@ -159,9 +186,15 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
     assert.equal((await owner.getRun(parent.id)).state, "waiting_child");
     assert.equal((await owner.getRun(child.id)).state, "running");
   } finally { continueRetry.resolve(); }
+  const approvalDeadline = AbortSignal.timeout(8_000);
+  let reviewApproval;
+  while (!(reviewApproval = (await owner.listActions(child.id))[0])) await sleep(30, undefined, { signal: approvalDeadline });
+  assert.equal(reviewApproval.parameters.name, "Review.md");
+  await owner.resolveAction(reviewApproval.id, { decision: "approve" });
   const final = await finish(parent.id);
   assert.equal(final.state, "succeeded", worker.diagnostics());
   assert.equal(final.attempt, 1);
+  assert.equal(final.childRunId, child.id);
   assert.equal((await owner.runContext(child.id, 0)).attempt, 0);
   assert.equal((await owner.runContext(child.id)).attempt, 1);
   assert.equal((await owner.retryHandoff(child.id, retryKey)).state, "succeeded");
@@ -187,8 +220,28 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   assert.equal(JSON.parse(first).next_offset, 1000);
   assert.equal(JSON.parse(first).text + JSON.parse(rest).text, chosenText);
   assert.equal(JSON.parse(rest).next_offset, null);
+  const [review] = await owner.listArtifacts(child.id);
+  const [reply] = await owner.listResultDeliveries(child.id);
+  assert.deepEqual([reply.status, reply.attempts, reply.artifactId], ["pending", 1, null]);
+  assert.equal((await observer.listGroupMessages(group.id)).length, 1);
+  await assert.rejects(observer.downloadArtifact(review.id), { status: 404 });
+  await assert.rejects(owner.publishArtifact(review.id), { status: 503, code: "result_delivery_pending" });
+  const deliveries = await owner.listResultDeliveries(child.id);
+  assert.deepEqual(deliveries.map(({ artifactId, status }) => [artifactId, status]), [[null, "pending"], [review.id, "pending"]]);
+  const beforeDelivery = requests.length;
+  for (const delivery of deliveries) {
+    const [published, replay] = await Promise.all([
+      owner.retryResultDelivery(child.id, delivery.id), workbench.retryResultDelivery(child.id, delivery.id),
+    ]);
+    assert.deepEqual(published, replay);
+    assert.deepEqual([published.status, published.attempts], ["published", 2]);
+  }
+  assert.equal(requests.length, beforeDelivery);
+  assert.equal(await (await observer.downloadArtifact(review.id)).text(), reviewedText);
   assert.deepEqual((await owner.listGroupMessages(group.id)).filter(({ authorKind }) => authorKind === "bot")
-    .map(({ authorId, runId }) => [authorId, runId]), [[editor.id, child.id]]);
+    .filter(({ source }) => source !== "artifact").map(({ authorId, runId }) => [authorId, runId]), [[editor.id, child.id]]);
+  assert.equal((await observer.listGroupMessages(group.id)).filter(({ source, artifacts }) =>
+    source === "artifact" && artifacts.some(({ id }) => id === review.id)).length, 1);
 
   const rejected = (await owner.postGroupMessage(group.id, {
     input: "Reject unauthorized handoff", mentionedBotIds: [scout.id], handoffBotId: editor.id,
@@ -196,12 +249,12 @@ test("Agent Core delegates named artifacts, retries the same child, and keeps un
   const none = await finish(rejected.id);
   assert.equal(none.error, "handoff_invalid");
   assert.equal(none.childRunId, null);
-  assert.deepEqual(await observer.listGroupArtifacts(group.id), []);
+  assert.deepEqual((await observer.listGroupArtifacts(group.id)).map(({ id }) => id), [review.id]);
   await owner.publishArtifact(chosen.id);
   await owner.publishArtifact(chosen.id);
   const publication = (await observer.listGroupMessages(group.id)).filter(({ source }) => source === "artifact");
-  assert.deepEqual(publication.map(({ artifacts }) => artifacts.map(({ id }) => id)), [[chosen.id]]);
-  assert.deepEqual((await observer.listGroupArtifacts(group.id)).map(({ id }) => id), [chosen.id]);
+  assert.deepEqual(publication.flatMap(({ artifacts }) => artifacts.map(({ id }) => id)).sort(), [review.id, chosen.id].sort());
+  assert.deepEqual((await observer.listGroupArtifacts(group.id)).map(({ id }) => id).sort(), [chosen.id, review.id].sort());
   const params = { input: "Check the reference", mentionedBotIds: [editor.id], artifactIds: [chosen.id] };
   await assert.rejects(owner.postGroupMessage(otherGroup.id, { ...params, mentionedBotIds: [] }, randomUUID()), { status: 404 });
   await assert.rejects(observer.postGroupMessage(group.id, { ...params, artifactIds: [omitted.id] }, randomUUID()), { status: 404 });
