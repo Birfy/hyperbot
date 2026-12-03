@@ -86,7 +86,7 @@ test("worker heartbeats keep a long step alive while a silent connection expires
   await assert.rejects(runtime.execute(request, target), { code: "worker_timeout" });
 });
 
-test("execution cancellation falls back to run cancellation when the Worker lacks the route", async (t) => {
+test("execution cancellation only falls back to run cancellation when allowed", async (t) => {
   const request = sample("minimal execution");
   const execution = "f7f1c61d-6e9a-4bdf-8c15-f0fdad71f348";
   const paths = [];
@@ -102,9 +102,11 @@ test("execution cancellation falls back to run cancellation when the Worker lack
   const runtime = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), "fixture-token");
   await assert.rejects(runtime.cancelExecution(request.runId, execution), /HTTP 409/);
   scopedStatus = 404;
+  await assert.rejects(runtime.cancelExecution(request.runId, execution, undefined, { executionOnly: true }), /HTTP 404/);
   await runtime.cancelExecution(request.runId, execution);
   const run = { protocol: 1, runId: request.runId };
   assert.deepEqual(paths, [
+    ["/internal/v1/cancel-execution", execution, run],
     ["/internal/v1/cancel-execution", execution, run],
     ["/internal/v1/cancel-execution", execution, run],
     ["/internal/v1/cancel", undefined, run],

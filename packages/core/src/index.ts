@@ -32,7 +32,7 @@ export interface AgentRuntime {
   resume?(runId: string, continuation: string, replies: WorkerToolReply[], target?: ExecutionTarget): Promise<ExecutionResult>;
   discard?(runId: string, continuation: string, workerId?: string): Promise<void>;
   cancel?(runId: string, workerId?: string): Promise<void>;
-  cancelExecution?(runId: string, executionId: string, workerId?: string): Promise<void>;
+  cancelExecution?(runId: string, executionId: string, workerId?: string, options?: { executionOnly?: boolean }): Promise<void>;
 }
 
 /** The original execution state is unavailable for resumption. */
