@@ -55,7 +55,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --settings dashboard/board-config.json \
             --output "$RUNNER_TEMP/hyperbot-dashboard"
           test -s "$RUNNER_TEMP/hyperbot-dashboard/index.html"
-          test -s "$RUNNER_TEMP/hyperbot-dashboard/data/snapshot.json"
+          jq -e '.sections.ci.data.lanes.lanes // [] | any(.key == "daily")' \
+            "$RUNNER_TEMP/hyperbot-dashboard/data/snapshot.json" > /dev/null
           install -m 644 dashboard-upstream/LICENSE "$RUNNER_TEMP/hyperbot-dashboard/LICENSE"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
