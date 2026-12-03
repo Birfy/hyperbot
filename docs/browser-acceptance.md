@@ -73,7 +73,7 @@ Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case r
 
 Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress in a research-only profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
 
-Official GAIA validation inherits a 64-iteration limit from `examples/web-research-extended-plugin.mjs`. Agent Core counts model decision rounds, including rounds that request several tools. The runner also enforces a 240-second deadline per question. Ordinary Bot runs use their existing Agent Core settings.
+Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. Each case waits for the run to finish or for cancellation. The GAIA research profile accepts additional search queries and pages throughout the run. Provider I/O timeouts, per-call payload sizes, and the CI runner's own lifetime still apply.
 
 ## Advanced browser benchmark
 

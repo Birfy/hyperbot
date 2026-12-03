@@ -4,10 +4,10 @@ const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const researchTools = new Set(["web_search", "fetch_webpage"]);
 const unavailable = new Set(["unavailable", "invalid_url", "missing_credentials"]);
 
-export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(240_000), { computer = false } = {}) {
+export async function awaitOfficialRun(client, id, signal, { computer = false } = {}) {
   try {
     while (true) {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       const run = await client.getRun(id, signal);
       if (terminal.has(run.state)) return run;
       if (!computer && run.state === "waiting_computer") throw new Error(run.state);
@@ -20,7 +20,7 @@ export async function awaitOfficialRun(client, id, signal = AbortSignal.timeout(
       await sleep(500, undefined, { signal });
     }
   } catch (error) {
-    if (signal.aborted) throw new Error("run_deadline", { cause: error });
+    if (signal?.aborted) throw new Error(signal.reason?.name === "TimeoutError" ? "run_deadline" : "run_cancelled", { cause: error });
     throw error;
   }
 }

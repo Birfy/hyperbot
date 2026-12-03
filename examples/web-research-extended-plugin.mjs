@@ -1,8 +1,6 @@
-import { nativeToolIterationsPlugin } from "../packages/agent-core/dist/index.js";
-import research from "./web-research-plugin.mjs";
+import { webResearchPlugin } from "./web-research-plugin.mjs";
 
 export default {
-  ...research,
+  ...webResearchPlugin({ searchQueries: Infinity, fetchedPages: Infinity }),
   id: "web-research-extended-example",
-  plugins: [...research.plugins, nativeToolIterationsPlugin(64)],
 };

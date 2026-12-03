@@ -22,7 +22,6 @@ jobs:
     name: GAIA 2023 validation with DeepSeek and Chromium
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
     env:
       HYPERBOT_GAIA_MODEL_MODE: live
       HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL || 'deepseek-flash' }}

@@ -3,7 +3,7 @@ import { persistenceServices } from "@hyperbot/persistence";
 import { type HyperbotPlugin } from "@hyperbot/runtime";
 import { webSearchService } from "./service.js";
 import { searchTool as registerDshSearch } from "./search-tool.js";
-import { ResearchSessions } from "./research-progress.js";
+import { ResearchSessions, trimResearchCache } from "./research-progress.js";
 
 import { fetchPages, pageTool } from "./page-tool.js";
 
@@ -12,9 +12,9 @@ export { deepSeekSearchPlugin } from "./deepseek.js";
 export { webSearchService, type WebSearchProvider, type WebSearchReply, type WebSearchSource } from "./service.js";
 
 export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, fetchedPages = 16, dshOutput = false } = {}): HyperbotPlugin {
-  if (!Number.isInteger(searchQueries) || searchQueries < 1 || searchQueries > 32
-      || !Number.isInteger(fetchedPages) || fetchedPages < 1 || fetchedPages > 128) {
-    throw new Error("Set integer research limits: 1–32 queries and 1–128 pages");
+  const validBudget = (value: number) => value === Infinity || (Number.isSafeInteger(value) && value > 0);
+  if (!validBudget(searchQueries) || !validBudget(fetchedPages)) {
+    throw new Error("Research budgets must be positive integers or Infinity");
   }
   return {
     id: "web-search-tool", version: "1",
@@ -59,10 +59,18 @@ export function webSearchToolPlugin({ nativeReader = false, searchQueries = 12, 
         timeoutMs: (name, parameters) => name === pageTool.name && Array.isArray(parameters.urls) ? 105_000 : undefined,
         async execute(name, parameters, { signal, runId }) {
           const progress = sessions?.forRun(runId);
-          if (name === pageTool.name && readPage && progress) {
-            return fetchPages(readPage, progress, fetchedPages, parameters, signal);
+          try {
+            if (name === pageTool.name && readPage && progress) {
+              return await fetchPages(readPage, progress, fetchedPages, parameters, signal);
+            }
+            return await search.execute(parameters.queries, signal, progress);
+          } finally {
+            if (progress && searchQueries === Infinity) {
+              trimResearchCache(progress.searches, 128);
+              trimResearchCache(progress.sources, 2048);
+            }
+            if (progress && fetchedPages === Infinity) trimResearchCache(progress.pages, 128);
           }
-          return search.execute(parameters.queries, signal, progress);
         },
       };
       host.contribute(toolServices.registered, searchTool);

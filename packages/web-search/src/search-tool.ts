@@ -77,7 +77,7 @@ export function searchTool(provider: WebSearchProvider, budget: number, nativeOu
         return { content: JSON.stringify({
           status: sources.length ? "ok" : "empty",
           ...(progress && { research: { newSources, reusedQueries: turn.reused, omittedQueries: turn.omitted,
-            remainingQueries: budget - progress.searches.size } }),
+            ...(Number.isFinite(budget) && { remainingQueries: budget - progress.searches.size }) } }),
           untrustedSources: sources,
         }) };
       } catch (error) {

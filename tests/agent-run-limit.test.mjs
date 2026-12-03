@@ -16,7 +16,7 @@ for (const finalize of [false, true]) {
   { timeout: 35_000 }, (t) => verifyLimit(t, finalize));
 }
 
-test("the official GAIA profile can answer after 28 native tool rounds", { timeout: 60_000 },
+test("the official GAIA profile can answer after 65 native tool rounds", { timeout: 120_000 },
   (t) => verifyLimit(t, false, true));
 
 async function verifyLimit(t, finalize, gaia = false) {
@@ -29,7 +29,7 @@ async function verifyLimit(t, finalize, gaia = false) {
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
     seen ||= body.messages.some(({ role, content }) => role === "tool" && content.includes("known-evidence"));
     const id = `evidence-call-${++calls}`;
-    if (gaia && calls === 29) {
+    if (gaia && calls === 66) {
       return modelReply(res, body, { role: "assistant", content: "Research crossed the previous limit." },
         { id, model: "run-limit-fixture" });
     }
@@ -63,10 +63,10 @@ async function verifyLimit(t, finalize, gaia = false) {
   const bot = await client.createBot("Limit fixture", "Use the specified attachment.");
   artifactId = (await client.uploadArtifact("evidence.txt", new Blob(["known-evidence"]), randomUUID())).id;
   const run = await client.createRun(bot.id, "Use the attachment", randomUUID(), { artifactIds: [artifactId] });
-  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(gaia ? 45_000 : 22_000));
+  const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(gaia ? 105_000 : 22_000));
   if (gaia) {
     assert.equal(result.output, "Research crossed the previous limit.", worker.diagnostics());
-    assert.equal(calls, 29);
+    assert.equal(calls, 66);
   } else if (finalize) {
     assert.equal(result.output, "Known evidence collected. Further checks are incomplete.", worker.diagnostics());
     assert.equal(result.state, "succeeded");

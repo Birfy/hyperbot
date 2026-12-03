@@ -20,7 +20,7 @@ import { createChatApp } from "../dist/server.js";
 
 const root = resolve(process.env.HYPERBOT_GAIA_OFFICIAL_DIR || "test-results/gaia-official");
 process.env.HYPERBOT_BROWSER_RECORDINGS = join(root, "browser");
-async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, dbPath, computer }) {
+async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, dbPath, computer, signal }) {
   let recording;
   const result = { id: entry.id, level: entry.level, state: "harness_error", answer: null, attachment: Boolean(entry.file) };
   const started = Date.now();
@@ -56,7 +56,7 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
     assert.equal(runs.length, 1, "unexpected_dispatch_count");
     result.runId = runs[0].id;
     stage = "wait_for_run";
-    const run = await awaitOfficialRun(client, result.runId, undefined, { computer });
+    const run = await awaitOfficialRun(client, result.runId, signal, { computer });
     result.state = run.state;
     result.answer = run.output;
     result.error = run.error;
@@ -94,7 +94,7 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
   return result;
 }
 
-test("official GAIA 2023 validation set through Hyperbot and Chromium", { timeout: 5_400_000 }, async (t) => {
+test("official GAIA 2023 validation set through Hyperbot and Chromium", async (t) => {
   assert.equal(process.env.HYPERBOT_GAIA_MODEL_MODE, "live");
   const model = {
     name: process.env.HYPERBOT_GAIA_MODEL?.trim() || "deepseek-flash",
@@ -171,10 +171,11 @@ test("official GAIA 2023 validation set through Hyperbot and Chromium", { timeou
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, selected.length) }, async () => {
     for (let entry; (entry = selected[cursor++]);) {
+      t.signal.throwIfAborted();
       const exists = await stat(join(root, "outcomes", `${entry.id}.json`)).then(() => true, () => false);
       if (exists && process.env.HYPERBOT_GAIA_OFFICIAL_RESUME === "1") continue;
       const owner = computer ? await client.createBot("GAIA evaluator", instructions, { enabledTools }) : bot;
-      const result = await recordCase({ entry, client, botId: owner.id, browser, chatUrl, accessKey, dbPath, computer });
+      const result = await recordCase({ entry, client, botId: owner.id, browser, chatUrl, accessKey, dbPath, computer, signal: t.signal });
       if (computer) {
         const desktop = await client.botComputer(owner.id);
         const name = desktopContainerName(desktop.id);
