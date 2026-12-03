@@ -199,10 +199,11 @@ export function acceptanceModel(env = process.env) {
   if (mode === "fixture") return { mode, name: "gaia100" };
   const name = env.HYPERBOT_GAIA_MODEL?.trim() || "deepseek-flash";
   const url = URL.parse(env.HYPERBOT_GAIA_MODEL_URL?.trim() || "https://api.deepseek.com");
-  const key = env.HYPERBOT_GAIA_MODEL_KEY?.trim();
-  assert(key, "Set HYPERBOT_GAIA_MODEL_KEY for the live browser model");
   assert(url?.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash,
     "Use an HTTPS inference base URL without embedded credentials, query or fragment");
+  const official = url.origin === "https://api.deepseek.com" && /^\/(?:v1\/?)?$/.test(url.pathname);
+  const key = (official ? env.DEEPSEEK_API_KEY?.trim() : undefined) || env.HYPERBOT_GAIA_MODEL_KEY?.trim();
+  assert(key, official ? "Set DEEPSEEK_API_KEY for the official DeepSeek API" : "Set HYPERBOT_GAIA_MODEL_KEY for the configured live browser model");
   return { mode, name, url, key };
 }
 

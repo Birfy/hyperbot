@@ -26,7 +26,7 @@ import { FileArtifactStore } from "../../packages/persistence/dist/artifacts.js"
 import { KeywordMemories, RecentTurns } from "../../packages/core/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply } from "../support/openai.mjs";
-import { activeGithubTrigger, composioSettings, forwardModelArts, githubAcceptanceToken, modelArtsSettings,
+import { activeGithubTrigger, composioSettings, forwardDeepSeek, githubAcceptanceToken, deepSeekSettings,
   receiveGithubCommit } from "../support/live-dependencies.mjs";
 import { start } from "../support/process.mjs";
 import { distribution, writePerformanceReport } from "../support/performance.mjs";
@@ -551,14 +551,14 @@ test("two real Linux desktops isolate files and login through host restart, slee
   diagnostics.stage("complete");
 });
 
-test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing through two desktops"
-  : liveConnectorRead ? "Huawei Cloud and read-only Composio deliver a reviewed briefing from a signed fixture event through two desktops"
-  : liveModel ? "Huawei Cloud and a signed fixture event deliver a reviewed briefing through two desktops"
+test(liveBriefing ? "DeepSeek and Composio deliver a reviewed briefing through two desktops"
+  : liveConnectorRead ? "DeepSeek and read-only Composio deliver a reviewed briefing from a signed fixture event through two desktops"
+  : liveModel ? "DeepSeek and a signed fixture event deliver a reviewed briefing through two desktops"
     : "signed connector, weekday schedule and Webhook deliver a reviewed group briefing through Agent Core and two desktops",
   { timeout: liveModel ? 900_000 : 150_000 }, async (t) => {
   const diagnostics = desktopDiagnostics(t, groupReportName);
   const startedAt = performance.now();
-  const cloud = liveModel ? modelArtsSettings() : undefined;
+  const cloud = liveModel ? deepSeekSettings() : undefined;
   const connection = liveBriefing || liveConnectorRead ? composioSettings() : undefined;
   const repository = connection?.repository ?? { owner: "fixture-owner", repo: "morning-report" };
   const pushToken = liveBriefing ? githubAcceptanceToken(repository, githubEnvironment) : undefined;
@@ -614,7 +614,7 @@ test(liveBriefing ? "Huawei Cloud and Composio deliver a reviewed briefing throu
     }
     requests.push(body);
     if (cloud) {
-      if (await forwardModelArts(cloud, request, response, raw, body)) forwardedCompletions += 1;
+      if (await forwardDeepSeek(cloud, request, response, raw, body)) forwardedCompletions += 1;
       return;
     }
     const tools = new Set(body.tools?.map(({ function: tool }) => tool.name));

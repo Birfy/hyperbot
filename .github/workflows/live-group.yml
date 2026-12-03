@@ -3,7 +3,7 @@ name: Hyperbot live group acceptance
 on:
   workflow_call:
     secrets:
-      HYPERBOT_MODEL_KEY:
+      DEEPSEEK_API_KEY:
         required: false
       HYPERBOT_COMPOSIO_API_KEY:
         required: false
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   group-briefing:
-    name: Huawei Cloud, Composio and two Bot desktops
+    name: DeepSeek, Composio and two Bot desktops
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     environment: live-acceptance
@@ -41,9 +41,7 @@ jobs:
         env: &live_group_env
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_LIVE_GROUP_ACCEPTANCE: "1"
-          HYPERBOT_MODEL: ${{ vars.HYPERBOT_MODEL }}
-          HYPERBOT_MODEL_URL: ${{ vars.HYPERBOT_MODEL_URL }}
-          HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
           HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID }}
           HYPERBOT_COMPOSIO_LIVE_USER_ID: ${{ vars.HYPERBOT_COMPOSIO_LIVE_USER_ID }}
@@ -58,7 +56,7 @@ jobs:
       - name: Run the group briefing from a real test-repository commit
         env: *live_group_env
         run: |
-          node --test --test-name-pattern='^Huawei Cloud and Composio' \
+          node --test --test-name-pattern='^DeepSeek and Composio' \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=live-group-results.xml tests/live/desktops.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

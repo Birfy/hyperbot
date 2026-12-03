@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { modelArtsSettings } from "../support/live-dependencies.mjs";
+import { deepSeekSettings } from "../support/live-dependencies.mjs";
 import { modelReply } from "../support/openai.mjs";
 import { start, stop } from "../support/process.mjs";
 
@@ -28,7 +28,7 @@ test("a deployed minimal profile runs Agent Core without desktop, connector, or 
   let settings, model;
   if (live) {
     if (existsSync(".env")) process.loadEnvFile();
-    settings = modelArtsSettings();
+    settings = deepSeekSettings();
   } else {
     model = createServer(async (request, response) => {
       const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
