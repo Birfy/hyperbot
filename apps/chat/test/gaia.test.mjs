@@ -124,7 +124,8 @@ test("Composio Gmail in Chromium requires a verified callback and an explicit on
   const [connection] = await client.listConnections();
   assert.deepEqual(await client.listConnectionGrants(connection.id), []);
   await assert.rejects(client.resolveAction(action.id, { decision: "search_gmail", connectionId: connection.id }), { status: 409 });
-  assert.equal((await client.getRun(action.runId)).state, "succeeded");
+  const completed = await client.waitForRun(action.runId, undefined, AbortSignal.timeout(12_000));
+  assert.equal(completed.state, "succeeded", completed.error);
   await page.reload();
   await page.getByText(setup.reference, { exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, originalChat);
