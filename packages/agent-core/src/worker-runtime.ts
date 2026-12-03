@@ -253,9 +253,9 @@ export class WorkerRuntime implements AgentCoreRuntime {
     await this.checkCancellation(response, runId);
   }
 
-  async cancelExecution(runId: string, executionId: string, workerId?: string): Promise<void> {
+  async cancelExecution(runId: string, executionId: string, workerId?: string, { executionOnly = false } = {}): Promise<void> {
     const response = await this.send("cancel-execution", { protocol: 1, runId }, workerId, executionId);
-    if (response.status === 404) {
+    if (response.status === 404 && !executionOnly) {
       await response.body?.cancel();
       return this.cancel(runId, workerId);
     }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { modelReply } from "./support/openai.mjs";
+import { modelReply, startModelStream } from "./support/openai.mjs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -23,7 +23,7 @@ const workerToken = "recovery-worker-token-for-ci";
 const ownerToken = "recovery-owner-token-for-ci";
 const python = process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python";
 
-async function fixtureModel(t, paused = [], approvals = [], reply = "Completed") {
+async function fixtureModel(t, { paused = [], approvals = [], preview } = {}) {
   const requests = [];
   const outstanding = new Set();
   const server = createServer(async (request, response) => {
@@ -40,8 +40,13 @@ async function fixtureModel(t, paused = [], approvals = [], reply = "Completed")
       outstanding.delete(response);
       if (head.state !== "replied") head.state = "disconnected";
     });
-    if (paused.includes(input)) return;
-    let message = { role: "assistant", content: reply };
+    if (paused.includes(input)) {
+      if (preview && body.stream) {
+        startModelStream(response, { id: `chatcmpl-${requests.length}`, model: "recovery-fixture" }).write({ content: preview });
+      }
+      return;
+    }
+    let message = { role: "assistant", content: "Completed" };
     if (approvals.includes(input) && !messages.some(({ role }) => role === "tool")) {
       message = { role: "assistant", content: null, tool_calls: [{
         id: "action_write", type: "function", function: { name: "record_approved_write", arguments: "{}" },
@@ -185,7 +190,7 @@ test("a graceful host shutdown before dispatch reclaims the same persisted run",
   (t) => verifyUndispatchedRecovery(t, "SIGTERM"));
 
 test("graceful host shutdown stops the current Worker execution and retains queued work", { timeout: 30_000 }, async (t) => {
-  const model = await fixtureModel(t, ["Model waiting at shutdown"]);
+  const model = await fixtureModel(t, { paused: ["Model waiting at shutdown"] });
   const worker = await startWorker(t, model);
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-host-shutdown-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -216,8 +221,71 @@ test("graceful host shutdown stops the current Worker execution and retains queu
   assert.equal(model.requests.filter(({ input }) => input === queued.input).length, 1);
 });
 
+test("a host crash during streaming clears the preview and replays the terminal result once", { timeout: 40_000 }, async (t) => {
+  const input = "Write the initial preview";
+  const preview = "Partial answer 📦";
+  const model = await fixtureModel(t, { paused: [input], preview });
+  const worker = await startWorker(t, model);
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-stream-recovery-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const launch = () => start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_API_TOKEN: ownerToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: join(folder, "hyperbot.sqlite"), HYPERBOT_PORT: "0", HYPERBOT_MAX_ACTIVE_RUNS: "1",
+    HYPERBOT_PROFILE: "application", HYPERBOT_COMPOSIO_API_KEY: "", HYPERBOT_COMPOSIO_TOOLKITS: "",
+  }, "Hyperbot API listening at ");
+  const initial = await launch();
+  const before = new HyperbotClient(initial.address, ownerToken);
+  const outsiderApp = await before.createApplication("Other workbench", ["bots"]);
+  const outsiderUser = await before.createUser("Other user");
+  const outsiderToken = await before.issueAppCredential(outsiderApp.id, outsiderUser.id);
+  const bot = await before.createBot("Reporter", "Follow the task.");
+  const conversation = await before.createConversation(bot.id);
+  const key = randomUUID();
+  const active = await before.sendMessage(conversation.id, input, key);
+  const signal = AbortSignal.timeout(18_000);
+  let cursor;
+  for await (const event of before.events(active.id, 0, signal)) {
+    if (event.type !== "run.output_changed") continue;
+    assert.deepEqual(event.change, { revision: 1, delta: preview });
+    cursor = event.id;
+    break;
+  }
+  assert(cursor, "The client observed a committed preview before the crash");
+  assert.equal((await before.getRun(active.id)).outputPreview, preview);
+  const queuedInput = "Finish the next report";
+  const queued = await before.sendMessage(conversation.id, queuedInput, randomUUID());
+  assert.equal((await before.getRun(queued.id)).state, "queued");
+
+  const exited = once(initial.child, "exit", { signal });
+  initial.child.kill("SIGKILL");
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+  const recovered = await launch();
+  const upstream = await model.waitFor(input);
+  await waitUntil(() => upstream.state === "disconnected", "the old model stream to close");
+  const after = new HyperbotClient(recovered.address, ownerToken);
+  const outsider = new HyperbotClient(recovered.address, outsiderToken);
+  await assert.rejects(outsider.events(active.id, cursor, signal).next(), { status: 404 });
+  const replay = await Array.fromAsync(after.events(active.id, cursor, signal));
+  assert.deepEqual(replay.map((event) => [event.type, event.change ?? event.state]), [
+    ["run.output_changed", { revision: 2, delta: null }],
+    ["run.state_changed", "interrupted"],
+  ]);
+  assert(replay[0].id > cursor && replay[1].id > replay[0].id);
+  assert.deepEqual(await Array.fromAsync(after.events(active.id, replay[1].id, signal)), []);
+  const interrupted = await after.getRun(active.id);
+  assert.deepEqual([interrupted.error, interrupted.output, interrupted.outputPreview, interrupted.outputRevision],
+    ["host_restarted", null, null, 2]);
+  assert.equal((await after.sendMessage(conversation.id, input, key)).id, active.id);
+  const finished = await done(after, queued.id);
+  assert.deepEqual([finished.state, finished.output], ["succeeded", "Completed"]);
+  const replies = (await after.conversationMessages(conversation.id)).filter(({ authorKind }) => authorKind === "bot");
+  assert.deepEqual(replies.map(({ runId, text }) => [runId, text]), [[queued.id, "Completed"]]);
+  assert.deepEqual(model.requests.map(({ input }) => input), [input, queuedInput]);
+});
+
 test("a Worker crash preserves durable approvals and a missing checkpoint blocks side effects", { timeout: 55_000 }, async (t) => {
-  const model = await fixtureModel(t, ["In-flight run"], ["Old approval", "Unanswered", "Missing continuation", "Fresh approval"]);
+  const model = await fixtureModel(t, { paused: ["In-flight run"],
+    approvals: ["Old approval", "Unanswered", "Missing continuation", "Fresh approval"] });
   const worker = await startWorker(t, model);
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
   const initialWorker = await runtime.workerId();
@@ -300,7 +368,7 @@ test("a Worker crash preserves durable approvals and a missing checkpoint blocks
 });
 
 test("Worker deduplicates execution IDs and keeps scoped cancellation separate from a newer attempt", { timeout: 35_000 }, async (t) => {
-  const model = await fixtureModel(t, ["New execution"], ["Park before cancellation"]);
+  const model = await fixtureModel(t, { paused: ["New execution"], approvals: ["Park before cancellation"] });
   const worker = await startWorker(t, model);
   const origin = new URL(worker.address);
   const runtime = new WorkerRuntime(origin, workerToken);
@@ -397,7 +465,7 @@ test("Worker deduplicates execution IDs and keeps scoped cancellation separate f
 
 test("caller timeout stops one execution and lets automation retry on the same Worker", { timeout: 45_000 }, async (t) => {
   const paused = [];
-  const model = await fixtureModel(t, paused);
+  const model = await fixtureModel(t, { paused });
   const worker = await startWorker(t, model);
   const mode = "PersistentAgent";
   const diagnostics = [];
@@ -439,7 +507,7 @@ test("revoking an approval or a running automation lets it retry on the same Wor
   const instruction = "Run the tool after authorization is restored";
   const activeInput = "Finish after group access is restored";
   const paused = [activeInput];
-  const model = await fixtureModel(t, paused, [instruction]);
+  const model = await fixtureModel(t, { paused, approvals: [instruction] });
   const worker = await startWorker(t, model);
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
   const blanketCancellation = t.mock.method(runtime, "cancel");

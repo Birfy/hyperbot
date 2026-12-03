@@ -1723,33 +1723,42 @@ export class Store implements MemoryStore {
   }
 
   interruptStaleRuns(persistentAgent = false,
-                     continuationAvailable?: (run: Run, pause: ToolPause, snapshot: NativeAgentSnapshot) => ContinuationCompatibility): void {
-    this.db.transaction(() => {
+                     continuationAvailable?: (run: Run, pause: ToolPause, snapshot: NativeAgentSnapshot) => ContinuationCompatibility,
+                     onAbandonedExecution?: (runId: string, executionId: string, workerId?: string) => void): void {
+    const abandoned = this.db.transaction(() => {
+      const abandoned: { runId: string; executionId: string; workerId: string | null }[] = [];
       const stale = this.db.all<RunRecord>(`
         SELECT ${runColumns}, ${executionColumns} FROM runs WHERE state = 'running'
         AND NOT ${hasHandoffChild}
       `);
       for (const run of stale) {
-        const lease = this.db.get<{ id: string }>("SELECT id FROM run_leases WHERE run_id = ?", run.id);
+        const lease = this.db.get<{ id: string; workerId: string | null; undispatched: number }>(`
+          SELECT l.id, l.worker_id AS workerId, u.lease_id IS NOT NULL AS undispatched
+          FROM run_leases l LEFT JOIN undispatched_run_leases u ON u.lease_id = l.id WHERE l.run_id = ?
+        `, run.id);
+        const interrupt = (code: string) => {
+          this.settle(run, "interrupted", null, code);
+          if (lease && !lease.undispatched) abandoned.push({ runId: run.id, executionId: lease.id, workerId: lease.workerId });
+        };
         const output = lease && this.authorized(run) ? this.agentState.completedReply(run, lease.id) : undefined;
         const disabled = this.blockedExecution(run);
         if (output && (!disabled || !run.handoffBotId)) { this.conclude(run, "succeeded", output, null); continue; }
-        if (this.tools.hasExecutingCalls(run.id)) { this.settle(run, "interrupted", null, "tool_outcome_unknown"); continue; }
-        if (disabled) { this.settle(run, "interrupted", null, disabledRunCode(disabled)); continue; }
+        if (this.tools.hasExecutingCalls(run.id)) { interrupt("tool_outcome_unknown"); continue; }
+        if (disabled) { interrupt(disabledRunCode(disabled)); continue; }
         const pause = this.tools.pause(run.id);
         const snapshot = persistentAgent && pause?.nativeExecutionId ? this.nativeAgentSnapshot(run) : undefined;
         if (snapshot && pause?.nativeExecutionId && pause.expiresAt > Date.now() && this.authorized(run)
           && this.agentState.hasPause(run, pause.nativeExecutionId)) {
           const compatible = continuationAvailable?.(run, pause, snapshot) ?? true;
           if (compatible === true) continue;
-          this.settle(run, "interrupted", null, compatible || "continuation_unavailable");
+          interrupt(compatible || "continuation_unavailable");
           continue;
         }
-        if (!pause && lease && this.db.get("SELECT 1 FROM undispatched_run_leases WHERE lease_id = ?", lease.id)) {
+        if (!pause && lease?.undispatched) {
           this.requeueClaim(run.id, lease.id);
           continue;
         }
-        this.settle(run, "interrupted", null, "host_restarted");
+        interrupt("host_restarted");
       }
       if (!this.features.enabled("bot-handoff") || !this.features.enabled("app-connections")) {
         const queued = this.db.all<RunRecord>(`SELECT ${runColumns}, ${executionColumns} FROM runs
@@ -1760,7 +1769,9 @@ export class Store implements MemoryStore {
         }
       }
       this.db.prepare("DELETE FROM run_leases").run();
+      return abandoned;
     });
+    for (const { runId, executionId, workerId } of abandoned) onAbandonedExecution?.(runId, executionId, workerId ?? undefined);
   }
 
   private runRecord(id: string): RunRecord | undefined {

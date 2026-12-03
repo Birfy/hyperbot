@@ -106,6 +106,7 @@ export class Queue {
 
   start(computers?: Pick<ComputerService, "available" | "compatible">, desktopBinding: string | null = null): void {
     if (this.stopping || this.wakeTimer) return;
+    const cancelExecution = this.runtime.cancelExecution?.bind(this.runtime);
     this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds }) => {
       if (request.steeringRevision && !this.steeringPolicyMatches(run, request.steeringRevision)) return "steering_unavailable";
       if (!this.runHooksAvailable(run, request.runHooks)) return "run_hooks_changed";
@@ -130,7 +131,9 @@ export class Queue {
           && enabled.has(call.name) && call.binding === desktopBinding && this.desktopTools.definitions().some((definition) =>
             sameToolContract(original.get(call.name), definition) && definition.version === call.version
             && (call.effect === null || definition.effect === call.effect))));
-    });
+    }, cancelExecution && ((runId, executionId, workerId) => {
+      this.stopWorker(runId, () => cancelExecution(runId, executionId, workerId, { executionOnly: true }));
+    }));
     this.wakeTimer = setInterval(() => this.wake(), 5_000).unref();
     this.wake();
   }
