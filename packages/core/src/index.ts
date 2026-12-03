@@ -18,6 +18,7 @@ export interface ExecutionTarget {
   workerId?: string;
   signal?: AbortSignal;
   nativeResume?: NativeToolResume;
+  onReceiptRecovery?(startedMs: number, finishedMs: number): void;
   onOutput?(text: string, phase?: "opening"): void;
 }
 

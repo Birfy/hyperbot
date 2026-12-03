@@ -23,6 +23,7 @@ const REQUEST_SCHEMA = {
   continuation: "Continuation",
   cancel: "RunRequest",
   "cancel-execution": "RunRequest",
+  "execution-receipt": "RunRequest",
 } as const;
 
 type WorkerRoute = keyof typeof REQUEST_SCHEMA;
@@ -295,22 +296,42 @@ export class WorkerRuntime implements AgentCoreRuntime {
     const idle = new AbortController();
     const timer = setTimeout(() => idle.abort(new DOMException("Worker stream idle", "TimeoutError")), this.streamIdleMs);
     const signal = target?.signal ? AbortSignal.any([target.signal, idle.signal]) : idle.signal;
+    const read = (response: Response, output?: ExecutionTarget["onOutput"]) => this.stepResponse(response, () => timer.refresh(), output);
     try {
-      const response = await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput, signal);
-      timer.refresh();
-      await this.check(response);
-      const result: unknown = response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
-        ? await this.readStream(response, () => timer.refresh(), target?.onOutput)
-        : await response.json().catch((error: unknown) => {
-          if (error instanceof SyntaxError) throw error;
-          throw new WorkerInterrupted(transportCode(error), error);
-        });
+      let result: unknown;
+      try {
+        result = await read(await this.send(path, request, target?.workerId, target?.executionId, !!target?.onOutput, signal), target?.onOutput);
+      } catch (error) {
+        if (!(error instanceof WorkerInterrupted) || error.code !== "worker_disconnected" || signal.aborted
+            || !target?.executionId || !target.workerId) throw error;
+        // Reattach only to the same worker's already accepted step. This endpoint cannot dispatch work.
+        const startedMs = Date.now();
+        const receipt = await this.send("execution-receipt", { protocol: 1, runId: request.runId },
+          target.workerId, target.executionId, false, signal).finally(() => target.onReceiptRecovery?.(startedMs, Date.now()));
+        if (!receipt.ok) {
+          await receipt.body?.cancel();
+          throw error;
+        }
+        // The worker replays its preview from offset zero. The terminal result already contains the full answer.
+        result = await read(receipt);
+      }
       if ((isWorkerMessage("WorkerAnswer", result) || isWorkerMessage("WorkerPause", result))
         && result.runId === request.runId) return result;
       throw new Error("Invalid Worker result");
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async stepResponse(response: Response, activity: () => void, onOutput?: ExecutionTarget["onOutput"]): Promise<unknown> {
+    activity();
+    await this.check(response);
+    return response.headers.get("content-type")?.split(";", 1)[0]?.trim() === WORKER_STREAM
+      ? await this.readStream(response, activity, onOutput)
+      : await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) throw error;
+        throw new WorkerInterrupted(transportCode(error), error);
+      });
   }
 
   private async readStream(response: Response, activity: () => void, onOutput?: ExecutionTarget["onOutput"]): Promise<unknown> {
@@ -354,7 +375,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     workerId?: string, executionId?: string, streaming = false, signal?: AbortSignal): Promise<Response> {
     if (!isWorkerMessage(REQUEST_SCHEMA[path], body)) throw new Error(`Invalid Worker ${path} request`);
     const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${this.token}` });
-    const isStep = path === "execute" || path === "resume";
+    const isStep = path === "execute" || path === "resume" || path === "execution-receipt";
     if (isStep) {
       headers.set("accept", WORKER_STREAM);
       headers.set("x-hyperbot-stream-mode", streaming ? "progress" : "result");

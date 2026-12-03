@@ -280,6 +280,7 @@ export class Queue {
     let replacePreview = !!pause;
     const target: ExecutionTarget = {
       executionId: run.leaseId, workerId: run.workerId, signal,
+      onReceiptRecovery: (start, end) => this.store.recordWorkerReconnect(run.id, run.leaseId, start, end),
       onOutput: (text, phase) => {
         if (signal.aborted) return;
         this.store.appendRunOutput(run, text, phase ?? (replacePreview ? "replace" : undefined));

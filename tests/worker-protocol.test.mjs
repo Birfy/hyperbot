@@ -110,3 +110,28 @@ test("execution cancellation falls back to run cancellation when the Worker lack
     ["/internal/v1/cancel", undefined, run],
   ]);
 });
+
+test("a broken step stream reattaches to the accepted execution without repeating preview or dispatch", async t => {
+  const request = sample("minimal execution");
+  const answer = { ...sample("completed result"), runId: request.runId };
+  const names = [], chunks = [], timings = [];
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) { /* drain body */ }
+    names.push(req.url);
+    assert.equal(req.headers["x-hyperbot-worker-id"], "worker");
+    assert.equal(req.headers["x-hyperbot-execution-id"], "step");
+    res.writeHead(200, { "content-type": "application/x-ndjson" });
+    res.write(JSON.stringify({ type: "output", text: "partial" }) + "\n");
+    if (req.url.endsWith("receipt")) res.write(JSON.stringify({ type: "result", ...answer }) + "\n");
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const runtime = new WorkerRuntime(new URL("http://127.0.0.1:" + server.address().port), "test");
+  const result = await runtime.execute(request, { workerId: "worker", executionId: "step",
+    onOutput: text => chunks.push(text), onReceiptRecovery: (start, end) => timings.push(end - start) });
+  assert.deepEqual(result, answer);
+  assert.deepEqual(names, ["/internal/v1/execute", "/internal/v1/execution-receipt"]);
+  assert.deepEqual(chunks, ["partial"]);
+  assert.equal(timings.length, 1);
+});

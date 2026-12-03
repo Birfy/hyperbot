@@ -78,6 +78,7 @@ async function recordCase({ entry, client, botId, browser, chatUrl, accessKey, d
         const db = new DatabaseSync(dbPath, { readOnly: true });
         try {
           const receipts = db.prepare("SELECT name, status, content FROM tool_calls WHERE run_id = ? ORDER BY rowid").all(result.runId);
+          result.timings = db.prepare("SELECT kind, step_id, started_ms, finished_ms FROM step_timing WHERE run_id = ? ORDER BY started_ms").all(result.runId);
           result.tools = receipts.map(({ name, status }) => ({ name, status }));
           result.evidence = evidenceOutcomes(result, receipts);
         } finally { db.close(); }

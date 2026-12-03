@@ -185,6 +185,11 @@ class JiuwenRuntime:
             if len(models) >= 128:
                 break
 
+    async def execution_receipt(self, run_id, execution_id):
+        await self.prune()
+        receipt = self.receipts.get(execution_id)
+        return receipt if receipt and receipt.run_id == run_id else None
+
     async def begin_step(self, request: RunRequest, handler, execution_id: str | None, fingerprint: bytes, streaming: bool):
         await self.prune()
         run_id = request.runId
@@ -460,6 +465,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             "/internal/v1/mcp-call": (McpCallRequest, None),
             "/internal/v1/mcp-discover-resources": (McpResourceDiscoverRequest, None),
             "/internal/v1/mcp-read-resource": (McpResourceReadRequest, None),
+            "/internal/v1/execution-receipt": (RunRequest, None),
             "/internal/v1/resume": (ResumeRequest, self.runtime.resume),
             "/internal/v1/continuation": (Continuation, self.runtime.validate_continuation),
             "/internal/v1/cancel": (RunRequest, self.runtime.cancel),
@@ -492,6 +498,16 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         try:
             is_step = self.path in {"/internal/v1/execute", "/internal/v1/resume"}
+            if self.path == "/internal/v1/execution-receipt":
+                if not execution_id or not worker_id:
+                    self.send_error_reply(400, "missing_execution_binding")
+                    return
+                receipt = self.await_worker(self.runtime.execution_receipt(request.runId, execution_id), 2)
+                if receipt is None:
+                    self.send_error_reply(404, "receipt_unavailable")
+                    return
+                self.send_stream(receipt, request.runId, execution_id, heartbeat=True)
+                return
             if isinstance(request, CompactContextRequest):
                 from context_compaction import PROCESSOR, compact_history
                 native = compact_history(request, self.runtime.selected_name(request.model), self.runtime.api_base, self.runtime.api_key)
