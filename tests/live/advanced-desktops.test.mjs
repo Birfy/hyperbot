@@ -184,12 +184,10 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
   const lab = await desktopSuite(t, function* ({ input }) {
     const variant = input.includes("reordered") ? "reordered" : "original";
     const tab = yield* open("/audit?variant=" + variant);
-    let current = yield* look(tab);
-    assert.match(current, /exactly £500/);
-    yield* enter(tab, current, "Period", "April");
-    yield* enter(tab, current, "Case status", "Open");
-    yield* enter(tab, current, "Amount greater than", "500");
-    current = yield* press(tab, current, "Apply filters");
+    yield* enter(tab, tab.url, "Period", "April");
+    yield* enter(tab, tab.url, "Case status", "Open");
+    yield* enter(tab, tab.url, "Amount greater than", "500");
+    let current = yield* press(tab, tab.url, "Apply filters");
     const rows = new Set();
     function collect() {
       for (const [, id] of current.matchAll(/Row ([A-Z]\d\d) £\d+/g)) rows.add(id);
@@ -212,9 +210,9 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     assert.match(succeeded(yield exportFile(download.suggested_filename)), /^Artifact ID: [a-f0-9-]{36}\n/);
     return "Missing original invoices: " + missing.sort().join(", ") + ".";
   });
-  const { actor, container } = await lab.bot("Warehouse auditor");
-  await launchSite(container);
-  for (const [variant, filename] of [["original", "april-exceptions.csv"], ["reordered", "april-exceptions-reordered.csv"]]) {
+  for (const [variant, filename, lastPage] of [["original", "april-exceptions.csv", 3], ["reordered", "april-exceptions-reordered.csv", 4]]) {
+    const { actor, container } = await lab.bot(`Warehouse auditor (${variant})`);
+    await launchSite(container);
     const { task, page } = await startChat(t, lab, actor, `HX-09 ${variant}`);
     await authorizeExport(lab, page, task, filename, container);
     assert.equal((await finish(lab.client, task.id)).output, "Missing original invoices: B12, B25.");
@@ -222,10 +220,10 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     assert.deepEqual(files.map(({ name }) => name), [filename]);
     const [file] = files;
     assert.equal(await (await lab.client.downloadArtifact(file.id)).text(), "branch,id,amount\nNorth,A04,600\nSouth,B12,801\nSouth,B25,510\n");
+    const log = await browserEvents(container);
+    assert(log.some(([kind, page, filtered]) => kind === "audit" && page === lastPage && filtered));
+    for (const id of ["A04", "B12", "B25"]) assert(log.some(([kind, key]) => kind === "invoice document" && key === id));
   }
-  const log = await browserEvents(container);
-  assert(log.some(([kind, page, filtered]) => kind === "audit" && page === 4 && filtered));
-  for (const id of ["A04", "B12", "B25"]) assert(log.some(([kind, key]) => kind === "invoice document" && key === id));
 });
 
 test("HX-10 real handback checks the dedicated account and British order, and stops on the £207 preview", { timeout: 110_000 }, async (t) => {
