@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { forwardModelArts, githubAcceptanceToken, modelArtsSettings, realtimeSubscription, receiveGithubCommit,
+import { forwardDeepSeek, githubAcceptanceToken, deepSeekSettings, realtimeSubscription, receiveGithubCommit,
   verifyLiveGroupSetup } from "./support/live-dependencies.mjs";
 
 async function listen(t, handler) {
@@ -11,14 +11,14 @@ async function listen(t, handler) {
   return new URL(`http://127.0.0.1:${server.address().port}`);
 }
 
-test("the exact DeepSeek version needs its configured ModelArts endpoint", () => {
-  const env = { HYPERBOT_MODEL: "deepseek-v4-flash", HYPERBOT_MODEL_KEY: "fixture" };
-  assert.throws(() => modelArtsSettings(env), /HYPERBOT_MODEL_URL/);
-  assert.throws(() => modelArtsSettings({ ...env, HYPERBOT_MODEL_URL: "http://model.example/v2/infer/tool-use/v1" }), /HTTPS/);
-  const settings = modelArtsSettings({ ...env, HYPERBOT_MODEL_URL: "https://model.example/v2/infer/tool-use/v1/" });
-  assert.equal(settings.model, env.HYPERBOT_MODEL);
-  assert.equal(settings.endpointType, "modelarts-online");
-  assert.equal(settings.url.pathname, "/v2/infer/tool-use/v1");
+test("live model settings always use official DeepSeek, even with separate worker settings", () => {
+  const env = { HYPERBOT_MODEL_KEY: "other-key", HYPERBOT_MODEL_URL: "https://model.example/v1" };
+  assert.throws(() => deepSeekSettings(env), /DEEPSEEK_API_KEY/);
+  const settings = deepSeekSettings({ ...env, DEEPSEEK_API_KEY: "fixture" });
+  assert.equal(settings.model, "deepseek-flash");
+  assert.equal(settings.key, "fixture");
+  assert.equal(settings.url.href, "https://api.deepseek.com/");
+  assert.equal(deepSeekSettings({ DEEPSEEK_API_KEY: "fixture", DEEPSEEK_MODEL: "deepseek-v4-pro" }).model, "deepseek-v4-pro");
 });
 
 test("the live model relay preserves the requested model, tool schema and upstream stream", async (t) => {
@@ -31,12 +31,12 @@ test("the live model relay preserves the requested model, tool schema and upstre
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end(stream);
   });
-  const model = "deepseek-v4-flash";
+  const model = "deepseek-flash";
   const relay = await listen(t, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
-    await forwardModelArts({ model, key: "acceptance-fixture-key", url: new URL("/v2/infer/tool-use/v1", upstream) },
+    await forwardDeepSeek({ model, key: "acceptance-fixture-key", url: upstream },
       request, response, raw, JSON.parse(raw));
   });
   const url = new URL("/v1/chat/completions", relay);
@@ -47,7 +47,7 @@ test("the live model relay preserves the requested model, tool schema and upstre
   assert.equal(reply.status, 200);
   assert.equal(reply.headers.get("content-type"), "text/event-stream");
   assert.equal(await reply.text(), stream);
-  assert.deepEqual(observed, [["/v2/infer/tool-use/v1/chat/completions", "Bearer acceptance-fixture-key", body]]);
+  assert.deepEqual(observed, [["/chat/completions", "Bearer acceptance-fixture-key", body]]);
   assert.equal((await fetch(url, { method: "POST", body: '{"model":"another-model"}' })).status, 400);
   assert.equal(observed.length, 1);
 });
@@ -60,7 +60,7 @@ const priorSha = "a".repeat(40);
 const newSha = "b".repeat(40);
 
 test("the live group setup check uses read-only requests and checks the exact trigger and repository", async () => {
-  const env = { HYPERBOT_MODEL: "deepseek-v4.1-flash-1017", HYPERBOT_MODEL_KEY: "fixture",
+  const env = { DEEPSEEK_API_KEY: "fixture",
     HYPERBOT_COMPOSIO_API_KEY: connection.apiKey, HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID: connection.remoteId,
     HYPERBOT_COMPOSIO_LIVE_USER_ID: connection.userId, HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID: connection.authConfigId,
     HYPERBOT_COMPOSIO_LIVE_REPO: "integration/acceptance", HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID: triggerId,

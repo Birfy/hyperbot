@@ -75,10 +75,10 @@ Use `HYPERBOT_TEST_PYTHON` to select a Python interpreter that has the worker re
 | Workflow | Coverage |
 | --- | --- |
 | [CI](../.github/workflows/ci.yml) | Core and SDK contracts, browser workflows, Linux desktop isolation, and performance |
-| [Trusted integration](../.github/workflows/integration.yml) | Huawei Cloud, real Composio reads, desktop tests, and the full group acceptance |
+| [Trusted integration](../.github/workflows/integration.yml) | Official DeepSeek API, real Composio reads, desktop tests, and the full group acceptance |
 | [Release candidate](../.github/workflows/release.yml) | CI and integration on the candidate SHA, clean headless install, v1 database migration, older SDK compatibility, and independently built extensions |
 
-Run `pnpm test:modelarts` with the model configuration to verify clarification, memory, approval, recovery, and input boundaries through the actual Huawei endpoint. Run `pnpm test:composio` with the configured Composio test account for the real read-only smoke scenario.
+Set `DEEPSEEK_API_KEY` and run `pnpm test:deepseek` to verify clarification, memory, approval, recovery, and input boundaries through the official DeepSeek API. Run `pnpm test:composio` with the configured Composio test account for the real read-only smoke scenario.
 
 ### GAIA-style workflow acceptance
 
@@ -93,11 +93,11 @@ Run `pnpm test:gaia` for four original scenarios with exact answers or executabl
 
 The scenarios use a local model fixture by default. Set `HYPERBOT_GAIA_LIVE_WEB=1` to call DeepSeek Search using `DEEPSEEK_API_KEY`. The inbox contains synthetic messages. Run `node --test apps/chat/test/gaia.test.mjs` to repeat all four workflows in Chromium through the actual Chat interface. The separate Composio smoke test verifies a real connected GitHub account. The desktop, automation, group handoff, Bot memory, and attachment tests run in their existing suites.
 
-The trusted integration uses GitHub environments `modelarts`, `composio`, and `live-acceptance`. Configure only dedicated provider test credentials. The full group test requires a dedicated GitHub test repository, the Composio account, authorization config and enabled commit trigger, and a GitHub token with write access scoped to that repository. The read-only group scenario uses a signed fixture event and never creates a repository commit.
+The trusted integration uses GitHub environments `deepseek`, `composio`, and `live-acceptance`. Set the repository Actions secret `DEEPSEEK_API_KEY` for official inference and search. The full group test requires a dedicated GitHub test repository, the Composio account, authorization config and enabled commit trigger, and a GitHub token with write access scoped to that repository. The read-only group scenario uses a signed fixture event and never creates a repository commit.
 
 ```sh
 HYPERBOT_LIVE_GROUP_CONNECTOR_READ=1 node --env-file=.env.composio --test \
-  --test-name-pattern='^Huawei Cloud and read-only Composio' tests/live/desktops.test.mjs
+  --test-name-pattern='^DeepSeek and read-only Composio' tests/live/desktops.test.mjs
 ```
 
 See [the setup preflight](../tests/live/check-group-setup.mjs) and [workflow environment variables](../.github/workflows/live-group.yml) for the real-event scenario. Run it only against the dedicated test repository.

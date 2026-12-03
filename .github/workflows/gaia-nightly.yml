@@ -41,10 +41,9 @@ jobs:
         id: credentials
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          for requirement in HF_TOKEN HYPERBOT_GAIA_MODEL_KEY DEEPSEEK_API_KEY; do
+          for requirement in HF_TOKEN DEEPSEEK_API_KEY; do
             if [ -z "${!requirement}" ]; then
               echo "::error::Missing repository secret for $requirement"
               exit 1
@@ -79,8 +78,8 @@ jobs:
           python tests/support/gaia-provenance.py "$HYPERBOT_GAIA_OFFICIAL_DIR/provenance.json"
       - name: Run all 165 questions through the browser with the real model
         env:
-          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || secrets.HYPERBOT_GAIA_MODEL_KEY }}
+          HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           umask 077
           if ! node --test apps/chat/test/gaia-official.browser.mjs > "$HYPERBOT_GAIA_OFFICIAL_DIR/browser.log" 2>&1; then

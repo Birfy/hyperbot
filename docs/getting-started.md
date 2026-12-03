@@ -14,7 +14,8 @@ Install and build as in the quickstart. Set these values in your ignored `.env` 
 | --- | --- |
 | `HYPERBOT_API_TOKEN` | Deployment administrator credential. Generate a random value with `openssl rand -hex 32`. |
 | `HYPERBOT_WORKER_TOKEN` | Shared secret for the API and worker. Generate a separate random value. |
-| `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, `HYPERBOT_MODEL_KEY` | Model ID, API base URL, and model key. |
+| `DEEPSEEK_API_KEY` | API key for the official DeepSeek endpoint. |
+| `HYPERBOT_MODEL`, `HYPERBOT_MODEL_URL`, `HYPERBOT_MODEL_KEY` | Deployment overrides for the model ID, API base URL, and explicit endpoint credential. |
 | `HYPERBOT_DB` | Optional SQLite path. The default is `data/hyperbot.sqlite`. |
 | `HYPERBOT_PROFILE` | Optional startup profile. Use `personal`, `minimal`, `application`, or a local [JSON profile](extensions.md#profiles). |
 
@@ -82,4 +83,4 @@ The plugin keeps browser sessions in memory. Users sign in again after a plugin 
 
 ## Model providers
 
-Set the API base URL and model ID supplied by your provider. For the Huawei Cloud MaaS integration tested in this repository, the Guiyang endpoint is `https://api.modelarts-maas.com/openai/v1` and the model ID is `deepseek-v4.1-flash-1017`. Set `HYPERBOT_MODEL_ACCEPTS_IMAGES=0` for a text-only endpoint or `1` for an image-capable endpoint. The default for the original `deepseek-v4-flash` model ID is text-only. See the [Huawei Cloud OpenAI-compatible API](https://support.huaweicloud.com/model-call-maas/model-call-021.html).
+With `DEEPSEEK_API_KEY` set, the Worker defaults to `https://api.deepseek.com` and `deepseek-flash`. When migrating an existing deployment, clear any previous `HYPERBOT_MODEL_URL`, `HYPERBOT_MODEL`, and `HYPERBOT_MODEL_KEY` settings so the official defaults take effect. For an explicit OpenAI-compatible endpoint, set all three overrides with a credential for that endpoint. Set `HYPERBOT_MODEL_ACCEPTS_IMAGES=0` for a text-only model or `1` for a vision-capable model. Official `deepseek-flash` supports images. [DeepSeek API documentation](https://api-docs.deepseek.com/)

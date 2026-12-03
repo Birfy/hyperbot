@@ -41,25 +41,11 @@ export function realtimeSubscription(triggers) {
   };
 }
 
-export function modelArtsSettings(env = process.env) {
-  const model = env.HYPERBOT_MODEL?.trim();
-  const key = env.HYPERBOT_MODEL_KEY?.trim();
-  const baseUrl = env.HYPERBOT_MODEL_URL?.trim();
-  const missing = [
-    ...(!model ? ["HYPERBOT_MODEL"] : []),
-    ...(!key ? ["HYPERBOT_MODEL_KEY"] : []),
-    ...(model === "deepseek-v4-flash" && !baseUrl ? ["HYPERBOT_MODEL_URL"] : []),
-  ];
-  assert.ok(!missing.length, `Set ${missing.join(", ")} for the enabled Huawei Cloud service`);
-  const url = URL.parse(baseUrl || "https://api.modelarts-maas.com/openai/v1");
-  assert.ok(url, "Set a valid Huawei Cloud inference URL");
-  const path = url.pathname.replace(/\/$/, "");
-  const maas = /^api(?:-[a-z0-9-]+)?\.modelarts-maas\.com$/.test(url.hostname) && path === "/openai/v1";
-  const onlineService = /^\/v2\/infer\/[\w-]+\/v1$/.test(path);
-  assert.ok(url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash
-    && ((maas && !url.port) || onlineService), "Use a Huawei Cloud MaaS or ModelArts online inference HTTPS base URL");
-  url.pathname = path;
-  return { model, key, url, endpointType: maas ? "maas" : "modelarts-online" };
+export function deepSeekSettings(env = process.env) {
+  const model = env.DEEPSEEK_MODEL?.trim() || "deepseek-flash";
+  const key = env.DEEPSEEK_API_KEY?.trim();
+  assert.ok(key, "Set DEEPSEEK_API_KEY for the official DeepSeek API");
+  return { model, key, url: new URL("https://api.deepseek.com"), endpointType: "deepseek-official" };
 }
 
 export function composioSettings(env = process.env) {
@@ -102,12 +88,12 @@ export async function activeGithubTrigger({ apiKey, remoteId, authConfigId, repo
 }
 
 export async function verifyLiveGroupSetup(env = process.env, { triggers, request = fetch } = {}) {
-  const required = ["HYPERBOT_MODEL", "HYPERBOT_MODEL_KEY", "HYPERBOT_COMPOSIO_API_KEY",
+  const required = ["DEEPSEEK_API_KEY", "HYPERBOT_COMPOSIO_API_KEY",
     "HYPERBOT_COMPOSIO_LIVE_ACCOUNT_ID", "HYPERBOT_COMPOSIO_LIVE_USER_ID", "HYPERBOT_COMPOSIO_LIVE_AUTH_CONFIG_ID",
     "HYPERBOT_COMPOSIO_LIVE_REPO", "HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID", "HYPERBOT_GITHUB_ACCEPTANCE_TOKEN"];
   const missing = required.filter((name) => !env[name]?.trim());
   assert.ok(!missing.length, `Missing live group configuration: ${missing.join(", ")}`);
-  modelArtsSettings(env);
+  deepSeekSettings(env);
   const connection = composioSettings(env);
   const token = githubAcceptanceToken(connection.repository, env);
   await activeGithubTrigger(connection, env.HYPERBOT_COMPOSIO_LIVE_TRIGGER_ID.trim(), triggers);
@@ -217,14 +203,14 @@ export async function receiveGithubCommit(connection, triggerId, token, {
   }
 }
 
-export async function forwardModelArts({ model, key, url }, request, response, raw, body) {
+export async function forwardDeepSeek({ model, key, url }, request, response, raw, body) {
   if (request.method !== "POST" || request.url !== "/v1/chat/completions" || body.model !== model) {
     response.writeHead(400).end();
     return false;
   }
   const disconnected = new AbortController();
   response.once("close", () => { if (!response.writableFinished) disconnected.abort(); });
-  const completions = new URL(`${url.pathname}/chat/completions`, url);
+  const completions = new URL(`${url.pathname.replace(/\/$/, "")}/chat/completions`, url);
   try {
     const upstream = await fetch(completions, {
       method: "POST", redirect: "error", body: raw, headers: {

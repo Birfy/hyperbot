@@ -23,7 +23,7 @@
     "example": "node examples/task-app.mjs",
     "bot": "node examples/personal-bot.mjs",
     "bot:serve": "node examples/personal-server.mjs",
-    "test:modelarts": "node --test tests/live/modelarts.test.mjs",
+    "test:deepseek": "node --test tests/live/deepseek.test.mjs",
     "test:composio": "node --test tests/live/composio.test.mjs",
     "test:desktops": "node --test tests/live/desktops.test.mjs"
   },

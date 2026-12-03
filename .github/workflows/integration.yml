@@ -10,11 +10,7 @@ on:
         type: boolean
         default: false
     secrets:
-      HYPERBOT_MODEL_KEY:
-        required: false
       HYPERBOT_COMPOSIO_API_KEY:
-        required: false
-      HYPERBOT_GAIA_MODEL_KEY:
         required: false
       DEEPSEEK_API_KEY:
         required: false
@@ -25,9 +21,9 @@ permissions:
 jobs:
   model:
     if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/modelarts.yml
+    uses: ./.github/workflows/deepseek.yml
     secrets:
-      HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
 
   connector:
     if: github.ref == 'refs/heads/main'
@@ -41,13 +37,13 @@ jobs:
     with:
       run_gaia100: true
     secrets:
-      HYPERBOT_GAIA_MODEL_KEY: ${{ secrets.HYPERBOT_GAIA_MODEL_KEY || secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
 
   live-group:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/live-group.yml
     secrets:
-      HYPERBOT_MODEL_KEY: ${{ secrets.HYPERBOT_MODEL_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       HYPERBOT_COMPOSIO_API_KEY: ${{ secrets.HYPERBOT_COMPOSIO_API_KEY }}
 
   integration-gate:
@@ -67,7 +63,7 @@ jobs:
           if [ "$EARLIER_DESKTOP_TEST" = true ] && [ "$DESKTOPS" = skipped ]; then
             desktop_status="covered by candidate CI"
           fi
-          printf '| Check | Result |\n| --- | --- |\n| Huawei ModelArts | %s |\n| Composio | %s |\n| Linux desktops | %s |\n| Live group briefing | %s |\n' \
+          printf '| Check | Result |\n| --- | --- |\n| DeepSeek API | %s |\n| Composio | %s |\n| Linux desktops | %s |\n| Live group briefing | %s |\n' \
             "$MODEL" "$CONNECTOR" "$desktop_status" "$LIVE_GROUP" >> "$GITHUB_STEP_SUMMARY"
           test "$MODEL" = success
           test "$CONNECTOR" = success
