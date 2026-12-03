@@ -1,4 +1,5 @@
 {
+  "gaia_workflow": "gaia-nightly.yml",
   "workflows": {
     "gate": ["^Hyperbot CI$"],
     "daily": ["^Hyperbot GAIA nightly$", "^Hyperbot trusted integration$"],

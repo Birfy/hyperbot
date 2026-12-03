@@ -48,6 +48,8 @@ jobs:
       - name: Verify advanced Bot fundamentals with a live model
         if: ${{ !cancelled() && inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
         run: |
+          started=$(date +%s%3N)
+          trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > bot-basics-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=bot-basics-results.xml apps/chat/test/bot-basics-live.browser.mjs
         env:
@@ -65,6 +67,7 @@ jobs:
           name: bot-basics-live-results
           path: |
             bot-basics-results.xml
+            bot-basics-e2e-timing.json
             test-results/bot-basics-live/
           if-no-files-found: warn
       - name: Run and record GAIA-inspired browser workflows with a live model

@@ -40,21 +40,22 @@ export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, regis
     if (!runId) {
       if (groupId) return principal.scopes.includes("groups") && store.groups.hasMember(groupId, "user", principal.userId)
         && (published || store.ownsUpload(id, principal));
-      return principal.scopes.includes("bots") && store.ownsUpload(id, principal);
-    }
+      if (principal.scopes.includes("bots") && store.ownsUpload(id, principal)) return true;
+    } else if (store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId))) return true;
     const appId = sharedApp(request);
-    return (!!store.visibleRun(runId, principal) && (published || store.canManageRun(runId, principal.userId)))
-      || !!(appId && store.workspaces.canReadSharedArtifact(id, appId, principal.userId));
+    return !!(appId && store.workspaces.canReadSharedArtifact(id, appId, principal.userId));
   };
   const readableArtifact = (request: FastifyRequest<ArtifactRoute>) => {
     const artifact = tools.artifact(request.params.id);
     return artifact && canDownload(request, artifact) ? artifact : undefined;
   };
   const readArtifact = (file: Artifact) => tools.readContent(artifacts, file);
-  const ownedArtifact = (request: FastifyRequest, id: string) => {
+  const ownedArtifact = (request: FastifyRequest, id: string, { includePrivateUploads = false } = {}) => {
     const artifact = tools.artifact(id);
-    return artifact?.runId && store.isRunOwner(artifact.runId, request.principal.userId) && store.visibleRun(artifact.runId, request.principal)
-      ? artifact : undefined;
+    const { principal } = request;
+    if (artifact?.runId && store.isRunOwner(artifact.runId, principal.userId) && store.visibleRun(artifact.runId, principal)) return artifact;
+    if (includePrivateUploads && artifact && !artifact.runId && !artifact.groupId && principal.scopes.includes("bots")
+      && store.ownsUpload(id, principal)) return artifact;
   };
 
   app.register(async (uploads) => {
@@ -210,10 +211,11 @@ export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, regis
     if (!appId) return issue(reply, 403, "app_scope_required");
     return store.workspaces.sharedArtifactIds(appId, request.principal.userId).flatMap((id) => tools.artifact(id) ?? []);
   });
+  const uploadSharing = { includePrivateUploads: true };
   app.get<{ Params: { id: string } }>("/v1/artifacts/:id/shares", async (request, reply) =>
-    ownedArtifact(request, request.params.id) ? store.workspaces.artifactShares(request.params.id) : issue(reply, 404, "artifact_not_found"));
+    ownedArtifact(request, request.params.id, uploadSharing) ? store.workspaces.artifactShares(request.params.id) : issue(reply, 404, "artifact_not_found"));
   app.post<{ Params: { id: string } }>("/v1/artifacts/:id/shares", async (request, reply) => {
-    const artifact = ownedArtifact(request, request.params.id);
+    const artifact = ownedArtifact(request, request.params.id, uploadSharing);
     const workspace = store.access.workspaceOf(request.principal.userId);
     if (!artifact || !workspace) return issue(reply, 404, "artifact_not_found");
     const applicationId = field(request.body, "applicationId", 64);
@@ -224,7 +226,7 @@ export function registerTaskApi(app: FastifyInstance, store: RuntimeStore, regis
   });
   app.delete<{ Params: { id: string; shareId: string } }>("/v1/artifacts/:id/shares/:shareId", async (request, reply) => {
     const { id, shareId } = request.params;
-    if (!ownedArtifact(request, id)) return issue(reply, 404, "artifact_not_found");
+    if (!ownedArtifact(request, id, uploadSharing)) return issue(reply, 404, "artifact_not_found");
     if (!store.workspaces.revokeArtifactShare(id, shareId)) return issue(reply, 404, "artifact_share_not_found");
     return reply.code(204).send();
   });
