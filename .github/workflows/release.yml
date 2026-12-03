@@ -87,11 +87,16 @@ jobs:
         run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=release-results.xml tests/release/headless.test.mjs
+      - name: Verify packaged release acceptance evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-release-acceptance.py candidate --output test-results/acceptance-candidate.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
           name: headless-check-results
-          path: release-results.xml
+          path: |
+            release-results.xml
+            test-results/acceptance-candidate.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

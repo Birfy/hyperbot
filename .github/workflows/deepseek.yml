@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: deepseek
     timeout-minutes: 12
+    env:
+      DEEPSEEK_MODEL: deepseek-flash
     outputs:
       available: ${{ steps.availability.outputs.available }}
     steps:
@@ -65,13 +67,19 @@ jobs:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_MINIMAL_LIVE: "1"
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      - name: Verify public DeepSeek acceptance evidence
+        if: ${{ !cancelled() }}
+        env:
+          AVAILABLE: ${{ steps.availability.outputs.available }}
+        run: |
+          python3 tests/support/report-release-acceptance.py deepseek --availability "${AVAILABLE:-unknown}" \
+            --output test-results/acceptance-deepseek.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
           name: deepseek-performance-baseline
           path: |
-            deepseek-results.xml
-            deepseek-minimal-results.xml
+            test-results/acceptance-deepseek.json
             test-results/performance/deepseek.json
             test-results/diagnostics/deepseek.json
           if-no-files-found: ignore

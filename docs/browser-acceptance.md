@@ -4,7 +4,7 @@ Use independent scenarios with observable outcomes. CI runs the scripted Chromiu
 
 | Capability | Scenario and observable outcome | Runner |
 | --- | --- | --- |
-| Code delivery | Upload an invoice specification, approve file creation, preview JavaScript and check five expected totals | Chat Chromium and GAIA API |
+| Code delivery | Upload an invoice specification, approve file creation, compare the JavaScript download with its preview, and execute five checks against the downloaded file | Chat Chromium and GAIA API |
 | Web search | Look up an official Python documentation answer and match its source URL | Chat Chromium and GAIA API. The API case can use the live search provider |
 | Web search without a match | Use a separate conversation and verify the response reports missing evidence | Chat Chromium |
 | Gmail authorization | Start from a private conversation, reject a mismatched callback, verify that linking alone leaves the task waiting, then approve exactly one lookup | Chat Chromium fixture |
@@ -25,6 +25,14 @@ Use independent scenarios with observable outcomes. CI runs the scripted Chromiu
 Build and run the browser checks with `pnpm build`, `pnpm build:chat`, and `pnpm test:chat`. Run the real desktop coverage with `pnpm test:desktops` after installing Playwright Chromium and building the Linux desktop image `hyperbot-desktop:test`.
 
 Run the official documentation lookup through the configured search provider with `HYPERBOT_GAIA_LIVE_BROWSER_SEARCH=1 node --test --test-name-pattern="Chromium GAIA" apps/chat/test/gaia.test.mjs` and a configured `DEEPSEEK_API_KEY`.
+
+## Release acceptance matrix
+
+The [release acceptance matrix](../tests/support/release-acceptance.json) defines the stable `RA-*` IDs, setup, expected outcome and exact JUnit case for each required check. It includes independent browser scenarios, headless and packaged installations, real Linux desktops, and read-only provider acceptance. The related GitHub Actions job publishes an `acceptance-*.json` report and a summary with each case's expected behavior and observed verdict. Job failures still fail the gate. The evidence check also fails if a required case is missing, duplicated, skipped during an enabled run, or has an invalid report.
+
+Pull requests run the Chat, headless and real desktop checks. The release candidate reruns those checks against the candidate commit and adds the packaged installation with the previous SDK and the trusted provider workflows. An explicitly missing live configuration is recorded as `skipped_missing_configuration`. Failed live assertions and unavailable configuration checks fail their jobs. DeepSeek uses `deepseek-flash` at the official endpoint. The separate live GitHub write acceptance remains outside the release gate.
+
+Fixture recordings and JUnit results remain attached to their CI jobs. Public live evidence contains case metadata and verdicts from JUnit. The raw live XML and provider responses stay on the runner.
 
 ## Recorded interaction suite
 

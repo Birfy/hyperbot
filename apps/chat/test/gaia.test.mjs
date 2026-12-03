@@ -37,11 +37,9 @@ async function openChat(t, { address, accessKey, directory }) {
   return { page, select, send };
 }
 
-test("Chromium GAIA fixtures cover code, search and cross-source synthesis", { timeout: 65_000 }, async (t) => {
-  const liveSearch = process.env.HYPERBOT_GAIA_LIVE_BROWSER_SEARCH === "1";
-  const setup = await startGaiaBrowser(t, { liveSearch });
+test("Chromium GAIA implements, checks and downloads code from an uploaded specification", { timeout: 45_000 }, async (t) => {
+  const setup = await startGaiaBrowser(t, { seedMailbox: false });
   const { page, select, send } = await openChat(t, setup);
-  const { reference } = setup;
   await select("Code exercise");
   await send(browserGaia.code, "invoice-rules.txt");
   await page.getByRole("region", { name: "Approval required" }).getByRole("button", { name: "Allow once" }).click();
@@ -49,9 +47,21 @@ test("Chromium GAIA fixtures cover code, search and cross-source synthesis", { t
   const preview = page.getByRole("dialog", { name: "invoice.js" });
   const source = preview.getByText(/^function totalInCents/);
   await source.waitFor();
-  checkInvoice(await source.textContent());
+  const previewed = await source.textContent();
   await preview.getByRole("button", { name: "Close" }).click();
+  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("link", { name: /invoice\.js/ }).click();
+  const download = await downloadEvent;
+  assert.equal(download.suggestedFilename(), "invoice.js");
+  const downloaded = await readFile(await download.path(), "utf8");
+  assert.equal(downloaded, previewed);
+  checkInvoice(downloaded);
+});
 
+test("Chromium GAIA web search cites the official Python documentation", { timeout: 45_000 }, async (t) => {
+  const liveSearch = process.env.HYPERBOT_GAIA_LIVE_BROWSER_SEARCH === "1";
+  const setup = await startGaiaBrowser(t, { liveSearch, seedMailbox: false });
+  const { page, select, send } = await openChat(t, setup);
   await select("Web lookup");
   await send(liveSearch ? browserGaia.webLive : browserGaia.web);
   if (liveSearch) {
@@ -72,13 +82,19 @@ test("Chromium GAIA fixtures cover code, search and cross-source synthesis", { t
   } else {
     await page.getByText(`encoding\n${documentation}`, { exact: true }).waitFor();
   }
+});
 
-  if (!liveSearch) {
-    await select("Web no match");
-    await send(browserGaia.webEmpty);
-    await page.getByText("No matching Python documentation found.", { exact: true }).waitFor();
-  }
+test("Chromium GAIA web search reports a query without official matches", { timeout: 45_000 }, async (t) => {
+  const { page, select, send } = await openChat(t, await startGaiaBrowser(t, { seedMailbox: false }));
+  await select("Web no match");
+  await send(browserGaia.webEmpty);
+  await page.getByText("No matching Python documentation found.", { exact: true }).waitFor();
+});
 
+test("Chromium GAIA joins the fixture mail reference and uploaded price list", { timeout: 45_000 }, async (t) => {
+  const setup = await startGaiaBrowser(t);
+  const { page, select, send } = await openChat(t, setup);
+  const { reference } = setup;
   await select("Mail lookup");
   await send(browserGaia.mail);
   await page.getByText(reference, { exact: true }).waitFor();

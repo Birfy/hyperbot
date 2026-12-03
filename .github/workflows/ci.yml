@@ -35,12 +35,14 @@ jobs:
           export HYPERBOT_SDK_PACKS_DIR="$RUNNER_TEMP/hyperbot-sdk-packs"
           mkdir -p "$HYPERBOT_SDK_PACKS_DIR"
           pnpm --filter './packages/**' --filter '!@hyperbot/local-app' -r pack --pack-destination "$HYPERBOT_SDK_PACKS_DIR"
-          node --test tests/release/package-bundle.test.mjs
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=package-results.xml tests/release/package-bundle.test.mjs
       - name: Verify the minimal installation without optional adapters
         run: |
           export HYPERBOT_MINIMAL_DIR="$RUNNER_TEMP/hyperbot-minimal"
           pnpm --filter @hyperbot/platform --prod --no-optional deploy --legacy "$HYPERBOT_MINIMAL_DIR"
-          node --test tests/release/minimal-install.test.mjs
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=minimal-results.xml tests/release/minimal-install.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
       - name: Run Python boundary unit tests
@@ -50,6 +52,7 @@ jobs:
           python tests/support/worker-stream.test.py
           python tests/support/shell-discovery.test.py
           python tests/support/computer-shell.test.py
+          python tests/support/report-release-acceptance.test.py
       - name: Run unit and SDK system tests with V8 coverage
         id: base-tests
         run: |
@@ -65,13 +68,19 @@ jobs:
         run: pnpm test:performance
         env:
           HYPERBOT_TEST_PYTHON: python
+      - name: Verify headless release acceptance evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-release-acceptance.py headless --output test-results/acceptance-headless.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
           name: base-test-results
           path: |
             base-results.xml
+            package-results.xml
+            minimal-results.xml
             unit-sdk-coverage.txt
+            test-results/acceptance-headless.json
           if-no-files-found: ignore
       - name: Upload Node.js V8 coverage for Dashboard
         if: always() && github.ref == 'refs/heads/main' && steps.base-tests.outcome == 'success'
