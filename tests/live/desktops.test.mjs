@@ -159,7 +159,7 @@ function desktopDiagnostics(t, name) {
   };
 }
 
-test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 75_000 }, async (t) => {
+test("HX-55 SDK and Chromium share the real desktop lease lifecycle", { timeout: 100_000 }, async (t) => {
   const { chromium } = await import("../../apps/chat/node_modules/playwright/index.mjs");
   const { createChatApp } = await import("../../apps/chat/dist/server.js");
   await docker("image", "inspect", image);
@@ -176,13 +176,17 @@ test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 7
     await rm(directory, { recursive: true, force: true });
   });
   await desktopHost(t, socket, desktopToken);
+  const resumed = [];
   const runtime = {
     async execute({ runId }) {
       return { protocol: 1, runId, continuation: "desktop-browser-takeover", tools: [{
         interruptId: "takeover", callId: "takeover", name: "computer_request_takeover", parameters: { reason: "Open the review form" },
       }] };
     },
-    async resume(runId) { return { protocol: 1, runId, output: "Desktop returned to the Bot." }; },
+    async resume(runId) {
+      resumed.push(runId);
+      return { protocol: 1, runId, output: "Desktop returned to the Bot." };
+    },
   };
   api = await createDesktopTestApi({
     store, token: accessToken, computers: new ComputerManager(store, new RemoteComputerBackend(socket, desktopToken)),
@@ -199,7 +203,7 @@ test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 7
   const accessKey = randomUUID();
   chat = createChatApp({ baseUrl: address, credential: accessToken, accessKey });
   browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
-  recording = await recordedContext(browser, "real-linux-desktop");
+  recording = await recordedContext(browser, "HX-55");
   const page = await recording.context.newPage();
   await page.goto(await chat.listen({ host: "127.0.0.1", port: 0 }));
   await page.getByLabel("Access key").fill(accessKey);
@@ -227,6 +231,46 @@ test("Chromium Chat controls a real Bot desktop and hands it back", { timeout: 7
   await dialog.waitFor({ state: "hidden" });
   await page.getByText("Desktop returned to the Bot.", { exact: true }).waitFor();
   assert.equal((await client.botComputer(bot.id)).state, "ready");
+
+  // The next handback is driven by an independent SDK workbench.
+  await page.getByRole("textbox", { name: "Message" }).fill("Review the form through the workbench.");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await card.waitFor();
+  const action = (await client.listActions()).find(({ kind }) => kind === "takeover");
+  assert(action);
+  const run = await client.getRun(action.runId);
+  const lease = await client.takeOverComputer(bot.id, { runId: run.id, actionId: action.id, expectedAttempt: run.attempt });
+  assert.equal(lease.runAttempt, run.attempt);
+  const observer = await client.createUser("Other desktop operator");
+  const app = await client.createApplication("Other workbench", ["bots", "computers"]);
+  const other = new HyperbotClient(address, await client.issueAppCredential(app.id, observer.id));
+  const otherBot = await client.createBot("Separate desktop", "Keep a separate desktop.");
+  await assert.rejects(other.sendComputerInput(bot.id, lease.token, { type: "move", x: 40, y: 40 }), { status: 404 });
+  await assert.rejects(client.sendComputerInput(otherBot.id, lease.token, { type: "move", x: 40, y: 40 }),
+    { status: 409, code: "computer_lease_invalid" });
+
+  await page.getByRole("button", { name: "Computer", exact: true }).click();
+  await dialog.getByText("This computer is under takeover elsewhere.", { exact: false }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Take over", exact: true }).isDisabled(), true);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await client.sendComputerInput(bot.id, lease.token, { type: "open_url", url: `${fixtureUrl}/set` });
+  const workbenchText = `SDK-${randomUUID()}`;
+  await client.sendComputerInput(bot.id, lease.token, { type: "text", text: workbenchText });
+  await observed(`/typed?value=${workbenchText} fixture=alpha`);
+  const captured = await screenshot(await client.computerFrame(bot.id, AbortSignal.timeout(6_000), run.id, lease.token));
+  if (recording.directory) await writeFile(join(recording.directory, "sdk-before-handback.png"), captured);
+  await page.reload();
+  await card.waitFor();
+  await client.returnComputer(bot.id, lease.token);
+  await client.returnComputer(bot.id, lease.token);
+  await assert.rejects(client.sendComputerInput(bot.id, lease.token, { type: "text", text: "stale input" }),
+    { status: 409, code: "computer_lease_invalid" });
+  const completed = await client.waitForRun(run.id, undefined, AbortSignal.timeout(10_000));
+  assert.equal(completed.state, "succeeded");
+  assert.equal(resumed.filter((id) => id === run.id).length, 1);
+  await card.waitFor({ state: "hidden" });
+  await page.getByText("Desktop returned to the Bot.", { exact: true }).nth(1).waitFor();
+  assert.equal(await page.getByText("Desktop returned to the Bot.", { exact: true }).count(), 2);
 });
 
 test("a direct browser download returns a receipt and writes the file to the Bot desktop", { timeout: 45_000 }, async (t) => {

@@ -39,12 +39,31 @@ jobs:
       - run: pnpm build
       - run: pnpm build:chat
         id: build_chat
-      - run: |
-          node --test --test-reporter=spec --test-reporter-destination=stdout \
+      - name: Run Linux desktop system tests
+        run: |
+          node --test --test-skip-pattern='^HX-55 ' --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=desktop-results.xml tests/live/desktops.test.mjs
         env:
           HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/desktops
+      - name: Verify the SDK and Chromium handback on a real Linux desktop
+        if: ${{ !cancelled() && steps.build_chat.outcome == 'success' }}
+        run: |
+          started=$(date +%s%3N)
+          trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > desktop-e2e-timing.json' EXIT
+          node --test --test-name-pattern='^HX-55 ' --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=desktop-e2e-results.xml tests/live/desktops.test.mjs
+        env:
+          HYPERBOT_BROWSER_RECORDINGS: test-results/desktop-e2e
+      - name: Upload desktop E2E results for Dashboard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-e2e-results
+          path: |
+            desktop-e2e-results.xml
+            desktop-e2e-timing.json
+          if-no-files-found: warn
       - name: Verify advanced Bot fundamentals with a live model
         if: ${{ !cancelled() && inputs.run_gaia100 && steps.build_chat.outcome == 'success' }}
         run: |
@@ -89,6 +108,7 @@ jobs:
           path: |
             desktop-results.xml
             test-results/desktops/
+            test-results/desktop-e2e/
             test-results/performance/desktops.json
             test-results/diagnostics/desktop-isolation.json
             test-results/diagnostics/desktop-group-fixture.json

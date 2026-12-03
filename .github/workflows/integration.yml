@@ -65,17 +65,25 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packages/agent-core/worker/requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: pnpm --filter @hyperbot/chat exec playwright install --with-deps chromium
       - run: pnpm build && pnpm build:chat
-      - name: Run HX-49, HX-50, HX-52 and HX-53
+      - name: Run advanced SDK and Chat E2E cases
         run: |
           started=$(date +%s%3N)
           trap 'printf "{\"duration_ms\":%d}\n" "$(( $(date +%s%3N) - started ))" > advanced-sdk-e2e-timing.json' EXIT
           node --test --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=junit --test-reporter-destination=advanced-sdk-e2e-results.xml apps/chat/test/advanced-sdk.e2e.mjs
+            --test-reporter=junit --test-reporter-destination=advanced-sdk-e2e-results.xml \
+            apps/chat/test/advanced-*.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs
         env:
+          HYPERBOT_TEST_PYTHON: python
           HYPERBOT_BROWSER_RECORDINGS: test-results/advanced-sdk-e2e
       - name: Upload advanced E2E results for Dashboard
         if: always()
