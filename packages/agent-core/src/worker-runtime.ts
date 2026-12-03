@@ -307,7 +307,11 @@ export class WorkerRuntime implements AgentCoreRuntime {
         // Reattach only to the same worker's already accepted step. This endpoint cannot dispatch work.
         const startedMs = Date.now();
         const receipt = await this.send("execution-receipt", { protocol: 1, runId: request.runId },
-          target.workerId, target.executionId, false, signal).finally(() => target.onReceiptRecovery?.(startedMs, Date.now()));
+          target.workerId, target.executionId, false, signal).catch((recoveryError: unknown) => {
+            // A dead worker cannot prove the accepted execution was safe to requeue.
+            if (recoveryError instanceof WorkerUnavailable) throw error;
+            throw recoveryError;
+          }).finally(() => target.onReceiptRecovery?.(startedMs, Date.now()));
         if (!receipt.ok) {
           await receipt.body?.cancel();
           throw error;
