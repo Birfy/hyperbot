@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { ModelBudgetGrant, SteeringPolicy, ToolScope } from "@hyperbot/core";
-import type { AgentHostGrant, WorkerToolCall } from "@hyperbot/contracts";
+import type { AgentHostGrant, ToolDefinition, WorkerToolCall } from "@hyperbot/contracts";
 import type { PreparedCall } from "@hyperbot/persistence/tool-store";
 import type { ClaimedRun, MemoryCaptureJob, RuntimeStore } from "@hyperbot/persistence";
 
@@ -19,7 +19,8 @@ export function steeringRevision(policy: SteeringPolicy | undefined, scope: Tool
 }
 
 export class AgentStateBridge {
-  private readonly grants = new Map<string, { run: ClaimedRun; prepare: (tools: WorkerToolCall[]) => PreparedCall[]; steering?: string }>();
+  private readonly grants = new Map<string, { run: ClaimedRun; prepare: (tools: WorkerToolCall[]) => PreparedCall[];
+    steering?: string; toolSchemas?: (names: readonly string[]) => ToolDefinition[] }>();
 
   private readonly budgets = new Map<string, { claim: ClaimedRun } | { job: MemoryCaptureJob }>();
 
@@ -37,14 +38,14 @@ export class AgentStateBridge {
   }
 
   open(run: ClaimedRun, principalId: string, prepare: (tools: WorkerToolCall[]) => PreparedCall[],
-       steering?: string): { grant: AgentHostGrant; close(): void } {
+       steering?: string, toolSchemas?: (names: readonly string[]) => ToolDefinition[]): { grant: AgentHostGrant; close(): void } {
     const address = this.address();
     if (!address || typeof address === "string") throw new Error("Agent state bridge requires a loopback listener");
     const principal = this.store.access.getUser(principalId);
     const receivedAt = this.store.runCreatedAt(run.id);
     if (!principal || !receivedAt) throw new Error("Agent source is unavailable");
     const token = randomBytes(32).toString("hex");
-    this.grants.set(token, { run, prepare, steering });
+    this.grants.set(token, { run, prepare, steering, toolSchemas });
     const url = `http://127.0.0.1:${address.port}${agentStateEndpoint}`;
     const grant = { url, token, executionId: run.leaseId, sessionId: this.store.nativeAgentSessionId(run), principalId,
       principalName: principal.name, receivedAt,
@@ -64,6 +65,6 @@ export class AgentStateBridge {
       const scope = this.store.toolScope(grant.run.id);
       if (!grant.steering || steeringRevision(this.steeringPolicy, scope) !== grant.steering) return;
     }
-    return this.store.agentStateOperation(grant.run, body, grant.prepare, !!grant.steering);
+    return this.store.agentStateOperation(grant.run, body, grant.prepare, !!grant.steering, grant.toolSchemas);
   }
 }

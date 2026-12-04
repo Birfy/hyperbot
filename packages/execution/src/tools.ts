@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { Ajv, type ValidateFunction } from "ajv";
-import type { ToolDefinition } from "@hyperbot/contracts";
-import type { BoundTool, ScopedToolProvider, ToolContext, ToolProvider, ToolResult, ToolScope } from "@hyperbot/core";
+import type { HostToolCatalogReference, ToolDefinition } from "@hyperbot/contracts";
+import { toolSchemaDigest, type BoundTool, type BoundToolCatalogEntry, type ScopedToolProvider, type ToolContext,
+  type ToolProvider, type ToolResult, type ToolScope } from "@hyperbot/core";
 import { isWorkerMessage } from "@hyperbot/agent-core";
 
 type LocalTool = { kind: "local"; definition: ToolDefinition; provider: ToolProvider; binding?: string };
@@ -71,6 +72,37 @@ export class ToolRegistry {
     return offers;
   }
 
+  catalog(scope: ToolScope, reference: HostToolCatalogReference, eagerNames: readonly string[]): BoundToolCatalogEntry[] {
+    const names = new Set(eagerNames);
+    if (names.has("tool_search")) throw new Error("Trusted tool catalogs reserve tool_search");
+    names.add("tool_search");
+    const entries: BoundToolCatalogEntry[] = [];
+    for (const provider of this.scoped) {
+      if (!provider.catalog) continue;
+      const owner = this.bindings?.get(provider);
+      if (!owner) throw new Error("Tool catalog providers require a versioned plugin binding");
+      for (const { entry, binding } of provider.catalog.list(scope, reference)) {
+        if (!isWorkerMessage("ToolCatalogEntry", entry) || names.has(entry.name) || !validCatalogBinding(binding)) {
+          throw new Error("Invalid or duplicate catalog tool descriptor");
+        }
+        names.add(entry.name);
+        entries.push({ entry: structuredClone(entry), binding: JSON.stringify([owner, binding]) });
+      }
+    }
+    return entries.sort((left, right) => left.entry.name.localeCompare(right.entry.name));
+  }
+
+  resolveCatalogTool(scope: ToolScope, reference: HostToolCatalogReference, { entry, binding }: BoundToolCatalogEntry): ToolOffer | undefined {
+    const [owner, originalBinding]: [string, string] = JSON.parse(binding);
+    const provider = this.scoped.find((candidate) => this.bindings?.get(candidate) === owner);
+    const tool = provider?.catalog?.resolve(scope, reference, entry.name);
+    if (!provider || !tool || tool.binding !== originalBinding || !isWorkerMessage("ToolDefinition", tool.definition)) return;
+    const { parameters, ...descriptor } = tool.definition;
+    if (isDeepStrictEqual({ ...descriptor, schemaDigest: toolSchemaDigest(parameters) }, entry)) {
+      return { kind: "scoped", provider, definition: structuredClone(tool.definition), binding, originalBinding };
+    }
+  }
+
   valid(offer: ToolOffer, parameters: Record<string, unknown>): boolean {
     if (offer.kind === "local") return !!this.tools.get(offer.definition.name)?.validate(parameters);
     const key = JSON.stringify([offer.binding, offer.definition.name, offer.definition.version, offer.definition.parameters]);
@@ -92,6 +124,10 @@ export class ToolRegistry {
     }
     return offer.provider.execute(offer.definition.name, parameters, context);
   }
+}
+
+function validCatalogBinding(binding: unknown): binding is string {
+  return typeof binding === "string" && binding.length > 0 && binding.length <= 512;
 }
 
 const textTools = [

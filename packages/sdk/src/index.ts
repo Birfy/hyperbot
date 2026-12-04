@@ -1,5 +1,6 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
-  type MemorySettings, type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
+  type MemorySettings, type ExecutionEvent, type HostExecution, type HostExecutionRequest, type HostToolResolution, type HostToolWait,
+  type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary, type UsageQuery, type UsageReport } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionSubmission, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
   Artifact, ArtifactPreview, ArtifactShare, BotComputer, BotCreateOptions, BotModelCatalog, BotShare, BotTool,
@@ -623,6 +624,34 @@ export class HyperbotClient {
 
   events(runId: string, cursor = 0, signal?: AbortSignal, options: { follow?: boolean } = {}): AsyncGenerator<RunEvent> {
     return this.stream(`/v1/runs/${encodeURIComponent(runId)}/events${options.follow ? "?follow=1" : ""}`, cursor, signal);
+  }
+
+  executionEvents(runId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<ExecutionEvent> {
+    return this.stream(`/v1/runs/${encodeURIComponent(runId)}/execution-events`, cursor, signal);
+  }
+
+  submitHostExecution(request: HostExecutionRequest, signal?: AbortSignal): Promise<HostExecution> {
+    return this.request("/v1/host-executions", request, undefined, signal);
+  }
+
+  getHostExecution(externalId: string): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}`);
+  }
+
+  cancelHostExecution(externalId: string, expectedAttempt?: number): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/cancel`, { expectedAttempt });
+  }
+
+  retryHostExecution(externalId: string, expectedAttempt: number): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/retry`, { expectedAttempt });
+  }
+
+  resolveHostTool(externalId: string, callId: string, result: HostToolResolution): Promise<HostToolWait> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/resolve`, result);
+  }
+
+  hostExecutionEvents(externalId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<ExecutionEvent> {
+    return this.stream(`/v1/host-executions/${encodeURIComponent(externalId)}/events`, cursor, signal);
   }
 
   groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;

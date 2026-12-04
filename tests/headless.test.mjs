@@ -106,6 +106,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.deepEqual(states, ["queued", "running", "succeeded"]);
   assert.equal((await client.waitForRun(second.id, undefined, AbortSignal.timeout(10_000))).output, "reply-2", worker.diagnostics());
   const events = await Array.fromAsync(client.events(first.id));
+  const executionEvents = await Array.fromAsync(client.executionEvents(first.id));
+  assert(executionEvents.some(({ type }) => type === "model.usage_reported"));
   assert.deepEqual((await Array.fromAsync(client.events(first.id, events[0].id)))
     .filter(({ type }) => type === "run.state_changed").map(({ state }) => state),
     ["running", "succeeded"]);
@@ -141,6 +143,8 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   assert.equal((await reopened.getRun(first.id)).output, "reply-1");
   assert.deepEqual(await Array.fromAsync(reopened.events(legacy.id)), legacyEvents);
   assert.deepEqual(await Array.fromAsync(reopened.events(legacy.id, legacyEvents[0].id)), []);
+  assert.deepEqual((await Array.fromAsync(reopened.executionEvents(legacy.id))).map(({ state }) => state), ["succeeded"]);
+  assert.deepEqual(await Array.fromAsync(reopened.executionEvents(first.id, executionEvents[0].id)), executionEvents.slice(1));
   assert.deepEqual(await reopened.listMemories(a.id), []);
   assert.equal((await reopened.getRun(interrupted.id)).state, "interrupted");
   assert.equal((await reopened.waitForRun(beforeDispatch.id, undefined, AbortSignal.timeout(10_000))).state, "succeeded");
@@ -161,6 +165,7 @@ test("pure SDK deployment executes via Agent Core, isolates context and replays 
   await assert.rejects(aliceChat.listRuns(conversation.id), { status: 404 });
   await assert.rejects(aliceChat.listRuns("legacy-private"), { status: 404 });
   await assert.rejects(aliceChat.events(legacy.id, legacyEvents[0].id).next(), { status: 404 });
+  await assert.rejects(aliceChat.executionEvents(first.id).next(), { status: 404 });
 
   const researcher = await aliceChat.createBot("Researcher", "Collect facts.");
   const editor = await aliceChat.createBot("Editor", "Write the final result.");

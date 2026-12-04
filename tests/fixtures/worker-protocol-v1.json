@@ -1,4 +1,9 @@
 [
+  {"name":"deferred tool descriptors carry metadata only","schema":"ToolCatalogEntry","value":{"name":"read_record","version":"1","description":"Read a record","effect":"read","schemaDigest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},"valid":true},
+  {"name":"deferred tool descriptors reject schemas","schema":"ToolCatalogEntry","value":{"name":"read_record","version":"1","description":"Read a record","effect":"read","schemaDigest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","parameters":{}},"valid":false},
+  {"name":"catalog schema lookup is by selected names","schema":"HostRequest","value":{"operation":"toolSchemas","names":["read_record"]},"valid":true},
+  {"name":"catalog schema lookup rejects an empty batch","schema":"HostRequest","value":{"operation":"toolSchemas","names":[]},"valid":false},
+  {"name":"selected catalog tool schemas","schema":"HostToolSchemasReply","value":{"value":[{"name":"read_record","version":"1","description":"Read a record","effect":"read","parameters":{"type":"object","properties":{}}}]},"valid":true},
   {"name":"native webpage request","schema":"WebpageReadRequest","value":{"protocol":1,"runId":"web-1","url":"https://example.com/"},"valid":true},
   {"name":"native webpage reports empty unavailability","schema":"WebpageReadReply","value":{"protocol":1,"runId":"web-1","status":"unavailable","url":"https://example.com/","title":"","text":"","truncated":false},"valid":true},
   {"name":"MCP stdio endpoint carries explicit command arguments","schema":"McpDiscoverRequest","value":{"protocol":1,"runId":"stdio-1","server":{"name":"local","transport":"stdio","command":"/usr/bin/node","args":["server.mjs"],"env":{"MODE":"fixture"}},"names":["read"]},"valid":true},

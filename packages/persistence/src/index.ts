@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { accessServices, automationServices, groupServices, storageServices, usageServices } from "@hyperbot/core";
+import { accessServices, automationServices, groupServices, hostExecutionProfiles, storageServices, usageServices } from "@hyperbot/core";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 import { eventServices } from "@hyperbot/events";
 import { FileArtifactStore, MemoryArtifactStore } from "./artifacts.js";
@@ -24,7 +24,7 @@ export const sqliteStatePlugins = [...sqliteTransactionPlugins, sqliteRuntimeSto
 export function runtimePersistencePlugin(configuredPath: string, features: FeatureSwitches): HyperbotPlugin {
   const { storeFactory, store, artifacts, memories } = persistenceServices;
   const optional = [accessServices.authorization, groupServices.router, groupServices.team, groupServices.handoff, groupServices.publisher,
-    storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy, eventServices.transport];
+    storageServices.memoryAdapter, storageServices.artifactAdapter, usageServices.policy, eventServices.transport, hostExecutionProfiles];
   return {
     id: "runtime-persistence", version: "1", provides: [store, artifacts, memories],
     optional, requires: [storeFactory],
@@ -48,6 +48,7 @@ export function runtimePersistencePlugin(configuredPath: string, features: Featu
           handoffPolicy: host.get(groupServices.handoff),
           usagePolicy: host.get(usageServices.policy),
           eventTransport: host.get(eventServices.transport),
+          hostExecutions: host.get(hostExecutionProfiles),
         },
       });
       host.onDispose(() => storage.close());

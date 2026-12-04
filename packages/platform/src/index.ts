@@ -1,5 +1,5 @@
 import { agentPlugins, nativeAttachmentReaderPlugin, nativeReplyPacingPlugin, replyPacing, nativeWindowTokens, nativeFinalization, nativeToolIterations, WorkerRuntime } from "@hyperbot/agent-core";
-import { accessServices, agentServices, automationServices, groupServices, platformServices,
+import { accessServices, agentServices, automationServices, groupServices, hostExecutionProfiles, platformServices,
   steeringServices, storageServices, toolServices } from "@hyperbot/core";
 import { localEventTransportPlugin } from "@hyperbot/events";
 import { agentStateChannelPlugin, builtinToolPlugins, createExecutionSession, executionPlugin, executionServices,
@@ -172,7 +172,15 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
       maxActiveRuns: options.maxActiveRuns,
       shutdownDrainMs: options.shutdownDrainMs,
     } satisfies ExecutionSessionOptions;
+    const hostProfiles = host.get(hostExecutionProfiles) ?? [];
     return { host, execution, modules, identity: host.get(accessServices.identity), webhooks: host.get(automationServices.webhookIngress),
+      diagnostics: {
+        plugins: host.plugins,
+        hostProfiles: hostProfiles.map(({ id, version, modelRoutes, toolCatalogs }) => ({
+          id, version, routes: (modelRoutes ?? []).map(({ id, version, model }) => ({ id, version, model })),
+          catalogs: (toolCatalogs ?? []).map(({ id, version }) => ({ id, version })),
+        })),
+      },
       modelCatalog: host.require(agentServices.models) };
   } catch (error) {
     await host.close();
@@ -193,7 +201,9 @@ export async function openHyperbot(options: HyperbotProfileOptions, reports?: Ex
     session = createExecutionSession(execution, reports);
     await session.prepare();
     session.startBackground();
-    return { store: execution.store, artifacts: session.artifacts, queue: session.queue, modelCatalog, close };
+    const executionEventPage = execution.store.executionEventPage?.bind(execution.store);
+    return { store: execution.store, artifacts: session.artifacts, queue: session.queue, modelCatalog,
+      hostExecutions: session.hostExecutions, executionEventPage, close };
   } catch (error) {
     await close();
     throw error;

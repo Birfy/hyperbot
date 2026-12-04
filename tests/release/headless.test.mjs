@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -75,7 +75,7 @@ test("previous and installed SDKs and independently built extensions work with t
   assert(sdkFile.startsWith(consumerModules));
   assert((await realpath(resolveInstalled("@hyperbot/contracts/worker-protocol-v1.json"))).startsWith(consumerModules));
   await writeFile(join(consumer, "client.mts"), `
-    import type { ConversationRunSnapshot, Run, Schedule, ScheduleSpec, WebhookCreation, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
+    import type { ConversationRunSnapshot, HostExecution, HostExecutionRequest, Run, Schedule, ScheduleSpec, WebhookCreation, WebhookRegistration, WebhookSpec } from "@hyperbot/contracts";
     import { HyperbotClient } from "@hyperbot/sdk";
     export const readRun = (url: string, token: string, id: string): Promise<Run> =>
       new HyperbotClient(url, token).getRun(id);
@@ -87,6 +87,10 @@ test("previous and installed SDKs and independently built extensions work with t
       client.createAutomation("webhook", spec);
     export const createRetryableWebhook = (client: HyperbotClient, spec: WebhookSpec, key: string): Promise<WebhookCreation> =>
       client.createAutomation("webhook", spec, key);
+    export const submitHostExecution = (client: HyperbotClient, request: HostExecutionRequest): Promise<HostExecution> =>
+      client.submitHostExecution(request);
+    export const retryHostExecution = (client: HyperbotClient, id: string, attempt: number): Promise<HostExecution> =>
+      client.retryHostExecution(id, attempt);
   `);
   const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
   await runCommand(process.execPath, [tsc, "--strict", "--noEmit", "--module", "nodenext", "client.mts"], {
@@ -187,11 +191,29 @@ test("previous and installed SDKs and independently built extensions work with t
   seedLegacyDatabase(db);
 
   let modelCalls = 0;
+  const trustedHostCalls = [];
   let extensionNotes, installedSkills, sawRunHook, sawMcp;
   const server = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ data: [{ id: "headless-fixture" }] }));
+      return;
+    }
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
+    if (request.url === "/research/v1/chat/completions") {
+      trustedHostCalls.push({ body, authorization: request.headers.authorization });
+      const result = body.messages.findLast(({ role }) => role === "tool");
+      const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [
+        { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+      ] });
+      const message = !result ? call("project-search", "tool_search", { query: "read_project_status" })
+        : result.tool_call_id === "project-search" ? call("project-status", "read_project_status", {})
+        : { role: "assistant", content: result.content };
+      modelReply(response, body, message, { id: `host-${trustedHostCalls.length}`, model: "downstream-research" });
+      return;
+    }
     if (body.tools?.some(({ function: definition }) => definition.name === toolName)) {
       const result = body.messages.find(({ role, tool_call_id }) => role === "tool" && tool_call_id === "release-status");
       if (!result) {
@@ -407,4 +429,57 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   assert.deepEqual(JSON.parse(embedded.stdout), { state: "succeeded", output: extensionReply });
   assert.equal(modelCalls, 6);
+
+  const headlessFile = join(candidate, "server", "dist", "headless.js");
+  const reference = join(candidate, "server", "examples", "trusted-host");
+  const applicationClient = join(consumer, "host-client.mjs");
+  await copyFile(join(reference, "client.mjs"), applicationClient);
+  const exampleState = join(directory, "example-state");
+  const gatewayKey = randomUUID();
+  const exampleEnv = {
+    ...hostEnv, HYPERBOT_DB: join(directory, "host-example.sqlite"), HYPERBOT_PROFILE: "minimal",
+    HYPERBOT_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? "python3.12",
+    HYPERBOT_MODEL: "headless-fixture", HYPERBOT_MODEL_KEY: "loopback-fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${server.address().port}/v1`, HYPERBOT_WORKER_PORT: "0",
+    EXAMPLE_HOST_STATE: exampleState, EXAMPLE_MODEL: "downstream-research", EXAMPLE_MODEL_KEY: gatewayKey,
+    EXAMPLE_MODEL_URL: `http://127.0.0.1:${server.address().port}/research/v1`,
+  };
+  host = await start(t, process.execPath, headlessFile, exampleEnv, "Hyperbot API listening at ", options);
+  const runExample = (args, address = host.address) => runCommand(process.execPath, args, {
+    cwd: consumer, env: { ...process.env, ...exampleEnv, HYPERBOT_API_URL: address }, timeout: 15_000,
+  });
+  await runExample([applicationClient, "provision"]);
+  await writeFile(join(exampleState, "status.txt"), "Atlas is ready for review.");
+  await stop(host.child);
+  host = await start(t, process.execPath, headlessFile, { ...exampleEnv, HYPERBOT_PROFILE: join(reference, "profile.json") },
+    "Hyperbot API listening at ", options);
+  const doctor = await runExample([headlessFile, "doctor"]);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.ready, true);
+  assert.match(report.worker.agentCore, /^\d+\.\d+/);
+  assert.equal(report.worker.protocol, 1);
+  assert.equal(report.worker.toolCatalog, 1);
+  assert.equal(report.models.defaultModelId, "headless-fixture");
+  assert(report.plugins.some(({ id, version }) => id === "research-example-tools" && version === "1"));
+  assert.deepEqual(report.hostProfiles, [{ id: "research-example", version: "1", catalogs: [{ id: "project-data", version: "1" }], routes: [
+    { id: "research-gateway", version: "1", model: { id: "downstream-research", acceptsImages: false } },
+  ] }]);
+  assert(!doctor.stdout.includes(gatewayKey));
+  const exampleToken = await readFile(join(exampleState, "token"), "utf8");
+  const protectedReport = await fetch(new URL("/v1/diagnostics", host.address), { headers: { authorization: `Bearer ${exampleToken}` } });
+  assert.equal(protectedReport.status, 403);
+  await protectedReport.body.cancel();
+  const first = await runExample([applicationClient, "run", "atlas-task"]);
+  const firstOutput = first.stdout.trim().split("\n").map(JSON.parse);
+  const result = firstOutput.at(-1);
+  assert.equal(result.state, "succeeded");
+  assert.equal(result.output, "Atlas is ready for review.");
+  const downstream = new InstalledClient(host.address, exampleToken);
+  await assert.rejects(downstream.retryHostExecution(result.externalId, 0), { status: 409, code: "host_retry_unavailable" });
+  const cursor = firstOutput.at(-3).cursor;
+  const replay = await runExample([applicationClient, "run", "atlas-task", String(cursor)]);
+  assert.deepEqual(replay.stdout.trim().split("\n").map(JSON.parse), firstOutput.slice(-2));
+  assert.equal(trustedHostCalls.length, 3);
+  assert(trustedHostCalls.every(({ body, authorization }) => body.model === "downstream-research" && authorization === `Bearer ${gatewayKey}`));
+  assert(trustedHostCalls[0].body.messages.some(({ content }) => content?.includes("The Atlas project is active.")));
 });

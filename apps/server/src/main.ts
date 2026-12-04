@@ -38,6 +38,7 @@ try {
     token: apiToken,
     closeStoreOnClose: false,
     modelCatalog: profile.modelCatalog,
+    diagnostics: profile.diagnostics,
     identity: profile.identity,
     webhookIngress: profile.webhooks,
     logger: { level: process.env.HYPERBOT_LOG_LEVEL || "info" },

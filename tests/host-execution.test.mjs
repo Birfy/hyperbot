@@ -1,0 +1,500 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { toolSchemaDigest, toolServices } from "../packages/core/dist/index.js";
+import { trustedHostExecutionPlugin } from "../packages/execution/dist/index.js";
+import { createApi } from "../packages/http/dist/index.js";
+import { localOwnerId } from "../packages/persistence/dist/access.js";
+import { Store } from "../packages/persistence/dist/store.js";
+import { activateHyperbotProfile, openHyperbot } from "../packages/platform/dist/index.js";
+import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { modelReply, startModelStream } from "./support/openai.mjs";
+import { start, stop } from "./support/process.mjs";
+
+test("HTTP and embedded hosts share an idempotent execution with versioned context and scoped recovery", { timeout: 40_000 }, async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "hyperbot-host-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const database = join(folder, "state.sqlite");
+  const store = new Store(database);
+  const hostApp = store.access.createApplication("Research host", ["bots"]);
+  const otherApp = store.access.createApplication("Another app", ["bots"]);
+  const service = store.access.createServicePrincipal("Research service", localOwnerId);
+  const hostToken = store.access.issueCredential(hostApp.id, service.id).token;
+  const operatorToken = store.access.issueCredential(hostApp.id, localOwnerId).token;
+  const otherToken = store.access.issueCredential(otherApp.id, service.id).token;
+  const bot = store.createBot("Research executor", "Use the granted tool for a complete answer.", service.id);
+  store.addMemory(bot.id, "Private Bot context must stay separate.");
+  store.close();
+
+  const calls = [];
+  const catalogCalls = [];
+  const catalogName = "research_publish_final";
+  const catalogRef = { id: "research-tools", version: "1" };
+  const finalSchema = { type: "object", properties: { document: { type: "string" } },
+    required: ["document"], additionalProperties: false };
+  const largeSchema = { type: "object", properties: {}, $comment: "deferred-schema-sentinel ".repeat(600) };
+  const parentsArrived = Promise.withResolvers();
+  const childModelsArrived = Promise.withResolvers();
+  const releaseChildren = Promise.withResolvers();
+  const retryModelReached = Promise.withResolvers();
+  const releaseEmbeddedModel = Promise.withResolvers();
+  let retryModelCalls = 0;
+  const childModels = new Set();
+  const parentModels = new Set();
+  const routeKey = randomUUID();
+  const secondRouteKey = randomUUID();
+  const routeCredentials = new Map([
+    ["/host-model/v1/chat/completions", routeKey],
+    ["/other-model/v1/chat/completions", secondRouteKey],
+  ]);
+  const model = createServer(async (request, response) => {
+    const apiKey = routeCredentials.get(request.url);
+    if (!apiKey || request.headers.authorization !== `Bearer ${apiKey}`) {
+      request.resume();
+      response.writeHead(401).end();
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    calls.push(body);
+    const result = body.messages.findLast(({ role }) => role === "tool");
+    const user = body.messages.findLast(({ role }) => role === "user").content;
+    const input = user.startsWith("{") ? JSON.parse(user).current_request : user;
+    if (input === "Retry a read-only task.") {
+      if (++retryModelCalls === 1) {
+        retryModelReached.resolve();
+        return;
+      }
+      modelReply(response, body, { role: "assistant", content: "Recovered with the same task input." }, { id: randomUUID(), model: "fixture" });
+      return;
+    }
+    if (input === "Observe an embedded execution.") {
+      await releaseEmbeddedModel.promise;
+      const fixture = { id: randomUUID(), model: "fixture" };
+      const usage = { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 };
+      if (body.stream) {
+        const stream = startModelStream(response, fixture);
+        stream.write({ content: "Observed in process." });
+        stream.finish("stop", usage);
+      } else {
+        modelReply(response, body, { role: "assistant", content: "Observed in process." }, { ...fixture, usage });
+      }
+      return;
+    }
+    if (input.startsWith("catalog publish")) {
+      catalogCalls.push(body);
+      const call = (id, name, args) => ({ role: "assistant", content: null, tool_calls: [
+        { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+      ] });
+      const reply = !result ? call("catalog-search", "tool_search", { query: catalogName, limit: 1 })
+        : result.tool_call_id === "catalog-search" ? call("catalog-write", catalogName,
+          input.endsWith("invalid") ? { wrong: "draft" } : { document: "draft" })
+        : { role: "assistant", content: result.content };
+      modelReply(response, body, reply, { id: randomUUID(), model: "fixture" });
+      return;
+    }
+    if (input.startsWith("child-output:")) {
+      childModels.add(input);
+      if (childModels.size === 2) childModelsArrived.resolve();
+      await releaseChildren.promise;
+      modelReply(response, body, { role: "assistant", content: input }, { id: randomUUID(), model: "fixture" });
+      return;
+    }
+    if (input.startsWith("parent:") && !result) {
+      parentModels.add(input);
+      if (parentModels.size === 2) parentsArrived.resolve();
+      await parentsArrived.promise;
+    }
+    const toolName = input.startsWith("parent:") ? "host_child" : input.startsWith("external approval")
+      ? "host_approve" : input.startsWith("background job") ? "host_job" : "host_research";
+    const answer = result ? { role: "assistant", content: toolName === "host_research" ? "Research receipt accepted." : result.content } : {
+      role: "assistant", content: null, tool_calls: [{
+        id: "host-tool-1", type: "function", function: { name: toolName,
+          arguments: toolName === "host_research" ? '{"document":"draft"}' : "{}" },
+      }],
+    };
+    modelReply(response, body, answer, { id: randomUUID(), model: "fixture" });
+  });
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    parentsArrived.resolve();
+    releaseChildren.resolve();
+    releaseEmbeddedModel.resolve();
+    model.closeAllConnections();
+    return new Promise((resolve) => model.close(resolve));
+  });
+  const workerToken = randomUUID();
+  const launchWorker = () => start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_PORT: "0", HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_MODEL: "fixture",
+    HYPERBOT_MODEL_URL: `http://127.0.0.1:${model.address().port}/v1`, HYPERBOT_MODEL_KEY: "fixture",
+  }, "Hyperbot worker listening at ");
+  let worker = await launchWorker();
+  const writes = [];
+  const prepared = [];
+  const jobs = [];
+  let jobsEnabled = true;
+  const toolsPlugin = {
+    id: "research-host-tools", version: "1", contributes: [toolServices.scoped],
+    activate(host) {
+      host.contribute(toolServices.scoped, {
+        definitions({ appId, hostExecution }) {
+          if (appId !== hostApp.id || !hostExecution) return [];
+          return [{ binding: "host-research-v1", definition: { name: "host_research", version: "1", description: "Save a host draft.",
+            effect: "write", parameters: { type: "object", properties: { document: { type: "string" } },
+              required: ["document"], additionalProperties: false } } }];
+        },
+        async execute(_tool, parameters, context) {
+          writes.push({ parameters, callId: context.callId, hosted: context.hostExecution });
+          return { content: "Saved draft." };
+        },
+      });
+    },
+  };
+  const waitTools = {
+    id: "research-host-waits", version: "1", contributes: [toolServices.scoped],
+    activate(host) {
+      const offered = (name, effect) => ({ binding: name, definition: { name, version: "1", description: name,
+        effect, parameters: { type: "object", additionalProperties: false } } });
+      host.contribute(toolServices.scoped, {
+        definitions: ({ appId, hostExecution }) => appId === hostApp.id && hostExecution
+          ? [offered("host_approve", "write"), offered("host_child", "read"), ...(jobsEnabled ? [offered("host_job", "read")] : [])] : [],
+        async prepareHostApproval(_tool, _params, context) {
+          prepared.push(context.callId);
+          return { reference: "outside-approval" };
+        },
+        async execute(tool, _params, { callId, hostExecution }) {
+          if (tool.definition.name === "host_approve") throw new Error("Host approval preparation must not execute a write");
+          if (tool.definition.name === "host_job") {
+            jobs.push(callId);
+            return { content: "", wait: { kind: "job", reference: "external-background-job" } };
+          }
+          const externalId = hostExecution.externalId + ":child";
+          return { content: "", wait: { kind: "child", request: { version: 1, externalId, input: "child-output:" + externalId,
+            modelRoute: "research-chat", context: { revision: "child-v1", history: [] } } } };
+        },
+      });
+    },
+  };
+  const schemaLoads = [];
+  const catalogApprovals = [];
+  let changeSchema = false;
+  const deferred = new Map(Array.from({ length: 95 }, (_, index) => [`read_field_${index}`, {
+    name: `read_field_${index}`, description: `Read research field ${index}`, effect: "read", version: "1", parameters: largeSchema,
+  }]));
+  deferred.set(catalogName, { name: catalogName, description: "Publish the final research document",
+    effect: "write", version: "1", parameters: finalSchema });
+  assert(Buffer.byteLength(JSON.stringify([...deferred.values()])) > 300 * 1024);
+  const descriptors = [...deferred.values()].map(({ parameters, ...entry }) => ({
+    entry: { ...entry, schemaDigest: toolSchemaDigest(parameters) }, binding: entry.name,
+  }));
+  const catalogPlugin = {
+    id: "research-tool-catalog", version: "1", contributes: [toolServices.scoped],
+    activate(host) {
+      const allowed = (scope, reference) => scope.appId === hostApp.id && scope.userId === service.id
+        && scope.hostExecution?.toolCatalog?.id === reference.id && scope.hostExecution.toolCatalog.version === reference.version;
+      host.contribute(toolServices.scoped, {
+        definitions: () => [],
+        catalog: {
+          list(scope, reference) { return allowed(scope, reference) ? descriptors : []; },
+          resolve(scope, reference, name) {
+            if (!allowed(scope, reference) || !deferred.has(name)) return;
+            schemaLoads.push(name);
+            const definition = deferred.get(name);
+            const parameters = changeSchema ? { ...definition.parameters, additionalProperties: true } : definition.parameters;
+            return { binding: name, definition: { ...definition, parameters } };
+          },
+        },
+        async prepareHostApproval(_tool, parameters, { callId }) {
+          catalogApprovals.push({ callId, parameters });
+          return { reference: "publish-approval" };
+        },
+        async execute() { assert.fail("A deferred catalog write requires the host's approval and receipt"); },
+      });
+    },
+  };
+  const profile = { id: "science-fixture", version: "1", appId: hostApp.id, userId: service.id, botId: bot.id,
+    toolCatalogs: [catalogRef, { ...catalogRef, version: "2" }],
+    modelRoutes: [
+      { id: "research-chat", version: "1", model: { id: "host-fixture", acceptsImages: false },
+        baseUrl: `http://127.0.0.1:${model.address().port}/host-model/v1`, apiKey: routeKey },
+      { id: "alternative", version: "1", model: { id: "other-fixture", acceptsImages: false },
+        baseUrl: `http://127.0.0.1:${model.address().port}/other-model/v1`, apiKey: secondRouteKey },
+    ] };
+  const options = { database, profile: "minimal", worker: { url: worker.address, token: workerToken }, maxActiveRuns: 2,
+    plugins: [trustedHostExecutionPlugin([profile]), toolsPlugin, waitTools, catalogPlugin] };
+  const adminToken = randomUUID();
+  let application;
+  t.after(() => application?.close());
+  async function launch() {
+    const runtime = await activateHyperbotProfile(options);
+    application = createApi({ ...runtime.execution, modelCatalog: runtime.modelCatalog,
+      token: adminToken, closeStoreOnClose: false, logger: false });
+    application.addHook("onClose", () => runtime.host.close());
+    const address = await application.listen({ host: "127.0.0.1", port: 0 });
+    return { client: new HyperbotClient(address, hostToken), other: new HyperbotClient(address, otherToken),
+      operator: new HyperbotClient(address, operatorToken) };
+  }
+  async function pending(client, externalId) {
+    const signal = AbortSignal.timeout(8_000);
+    for await (const event of client.hostExecutionEvents(externalId, 0, signal)) {
+      if (event.type === "run.state_changed" && event.state === "waiting_user") return event;
+    }
+    assert.fail("The tool did not reach approval");
+  }
+  async function waiting(client, externalId) {
+    for await (const event of client.hostExecutionEvents(externalId, 0, AbortSignal.timeout(8_000))) {
+      if (event.type === "tool.waiting") return event;
+    }
+    assert.fail("The tool did not reach a durable host wait");
+  }
+
+  let { client, other, operator } = await launch();
+  assert((await client.capabilities()).features.includes("host-executions"));
+  assert(!(await other.capabilities()).features.includes("host-executions"));
+  const request = { version: 1, externalId: "research-branch:one", input: "Save the current draft.", modelRoute: "research-chat",
+    context: { revision: "branch-v3", history: [{ id: "message-41", input: "Previous task", output: "Authoritative history" }],
+      protectedInstructions: "Host requires a research receipt." }, budget: { maxModelCalls: 2 } };
+  const first = await client.submitHostExecution(request);
+  assert.equal(first.contextRevision, "branch-v3");
+  assert.equal(first.modelRoute, "research-chat");
+  const replay = await client.submitHostExecution({ ...request, context: { ...request.context } });
+  assert.equal(replay.run.id, first.run.id);
+  await assert.rejects(client.submitHostExecution({ ...request, budget: { maxModelCalls: 3 } }), { status: 409 });
+  await assert.rejects(client.submitHostExecution({ ...request, modelRoute: "unregistered-route" }),
+    { status: 400, code: "host_model_route_unavailable" });
+  await assert.rejects(client.submitHostExecution({ ...request, externalId: "invalid", context: { ...request.context,
+    history: [...request.context.history, ...request.context.history] } }), { status: 400 });
+  await assert.rejects(other.getHostExecution(request.externalId), { status: 404 });
+  await assert.rejects(other.getRun(first.run.id), { status: 404 });
+  await assert.rejects(other.hostExecutionEvents(request.externalId).next(), { status: 404 });
+  await assert.rejects(other.submitHostExecution(request), { status: 403 });
+
+  const stoppedAt = await pending(client, request.externalId);
+  assert.equal(writes.length, 0);
+  const context = await client.runContext(first.run.id);
+  assert.deepEqual(context.fragments, [{ kind: "source", sourceId: "message-41" }]);
+  assert.equal(context.sourceRevision, request.context.revision);
+  assert.equal(context.model.id, "host-fixture");
+  assert(JSON.stringify(calls[0].messages).includes("Authoritative history"));
+  assert(calls[0].messages.some(({ role, content }) => role === "system" && content.includes("Host requires a research receipt.")));
+  assert(!JSON.stringify(calls[0].messages).includes("Private Bot context"));
+
+  await application.close();
+  ({ client, operator } = await launch());
+  assert.equal((await client.getHostExecution(request.externalId)).run.state, "waiting_user");
+  const [action] = await operator.listActions(first.run.id);
+  assert.equal(action.kind, "approval");
+  const decision = { decision: "approve" };
+  await assert.rejects(client.resolveAction(action.id, decision), { status: 403, code: "human_action_required" });
+  const receipt = await operator.resolveAction(action.id, decision);
+  assert.deepEqual(await operator.resolveAction(action.id, decision), receipt);
+  const result = await client.waitForRun(first.run.id, undefined, AbortSignal.timeout(8_000));
+  assert.equal(result.output, "Research receipt accepted.");
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].hosted, { externalId: request.externalId, contextRevision: request.context.revision });
+  assert.equal(calls.length, 2);
+  assert(calls.every(({ model }) => model === "host-fixture"));
+  assert(calls.every(({ messages }) => messages.some(({ role, content }) =>
+    role === "system" && content.includes("Host requires a research receipt."))));
+  const resumed = await Array.fromAsync(client.hostExecutionEvents(request.externalId, stoppedAt.id));
+  assert.deepEqual(resumed.filter(({ callId }) => callId === writes[0].callId).map(({ status }) => status),
+    ["ready", "executing", "complete"]);
+  assert.equal(resumed.at(-1).state, "succeeded");
+
+  const capped = await client.submitHostExecution({ ...request, externalId: "budget-test", budget: { maxModelCalls: 1 } });
+  await pending(client, capped.externalId);
+  const [cappedAction] = await operator.listActions(capped.run.id);
+  await operator.resolveAction(cappedAction.id, decision);
+  assert.equal((await client.waitForRun(capped.run.id, undefined, AbortSignal.timeout(8_000))).error, "model_budget_exceeded");
+  assert.equal(calls.length, 3);
+  const cancellable = await client.submitHostExecution({ ...request, externalId: "cancel-test", modelRoute: "alternative" });
+  await pending(client, cancellable.externalId);
+  assert.equal(calls.at(-1).model, "other-fixture");
+  await assert.rejects(client.cancelHostExecution(cancellable.externalId, 3), { status: 409 });
+  assert.equal((await client.cancelHostExecution(cancellable.externalId, 0)).run.state, "cancelled");
+  assert.equal(writes.length, 2);
+
+  const [approval, job] = await Promise.all([
+    client.submitHostExecution({ ...request, externalId: "outside-approval", input: "external approval with owned result" }),
+    client.submitHostExecution({ ...request, externalId: "outside-job", input: "background job with owned result" }),
+  ]);
+  const [waitApproval, waitJob] = await Promise.all([waiting(client, approval.externalId), waiting(client, job.externalId)]);
+  assert.equal(waitApproval.wait.kind, "approval");
+  assert.equal(waitJob.wait.kind, "job");
+  assert.deepEqual(await operator.listActions(approval.run.id), []);
+  await application.close();
+  await stop(worker.child);
+  worker = await launchWorker();
+  options.worker.url = worker.address;
+  ({ client, other } = await launch());
+  assert.deepEqual((await client.getHostExecution(approval.externalId)).wait, waitApproval.wait);
+  assert.deepEqual((await client.getHostExecution(job.externalId)).wait, waitJob.wait);
+  const approveResult = { ok: true, content: "host approval completed the write" };
+  await assert.rejects(other.resolveHostTool(approval.externalId, waitApproval.wait.callId, approveResult), { status: 404 });
+  const approvalReceipt = await client.resolveHostTool(approval.externalId, waitApproval.wait.callId, approveResult);
+  assert.deepEqual(await client.resolveHostTool(approval.externalId, waitApproval.wait.callId, approveResult), approvalReceipt);
+  await assert.rejects(client.resolveHostTool(approval.externalId, waitApproval.wait.callId, { ...approveResult, content: "different" }),
+    { status: 409, code: "host_tool_resolution_conflict" });
+  await client.resolveHostTool(job.externalId, waitJob.wait.callId, { ok: true, content: "background job finished" });
+  assert.equal((await client.waitForRun(approval.run.id, undefined, AbortSignal.timeout(8_000))).output, approveResult.content);
+  assert.equal((await client.waitForRun(job.run.id, undefined, AbortSignal.timeout(8_000))).output, "background job finished");
+  assert.deepEqual(await client.resolveHostTool(approval.externalId, waitApproval.wait.callId, approveResult), approvalReceipt);
+  assert.deepEqual(prepared, [waitApproval.wait.callId]);
+  assert.deepEqual(jobs, [waitJob.wait.callId]);
+  const replayed = await Array.fromAsync(client.hostExecutionEvents(approval.externalId, waitApproval.id));
+  assert.equal(replayed.filter(({ type }) => type === "tool.wait_resolved").length, 1);
+  assert.equal(replayed.at(-1).state, "succeeded");
+  const cancelledJob = await client.submitHostExecution({ ...request, externalId: "cancelled-job", input: "background job to cancel" });
+  const cancelledWait = await waiting(client, cancelledJob.externalId);
+  const cancelled = await client.cancelHostExecution(cancelledJob.externalId, 0);
+  assert.equal(cancelled.run.state, "cancelled");
+  assert.equal(cancelled.wait, undefined);
+  assert.deepEqual(await client.cancelHostExecution(cancelledJob.externalId, 0), cancelled);
+  await assert.rejects(client.resolveHostTool(cancelledJob.externalId, cancelledWait.wait.callId, { ok: true, content: "late result" }),
+    { status: 409, code: "host_tool_wait_closed" });
+
+  const parents = await Promise.all(["one", "two"].map((id) =>
+    client.submitHostExecution({ ...request, externalId: "parent:" + id, input: "parent:" + id })));
+  const parentWaits = await Promise.all(parents.map(({ externalId }) => waiting(client, externalId)));
+  assert(parentWaits.every(({ wait }) => wait.kind === "child"));
+  const childDeadline = AbortSignal.timeout(8_000);
+  await Promise.race([childModelsArrived.promise, new Promise((_, reject) => {
+    childDeadline.addEventListener("abort", () => reject(new Error("Both children must reach the model while their parents wait")), { once: true });
+  })]);
+  for (const [index, parent] of parents.entries()) {
+    assert.equal((await client.getHostExecution(parent.externalId)).run.state, "waiting_child");
+    const child = await client.getHostExecution(parentWaits[index].wait.reference);
+    assert.equal(child.run.state, "running");
+  }
+  releaseChildren.resolve();
+  const results = await Promise.all(parents.map(({ run }) => client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))));
+  assert.deepEqual(results.map(({ output }) => output), ["child-output:parent:one:child", "child-output:parent:two:child"]);
+
+  const revokedJob = await client.submitHostExecution({ ...request, externalId: "revoked-job", input: "background job to revoke" });
+  const revokedWait = await waiting(client, revokedJob.externalId);
+  await application.close();
+  jobsEnabled = false;
+  ({ client } = await launch());
+  assert.equal((await client.getHostExecution(revokedJob.externalId)).run.state, "interrupted");
+  await assert.rejects(client.resolveHostTool(revokedJob.externalId, revokedWait.wait.callId, { ok: true, content: "late result" }),
+    { status: 409, code: "host_tool_wait_closed" });
+
+  const publishRequest = { ...request, externalId: "catalog-write", input: "catalog publish", toolCatalog: catalogRef, budget: { maxModelCalls: 4 } };
+  await assert.rejects(client.submitHostExecution({ ...publishRequest, toolCatalog: { ...catalogRef, version: "99" } }),
+    { status: 400, code: "host_tool_catalog_unavailable" });
+  const publish = await client.submitHostExecution(publishRequest);
+  assert.deepEqual(publish.toolCatalog, catalogRef);
+  await assert.rejects(client.submitHostExecution({ ...publishRequest, toolCatalog: { ...catalogRef, version: "2" } }), { status: 409 });
+  const publishWait = await waiting(client, publish.externalId);
+  assert.deepEqual([...new Set(schemaLoads)], [catalogName]);
+  assert.deepEqual(catalogApprovals, [{ callId: publishWait.wait.callId, parameters: { document: "draft" } }]);
+  const toolNames = ({ tools }) => tools.map(({ function: tool }) => tool.name);
+  assert(toolNames(catalogCalls[0]).includes("tool_search"));
+  assert(!toolNames(catalogCalls[0]).includes(catalogName));
+  assert.deepEqual(catalogCalls[1].tools.find(({ function: tool }) => tool.name === catalogName).function.parameters, finalSchema);
+  assert(!JSON.stringify(catalogCalls).includes("deferred-schema-sentinel"));
+  await application.close();
+  await stop(worker.child);
+  worker = await launchWorker();
+  options.worker.url = worker.address;
+  ({ client } = await launch());
+  const resumedCatalog = await client.getHostExecution(publish.externalId);
+  assert.deepEqual(resumedCatalog.toolCatalog, catalogRef);
+  assert.deepEqual(resumedCatalog.wait, publishWait.wait);
+  const publishResult = { ok: true, content: "Research document published by the host." };
+  await client.resolveHostTool(publish.externalId, publishWait.wait.callId, publishResult);
+  assert.equal((await client.waitForRun(publish.run.id, undefined, AbortSignal.timeout(8_000))).output, publishResult.content);
+  assert.deepEqual(catalogCalls[2].tools.find(({ function: tool }) => tool.name === catalogName).function.parameters, finalSchema);
+  assert.equal(catalogApprovals.length, 1);
+  assert.deepEqual([...new Set(schemaLoads)], [catalogName]);
+
+  const invalidCall = await client.submitHostExecution({ ...publishRequest, externalId: "catalog-invalid", input: "catalog publish invalid" });
+  assert.equal((await client.waitForRun(invalidCall.run.id, undefined, AbortSignal.timeout(8_000))).output,
+    "Tool unavailable or arguments invalid.");
+  assert.equal(catalogApprovals.length, 1);
+  const staleCatalog = await client.submitHostExecution({ ...publishRequest, externalId: "stale-catalog" });
+  const staleWait = await waiting(client, staleCatalog.externalId);
+  await application.close();
+  changeSchema = true;
+  ({ client } = await launch());
+  assert.equal((await client.getHostExecution(staleCatalog.externalId)).run.state, "interrupted");
+  await assert.rejects(client.resolveHostTool(staleCatalog.externalId, staleWait.wait.callId, publishResult),
+    { status: 409, code: "host_tool_wait_closed" });
+  await assert.rejects(client.retryHostExecution(staleCatalog.externalId, 0), { status: 409, code: "host_retry_unavailable" });
+  await assert.rejects(client.retryHostExecution(revokedJob.externalId, 0), { status: 409, code: "host_retry_unavailable" });
+
+  const safeRequest = { ...request, externalId: "retry-safe", input: "Retry a read-only task.", budget: { maxModelCalls: 1 } };
+  const interrupted = await client.submitHostExecution(safeRequest);
+  const reachModelDeadline = AbortSignal.timeout(8_000);
+  await Promise.race([retryModelReached.promise, new Promise((_, reject) => {
+    reachModelDeadline.addEventListener("abort", () => reject(new Error("Retry fixture did not reach the model")), { once: true });
+  })]);
+  await stop(worker.child);
+  const lost = await client.waitForRun(interrupted.run.id, undefined, AbortSignal.timeout(8_000));
+  assert.equal(lost.state, "interrupted");
+  assert.equal(lost.error, "worker_disconnected");
+  await application.close();
+  worker = await launchWorker();
+  options.worker.url = worker.address;
+  ({ client, other } = await launch());
+  const priorEvents = await Array.fromAsync(client.hostExecutionEvents(interrupted.externalId));
+  await assert.rejects(other.retryHostExecution(interrupted.externalId, 0), { status: 404 });
+  await assert.rejects(client.retryHostExecution(interrupted.externalId, 1), { status: 409, code: "run_attempt_changed" });
+  const [restarted, repeatedRetry] = await Promise.all([
+    client.retryHostExecution(interrupted.externalId, 0), client.retryHostExecution(interrupted.externalId, 0),
+  ]);
+  assert.equal(restarted.run.id, interrupted.run.id);
+  assert.equal(repeatedRetry.run.id, interrupted.run.id);
+  assert.equal(restarted.run.attempt, 1);
+  assert.equal(repeatedRetry.run.attempt, 1);
+  const retryEvents = await Array.fromAsync(client.hostExecutionEvents(interrupted.externalId, priorEvents.at(-1).id, AbortSignal.timeout(8_000)));
+  assert.equal(retryEvents.at(-1).state, "succeeded");
+  assert(retryEvents.every((event) => event.attempt === 1));
+  assert.equal((await client.getHostExecution(interrupted.externalId)).run.output, "Recovered with the same task input.");
+  assert.equal(retryModelCalls, 2);
+  await application.close();
+  application = undefined;
+
+  const inspection = new DatabaseSync(database, { readOnly: true });
+  try {
+    for (const table of ["host_executions", "agent_requests", "agent_windows"]) {
+      const state = JSON.stringify(inspection.prepare(`SELECT * FROM ${table}`).all());
+      assert(!state.includes(routeKey) && !state.includes(secondRouteKey));
+    }
+    const snapshot = JSON.parse(inspection.prepare("SELECT body FROM agent_requests WHERE run_id = ?").get(publish.run.id).body);
+    assert.equal(snapshot.toolCatalog.entries.length, 96);
+    assert(snapshot.toolCatalog.entries.every((entry) => !("parameters" in entry)));
+  } finally { inspection.close(); }
+
+  const embedded = await openHyperbot(options);
+  try {
+    const subject = embedded.store.access.resolve(hostToken);
+    const same = embedded.hostExecutions.submit(request, subject);
+    assert.equal(same.created, false);
+    assert.equal(same.execution.run.id, first.run.id);
+    assert.deepEqual(embedded.hostExecutions.events(request.externalId, stoppedAt.id, subject).events, resumed);
+    assert.deepEqual(await Array.fromAsync(embedded.hostExecutions.subscribe(request.externalId, stoppedAt.id, subject)), resumed);
+    const observed = embedded.hostExecutions.submit({ ...request, externalId: "embedded-observed", input: "Observe an embedded execution." }, subject);
+    const otherSubject = embedded.store.access.resolve(otherToken);
+    assert.equal(embedded.hostExecutions.subscribe(observed.execution.externalId, 0, otherSubject), undefined);
+    const observedEvents = [];
+    for await (const event of embedded.hostExecutions.subscribe(observed.execution.externalId, 0, subject, AbortSignal.timeout(8_000))) {
+      observedEvents.push(event);
+      if (event.type === "model.call_started") releaseEmbeddedModel.resolve();
+    }
+    assert.equal(observedEvents.at(-1).state, "succeeded");
+    const usage = observedEvents.find(({ type }) => type === "model.usage_reported");
+    assert.deepEqual(usage?.usage, { status: "known", inputTokens: 4, outputTokens: 2 });
+    assert(observedEvents.some(({ type, callId }) => type === "model.call_started" && callId === usage.callId));
+    assert.equal(embedded.hostExecutions.get(observed.execution.externalId, subject).run.output, "Observed in process.");
+    assert.deepEqual(embedded.hostExecutions.retry(interrupted.externalId, subject, 0), {
+      execution: embedded.hostExecutions.get(interrupted.externalId, subject), created: false,
+    });
+  } finally {
+    await embedded.close();
+  }
+});

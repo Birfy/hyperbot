@@ -132,7 +132,8 @@ def build_host_gate(params, context):
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
 register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
-register_rail_provider(DISCOVERY_RAIL, lambda params, context: HostToolDiscoveryRail(**params, checkpoint=context.extras[DISCOVERY_RAIL]))
+register_rail_provider(DISCOVERY_RAIL, lambda params, context: HostToolDiscoveryRail(
+    **params, checkpoint=context.extras[DISCOVERY_RAIL], host=context.ports.commit))
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -292,6 +293,12 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
     )
     tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
                       input_params=tool.parameters, execution="client", stateless=True, parallel_safe=False) for tool in request.tools]
+    discovery = discovery_params(request)
+    if discovery and request.toolCatalog:
+        # Stable descriptors enter the checkpoint fingerprint. Selected schemas are loaded by the rail.
+        tools.extend(ToolCard(id=f"{request.runId}_{item['name']}", name=item["name"], description=item["description"],
+                              input_params={"type": "object"}, execution="client", stateless=True, parallel_safe=False)
+                     for item in discovery["tools"] if "schemaDigest" in item)
     rails = [RailSpec(type=HOST_GATE, params={"names": [tool.name for tool in tools]})] if tools else []
     if paced:
         rails.append(RailSpec(type=REPLY_PACING, params={"deep": needs_deep_reply(request)}))
@@ -301,7 +308,6 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
         rails.append(RailSpec(type=RUN_HOOK, params=request.runHooks.model_dump()))
     if is_conversation_followup(request, native_group):
         rails.append(RailSpec(type=FOLLOWUP_RAIL, params={}))
-    discovery = discovery_params(request)
     if discovery:
         rails.append(RailSpec(type=DISCOVERY_RAIL, params=discovery))
     window = {}

@@ -316,6 +316,9 @@ importers:
       '@hyperbot/computer-protocol':
         specifier: workspace:*
         version: link:../computer-protocol
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core

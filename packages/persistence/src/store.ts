@@ -1,6 +1,7 @@
 import { GroupTeamStore, awaitingTeam } from "./group-team.js";
 import type { GroupRouteDecision } from "@hyperbot/contracts";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
 import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, migrateTools,
   migrateConnections, migrateConnectorTriggers, migrateComputers, migrateExecutionLeases, migrateWorkerBinding, migrateRunOutput,
@@ -15,7 +16,8 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
-  migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming } from "./database.js";
+  migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
+  migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary, type GroupTeamPlanner } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
@@ -38,11 +40,12 @@ import { ModelUsageStore } from "./model-usage.js";
 import { WorkspaceStore } from "./workspaces.js";
 import { isTerminal, type ActionInboxEvent, type ActionRequest, type ActionResolution, type Artifact, type ArtifactReference, type AutomationLatestResult, type AutomationSource,
   type AutomationDelivery, type Bot, type BotEdit, type ContextSource, type ContextStrategy, type Conversation, type ConversationPage, type ConversationRunSnapshot,
-  type BotModel, type Delegation, type ExecutionRequest,
+  type BotModel, type Delegation, type ExecutionEvent, type ExecutionRequest, type HostExecution, type HostExecutionRequest,
+  type HostToolResolution, type HostToolWait,
   type GroupChatPage, type GroupDispatch, type GroupMessage, type GroupRunContext, type MemberKind, type MessageDispatch, type MemoryEdit, type MemorySettings, type MemorySource, type MemoryVisibility,
   type ResultDelivery, type Run, type RunContext, type RunEvent, type RunEventFilter, type RunPage, type RunQuery,
   type ModelCallPurpose, type RunFailureStage, type RunOutputChange, type UsageDimension, type RunState, type RunSummary,
-  type Schedule, type ScheduleOccurrence, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
+  type Schedule, type ScheduleOccurrence, type ToolDefinition, type Turn, type WebhookReceipt, type WorkerToolCall } from "@hyperbot/contracts";
 import { conversationScheduleTool, materializeContext, type ApplicationSubject, type MemoryStore, type ResultPublisher,
   type ToolContext, type ToolScope } from "@hyperbot/core";
 import { failureStage, runTrace, type DiagnosticActivity, type DiagnosticObserver } from "./run-diagnostics.js";
@@ -66,6 +69,7 @@ function publicRunEvent({ id, type, runId, state, at, referenceId, payload }: Ru
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
+const pendingHostWait = "w.run_id = runs.id AND w.attempt = runs.execution_attempt AND w.resolution_hash IS NULL AND w.cancelled = 0";
 const hasHandoffChild = "EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)";
 const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = runs.id)";
 const automationFeature = { schedule: "schedules", webhook: "webhooks", composio: "connector-triggers" } as const;
@@ -81,6 +85,8 @@ export type ComputerHandbackAction = { action: ActionRequest; userId: string; te
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
   WHEN state = 'queued' AND ${awaitingTeam} THEN 'waiting_child'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
+  WHEN state = 'running' AND EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait} AND w.kind = 'approval') THEN 'waiting_user'
+  WHEN state = 'running' AND EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait} AND w.kind = 'child') THEN 'waiting_child'
   WHEN state = 'running' AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND p.desktop_retry_at IS NOT NULL)
   THEN 'waiting_computer'
   WHEN state = 'running' AND ${hasHandoffChild}
@@ -91,7 +97,8 @@ const runColumns = `id, bot_id AS botId, CASE WHEN group_id IS NULL THEN convers
   trigger_source AS triggerSource, trigger_name AS triggerName, bot_profile_version AS botProfileVersion,
   input, ${projectedState} AS state, execution_attempt AS attempt,
   output, error, output_preview AS outputPreview, output_revision AS outputRevision`;
-const visibleRunFilter = `(
+const visibleRunFilter = `(NOT EXISTS (SELECT 1 FROM host_executions WHERE run_id = runs.id)
+  OR (${subjectManages("runs.owner_id")} AND runs.application_id IS ?)) AND (
   (? AND group_id IS NULL AND (
     EXISTS (SELECT 1 FROM bots WHERE id = runs.bot_id AND owner_id = runs.owner_id AND ${subjectManages("bots.owner_id")})
     OR (runs.application_id = ? AND ${subjectManages("runs.owner_id")} AND EXISTS (
@@ -122,9 +129,15 @@ type SummaryRow = Run & Omit<RunSummary, "run" | "canManage" | "delegated"> & { 
 export type ClaimedRun = Run & { leaseId: string; workerId?: string; resumingComputerWait?: true };
 export type NativeAgentSnapshot = { request: ExecutionRequest; toolBindings: Readonly<Record<string, string>>; memoryIds?: readonly string[] };
 type ContinuationCompatibility = boolean | "steering_unavailable" | "run_hooks_changed" | "memory_context_unavailable" | "input_artifact_context_unavailable" | "computer_backend_changed";
+type PersistedHostWait = Omit<HostToolWait, "expiresAt"> & { runId: string; attempt: number; expiresAt: number;
+  resolutionHash: string | null; cancelled: number };
+type HostWaitIntent = { timeoutMs: number } & ({ kind: "approval" | "job"; reference: string }
+  | { kind: "child"; request: HostExecutionRequest });
+const hostWaitColumns = `w.call_id AS callId, w.run_id AS runId, w.attempt, w.kind, w.reference, w.expires_at AS expiresAt,
+  w.resolution_hash AS resolutionHash, w.cancelled`;
 
-function visibility({ scopes, userId, appId }: Principal): [number, string, string, string | null, string, string, number, string] {
-  return [Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
+function visibility({ scopes, userId, appId }: Principal): [string, string, string | null, number, string, string, string | null, string, string, number, string] {
+  return [userId, userId, appId, Number(scopes.includes("bots")), userId, userId, appId, userId, userId, Number(scopes.includes("groups")), userId];
 }
 
 function runSummary({ botName, groupName, createdAt, canManage, ownerId, ...run }: SummaryRow, userId: string): RunSummary {
@@ -205,7 +218,8 @@ export class Store implements MemoryStore {
         migrateConversationPreviewIndex, migrateBotCreationRequests, migrateScheduleCreationRequests, migrateWebhookCreationRequests,
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
         migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
-        migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming];
+        migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
+        migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -564,6 +578,189 @@ export class Store implements MemoryStore {
         artifactIds: artifactIds.length ? artifactIds : recentIds,
         attachments: artifacts.map(artifactReference), replyToMessageId, principal }), created: true };
     });
+  }
+
+  private hostProfile({ userId, appId }: ApplicationSubject) {
+    return this.policies.hostExecutions?.find((profile) => profile.userId === userId && profile.appId === appId);
+  }
+
+  canSubmitHostExecution(principal: Principal): boolean {
+    const profile = this.hostProfile(principal);
+    return !!profile && principal.scopes.includes("bots") && this.access.canUsePrincipal(principal, "bots")
+      && this.hasBotGrant(profile.botId, principal);
+  }
+
+  enqueueHostExecution(request: HostExecutionRequest, principal: Principal) {
+    return this.db.transaction(() => this.writeHostExecution(request, principal));
+  }
+
+  private writeHostExecution(request: HostExecutionRequest, principal: Principal) {
+    if (!this.canSubmitHostExecution(principal)) return "host_execution_forbidden" as const;
+    const profile = this.hostProfile(principal)!;
+    const route = profile.modelRoutes?.find(({ id }) => id === request.modelRoute);
+    if (request.modelRoute && !route) return "host_model_route_unavailable" as const;
+    if (request.toolCatalog && !profile.toolCatalogs?.some(({ id, version }) =>
+      id === request.toolCatalog?.id && version === request.toolCatalog.version)) return "host_tool_catalog_unavailable" as const;
+    const key = this.hostExecutionKey(principal, request.externalId);
+    const existing = this.db.get<{ id: string; profileId: string; profileVersion: string; routeVersion: string | null; request: string }>(`
+      SELECT runs.id, h.profile_id AS profileId, h.profile_version AS profileVersion, h.route_version AS routeVersion, h.request
+      FROM runs JOIN host_executions h ON h.run_id = runs.id WHERE runs.request_key = ?
+    `, key);
+    if (existing) {
+      if (existing.profileId !== profile.id || existing.profileVersion !== profile.version
+        || existing.routeVersion !== (route?.version ?? null)
+        || this.getRun(existing.id)?.botId !== profile.botId
+        || !isDeepStrictEqual(JSON.parse(existing.request), request)) return "host_execution_conflict" as const;
+      return { execution: this.hostExecutionView(this.getRun(existing.id)!, request), created: false };
+    }
+    const run = this.insertRun({ botId: profile.botId, input: request.input, key, principal });
+    this.db.prepare("INSERT INTO host_executions VALUES (?, ?, ?, ?, ?)")
+      .run(run.id, profile.id, profile.version, route?.version ?? null, JSON.stringify(request));
+    if (route) this.db.prepare("UPDATE runs SET model = ? WHERE id = ?").run(JSON.stringify(route.model), run.id);
+    return { execution: this.hostExecutionView(run, request), created: true };
+  }
+
+  getHostExecution(externalId: string, principal: Principal): HostExecution | undefined {
+    if (!this.canSubmitHostExecution(principal)) return undefined;
+    const row = this.db.get<{ id: string }>("SELECT id FROM runs WHERE request_key = ?", this.hostExecutionKey(principal, externalId));
+    const run = row && this.runRecord(row.id);
+    const request = run && this.hostExecutionRequest(run.id);
+    return run && request && this.authorized(run) ? this.hostExecutionView(this.getRun(run.id)!, request) : undefined;
+  }
+
+  retryHostExecution(externalId: string, principal: Principal, expectedAttempt: number) {
+    return this.db.transaction(() => {
+      const execution = this.getHostExecution(externalId, principal);
+      if (!execution) return undefined;
+      const run = this.runRecord(execution.run.id)!;
+      const attempt = run.attempt ?? 0;
+      if (expectedAttempt < attempt) return { execution, created: false };
+      if (expectedAttempt !== attempt) return "run_attempt_changed" as const;
+      if ((run.state !== "interrupted" && !(run.state === "failed" && run.error === "execution_failed"))
+        || this.blockedExecution(run) || run.desktopInputStarted || this.tools.hasNonReplayableCalls(run.id)
+        || this.db.get("SELECT 1 FROM run_leases WHERE run_id = ?", run.id)
+        || this.db.get("SELECT 1 FROM host_tool_waits WHERE run_id = ? OR child_run_id = ?", run.id, run.id)) {
+        return "host_retry_unavailable" as const;
+      }
+      this.db.prepare(`UPDATE runs SET state = 'queued', error = NULL, output = NULL, desktop_revision = NULL,
+        execution_attempt = execution_attempt + 1 WHERE id = ?`).run(run.id);
+      this.addEvent(run.id, "queued");
+      return { execution: { ...execution, run: this.getRun(run.id)! }, created: true };
+    });
+  }
+
+  hostExecutionRequest(runId: string): HostExecutionRequest | undefined {
+    const row = this.db.get<{ request: string }>("SELECT request FROM host_executions WHERE run_id = ?", runId);
+    return row && JSON.parse(row.request) as HostExecutionRequest;
+  }
+
+  hostModelConnection(runId: string): { baseUrl: string; apiKey: string } | undefined {
+    const request = this.hostExecutionRequest(runId);
+    if (!request?.modelRoute) return undefined;
+    const run = this.runRecord(runId);
+    if (!run || !this.authorized(run)) throw new Error("Host model route is unavailable");
+    const route = this.hostProfile({ userId: run.ownerId, appId: run.appId })?.modelRoutes?.find(({ id }) => id === request.modelRoute);
+    if (!route) throw new Error("Host model route is unavailable");
+    return { baseUrl: route.baseUrl, apiKey: route.apiKey };
+  }
+
+  private hostExecutionKey({ appId, userId }: ApplicationSubject, externalId: string): string {
+    return String.fromCharCode(3) + JSON.stringify([appId, userId, externalId]);
+  }
+
+  private hostExecutionView(run: Run, request: HostExecutionRequest): HostExecution {
+    const wait = this.db.get<PersistedHostWait>(`SELECT ${hostWaitColumns} FROM host_tool_waits w
+      WHERE w.run_id = ? AND w.attempt = ? AND w.resolution_hash IS NULL AND w.cancelled = 0`, run.id, run.attempt ?? 0);
+    return { run, externalId: request.externalId, contextRevision: request.context.revision,
+      ...(request.modelRoute && { modelRoute: request.modelRoute }), ...(request.toolCatalog && { toolCatalog: request.toolCatalog }),
+      ...(wait && { wait: this.viewHostWait(wait) }) };
+  }
+
+  private viewHostWait({ callId, kind, reference, expiresAt }: PersistedHostWait): HostToolWait {
+    return { callId, kind, reference, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  parkHostTool(claim: ClaimedRun, callId: string, intent: HostWaitIntent): void {
+    this.db.transaction(() => {
+      const run = this.runRecord(claim.id);
+      const pause = run && this.tools.pause(run.id);
+      const call = pause && this.tools.calls(pause).find(({ id }) => id === callId);
+      if (!run || run.state !== "running" || !pause?.nativeExecutionId || call?.status !== "executing"
+        || !!call.hostApproval !== (intent.kind === "approval") || !this.hostExecutionRequest(run.id) || !this.authorized(run)
+        || !this.db.get("SELECT 1 FROM run_leases WHERE run_id = ? AND id = ?", run.id, claim.leaseId)) {
+        throw new Error("Host tool wait is unavailable");
+      }
+      let childRunId: string | null = null;
+      if (intent.kind === "child") {
+        const child = this.writeHostExecution(intent.request, { userId: run.ownerId, appId: run.appId, scopes: ["bots"] });
+        if (typeof child === "string" || !child.created) throw new Error("Host child requires a new execution ID");
+        childRunId = child.execution.run.id;
+      }
+      const reference = intent.kind === "child" ? intent.request.externalId : intent.reference;
+      const expiresAt = Date.now() + intent.timeoutMs;
+      this.db.prepare(`INSERT INTO host_tool_waits(call_id, run_id, attempt, kind, reference, expires_at, child_run_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(callId, run.id, run.attempt ?? 0, intent.kind, reference, expiresAt, childRunId);
+      this.db.prepare("UPDATE tool_pauses SET expires_at = ? WHERE run_id = ?").run(expiresAt, run.id);
+      this.addHostWaitEvent(run, { type: "tool.waiting", wait: { callId, kind: intent.kind, reference,
+        expiresAt: new Date(expiresAt).toISOString() } });
+      if (intent.kind !== "job") this.addEvent(run.id, intent.kind === "child" ? "waiting_child" : "waiting_user");
+    });
+  }
+
+  resolveHostTool(externalId: string, callId: string, principal: Principal, result: HostToolResolution) {
+    return this.db.transaction(() => {
+      const execution = this.getHostExecution(externalId, principal);
+      if (!execution) return undefined;
+      const { run } = execution;
+      const wait = this.db.get<PersistedHostWait>(`SELECT ${hostWaitColumns} FROM host_tool_waits w
+        WHERE w.run_id = ? AND w.call_id = ? AND w.attempt = ?`, run.id, callId, run.attempt ?? 0);
+      if (!wait || wait.kind === "child") return undefined;
+      const hash = this.hostResultHash(result);
+      if (wait.resolutionHash !== null) {
+        return wait.resolutionHash === hash ? this.viewHostWait(wait) : "host_tool_resolution_conflict" as const;
+      }
+      if (wait.cancelled || wait.expiresAt <= Date.now() || isTerminal(run.state)) return "host_tool_wait_closed" as const;
+      this.finishHostWait(wait, result);
+      return this.viewHostWait(wait);
+    });
+  }
+
+  private hostResultHash({ ok, content }: HostToolResolution): string {
+    return createHash("sha256").update(JSON.stringify([ok, content])).digest("hex");
+  }
+
+  private finishHostWait(wait: PersistedHostWait, result: HostToolResolution): void {
+    if (!this.tools.finishCall(wait.callId, result.ok ? "complete" : "failed", result.content)) {
+      throw new Error("Host tool call is no longer waiting");
+    }
+    this.db.prepare("UPDATE host_tool_waits SET resolution_hash = ? WHERE call_id = ?")
+      .run(this.hostResultHash(result), wait.callId);
+    this.addHostWaitEvent({ id: wait.runId, attempt: wait.attempt }, { type: "tool.wait_resolved", callId: wait.callId, ok: result.ok });
+    if (wait.kind !== "job" && this.getRun(wait.runId)?.state === "running") this.addEvent(wait.runId, "running");
+  }
+
+  private addHostWaitEvent(run: Pick<Run, "id" | "attempt">,
+    detail: { type: "tool.waiting"; wait: HostToolWait } | { type: "tool.wait_resolved"; callId: string; ok: boolean }): void {
+    this.db.prepare("INSERT INTO run_execution_events(run_id, attempt, at, detail) VALUES (?, ?, ?, ?)")
+      .run(run.id, run.attempt ?? 0, new Date().toISOString(), JSON.stringify(detail));
+    this.db.eventChanged(`run:${run.id}`);
+  }
+
+  private collectHostChildren(): void {
+    const waits = this.db.all<PersistedHostWait & { childRunId: string }>(`
+      SELECT ${hostWaitColumns}, w.child_run_id AS childRunId FROM host_tool_waits w
+        JOIN runs child ON child.id = w.child_run_id JOIN runs parent ON parent.id = w.run_id
+      WHERE parent.state = 'running' AND parent.execution_attempt = w.attempt
+        AND w.resolution_hash IS NULL AND w.cancelled = 0 AND w.expires_at > ?
+        AND child.state IN ('succeeded', 'failed', 'interrupted')`, Date.now());
+    for (const wait of waits) {
+      const parent = this.runRecord(wait.runId);
+      const child = this.runRecord(wait.childRunId);
+      if (!parent || !child || !this.authorized(parent)) continue;
+      const available = child.state === "succeeded" && this.authorized(child);
+      this.finishHostWait(wait, available ? { ok: true, content: child.output ?? "" }
+        : { ok: false, content: "The child execution did not produce an authorized result." });
+    }
   }
 
   postGroup(groupId: string, input: string, mentionedBotIds: string[], handoffBotId: string | null,
@@ -956,10 +1153,11 @@ export class Store implements MemoryStore {
 
   claim(workerId?: string): ClaimedRun | undefined {
     return this.db.transaction(() => {
+      this.collectHostChildren();
       const resumable = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'running'
         AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND (p.desktop_retry_at IS NULL OR p.desktop_retry_at <= ?))
-        AND NOT ${pendingUserAction} AND NOT ${isLeased}
+        AND NOT ${pendingUserAction} AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait}) AND NOT ${isLeased}
         ORDER BY rowid LIMIT 1
       `, Date.now());
       const run = resumable ?? this.db.get<Run>(`
@@ -1057,9 +1255,13 @@ export class Store implements MemoryStore {
 
   toolScope(runId: string, includeQueued = false): ToolScope | undefined {
     const run = this.runRecord(runId);
-    if (!run || (!openForSteering(run.state) && !(includeQueued && run.state === "queued")) || !this.authorized(run)) return undefined;
+    const hosted = this.hostExecutionRequest(runId);
+    if (!run || (!openForSteering(run.state) && !(includeQueued && run.state === "queued")
+      && !(hosted && run.state === "waiting_child")) || !this.authorized(run)) return undefined;
     return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
-      conversationId: run.conversationId, triggerSource: run.triggerSource };
+      conversationId: run.conversationId, triggerSource: run.triggerSource,
+      ...(hosted && { hostExecution: { externalId: hosted.externalId, contextRevision: hosted.context.revision,
+        ...(hosted.toolCatalog && { toolCatalog: hosted.toolCatalog }) } }) };
   }
 
   resolveAction(action: ActionRequest, resolution: ActionResolution, actor?: { id: string; image?: string }): ActionRequest {
@@ -1361,6 +1563,15 @@ export class Store implements MemoryStore {
       const coordinator = this.groupTeam.task(current.id)?.coordinatorId;
       const root = this.getRun(coordinator ?? current.parentRunId ?? current.id)!;
       const ids = [...this.groupTeam.draftIds(root.id), root.id, ...(root.childRunId ? [root.childRunId] : [])];
+      const descendants = this.db.all<{ id: string }>(`
+        WITH RECURSIVE descendants(id) AS (
+          SELECT child_run_id FROM host_tool_waits WHERE run_id = ? AND child_run_id IS NOT NULL AND cancelled = 0
+          UNION
+          SELECT w.child_run_id FROM host_tool_waits w JOIN descendants d ON w.run_id = d.id
+          WHERE w.child_run_id IS NOT NULL AND w.cancelled = 0
+        ) SELECT id FROM descendants
+      `, current.id);
+      ids.push(...descendants.map(({ id }) => id));
       const uncertain = ids.some((id) => this.tools.hasUnconfirmedSideEffects(id));
       const error = uncertain ? "tool_outcome_unknown" : "cancelled";
       const abort = this.db.prepare(`
@@ -1781,6 +1992,28 @@ export class Store implements MemoryStore {
   private authorized(run: RunRecord): boolean {
     const subject = { userId: run.ownerId, appId: run.appId };
     if (!this.access.canUse(subject, run.groupId ? "groups" : "bots")) return false;
+    const hosted = this.db.get<{ id: string; version: string; route: string | null; routeVersion: string | null;
+      catalogId: string | null; catalogVersion: string | null }>(`
+      SELECT profile_id AS id, profile_version AS version, json_extract(request, '$.modelRoute') AS route,
+        route_version AS routeVersion, json_extract(request, '$.toolCatalog.id') AS catalogId,
+        json_extract(request, '$.toolCatalog.version') AS catalogVersion FROM host_executions WHERE run_id = ?
+    `, run.id);
+    if (hosted) {
+      const profile = this.hostProfile(subject);
+      if (profile?.id !== hosted.id || profile.version !== hosted.version || profile.botId !== run.botId) return false;
+      if (hosted.route !== null && profile.modelRoutes?.find(({ id }) => id === hosted.route)?.version !== hosted.routeVersion) return false;
+      if (hosted.catalogId !== null && !profile.toolCatalogs?.some(({ id, version }) =>
+        id === hosted.catalogId && version === hosted.catalogVersion)) return false;
+      if (!isTerminal(run.state)) {
+        const upstream = this.db.get<{ runId: string; expiresAt: number; cancelled: number }>(`
+          SELECT run_id AS runId, expires_at AS expiresAt, cancelled FROM host_tool_waits WHERE child_run_id = ?
+        `, run.id);
+        if (upstream) {
+          const parent = this.runRecord(upstream.runId);
+          if (!parent || isTerminal(parent.state) || upstream.cancelled || upstream.expiresAt <= Date.now() || !this.authorized(parent)) return false;
+        }
+      }
+    }
     if (run.originConnectionId && (this.connections.account(run.originConnectionId)?.status !== "active"
       || !this.access.canUse(subject, "connections"))) return false;
     const draft = !run.groupId ? this.groupTeam.task(run.id) : undefined;
@@ -1814,6 +2047,8 @@ export class Store implements MemoryStore {
   }
 
   historyBefore(run: Run): ContextSource[] {
+    const hosted = this.hostExecutionRequest(run.id);
+    if (hosted) return hosted.context.history.map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
     if (run.groupId) {
       const record = this.runRecord(run.id);
       if (!record?.originMessageId || run.parentRunId) return [];
@@ -1973,11 +2208,11 @@ export class Store implements MemoryStore {
     return this.modelUsage.admit({ runId: run.id, attempt: run.attempt ?? 0, botId: run.botId,
       userId: run.ownerId, appId: run.appId, modelId: this.runModel(run.id)?.id ?? null, purpose,
       automated: !!run.triggerSource || !!run.parentRunId || purpose === "memory_capture",
-    }, executionId, body.modelCallId, Date.now(), auxiliary);
+    }, executionId, body.modelCallId, Date.now(), auxiliary, this.hostExecutionRequest(run.id)?.budget?.maxModelCalls);
   }
 
   agentStateOperation(claim: ClaimedRun, body: unknown, preparePause: (tools: WorkerToolCall[]) => PreparedCall[],
-                      steering = false): unknown {
+                      steering = false, toolSchemas?: (names: readonly string[]) => ToolDefinition[]): unknown {
     return this.db.transaction(() => {
       const run = this.runRecord(claim.id);
       if (!run || !this.authorized(run)
@@ -1995,6 +2230,7 @@ export class Store implements MemoryStore {
         : body.operation === "steeringOffer" ? this.steering.offer(run, body.ids)
         : body.operation === "steeringAck" ? this.steering.acknowledge(run, body.ids)
         : body.operation === "toolImage" ? this.tools.image(run.id, run.attempt ?? 0, body.digest)
+        : body.operation === "toolSchemas" ? toolSchemas?.(body.names)
         : body.operation === "group" ? this.agentGroupContext(run)
         : body.operation === "pause" ? this.recordAgentPause(claim, body, preparePause) : this.agentState.apply(claim, body);
       if (result !== undefined && !isWorkerMessage(agentHostReplySchemas[body.operation], { value: result })) {
@@ -2101,7 +2337,7 @@ export class Store implements MemoryStore {
     `, run.id, attempt ?? null, attempt ?? null);
     if (!row) return undefined;
     const saved = JSON.parse(row.snapshot) as ContextSnapshot;
-    const history = run.groupId ? this.historyBefore(run) : this.privateHistoryBefore(run, saved.fragments.flatMap((fragment) =>
+    const history = run.groupId || saved.sourceRevision !== undefined ? this.historyBefore(run) : this.privateHistoryBefore(run, saved.fragments.flatMap((fragment) =>
       fragment.kind === "source" ? [fragment.sourceId] : fragment.sourceIds));
     return { ...saved, runId: run.id, attempt: row.attempt, createdAt: row.createdAt,
       modelHistory: materializeContext(history, saved.fragments) };
@@ -2213,6 +2449,26 @@ export class Store implements MemoryStore {
     return { events: entries.slice(0, eventPageSize), more: entries.length > eventPageSize };
   }
 
+  canReadExecutionEvents(runId: string, principal: Principal): boolean {
+    return this.deliveryOwner(runId, principal) && this.canReadRunEvent(runId, principal);
+  }
+
+  executionEventPage(runId: string, cursor: number, principal: Principal) {
+    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new RangeError("Invalid execution event cursor");
+    if (!this.canReadExecutionEvents(runId, principal)) return undefined;
+    const run = this.getRun(runId);
+    if (!run) return undefined;
+    const rows = this.db.all<{ id: number; runId: string; attempt: number; at: string; detail: string }>(`
+      SELECT id, run_id AS runId, attempt, at, detail FROM run_execution_events
+      WHERE run_id = ? AND id > ? ORDER BY id LIMIT ${eventPageSize + 1}
+    `, runId, cursor);
+    return {
+      events: rows.slice(0, eventPageSize).map(({ detail, ...identity }) => ({ ...JSON.parse(detail), ...identity }) as ExecutionEvent),
+      more: rows.length > eventPageSize,
+      terminal: isTerminal(run.state),
+    };
+  }
+
   conversationEventsAfter(conversationId: string, cursor: number): RunEvent[] {
     return this.readRunEvents("run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", conversationId, cursor, false, eventPageSize);
   }
@@ -2259,6 +2515,7 @@ export class Store implements MemoryStore {
   private interruptTools(runId: string): void {
     const expired = this.actions.expire(runId);
     this.tools.interrupt(runId);
+    this.db.prepare("UPDATE host_tool_waits SET cancelled = 1 WHERE run_id = ? AND resolution_hash IS NULL").run(runId);
     for (const id of expired) this.addDetailEvent(runId, "action.expired", id);
   }
 

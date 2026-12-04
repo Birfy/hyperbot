@@ -89,10 +89,26 @@ test("Agent Core discovers authorized app tools and retains write approval and r
   assert(!requests[0].tools.includes(name));
   assert(requests[1].tools.includes(name));
   assert(!requests[1].tools.includes("WORKSPACE_READ_FIELD_0"));
+  const beforeApproval = [];
+  for await (const event of client.executionEvents(run.id, 0, AbortSignal.timeout(5_000))) {
+    beforeApproval.push(event);
+    if (event.type === "run.state_changed" && event.state === "waiting_user") break;
+  }
+  assert.equal(beforeApproval.at(-1)?.state, "waiting_user");
+  assert(beforeApproval.some(({ type }) => type === "model.call_started"));
+  assert(beforeApproval.some(({ type, usage }) => type === "model.usage_reported" && usage.status === "unknown"));
+  const pending = beforeApproval.find(({ type, name: toolName }) => type === "tool.state_changed" && toolName === name);
+  assert.equal(pending.status, "pending");
   await client.resolveAction(approval.id, { decision: "approve" });
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
   assert.equal(result.output, "Read the rest of the result.", worker.diagnostics());
   assert(requests[2].tools.includes(name), "the discovered tool should survive a host-tool resume");
   assert(!requests[2].tools.includes("WORKSPACE_READ_FIELD_0"));
   assert.equal((await Array.fromAsync(client.events(run.id))).filter(({ type }) => type === "action.required").length, 1);
+  const afterApproval = await Array.fromAsync(client.executionEvents(run.id, beforeApproval.at(-1).id, AbortSignal.timeout(5_000)));
+  assert.deepEqual(afterApproval.filter(({ callId }) => callId === pending.callId).map(({ status }) => status),
+    ["ready", "executing", "complete"]);
+  assert.equal(afterApproval.at(-1)?.state, "succeeded");
+  assert.deepEqual(await Array.fromAsync(client.executionEvents(run.id)), [...beforeApproval, ...afterApproval]);
+  assert(!JSON.stringify(afterApproval).includes("continuation sentinel"), "execution metadata must exclude tool output");
 });

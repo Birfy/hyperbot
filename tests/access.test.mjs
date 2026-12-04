@@ -27,7 +27,7 @@ async function serve(t, store, runtime = { execute: async () => assert.fail("Une
 
 test("framework request errors use safe API codes and retain HTTP status", async (t) => {
   const marker = "private-framework-fixture-value";
-  const { base, admin } = await serve(t, new Store(":memory:"), undefined, (app) => {
+  const { base } = await serve(t, new Store(":memory:"), undefined, (app) => {
     app.get("/fixture-400", async () => {
       throw Object.assign(new Error(marker), { statusCode: 400, code: marker });
     });
@@ -48,8 +48,20 @@ test("framework request errors use safe API codes and retain HTTP status", async
     assert.equal(response.status, status);
     assert.deepEqual(await response.json(), { error });
   }
-  await assert.rejects(admin.uploadArtifact("large.bin", new Blob([new Uint8Array(maxUploadBytes + 1)]), "oversized"),
-    (error) => error instanceof HyperbotHttpError && error.status === 413 && error.code === "upload_too_large");
+  // The parser rejects the declared length immediately. Wait for the response
+  // without writing a body, which can race the server closing the socket.
+  const oversized = Promise.withResolvers();
+  const upload = httpRequest(new URL("/v1/artifacts/uploads", base), { method: "POST",
+    headers: { ...auth, "content-type": "application/octet-stream", "content-length": maxUploadBytes + 1,
+      "idempotency-key": "oversized", "x-hyperbot-file-name": "large.bin", connection: "close" },
+    signal: AbortSignal.timeout(4_000),
+  }, (response) => {
+    oversized.resolve(response);
+  });
+  upload.once("error", oversized.reject).end();
+  const response = await oversized.promise;
+  assert.equal(response.statusCode, 413);
+  assert.deepEqual(JSON.parse(Buffer.concat(await Array.fromAsync(response)).toString()), { error: "upload_too_large" });
   await assert.rejects(new HyperbotClient(base, "incorrect").listBots(),
     (error) => error instanceof HyperbotHttpError && error.status === 401 && error.code === "unauthorized");
 });

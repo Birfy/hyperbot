@@ -24,6 +24,26 @@ Keep the worker on loopback. Stop the API before stopping the worker so active w
 
 The execution plugin opens its own ephemeral loopback listener for Agent Core callbacks. Keep the TypeScript runtime and Python worker in the same network namespace so the Worker can reach that listener.
 
+## Installed headless server
+
+Extract the release candidate with Node 24 and Python 3.12 available. Set `HYPERBOT_HOME` to the absolute extraction path and install the Worker requirements into the archive's virtual environment.
+
+```sh
+python3.12 -m venv "$HYPERBOT_HOME/.venv"
+"$HYPERBOT_HOME/.venv/bin/python" -m pip install -r "$HYPERBOT_HOME/worker/requirements.txt"
+```
+
+Set `HYPERBOT_API_TOKEN`, the Worker model settings and the profile for your deployment. Use an absolute `HYPERBOT_DB` path to keep data independent of the working directory. The launcher generates a private Worker token and chooses an available loopback Worker port by default. Set `HYPERBOT_PYTHON` to use an existing Python environment.
+
+```sh
+node "$HYPERBOT_HOME/server/dist/headless.js" serve
+node "$HYPERBOT_HOME/server/dist/headless.js" doctor
+```
+
+Run `doctor` in a second terminal with the same API token and port. It reports the Worker protocol and installed Agent Core version, the default and discoverable models, and the active plugin IDs and versions. It also lists trusted host route aliases, their model IDs and the allowed tool catalog versions. The check exits unsuccessfully when the Worker or default model catalog is unavailable. The report reads model metadata.
+
+The launcher drains the API before shutting down the Worker. It exits unsuccessfully if either process stops unexpectedly so a service supervisor can restart it. For a client in a separate project, follow the [trusted host example](../examples/trusted-host/README.md).
+
 ## Access
 
 Use the deployment administrator to create users, service principals, workspaces, and application registrations. Issue a credential for each application and user pair. Typical scopes are `bots`, `groups`, `computers`, `connections`, and `workspace`. If an application has an origin allowlist, configure the corresponding origin on its SDK and reference-app server.

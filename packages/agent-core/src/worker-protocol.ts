@@ -1,5 +1,5 @@
 import type { ModelBudgetGrant, McpConnection, McpCatalogTool, McpCatalogResource, McpCallReply, SkillResource } from "@hyperbot/core";
-import type { BotModel, BotModelCatalog, ExecutionRequest, GroupMessage, NativeToolResume, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
+import type { BotModel, BotModelCatalog, ExecutionRequest, GroupMessage, NativeToolResume, ToolCatalogEntry, ToolDefinition, WorkerToolCall, WorkerToolReply } from "@hyperbot/contracts";
 import schema from "@hyperbot/contracts/worker-protocol-v1.json" with { type: "json" };
 import { Ajv2020 } from "ajv/dist/2020.js";
 
@@ -41,6 +41,7 @@ export type AgentHostRequest =
   | { operation: "report"; modelCallId: string; usage: Record<string, unknown> }
   | { operation: "group" }
   | { operation: "toolImage"; digest: string }
+  | { operation: "toolSchemas"; names: string[] }
   | { operation: "steeringPull" }
   | { operation: "steeringOffer"; ids: string[] }
   | { operation: "steeringAck"; ids: string[] }
@@ -54,6 +55,7 @@ export const agentHostReplySchemas = {
   report: "HostCommitReply",
   group: "HostGroupReply",
   toolImage: "HostToolImageReply",
+  toolSchemas: "HostToolSchemasReply",
   steeringPull: "HostSteeringReply",
   steeringOffer: "HostCommitReply",
   steeringAck: "HostCommitReply",
@@ -71,6 +73,7 @@ export interface WorkerMessages {
   WebpageReadReply: RunEnvelope & { status: "ok" | "unavailable"; reason?: string | null; httpStatus?: number | null; url: string; title: string; text: string; truncated: boolean };
   ExecutionRequest: ExecutionRequest;
   ToolDefinition: ToolDefinition;
+  ToolCatalogEntry: ToolCatalogEntry;
   Continuation: Continuation;
   ResumeRequest: Continuation & { replies: WorkerToolReply[] };
   HealthReply: { protocol: 1; workerId: string };
@@ -104,6 +107,7 @@ export interface WorkerMessages {
   ErrorFrame: WorkerError & { type: "error"; status: 409 | 410 | 502 | 503 | 504 };
   HostRequest: AgentHostRequest;
   HostToolImageReply: { value: string | null };
+  HostToolSchemasReply: { value: ToolDefinition[] };
   HostCommitReply: { value: null };
   HostSteeringReply: { value: { id: string; text: string; received: boolean }[] };
   HostBooleanReply: { value: boolean };

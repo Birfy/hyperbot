@@ -24,9 +24,13 @@ def discovery_params(request):
         {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
         for tool in permitted if tool.name == "computer_shell" or (defer_apps and APP_TOOL.fullmatch(tool.name))
     ]
+    catalog = getattr(request, "toolCatalog", None)
+    if catalog:
+        candidates.extend(entry.model_dump() for entry in catalog.entries if entry.name not in denied)
     if not candidates:
         return None
-    return {"run_id": request.runId, "tools": candidates}
+    return {"run_id": request.runId, "tools": candidates,
+            **({"catalog": {"id": catalog.id, "version": catalog.version}} if catalog else {})}
 
 
 class HostToolDiscoveryRail(DeepAgentRail):
@@ -34,10 +38,13 @@ class HostToolDiscoveryRail(DeepAgentRail):
 
     priority = 130
 
-    def __init__(self, run_id, tools, checkpoint=None):
+    def __init__(self, run_id, tools, checkpoint=None, host=None, catalog=None):
         super().__init__()
         self.names = frozenset(tool["name"] for tool in tools)
         self.index = BM25ToolIndex.build([ToolInfo.model_validate(tool) for tool in tools])
+        self.catalog_names = {tool["name"] for tool in tools if catalog and "schemaDigest" in tool}
+        self.host = host
+        self.schemas = {}
         self.state_key = "hyperbot_tool_search"
         self.run_id = run_id
         self.checkpoint = checkpoint
@@ -49,6 +56,10 @@ class HostToolDiscoveryRail(DeepAgentRail):
             "Find approved app tools by app name and action. Matching tools become callable "
             "by their original names. Try an English action and app name if the first query finds nothing."
         )
+        if self.catalog_names:
+            tool.card.description = (
+                "Find granted tools by name or action. Call each match by its original name on the next turn."
+            )
         if "computer_shell" in self.names:
             tool.card.description += (
                 " Search for desktop shell to reuse files on the Bot computer across steps"
@@ -69,8 +80,17 @@ class HostToolDiscoveryRail(DeepAgentRail):
         current = set(state["names"]) if isinstance(state, dict) and state.get("run_id") == self.run_id else set()
         return (self.restored | current) & self.names
 
+    async def load_schemas(self, names):
+        requested = sorted(self.catalog_names.intersection(names) - self.schemas.keys())
+        for start in range(0, len(requested), 5):
+            batch = requested[start:start + 5]
+            definitions = await self.host.call("toolSchemas", names=batch)
+            self.schemas.update((tool["name"], tool["parameters"]) for tool in definitions if tool["name"] in batch)
+
     async def search(self, query, limit, session):
         results = self.index.search(query[:500], limit=min(limit, 5))
+        await self.load_schemas(item.name for item in results)
+        results = [item for item in results if item.name not in self.catalog_names or item.name in self.schemas]
         if self.checkpoint:
             window, prefix, _ = self.checkpoint
             for item in results:
@@ -78,7 +98,8 @@ class HostToolDiscoveryRail(DeepAgentRail):
         if session:
             names = self.discovered(session) | {item.name for item in results}
             session.update_state({self.state_key: {"run_id": self.run_id, "names": sorted(names)}})
-        return [item.model_dump(mode="json") for item in results]
+        return [item.model_copy(update={"parameters": self.schemas[item.name]}).model_dump(mode="json")
+                if item.name in self.schemas else item.model_dump(mode="json") for item in results]
 
     async def before_model_call(self, ctx):
         if self.checkpoint:
@@ -88,9 +109,15 @@ class HostToolDiscoveryRail(DeepAgentRail):
                 self.restored = {key[len(prefix):] for key, run in matches.items() if run == self.run_id}
                 self.checkpoint = window, prefix, False
         eligible = self.discovered(ctx.session)
+        await self.load_schemas(eligible)
         if ctx.inputs.tools:
-            ctx.inputs.tools = [tool for tool in ctx.inputs.tools if tool.name not in self.names or tool.name in eligible]
-        note = ("Use tool_search when you need an app action absent from the current tool list. "
+            ctx.inputs.tools = [
+                tool.model_copy(update={"parameters": self.schemas[tool.name]}) if tool.name in self.schemas else tool
+                for tool in ctx.inputs.tools if tool.name not in self.names
+                or (tool.name in eligible and (tool.name not in self.catalog_names or tool.name in self.schemas))
+            ]
+        target = "a granted tool" if self.catalog_names else "an app action"
+        note = (f"Use tool_search when you need {target} absent from the current tool list. "
                 "Call the matched tool by its original name on the next model turn. Its configured approval rules apply.")
         if "computer_shell" in self.names:
             note += " For commands that need the Bot computer's persistent task files, search for desktop shell."

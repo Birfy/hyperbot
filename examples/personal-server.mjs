@@ -1,8 +1,7 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { launch, ready, stop } from "../apps/server/dist/child-services.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { lockFile } from "../packages/persistence/dist/data-directory.js";
@@ -11,51 +10,6 @@ import { personalDirectory, personalSessionPath, publishPersonalSession } from "
 
 if (existsSync(".env")) process.loadEnvFile();
 process.umask(0o077);
-
-function launch(command, file, env, args = []) {
-  const child = spawn(command, [file, ...args], { detached: process.platform !== "win32",
-    env: { ...process.env, ...env, HYPERBOT_STOP_WITH_PARENT: "1" },
-    stdio: ["pipe", "pipe", "inherit"] });
-  child.stdin.on("error", () => { /* The child may have exited before the pipe is closed. */ });
-  child.stdout.pipe(process.stdout, { end: false });
-  const exited = new Promise((done) => {
-    child.once("exit", (code, signal) => done(signal ?? code));
-    child.once("error", (error) => done(error.message));
-  });
-  return { child, exited };
-}
-
-async function ready({ child, exited }, label, stopping) {
-  const result = Promise.withResolvers();
-  const signal = AbortSignal.any([stopping, AbortSignal.timeout(45_000)]);
-  signal.throwIfAborted();
-  const abort = () => result.reject(new Error(`${label} did not finish starting.`));
-  const lines = createInterface({ input: child.stdout });
-  lines.on("line", (line) => {
-    const prefix = `${label} listening at `;
-    if (!line.startsWith(prefix)) return;
-    const address = line.slice(prefix.length);
-    if (/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(address)) result.resolve(address);
-  });
-  void exited.then((status) => result.reject(new Error(`${label} exited during startup (${status}).`)));
-  signal.addEventListener("abort", abort, { once: true });
-  try { return await result.promise; }
-  finally {
-    signal.removeEventListener("abort", abort);
-    lines.close();
-    child.stdout.resume();
-  }
-}
-
-async function stop(service, graceMs = 3_000) {
-  if (!service) return;
-  const { child, exited } = service;
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.stdin.end();
-  const force = setTimeout(() => child.kill("SIGKILL"), graceMs);
-  try { return await exited; }
-  finally { clearTimeout(force); }
-}
 
 async function serve() {
   const directory = personalDirectory();

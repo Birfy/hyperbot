@@ -32,7 +32,7 @@ export { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@
 
 export class WorkerRuntime implements AgentCoreRuntime {
   readonly usesPersistentAgent = true;
-  private workerModel?: { workerId: string; acceptsImages?: boolean; model?: BotModel };
+  private workerModel?: { workerId: string; protocol: number; agentCore?: string; toolCatalog?: 1; acceptsImages?: boolean; model?: BotModel };
 
   constructor(private baseUrl: URL, private token: string, private streamIdleMs = 95_000) {}
 
@@ -48,14 +48,23 @@ export class WorkerRuntime implements AgentCoreRuntime {
       const state: unknown = await response.json();
       if (!isWorkerMessage("HealthReply", state)) return null;
       const images = response.headers.get("x-hyperbot-model-accepts-images");
+      const version = response.headers.get("x-hyperbot-agent-core-version");
+      const toolCatalog = response.headers.get("x-hyperbot-tool-catalog");
       const acceptsImages = images === "0" || images === "1" ? images === "1" : undefined;
       const candidate = { id: response.headers.get("x-hyperbot-model-id"), acceptsImages };
-      this.workerModel = { workerId: state.workerId, acceptsImages,
+      this.workerModel = { workerId: state.workerId, protocol: state.protocol, acceptsImages,
+        agentCore: version && /^[a-zA-Z0-9._+-]{1,64}$/.test(version) ? version : undefined,
+        toolCatalog: toolCatalog === "1" ? 1 : undefined,
         model: isWorkerMessage("ModelSelection", candidate) ? candidate : undefined };
       return state.workerId;
     } catch {
       return null;
     }
+  }
+
+  workerVersion(workerId: string) {
+    const entry = this.workerModel;
+    if (entry?.workerId === workerId) return { protocol: entry.protocol, agentCore: entry.agentCore, toolCatalog: entry.toolCatalog };
   }
 
   acceptsImages(workerId: string | undefined): boolean | undefined {

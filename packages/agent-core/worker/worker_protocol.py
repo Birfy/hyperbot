@@ -60,6 +60,24 @@ class ToolDefinition(ProtocolModel):
     effect: Literal["read", "write", "user_input", "desktop", "handoff"]
 
 
+ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
+CatalogIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+
+
+class ToolCatalogEntry(ProtocolModel):
+    name: ToolName
+    version: str = Field(min_length=1, max_length=40)
+    description: str = Field(min_length=1, max_length=5000)
+    effect: Literal["read", "write", "user_input", "desktop", "handoff"]
+    schemaDigest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ToolCatalog(ProtocolModel):
+    id: CatalogIdentifier
+    version: CatalogIdentifier
+    entries: list[ToolCatalogEntry]
+
+
 def reject_boolean_version(value: object) -> object:
     if isinstance(value, bool):
         raise ValueError("protocol must be a number")
@@ -263,6 +281,11 @@ class McpResourceReadRequest(RunRequest):
     revision: McpRevision
 
 
+class HostModelConnection(ProtocolModel):
+    baseUrl: str = Field(min_length=1, max_length=2048)
+    apiKey: str = Field(min_length=1, max_length=2048, repr=False)
+
+
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -272,6 +295,7 @@ class AgentHostGrant(ProtocolModel):
     principalName: str = Field(min_length=1, max_length=100)
     receivedAt: str = Field(min_length=1, max_length=64)
     groupId: str | None = Field(default=None, min_length=1, max_length=64)
+    modelConnection: HostModelConnection | None = None
 
 
 class RunHooks(ProtocolModel):
@@ -292,6 +316,7 @@ class ExecutionRequest(RunRequest):
     model: ModelSelection | None = None
     botProfileVersion: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     input: str = Field(min_length=1, max_length=12000)
+    protectedInstructions: str | None = Field(default=None, min_length=1, max_length=12000)
     triggerSource: Literal["schedule", "webhook", "composio"] | None = None
     history: list[Turn] = Field(max_length=8)
     historySummaries: list[Annotated[str, Field(min_length=1, max_length=4_000)]] = Field(default_factory=list, max_length=8)
@@ -301,6 +326,7 @@ class ExecutionRequest(RunRequest):
     inputArtifacts: list[ArtifactReference] = Field(default_factory=list, max_length=8)
     quotedMessage: MessageQuote | None = None
     tools: list[ToolDefinition] = Field(default_factory=list)
+    toolCatalog: ToolCatalog | None = None
     agentHost: AgentHostGrant | None = None
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -516,6 +542,15 @@ class HostToolImageReply(ProtocolModel):
     value: Annotated[str, Field(max_length=11_184_812, pattern=r"^(?:iVBORw0KGgo|/9j/|UklGR)[A-Za-z0-9+/=]+$")] | None
 
 
+class HostToolSchemas(ProtocolModel):
+    operation: Literal["toolSchemas"]
+    names: list[ToolName] = Field(min_length=1, max_length=5)
+
+
+class HostToolSchemasReply(ProtocolModel):
+    value: list[ToolDefinition] = Field(max_length=5)
+
+
 class HostSteeringPull(ProtocolModel):
     operation: Literal["steeringPull"]
 
@@ -560,7 +595,7 @@ class HostWindowWrite(ProtocolModel):
     expiresIn: HostExpirySeconds | None = None
 
 
-class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostToolImage | HostSteeringPull | HostSteeringMark | HostWindowLookup | HostWindowWrite]):
+class HostRequest(RootModel[HostRecord | HostPause | HostRead | HostAdmit | HostReport | HostGroup | HostToolImage | HostToolSchemas | HostSteeringPull | HostSteeringMark | HostWindowLookup | HostWindowWrite]):
     pass
 
 
@@ -620,12 +655,12 @@ class HostError(ProtocolModel):
 HOST_REPLIES = {
     "record": HostCommitReply, "pause": HostCommitReply, "read": HostHistoryReply, "admit": HostBooleanReply, "report": HostCommitReply,
     "group": HostGroupReply, "toolImage": HostToolImageReply, "steeringPull": HostSteeringReply, "steeringOffer": HostCommitReply, "steeringAck": HostCommitReply, "get": HostWindowReply, "scan": HostScanReply, "delete": HostDeleteReply,
-    "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply,
+    "deletePrefix": HostDeleteReply, "put": HostBooleanReply, "reserve": HostBooleanReply, "toolSchemas": HostToolSchemasReply,
 }
 
 
 WIRE_MODELS = {model.__name__: model for model in (
-    RunRequest, ExecutionRequest, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
+    RunRequest, ExecutionRequest, ToolCatalogEntry, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
     MemoryExtractionRequest, MemoryExtractionReply, MemoryReviewRequest, MemoryReviewReply, MemoryRecallRequest, MemoryRecallReply,
     SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply, WebpageReadRequest, WebpageReadReply,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,

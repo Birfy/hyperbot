@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import type { ModelBudgetGrant } from "./usage.js";
-import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, Memory, MemoryEdit,
+import type { Artifact, ArtifactReference, AutomationSource, BotModel, ComputerInput, ContextStrategy, Delegation, ExecutionRequest, ExecutionResult, HostExecutionRequest, Memory, MemoryEdit,
   MemoryRevision, MemorySettings, MemorySource, MemoryVisibility, NativeToolResume, ResultDelivery, RunHooks, ToolDefinition,
-  WorkerToolReply } from "@hyperbot/contracts";
+  HostToolCatalogReference, ToolCatalogEntry, WorkerToolReply } from "@hyperbot/contracts";
 import type { ContextCompressor, SummarizeContext } from "./context.js";
 import type { AttachmentTextReader, AuthorizationPolicy, ConnectorTransport, DesktopArchives, GroupTeamPlanner, HandoffPolicy, IdentityProvider, MessageRouter,
   ModelCatalog, PortableArtifactStore, PortableMemoryStore, SchedulePoller, ScheduleSource, StorageAdapter, WebhookIngress } from "./server-extension.js";
@@ -25,6 +26,7 @@ export interface ExecutionTarget {
 export interface AgentRuntime {
   readonly usesPersistentAgent?: boolean;
   workerId?(): Promise<string | null>;
+  workerVersion?(workerId: string): { protocol: number; agentCore?: string; toolCatalog?: 1 } | undefined;
   acceptsImages?(workerId: string | undefined): boolean | undefined;
   defaultModel?(workerId: string | undefined): BotModel | undefined;
   execute(request: ExecutionRequest, target?: ExecutionTarget): Promise<ExecutionResult>;
@@ -141,6 +143,27 @@ export const accessServices = Object.freeze({
   authorization: pluginService<AuthorizationPolicy>("application-authorization"),
 });
 
+/** A server-installed binding from an authenticated subject to its execution profile. */
+export interface HostExecutionProfile {
+  id: string;
+  version: string;
+  botId: string;
+  appId: string | null;
+  userId: string;
+  modelRoutes?: readonly HostModelRoute[];
+  toolCatalogs?: readonly HostToolCatalogReference[];
+}
+
+export interface HostModelRoute {
+  id: string;
+  version: string;
+  model: BotModel;
+  baseUrl: string;
+  apiKey: string;
+}
+
+export const hostExecutionProfiles = pluginService<readonly HostExecutionProfile[]>("host-execution-profiles");
+
 export const groupServices = Object.freeze({
   router: pluginService<MessageRouter>("group-router"),
   team: pluginService<GroupTeamPlanner>("group-team-planner"),
@@ -185,6 +208,7 @@ export interface ToolScope {
   groupId: string | null;
   conversationId?: string | null;
   triggerSource?: AutomationSource | null;
+  hostExecution?: { externalId: string; contextRevision: string; toolCatalog?: HostToolCatalogReference };
 }
 
 export type RunHookSelection = Pick<RunHooks, "guidance" | "deniedTools">;
@@ -224,12 +248,17 @@ export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
 
 export class ToolNotDispatched extends Error {}
 
+export type DeferredHostTool =
+  | { kind: "job"; reference: string; timeoutMs?: number }
+  | { kind: "child"; request: HostExecutionRequest; timeoutMs?: number };
+
 export interface ToolResult {
   content: string;
   artifact?: Pick<Artifact, "name" | "mediaType"> & { intermediate?: boolean } & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;
   image?: Uint8Array;
   imageFallbackContent?: string;
+  wait?: DeferredHostTool;
 }
 
 export interface ToolProvider {
@@ -246,10 +275,30 @@ export interface ToolProvider {
 
 export interface BoundTool { definition: ToolDefinition; binding: string }
 
+export interface BoundToolCatalogEntry { entry: ToolCatalogEntry; binding: string }
+
+export interface ScopedToolCatalog {
+  /** List only the descriptors granted to this scope and catalog version. */
+  list(scope: ToolScope, catalog: HostToolCatalogReference): readonly BoundToolCatalogEntry[];
+  /** Recheck this scope before returning the requested schema. */
+  resolve(scope: ToolScope, catalog: HostToolCatalogReference, name: string): BoundTool | undefined;
+}
+
+export function toolSchemaDigest(schema: ToolDefinition["parameters"]): string {
+  const canonical = JSON.stringify(schema, (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) : value);
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
 export interface ScopedToolProvider {
   timeoutMs?(name: string, parameters: Readonly<Record<string, unknown>>, runId: string): number | undefined;
   readonly implementation?: Readonly<ContextStrategy>;
   definitions(scope: ToolScope): readonly BoundTool[];
+  catalog?: ScopedToolCatalog;
+  /** Declare a host-managed approval for a write. This prepares a request without performing the write. */
+  prepareHostApproval?(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext):
+    Promise<{ reference: string; timeoutMs?: number }>;
   execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
 

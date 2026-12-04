@@ -8,6 +8,7 @@ from functools import partial
 from hashlib import sha256
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ configure_log_config({"level": logging.CRITICAL + 1, "output": [], "interface_ou
 
 from persistent import CheckpointUnavailable, PersistentControl, persistent_spec, run_persistent, validate_persistent
 from worker_protocol import (
-    AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
+    AgentHostGrant, AnswerFrame, AttachmentReadReply, AttachmentReadRequest, CompactContextReply, CompactContextRequest, Continuation, ErrorFrame, ExecutionRequest, HealthReply, OutputFrame, PauseFrame,
     MemoryExtractionReply, MemoryExtractionRequest, MemoryRecallReply, MemoryRecallRequest, MemoryReviewReply, MemoryReviewRequest,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, ModelCatalogReply, ModelSelection,
     ResumeRequest, RunRequest, SkillLoadRequest, SkillLoadReply,
@@ -40,6 +41,7 @@ EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 EXECUTION_REPLAY_SECONDS = 180
 STEP_STREAM = "application/x-ndjson"
 STREAM_HEARTBEAT_SECONDS = 10
+AGENT_CORE_VERSION = version("openjiuwen")
 
 
 class ContinuationUnavailable(Exception):
@@ -315,6 +317,8 @@ class JiuwenRuntime:
                 " Do all checking before the visible reply; never append a separate explanation or sources after the value."
                 " When the user requests reasoning or citations, include them in the requested deliverable."
             )
+        if request.protectedInstructions is not None:
+            system += "\n\nInstructions supplied by the trusted host for this run:\n" + request.protectedInstructions
         query = request.input
         group_history = None if native_group else request.groupHistory
         if (request.history or request.historySummaries or request.memories or group_history or request.handoff
@@ -339,8 +343,13 @@ class JiuwenRuntime:
             query = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         return system, query
 
-    def native_spec(self, request: ExecutionRequest, system: str, native_group: bool):
-        return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key, native_group)
+    def native_spec(self, request: ExecutionRequest, system: str, grant: AgentHostGrant):
+        connection = grant.modelConnection
+        if connection is not None:
+            if request.model is None:
+                raise ValueError("A host model connection requires a selected model")
+            return persistent_spec(request, system, request.model.id, connection.baseUrl, connection.apiKey, bool(grant.groupId))
+        return persistent_spec(request, system, self.selected_name(request.model), self.api_base, self.api_key, bool(grant.groupId))
 
     def selected_name(self, model: ModelSelection | None) -> str:
         name = model.id if model else self.model_name
@@ -354,14 +363,14 @@ class JiuwenRuntime:
     async def execute(self, request: ExecutionRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         grant = request.agentHost
         system, query = self.agent_inputs(request, bool(grant.groupId))
-        return await run_persistent(request, self.native_spec(request, system, bool(grant.groupId)), query, grant, progress,
+        return await run_persistent(request, self.native_spec(request, system, grant), query, grant, progress,
                                     self.supports_images(request), control)
 
     async def resume(self, request: ResumeRequest, progress: StepOutput | None, control: PersistentControl) -> dict:
         native = request.persistent
         system, query = self.agent_inputs(native.request, bool(native.agentHost.groupId))
         try:
-            return await run_persistent(native.request, self.native_spec(native.request, system, bool(native.agentHost.groupId)), query,
+            return await run_persistent(native.request, self.native_spec(native.request, system, native.agentHost), query,
                                         native.agentHost, progress, self.supports_images(native.request), control,
                                         native.previousExecutionId, request.replies)
         except (CheckpointUnavailable, ValueError) as error:
@@ -374,7 +383,7 @@ class JiuwenRuntime:
         native = request.persistent
         system, _ = self.agent_inputs(native.request, bool(native.agentHost.groupId))
         try:
-            await validate_persistent(native.request, self.native_spec(native.request, system, bool(native.agentHost.groupId)),
+            await validate_persistent(native.request, self.native_spec(native.request, system, native.agentHost),
                                       native.agentHost, native.previousExecutionId)
         except (CheckpointUnavailable, ValueError) as error:
             raise ContinuationUnavailable() from error
@@ -447,7 +456,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
             return
         pending = asyncio.run_coroutine_threadsafe(self.runtime.health(), self.loop)
         try:
-            headers = {"X-Hyperbot-Model-Accepts-Images": "1" if self.runtime.accepts_images else "0"}
+            headers = {
+                "X-Hyperbot-Agent-Core-Version": AGENT_CORE_VERSION,
+                "X-Hyperbot-Tool-Catalog": "1",
+                "X-Hyperbot-Model-Accepts-Images": "1" if self.runtime.accepts_images else "0",
+            }
             if self.runtime.default_model:
                 headers["X-Hyperbot-Model-Id"] = self.runtime.default_model.id
             self.send_json(200, HealthReply.model_validate(pending.result(timeout=0.75)).model_dump(), headers)
