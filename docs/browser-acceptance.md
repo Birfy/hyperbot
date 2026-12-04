@@ -28,7 +28,7 @@ Run the official documentation lookup through the configured search provider wit
 
 ## Counting E2E cases
 
-The v0.0.1 candidate's six product E2E reports contain 163 leaf test records. Count a case by its registered test name across the reports. HX-01 and HX-05 also run in the reference Chat suite, which gives 161 distinct release E2E cases. The trusted Nightly adds 90 functional browser workflows and 13 live Bot fundamentals for 264 distinct cases across these suites. The official 165-question GAIA validation, desktop system tests, packaged-install checks and provider smoke tests are reported separately.
+The v0.0.1 candidate's six product E2E reports contain 163 leaf test records. The advanced reports now reference the original executions of shared cases. Each imported JUnit record carries its source run ID and report name. Count a case by its registered test name across the reports. HX-01 and HX-05 also run in the reference Chat suite, which gives 161 distinct release E2E cases. The trusted Nightly adds 90 functional browser workflows and 13 live Bot fundamentals for 264 distinct cases across these suites. The official 165-question GAIA validation, desktop system tests, packaged-install checks and provider smoke tests are reported separately.
 
 | Candidate E2E report | Leaf cases |
 | --- | ---: |
@@ -45,7 +45,7 @@ A count describes coverage, not the result of a particular run. Use the JUnit fa
 
 The [release acceptance matrix](../tests/support/release-acceptance.json) defines the stable `RA-*` IDs, setup, expected outcome and exact JUnit case for each required check. It includes independent browser scenarios, headless and packaged installations, real Linux desktops, and read-only provider acceptance. The related GitHub Actions job publishes an `acceptance-*.json` report and a summary with each case's expected behavior and observed verdict. Job failures still fail the gate. The evidence check also fails if a required case is missing, duplicated, skipped during an enabled run, or has an invalid report.
 
-Pull requests run the Chat, headless and real desktop checks. The release candidate reruns those checks against the candidate commit and adds the packaged installation with the previous SDK and the trusted provider workflows. An explicitly missing live configuration is recorded as `skipped_missing_configuration`. Failed live assertions and unavailable configuration checks fail their jobs. DeepSeek uses `deepseek-flash` at the official endpoint. The separate live GitHub write acceptance remains outside the release gate.
+Pull requests run the Chat, headless and real desktop checks. The release candidate reuses a successful main-branch push CI for its exact commit and links that run in the release summary. With no retained source evidence it runs a fresh CI. The candidate separately tests the packaged installation, previous SDK and trusted providers. An explicitly missing live configuration is recorded as `skipped_missing_configuration`. Failed live assertions and unavailable configuration checks fail their jobs. DeepSeek uses `deepseek-flash` at the official endpoint. The separate live GitHub write acceptance remains outside the release gate.
 
 Fixture recordings and JUnit results remain attached to their CI jobs. Public live evidence contains case metadata and verdicts from JUnit. The raw live XML and provider responses stay on the runner.
 
@@ -72,6 +72,8 @@ pnpm build
 pnpm build:chat
 pnpm test:chat:gaia100
 ```
+
+For a local development pass, use `pnpm test:chat:quick`. It selects the first matching case for each of the 13 functional workflow types, including both clarification and denial. It uses the same browser entry point, assertions and recording logic as the full suite. The desktop handback requires the Linux desktop image; on a host without Docker, use `HYPERBOT_GAIA_CASE='^HB-0(?!98|99)' pnpm test:chat:quick` for the other 12 workflows. Set a separate `HYPERBOT_BROWSER_RECORDINGS` directory to keep a quick run alongside full-run evidence. Nightly retains the full 90-case plan.
 
 Set `HYPERBOT_GAIA_MODEL_MODE=live` and supply `DEEPSEEK_API_KEY` for official inference. Live runs default to DeepSeek's `deepseek-flash` at `https://api.deepseek.com`. For a separate local evaluation against an explicitly configured compatible endpoint, use `HYPERBOT_GAIA_MODEL`, `HYPERBOT_GAIA_MODEL_URL`, and `HYPERBOT_GAIA_MODEL_KEY`. The default local command uses a scripted model. Live mode fails on a missing credential and uses the configured provider directly.
 

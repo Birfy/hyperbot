@@ -160,7 +160,8 @@ function replyToModel(body, reviewerId) {
         assert.match(last, /declined this tool call/i);
         return answer("File was declined.");
       }
-      assert.match(last, /approved saving this file\. Artifact ID: [a-f0-9-]+/i);
+      assert.match(last, /approved saving this file\./i);
+      assert.match(last, /Artifact ID: [a-f0-9-]+/i);
       return answer("Saved solution.js.");
     case "ask": {
       if (!calls.length) return call("ask_user", { question: entry.question, options: entry.options });

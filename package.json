@@ -18,6 +18,7 @@
     "build:chat": "pnpm --filter @hyperbot/chat build",
     "chat": "pnpm --filter @hyperbot/chat start",
     "test:chat": "node --test apps/chat/test/*.test.mjs",
+    "test:chat:quick": "HYPERBOT_GAIA_QUICK=1 node --test apps/chat/test/gaia-100.browser.mjs",
     "test:chat:gaia100": "node --test apps/chat/test/gaia-100.browser.mjs",
     "build:task": "pnpm --filter @hyperbot/task-app build",
     "task": "pnpm --filter @hyperbot/task-app start",
