@@ -1,4 +1,5 @@
-import type { HostExecutionRequest, HostToolCatalogReference } from "@hyperbot/contracts";
+import { hostExecutionBodyLimit, hostExecutionProtectedInstructionsLimit, type BotModel, type HostExecutionRequest, type HostToolCatalogReference, type HostToolSpec } from "@hyperbot/contracts";
+import { isWorkerMessage } from "@hyperbot/agent-core";
 import { hostExecutionProfiles, type HostExecutionProfile, type HostModelRoute } from "@hyperbot/core";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { Principal } from "@hyperbot/persistence/access";
@@ -21,17 +22,43 @@ function catalogReference(value: unknown): HostToolCatalogReference | undefined 
   }
 }
 
+function modelSelection(value: unknown): BotModel | undefined {
+  if (fields(value, ["id", "acceptsImages"]) && typeof value.id === "string" && modelId.test(value.id)
+    && typeof value.acceptsImages === "boolean") return { id: value.id, acceptsImages: value.acceptsImages };
+}
+
+function submittedTools(value: unknown): HostToolSpec[] | undefined {
+  if (!Array.isArray(value)) return;
+  const names = new Set(["tool_search", "read_tool_result"]);
+  const tools: HostToolSpec[] = [];
+  for (const raw of value as unknown[]) {
+    if (!fields(raw, ["name", "description", "parameters", "discover"])) return;
+    const { discover, ...tool } = raw;
+    const definition = { ...tool, version: "1", effect: "read" };
+    if (!isWorkerMessage("ToolDefinition", definition) || (discover !== undefined && typeof discover !== "boolean")
+      || names.has(definition.name) || !isText(definition.description, 5000)) return;
+    const { name, description, parameters } = definition;
+    names.add(name);
+    tools.push({ name, description, parameters, ...(discover === true && { discover }) });
+  }
+  return tools;
+}
+
 function parseRequest(value: unknown): HostExecutionRequest | undefined {
-  if (!fields(value, ["version", "externalId", "input", "modelRoute", "toolCatalog", "context", "budget"]) || value.version !== 1
+  if (!fields(value, ["version", "externalId", "input", "modelRoute", "model", "toolCatalog", "tools", "context", "budget"]) || value.version !== 1
     || !isReference(value.externalId) || !isText(value.input, 12_000)) return;
   const { context, budget, modelRoute } = value;
   if (modelRoute !== undefined && !isReference(modelRoute)) return;
+  const model = modelSelection(value.model);
+  if (value.model !== undefined && !model) return;
   const toolCatalog = catalogReference(value.toolCatalog);
   if (value.toolCatalog !== undefined && !toolCatalog) return;
+  const tools = submittedTools(value.tools);
+  if (value.tools !== undefined && (!toolCatalog || !tools)) return;
   if (!fields(context, ["revision", "history", "protectedInstructions"]) || !isReference(context.revision)
-    || !Array.isArray(context.history) || context.history.length > 8) return;
+    || !Array.isArray(context.history) || context.history.length > 256) return;
   const protectedInstructions = context.protectedInstructions;
-  if (protectedInstructions !== undefined && !isText(protectedInstructions, 12_000)) return;
+  if (protectedInstructions !== undefined && !isText(protectedInstructions, hostExecutionProtectedInstructionsLimit)) return;
   const ids = new Set<string>();
   const history: HostExecutionRequest["context"]["history"][number][] = [];
   for (const turn of context.history as unknown[]) {
@@ -49,11 +76,15 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
   const request: HostExecutionRequest = {
     version: 1, externalId: value.externalId, input: value.input,
     ...(modelRoute !== undefined && { modelRoute }),
+    ...(model && { model }),
     ...(toolCatalog && { toolCatalog }),
     context: { revision: context.revision, history, ...(protectedInstructions !== undefined && { protectedInstructions }) },
     ...(maxModelCalls !== undefined && { budget: { maxModelCalls } }),
   };
-  if (Buffer.byteLength(JSON.stringify(request)) <= 192 * 1024) return request;
+  if (Buffer.byteLength(JSON.stringify(request)) > hostExecutionBodyLimit) return;
+  if (tools === undefined) return request;
+  const submission = { ...request, tools };
+  if (Buffer.byteLength(JSON.stringify(submission)) <= hostExecutionBodyLimit) return submission;
 }
 
 export function parseHostWait(value: unknown) {
@@ -62,7 +93,8 @@ export function parseHostWait(value: unknown) {
   if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 24 * 60 * 60_000) {
     throw new Error("Invalid host tool wait deadline");
   }
-  if ((value.kind === "job" || value.kind === "approval") && isReference(value.reference) && value.request === undefined) {
+  if ((value.kind === "job" || value.kind === "approval" || value.kind === "invocation")
+    && isReference(value.reference) && value.request === undefined) {
     return { kind: value.kind, reference: value.reference, timeoutMs } as const;
   }
   if (value.kind === "child" && value.reference === undefined) {
@@ -74,18 +106,20 @@ export function parseHostWait(value: unknown) {
 
 function bindModelRoutes(routes: readonly HostModelRoute[]): readonly HostModelRoute[] {
   const ids = new Set<string>();
-  return Object.freeze(routes.map(({ id, version, baseUrl, apiKey, model }) => {
+  return Object.freeze(routes.map(({ id, version, baseUrl, apiKey, model, mode = "fixed" }): HostModelRoute => {
     const url = typeof baseUrl === "string" && URL.parse(baseUrl);
     const loopback = url && url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
     if (!isReference(id) || !isReference(version) || ids.has(id) || !url || (url.protocol !== "https:" && !loopback)
       || url.username || url.password || url.search || url.hash || url.href.length > 2048
-      || typeof apiKey !== "string" || !/^[\x21-\x7e]{1,2048}$/.test(apiKey)
-      || typeof model?.id !== "string" || !modelId.test(model.id) || typeof model.acceptsImages !== "boolean") {
+      || typeof apiKey !== "string" || !/^[\x21-\x7e]{1,2048}$/.test(apiKey)) {
       throw new Error("Invalid or duplicate trusted host model route");
     }
     ids.add(id);
-    return Object.freeze({ id, version, baseUrl: url.href, apiKey,
-      model: Object.freeze({ id: model.id, acceptsImages: model.acceptsImages }) });
+    const connection = { id, version, baseUrl: url.href, apiKey };
+    if (mode === "execution" && model === undefined) return Object.freeze({ ...connection, mode });
+    const selection = modelSelection(model);
+    if (mode === "fixed" && selection) return Object.freeze({ ...connection, model: Object.freeze(selection) });
+    throw new Error("Invalid model selection for trusted host model route");
   }));
 }
 
@@ -93,22 +127,22 @@ export function trustedHostExecutionPlugin(profiles: readonly HostExecutionProfi
   const subjects = new Set<string>();
   const ids = new Set<string>();
   const bindings = profiles.map((profile) => {
-    const { id, version, botId, appId, userId, modelRoutes = [], toolCatalogs = [] } = profile;
+    const { id, version, botId, appId, userId, modelRoutes = [], toolCatalogs = [], submittedToolCatalogs = [] } = profile;
     const subject = JSON.stringify([appId, userId]);
     if (![id, version, botId, userId].every(isReference) || (appId !== null && !isReference(appId))
       || subjects.has(subject) || ids.has(id)) throw new Error("Invalid or duplicate trusted host execution profile");
     subjects.add(subject);
     ids.add(id);
     const catalogKeys = new Set<string>();
-    const catalogs = toolCatalogs.map((value) => {
+    const bindCatalog = (value: HostToolCatalogReference) => {
       const catalog = catalogReference(value);
       const key = JSON.stringify(catalog);
       if (!catalog || catalogKeys.has(key)) throw new Error("Invalid or duplicate trusted host tool catalog");
       catalogKeys.add(key);
       return Object.freeze(catalog);
-    });
+    };
     return Object.freeze({ id, version, botId, appId, userId, modelRoutes: bindModelRoutes(modelRoutes),
-      toolCatalogs: Object.freeze(catalogs) });
+      toolCatalogs: Object.freeze(toolCatalogs.map(bindCatalog)), submittedToolCatalogs: Object.freeze(submittedToolCatalogs.map(bindCatalog)) });
   });
   return {
     id: hostExecutionProfiles.id, version: "1", provides: [hostExecutionProfiles],
@@ -123,6 +157,7 @@ export function createHostExecutions(store: RuntimeStore, queue: Pick<Queue, "wa
   const read = store.executionEventPage.bind(store);
   const canSubmit = store.canSubmitHostExecution.bind(store);
   const resolveTool = store.resolveHostTool?.bind(store);
+  const claimTool = store.claimHostTool?.bind(store);
   const retry = store.retryHostExecution?.bind(store);
   return {
     canSubmit,
@@ -180,13 +215,19 @@ export function createHostExecutions(store: RuntimeStore, queue: Pick<Queue, "wa
     },
     resolveTool(externalId: string, callId: string, value: unknown, principal: Principal) {
       if (!resolveTool) return "host_tool_wait_unavailable" as const;
-      if (!isReference(callId) || !fields(value, ["ok", "content"]) || typeof value.ok !== "boolean"
+      if (!isReference(callId) || !fields(value, ["ok", "content", "claimant"]) || typeof value.ok !== "boolean"
+        || (value.claimant !== undefined && !isReference(value.claimant))
         || typeof value.content !== "string" || !value.content.isWellFormed() || Buffer.byteLength(value.content) > 128_000) {
         return "invalid_host_tool_resolution" as const;
       }
-      const result = resolveTool(externalId, callId, principal, { ok: value.ok, content: value.content });
+      const result = resolveTool(externalId, callId, principal, { ok: value.ok, content: value.content,
+        ...(value.claimant !== undefined && { claimant: value.claimant }) });
       if (typeof result === "object") queue.wake();
       return result;
+    },
+    claimTool(externalId: string, callId: string, claimant: unknown, principal: Principal) {
+      if (!isReference(callId) || !isReference(claimant)) return "invalid_host_tool_claim" as const;
+      return claimTool?.(externalId, callId, principal, claimant);
     },
   };
 }

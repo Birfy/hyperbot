@@ -83,7 +83,13 @@ A route alias maps to a versioned operator-installed OpenAI-compatible endpoint,
 Host requests contain the alias. Hyperbot supplies the registered endpoint and credential only to the active
 local Worker. Set the profile version when changing its Bot or trust binding, and the route version when changing
 model routing identity. The same binding must be available to resume an interrupted task.
-Version 1 accepts up to eight supplied turns. It validates the snapshot and returns a request error when the
+An installed route can use `mode: "execution"` for a host-operated model gateway. Configure the gateway
+base and its credential on the profile. Submit the route alias and a `model` with `id` and `acceptsImages`.
+The Worker calls `<base>/<externalId>/v1/chat/completions` with the selected model. The gateway can use the
+external ID to look up that execution's provider and authorization. Fixed routes continue to select their
+model from the profile.
+Version 1 accepts up to eight supplied turns and 96,000 characters of protected instructions within the 192 KiB
+execution context limit. It validates the snapshot and returns a request error when the
 input exceeds its bounds. The model-call budget applies to the whole attempt, including calls after approval.
 
 For an eligible interruption or execution failure, call `retryHostExecution(externalId, expectedAttempt)`
@@ -113,6 +119,13 @@ limit with the run context. The same catalog feature supports eager tools throug
 
 The [trusted host example](../examples/trusted-host/README.md) shows a packaged scoped provider and client.
 
+Hosts that own tool execution can enroll references in `submittedToolCatalogs` and submit `tools` along with
+`toolCatalog`. Each tool description supplies `name`, `description`, and its `parameters` JSON Schema. Set
+`discover: true` to make the definition available through `tool_search`. Hyperbot stores the submitted catalog
+with the execution, binds it to the request's idempotency key, and scopes it to the authenticated host.
+The submission supports up to 2 MiB. The Worker request size limit still applies to the model-facing context
+and eager tool schemas.
+
 ### Host-managed tool waits
 
 For a trusted execution, a scoped tool provider can return `{ content: "", wait: { kind: "job", reference } }`
@@ -128,6 +141,12 @@ Read the current wait from `getHostExecution(externalId).wait` or the `tool.wait
 result with `resolveHostTool(externalId, callId, { ok, content })`. The same receipt replays after reconnect or restart.
 A changed response for the same call conflicts. Hyperbot rechecks continuation permissions and the tool binding
 before the Worker can use a result. Resolve child waits by letting the child execution finish.
+
+For a submitted tool, `tool.waiting` includes `requiresClaim: true`. Call `claimHostTool(externalId, callId, claimant)`
+using the same application and subject as submission. This returns the validated invocation and its arguments.
+Use a unique claimant for the live executor and reuse it across transport retries. Hyperbot grants the wait to one
+claimant, and that claimant supplies its ID with the result. The host applies its own approvals and uses the call ID
+to reconcile execution before reporting a result. Tool arguments are available through the claim response.
 
 ## Groups and handoffs
 

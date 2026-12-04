@@ -1,5 +1,5 @@
 import { isTerminal, parseApplicationOrigin, type Bot, type BotEdit, type Conversation, type HyperbotHealth, type Memory, type MemoryEdit, type MemoryRevision,
-  type MemorySettings, type ExecutionEvent, type HostExecution, type HostExecutionRequest, type HostToolResolution, type HostToolWait,
+  type MemorySettings, type ExecutionEvent, type HostExecution, type HostExecutionRequest, type HostToolInvocation, type HostToolResolution, type HostToolWait,
   type Run, type RunEvent, type RunEventFilter, type RunOptions, type RunPage,
   type ResultDelivery, type RunContext, type RunQuery, type RunSteeringReceipt, type RunSummary, type UsageQuery, type UsageReport } from "@hyperbot/contracts";
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, ActionSubmission, ApplicationCredential, ApplicationRegistration, AppConnection, AppScope,
@@ -648,6 +648,10 @@ export class HyperbotClient {
 
   resolveHostTool(externalId: string, callId: string, result: HostToolResolution): Promise<HostToolWait> {
     return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/resolve`, result);
+  }
+
+  claimHostTool(externalId: string, callId: string, claimant: string): Promise<HostToolInvocation> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/claim`, { claimant });
   }
 
   hostExecutionEvents(externalId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<ExecutionEvent> {

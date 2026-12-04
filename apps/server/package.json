@@ -13,7 +13,8 @@
     "@hyperbot/http": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/platform": "workspace:*",
-    "@hyperbot/runtime": "workspace:*"
+    "@hyperbot/runtime": "workspace:*",
+    "@hyperbot/web-search": "workspace:*"
   },
   "optionalDependencies": {
     "@hyperbot/computer": "workspace:*"

@@ -22,8 +22,10 @@ def preference_model_config(model_name: str, api_base: str) -> ModelRequestConfi
 
 
 async def extract_preferences(request, model_name: str, api_base: str, api_key: str) -> list[int]:
-    client_config = ModelClientConfig(client_id="hyperbot-bot-memory", client_provider="OpenAI", api_key=api_key,
-                                      api_base=api_base, verify_ssl=True)
+    connection = request.usageHost.modelConnection if request.usageHost else None
+    client_config = ModelClientConfig(client_id="hyperbot-bot-memory", client_provider="OpenAI",
+                                      api_key=connection.apiKey if connection else api_key,
+                                      api_base=connection.baseUrl if connection else api_base, verify_ssl=True)
     config = MemoryScopeConfig(
         user_profile_definition="长期的输出与工作偏好，例如默认标题、回复格式及工作习惯。"
                                 "中文和英文第一人称（我、我的、I、my）都指用户本人。"
@@ -56,8 +58,10 @@ async def extract_preferences(request, model_name: str, api_base: str, api_key: 
 async def review_preference(request, model_name: str, api_base: str, api_key: str) -> dict:
     from openjiuwen.core.memory.manage.update.mem_update_checker import MemUpdateChecker, MemoryStatus
 
+    connection = request.usageHost.modelConnection if request.usageHost else None
     client_config = ModelClientConfig(client_id="hyperbot-bot-memory-review", client_provider="OpenAI",
-                                      api_key=api_key, api_base=api_base, verify_ssl=True)
+                                      api_key=connection.apiKey if connection else api_key,
+                                      api_base=connection.baseUrl if connection else api_base, verify_ssl=True)
     new_id = "new"
     existing = {str(index): text for index, text in enumerate(request.existing)}
     request_config = preference_model_config(model_name, api_base)

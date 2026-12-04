@@ -40,8 +40,10 @@ class HostToolDiscoveryRail(DeepAgentRail):
 
     def __init__(self, run_id, tools, checkpoint=None, host=None, catalog=None):
         super().__init__()
-        self.names = frozenset(tool["name"] for tool in tools)
-        self.index = BM25ToolIndex.build([ToolInfo.model_validate(tool) for tool in tools])
+        definitions = [ToolInfo.model_validate(tool) for tool in tools]
+        self.definitions = {tool.name: tool for tool in definitions}
+        self.names = frozenset(self.definitions)
+        self.index = BM25ToolIndex.build(definitions)
         self.catalog_names = {tool["name"] for tool in tools if catalog and "schemaDigest" in tool}
         self.host = host
         self.schemas = {}
@@ -58,7 +60,8 @@ class HostToolDiscoveryRail(DeepAgentRail):
         )
         if self.catalog_names:
             tool.card.description = (
-                "Find granted tools by name or action. Call each match by its original name on the next turn."
+                "Find granted tools by name or action. Use select:tool_a,tool_b to select exact names. "
+                "Call each match by its original name on the next turn."
             )
         if "computer_shell" in self.names:
             tool.card.description += (
@@ -88,7 +91,13 @@ class HostToolDiscoveryRail(DeepAgentRail):
             self.schemas.update((tool["name"], tool["parameters"]) for tool in definitions if tool["name"] in batch)
 
     async def search(self, query, limit, session):
-        results = self.index.search(query[:500], limit=min(limit, 5))
+        query = query[:500].strip()
+        limit = min(limit, 5)
+        if query.startswith("select:"):
+            names = dict.fromkeys(name.strip() for name in query.removeprefix("select:").split(","))
+            results = [self.definitions[name] for name in names if name in self.definitions][:limit]
+        else:
+            results = self.index.search(query, limit=limit)
         await self.load_schemas(item.name for item in results)
         results = [item for item in results if item.name not in self.catalog_names or item.name in self.schemas]
         if self.checkpoint:

@@ -5,6 +5,7 @@ import { pluginService } from "@hyperbot/runtime";
 export interface ModelBudgetGrant {
   url: string;
   token: string;
+  modelConnection?: { baseUrl: string; apiKey: string };
 }
 
 export interface ModelUsageScope {

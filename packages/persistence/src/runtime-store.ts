@@ -9,7 +9,7 @@ type StorePorts = Pick<Store, "access" | "workspaces" | "conversations" | "group
   "tools" | "actions" | "connections" | "connectorTriggers" | "features" | "eventUpdates">;
 type ExecutionEventStorage = Pick<Store, "canReadExecutionEvents" | "executionEventPage">;
 type HostExecutionStorage = Pick<Store, "canSubmitHostExecution" | "enqueueHostExecution" | "getHostExecution" | "retryHostExecution"
-  | "hostExecutionRequest" | "hostModelConnection" | "parkHostTool" | "resolveHostTool">;
+  | "hostExecutionRequest" | "hostModelConnection" | "hostSubmittedTools" | "parkHostTool" | "claimHostTool" | "resolveHostTool">;
 
 /** Public state operations and transaction semantics shared by runtime storage providers. */
 export type RuntimeStore = Omit<Store, keyof StorePorts | keyof ExecutionEventStorage | keyof HostExecutionStorage>

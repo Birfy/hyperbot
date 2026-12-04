@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { hostExecutionBodyLimit } from "@hyperbot/contracts";
 import type { createExecutionSession } from "@hyperbot/execution";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { Principal } from "@hyperbot/persistence/access";
@@ -9,7 +10,7 @@ type HostExecutions = NonNullable<ReturnType<typeof createExecutionSession>["hos
 
 export function registerHostExecutionApi(app: FastifyInstance, service: HostExecutions, store: RuntimeStore,
                                          authorize: (request: FastifyRequest) => Principal | undefined): void {
-  app.post("/v1/host-executions", { bodyLimit: 192 * 1024 }, async ({ body, principal }, reply) => {
+  app.post("/v1/host-executions", { bodyLimit: hostExecutionBodyLimit }, async ({ body, principal }, reply) => {
     const result = service.submit(body, principal);
     if (result === "host_execution_forbidden") return issue(reply, 403, result);
     if (result === "invalid_host_execution") return issue(reply, 400, result);
@@ -18,6 +19,13 @@ export function registerHostExecutionApi(app: FastifyInstance, service: HostExec
     if (result === "host_execution_conflict") return issue(reply, 409, result);
     return reply.code(result.created ? 202 : 200).send(result.execution);
   });
+  app.post<{ Params: { id: string; callId: string } }>("/v1/host-executions/:id/tools/:callId/claim",
+    async ({ params, principal, body }, reply) => {
+      const result = service.claimTool(params.id, params.callId, value(body, "claimant"), principal);
+      if (result === "invalid_host_tool_claim") return issue(reply, 400, result);
+      if (typeof result === "string") return issue(reply, 409, result);
+      return result ?? issue(reply, 404, "host_tool_wait_not_found");
+    });
   app.get<{ Params: { id: string } }>("/v1/host-executions/:id", async ({ params, principal }, reply) => (
     service.get(params.id, principal) ?? issue(reply, 404, "run_not_found")
   ));

@@ -33,7 +33,9 @@ export class AgentStateBridge {
     if (!address || typeof address === "string") throw new Error("Model budget requires a loopback listener");
     const token = randomBytes(32).toString("hex");
     this.budgets.set(token, target);
-    return { grant: { url: `http://127.0.0.1:${address.port}${agentStateEndpoint}`, token },
+    const runId = "claim" in target ? target.claim.id : target.job.runId;
+    const modelConnection = this.store.hostModelConnection?.(runId);
+    return { grant: { url: `http://127.0.0.1:${address.port}${agentStateEndpoint}`, token, ...(modelConnection && { modelConnection }) },
       close: () => { this.budgets.delete(token); } };
   }
 

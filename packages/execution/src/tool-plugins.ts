@@ -9,6 +9,7 @@ import { BotMemorySearch } from "./memory-search.js";
 import { MemoryTools } from "./memory-tools.js";
 import { AttachmentTools, HandoffTools } from "./task-materials.js";
 import { ToolResultPages } from "./tool-results.js";
+import { submittedHostTools } from "./submitted-host-tools.js";
 import { LocalTextTools, ToolRegistry } from "./tools.js";
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -167,6 +168,8 @@ export function createRunTools({ store, memories, retriever, artifacts, computer
   };
   const desktopTools = computers && selected.desktop?.(store, computers, artifacts);
   const bindings = new Map(toolProviderBindings);
+  const submitted = store.hostSubmittedTools && submittedHostTools(store.hostSubmittedTools.bind(store));
+  if (submitted) bindings.set(submitted, "hyperbot:submitted-host-tools:v1");
   if (connector && connectorToolBinding) bindings.set(connector, connectorToolBinding);
   if (desktopTools && desktopManagerBinding) {
     bindings.set(desktopTools, JSON.stringify([desktopManagerBinding, bindings.get(desktopTools) ?? null]));
@@ -177,7 +180,7 @@ export function createRunTools({ store, memories, retriever, artifacts, computer
     features.enabled("bot-memory") ? selected.memory : undefined, desktopTools,
   ].filter((provider) => provider !== undefined), [
     features.enabled("bot-memory") ? selected.memorySearch : undefined,
-    features.enabled("bot-handoff") ? selected.handoff : undefined, selected.attachments, connector,
+    features.enabled("bot-handoff") ? selected.handoff : undefined, selected.attachments, connector, submitted,
     ...(enabledLocal ? scopedToolProviders : []),
   ].filter((provider) => provider !== undefined), bindings);
   return { registry, desktopTools, desktopBinding: (desktopTools && bindings.get(desktopTools)) ?? null };

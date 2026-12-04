@@ -177,7 +177,9 @@ export async function activateHyperbotProfile(options: HyperbotProfileOptions) {
       diagnostics: {
         plugins: host.plugins,
         hostProfiles: hostProfiles.map(({ id, version, modelRoutes, toolCatalogs }) => ({
-          id, version, routes: (modelRoutes ?? []).map(({ id, version, model }) => ({ id, version, model })),
+          id, version, routes: (modelRoutes ?? []).map(({ id, version, model, mode }) => ({
+            id, version, ...(mode === "execution" ? { mode } : { model }),
+          })),
           catalogs: (toolCatalogs ?? []).map(({ id, version }) => ({ id, version })),
         })),
       },

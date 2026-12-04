@@ -110,16 +110,22 @@ class CompactContextMessage(ProtocolModel):
     text: str = Field(max_length=65_536)
 
 
+class HostModelConnection(ProtocolModel):
+    baseUrl: str = Field(min_length=1, max_length=2048)
+    apiKey: str = Field(min_length=1, max_length=2048, repr=False)
+
+
 class ModelBudgetGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    modelConnection: HostModelConnection | None = None
 
 
 class CompactContextRequest(RunRequest):
     model: ModelSelection | None = None
     usageHost: ModelBudgetGrant | None = None
     budget: int = Field(ge=80, le=4_000)
-    messages: list[CompactContextMessage] = Field(min_length=1, max_length=65)
+    messages: list[CompactContextMessage] = Field(min_length=1, max_length=513)
 
 
 class CompactContextReply(RunRequest):
@@ -281,11 +287,6 @@ class McpResourceReadRequest(RunRequest):
     revision: McpRevision
 
 
-class HostModelConnection(ProtocolModel):
-    baseUrl: str = Field(min_length=1, max_length=2048)
-    apiKey: str = Field(min_length=1, max_length=2048, repr=False)
-
-
 class AgentHostGrant(ProtocolModel):
     url: str = Field(min_length=1, max_length=256)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -316,7 +317,7 @@ class ExecutionRequest(RunRequest):
     model: ModelSelection | None = None
     botProfileVersion: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     input: str = Field(min_length=1, max_length=12000)
-    protectedInstructions: str | None = Field(default=None, min_length=1, max_length=12000)
+    protectedInstructions: str | None = Field(default=None, min_length=1, max_length=96000)
     triggerSource: Literal["schedule", "webhook", "composio"] | None = None
     history: list[Turn] = Field(max_length=8)
     historySummaries: list[Annotated[str, Field(min_length=1, max_length=4_000)]] = Field(default_factory=list, max_length=8)
