@@ -19,9 +19,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       HYPERBOT_GAIA_MODEL_MODE: live
-      HYPERBOT_GAIA_MODEL: ${{ vars.HYPERBOT_GAIA_MODEL || 'deepseek-flash' }}
+      HYPERBOT_GAIA_MODEL: deepseek-flash
       HYPERBOT_GAIA_MODEL_URL: https://api.deepseek.com
-      HYPERBOT_GAIA_OFFICIAL_CONCURRENCY: "12"
+      HYPERBOT_GAIA_OFFICIAL_CONCURRENCY: "4"
       HYPERBOT_GAIA_OFFICIAL_EXTENSION: examples/gaia-validation-no-computer.mjs
       HYPERBOT_TEST_PYTHON: python
       HF_HUB_DISABLE_TELEMETRY: "1"
@@ -68,6 +68,10 @@ jobs:
           umask 077
           python tests/support/download-gaia.py "$HYPERBOT_GAIA_OFFICIAL_DIR"
           python tests/support/gaia-official.py prepare "$HYPERBOT_GAIA_OFFICIAL_DIR"
+      - name: Install the reference audio provider in an isolated environment
+        run: |
+          python -m venv "$RUNNER_TEMP/gaia-asr"
+          "$RUNNER_TEMP/gaia-asr/bin/pip" install -r tests/support/gaia-audio-requirements.txt
       - name: Run all 165 questions through the browser with the real model
         id: browser
         env:
@@ -75,7 +79,7 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           umask 077
-          if ! node --test apps/chat/test/gaia-official.browser.mjs > "$HYPERBOT_GAIA_OFFICIAL_DIR/browser.log" 2>&1; then
+          if ! "$RUNNER_TEMP/gaia-asr/bin/python" tests/support/gaia-with-audio.py node --test apps/chat/test/gaia-official.browser.mjs > "$HYPERBOT_GAIA_OFFICIAL_DIR/browser.log" 2>&1; then
             shopt -s nullglob
             receipts=("$HYPERBOT_GAIA_OFFICIAL_DIR"/outcomes/*.json)
             echo "::error::GAIA browser execution failed after writing ${#receipts[@]}/165 case receipts."
