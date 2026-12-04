@@ -1,8 +1,8 @@
-# TypeScript SDK 方法索引
+# TypeScript SDK method reference
 
-签名来自发布包的类型声明，保留重载、可选参数和返回类型。`static` 方法通过类调用。返回对象及事件的字段见 [contracts](../packages/contracts/src/index.ts)，鉴权、错误和使用顺序见 [SDK 使用指南](sdk.zh-CN.md)。
+These public signatures are generated from the built SDK declarations and preserve overloads, optional arguments and return types. Call static methods on the class. See the [SDK guide](sdk-guide.md) for authentication and usage, and the [contracts](../packages/contracts/src/index.ts) for returned objects and event fields.
 
-## 客户端和错误
+## Client construction
 
 ```ts
 constructor(baseUrl: string, token: string, options?: { origin?: string; });
@@ -11,7 +11,7 @@ health(): Promise<HyperbotHealth>;
 currentUser(): Promise<LocalUser>;
 ```
 
-## 工作区、成员和应用凭据
+## Workspace, members and application credentials
 
 ```ts
 currentWorkspace(): Promise<WorkspaceProfile>;
@@ -37,7 +37,7 @@ revokeAppCredential(appId: string, credentialId: string): Promise<void>;
 disableApplication(appId: string): Promise<void>;
 ```
 
-## 连接账号、工具授权与触发器
+## Connected accounts, tool grants and triggers
 
 ```ts
 connectorToolkits({ fresh }?: { fresh?: boolean; }): Promise<ConnectorToolkit[]>;
@@ -53,7 +53,7 @@ listConnectorTriggers(options?: { includeLatest?: boolean; }): Promise<Connector
 connectorTriggerHistory(id: string): Promise<AutomationDelivery[]>;
 ```
 
-## 自动化、Webhook 和定时任务
+## Automations, webhooks and schedules
 
 ```ts
 automationDestinations(botId: string): Promise<AutomationDestinations>;
@@ -76,7 +76,7 @@ scheduleHistory(id: string): Promise<ScheduleOccurrence[]>;
 runScheduleNow(id: string, key: string): Promise<ScheduleOccurrence>;
 ```
 
-## 群聊、成员与接力
+## Groups, members and handoff
 
 ```ts
 listGroups(): Promise<Group[]>;
@@ -91,7 +91,7 @@ listGroupArtifacts(groupId: string): Promise<Artifact[]>;
 postGroupMessage(groupId: string, message: GroupMessageInput, key: string): Promise<GroupDispatch>;
 ```
 
-## Bot 配置、模型和工具
+## Bot configuration, models and tools
 
 ```ts
 listBots(): Promise<Bot[]>;
@@ -107,7 +107,7 @@ listBotTools(botId: string): Promise<BotTool[]>;
 setBotTool(botId: string, name: string, enabled: boolean): Promise<void>;
 ```
 
-## 专属 Computer 和接管
+## Bot computers and takeover
 
 ```ts
 botComputer(botId: string, runId?: string): Promise<BotComputer>;
@@ -119,7 +119,7 @@ sendComputerInput(botId: string, leaseToken: string, input: ComputerInput, signa
 returnComputer(botId: string, leaseToken: string): Promise<void>;
 ```
 
-## 审批和澄清
+## Approvals and clarifications
 
 ```ts
 listActions(runId?: string): Promise<ActionRequest[]>;
@@ -128,7 +128,7 @@ actionEvents(cursor?: number, signal?: AbortSignal): AsyncGenerator<ActionInboxE
 resolveAction(id: string, resolution: ActionSubmission): Promise<ActionRequest>;
 ```
 
-## 附件、制品和交付
+## Attachments, artifacts and delivery
 
 ```ts
 listArtifacts(runId: string): Promise<Artifact[]>;
@@ -146,7 +146,7 @@ listArtifactShares(id: string): Promise<ArtifactShare[]>;
 revokeArtifactShare(id: string, shareId: string): Promise<void>;
 ```
 
-## 会话与消息
+## Conversations and messages
 
 ```ts
 createConversation(botId: string, key?: string, options?: { reuseExisting?: boolean; }): Promise<Conversation>;
@@ -163,7 +163,7 @@ listRuns(conversationId: string): Promise<Run[]>;
 conversationRunSnapshot(conversationId: string): Promise<ConversationRunSnapshot>;
 ```
 
-## 运行状态、上下文、用量和 steer
+## Run state, context, usage and steering
 
 ```ts
 getRun(id: string, signal?: AbortSignal): Promise<Run>;
@@ -179,7 +179,7 @@ retryHandoff(runId: string, idempotencyKey: string, expectedAttempt?: number): P
 retryAutomation(runId: string, idempotencyKey: string, expectedAttempt?: number): Promise<Run>;
 ```
 
-## Bot 记忆
+## Bot memory
 
 ```ts
 memoryCapture(botId: string): Promise<{ enabled: boolean; }>;
@@ -191,7 +191,7 @@ memoryHistory(botId: string, memoryId: string): Promise<MemoryRevision[]>;
 deleteMemory(botId: string, memoryId: string, expectedVersion?: number): Promise<void>;
 ```
 
-## 运行事件
+## Run events
 
 ```ts
 runEvents(filter?: RunEventFilter, cursor?: number, signal?: AbortSignal): AsyncGenerator<RunEvent>;
@@ -199,7 +199,7 @@ events(runId: string, cursor?: number, signal?: AbortSignal, options?: { follow?
 executionEvents(runId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<ExecutionEvent>;
 ```
 
-## 宿主管理的执行
+## Host-managed execution
 
 ```ts
 submitHostExecution(request: HostExecutionRequest, signal?: AbortSignal): Promise<HostExecution>;
@@ -211,7 +211,7 @@ claimHostTool(externalId: string, callId: string, claimant: string): Promise<Hos
 hostExecutionEvents(externalId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<ExecutionEvent>;
 ```
 
-## 群和会话事件、等待完成
+## Group and conversation events and completion
 
 ```ts
 groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;

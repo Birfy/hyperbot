@@ -4,7 +4,7 @@ The API uses `/v1` paths. Pass `Authorization: Bearer <credential>` and send `Co
 
 Use the [installation guide](getting-started.md#browser-applications) to issue a scoped credential. Application credentials stay on the server. Reference clients give browsers a separate session.
 
-For the Chinese SDK guide and complete signatures, see [SDK 使用指南](sdk.zh-CN.md) and [method index](sdk-reference.md). For a runnable external project using release tarballs, see [Build a conversation](sdk-first-app.md).
+For the SDK integration guide and complete signatures, see [TypeScript SDK guide](sdk-guide.md) and [method index](sdk-reference.md). For a runnable external project using release tarballs, see [Build a conversation](sdk-first-app.md).
 
 ## SDK example
 

@@ -23,7 +23,7 @@ Each Bot has its own instructions, memory, tools, and Computer. In chat it can s
   <a href="docs/assets/demo.mp4?raw=true">Watch the Chat demo</a>
 </p>
 
-[中文上手指南](docs/quickstart.zh-CN.md) · [SDK 详细说明](docs/sdk.zh-CN.md) · [Build with the SDK](docs/sdk-first-app.md) · [Install the v0.0.1 release or SDK](docs/releases/v0.0.1.md) · [Plugin authoring](docs/extensions.md)
+[Run your first Bot](docs/quickstart.md) · [Build your first SDK app](docs/sdk-first-app.md) · [Install v0.0.1](docs/releases/v0.0.1.md)
 
 ## Quickstart
 
@@ -83,4 +83,4 @@ List trusted extension modules in a JSON profile and point `HYPERBOT_PROFILE` to
 
 ## Documentation
 
-[API and SDK](docs/api.md) · [Bot computers](docs/computers.md) · [Automation and Composio](docs/automation.md) · [Operations and CI](docs/operations.md)
+[Documentation home](docs/README.md) · [SDK guide](docs/sdk-guide.md) · [Method reference](docs/sdk-reference.md) · [Plugin development](docs/extensions.md) · [Operations](docs/operations.md)
