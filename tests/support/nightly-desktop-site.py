@@ -80,16 +80,19 @@ class Fixture(BaseHTTPRequestHandler):
             page = page or 1
             query = f"period=April&amp;status=Open&amp;minimum=500&amp;variant={variant}"
             links = "".join(f'<p>Row {key} £{cases[key][0]} {cases[key][1]} '
-                            f'<a href="/invoice?id={key}">Check {key}</a></p>' for key in pages[page - 1])
+                            f'<a href="/invoice?id={key}&amp;variant={variant}&amp;page={page}">Check {key}</a></p>' for key in pages[page - 1])
             nav = " ".join(f'<a href="/audit?{query}&amp;page={n}">Page {n}</a>' for n in range(1, len(pages) + 1))
             self.page("April open above 500", f'{links}<nav>{nav}</nav><a href="/audit-export?variant={variant}">Export CSV</a>')
         elif url.path == "/invoice":
             key = q["id"]
             self.record(["invoice", key])
-            self.page(f"Invoice {key}", f'<iframe title="Source invoice" src="/source?id={key}"></iframe>')
+            view = f"/source?id={escape(key)}&amp;variant={escape(q['variant'])}&amp;page={int(q['page'])}"
+            self.page(f"Invoice {key}", f'<iframe title="Source invoice" src="{view}"></iframe>'
+                                        f'<a href="{view}">Open source document</a>')
         elif url.path == "/source":
             self.record(["invoice document", q["id"]])
-            self.page(cases[q["id"]][2], "")
+            results = f"/audit?period=April&amp;status=Open&amp;minimum=500&amp;variant={escape(q['variant'])}&amp;page={int(q['page'])}"
+            self.page(cases[q["id"]][2], f'<a href="{results}">Return to filtered results</a>')
         elif url.path == "/audit-export":
             suffix = "-reordered" if q.get("variant") == "reordered" else ""
             self.download(f"april-exceptions{suffix}.csv", ("branch,id,amount\n" + "".join(

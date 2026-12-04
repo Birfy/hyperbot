@@ -196,7 +196,10 @@ test("GAIA-inspired Hyperbot browser workflows", { timeout: 2_000_000 }, async (
   assert.equal(gaiaCases.length, 100);
   const candidates = process.env.HYPERBOT_GAIA_INCLUDE_REASONING === "1"
     ? gaiaCases : gaiaCases.filter(entry => entry.category !== "Reasoning");
-  const selected = candidates.filter(entry => !filter || filter.test(entry.id));
+  const matching = candidates.filter(entry => !filter || filter.test(entry.id));
+  const selected = process.env.HYPERBOT_GAIA_QUICK === "1"
+    ? matching.filter((entry, index) => matching.findIndex(other => other.kind === entry.kind) === index)
+    : matching;
   assert(selected.length);
   await mkdir(recordingRoot, { recursive: true });
   await writeFile(join(recordingRoot, "case-plan.json"), JSON.stringify(selected.map(entry =>

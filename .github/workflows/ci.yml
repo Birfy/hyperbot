@@ -52,6 +52,7 @@ jobs:
           python tests/support/check-gaia-gate.test.py
           node tests/support/sdk-reference.mjs --check
           python tests/support/release-docs.test.py
+          python tests/support/ci-evidence.test.py
           python tests/support/gaia-official.test.py
           python tests/support/worker-stream.test.py
           python tests/support/shell-discovery.test.py

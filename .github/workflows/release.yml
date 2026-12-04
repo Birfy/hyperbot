@@ -17,15 +17,38 @@ permissions:
   contents: read
 
 jobs:
-  ci:
+  ci-source:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_id: ${{ steps.source.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/support/release-ci-source.py
+
+  fresh-ci:
+    needs: ci-source
+    if: needs.ci-source.outputs.run_id == ''
     uses: ./.github/workflows/ci.yml
 
   integration:
-    if: github.ref == 'refs/heads/main'
-    needs: ci
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.ci-source.result == 'success' && (needs.ci-source.outputs.run_id != '' || needs.fresh-ci.result == 'success') }}
+    needs: [ci-source, fresh-ci]
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/integration.yml
     with:
+      ci_evidence_run_id: ${{ needs.ci-source.outputs.run_id || format('{0}', github.run_id) }}
       desktop_already_verified: true
       reference_e2e_already_verified: true
       exclude_live_group: true
@@ -36,7 +59,6 @@ jobs:
   headless:
     name: Headless distribution and previous SDK
     if: github.ref == 'refs/heads/main'
-    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -130,11 +152,11 @@ jobs:
   release-gate:
     name: Hyperbot release gate
     runs-on: ubuntu-latest
-    needs: [ci, integration, headless]
+    needs: [ci-source, fresh-ci, integration, headless]
     if: ${{ always() }}
     steps:
       - env:
-          CI_RESULT: ${{ needs.ci.result }}
+          CI_RESULT: ${{ needs.ci-source.outputs.run_id != '' && needs.ci-source.result || needs.fresh-ci.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           HEADLESS_RESULT: ${{ needs.headless.result }}
         run: |
@@ -145,7 +167,7 @@ jobs:
   publish:
     name: Publish verified distribution
     needs: release-gate
-    if: github.ref == 'refs/heads/main' && inputs.publish_version != ''
+    if: ${{ !cancelled() && needs.release-gate.result == 'success' && github.ref == 'refs/heads/main' && inputs.publish_version != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

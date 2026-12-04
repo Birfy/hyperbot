@@ -198,21 +198,18 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     yield* enter(tab, tab.url, "Case status", "Open");
     yield* enter(tab, tab.url, "Amount greater than", "500");
     let current = yield* press(tab, tab.url, "Apply filters");
-    const rows = new Set();
-    function collect() {
-      for (const [, id] of current.matchAll(/Row ([A-Z]\d\d) £\d+/g)) rows.add(id);
-    }
-    collect();
-    for (const n of [...current.matchAll(/link "Page (\d+)"/g)].map(([, number]) => Number(number)).filter((number) => number > 1)) {
-      current = yield* press(tab, current, `Page ${n}`, "link");
-      collect();
-    }
+    const pages = Array.from(current.matchAll(/link "Page (\d+)"/g), match => Number(match[1]));
     const missing = [];
-    for (const id of rows) {
-      const invoice = yield* open(`/invoice?id=${id}`);
-      assert.match(yield* look(invoice), /\biframe\b/);
-      const record = yield* open(`/source?id=${id}`);
-      if (!/Signed invoice/.test(yield* look(record))) missing.push(id);
+    for (const number of pages) {
+      if (number > 1) current = yield* press(tab, current, `Page ${number}`, "link");
+      const rows = Array.from(current.matchAll(/Row ([A-Z]\d\d) £\d+/g), match => match[1]);
+      for (const id of rows) {
+        const invoice = yield* press(tab, current, `Check ${id}`, "link");
+        assert.match(invoice, /\biframe\b/);
+        const record = yield* press(tab, invoice, "Open source document", "link");
+        if (!/Signed invoice/.test(record)) missing.push(id);
+        current = yield* press(tab, record, "Return to filtered results", "link");
+      }
     }
     assert.match(current, /Export CSV/);
     const download = JSON.parse(succeeded(yield navigator(`/audit-export?variant=${variant}`)));
@@ -225,7 +222,9 @@ test("HX-09 real Chromium filters, paginates, checks invoice frames and exports 
     await launchSite(container);
     const { task, page } = await startChat(t, lab, actor, `HX-09 ${variant}`);
     await authorizeExport(lab, page, task, filename, { container, csv });
-    assert.equal((await finish(lab.client, task.id)).output, "Missing original invoices: B12, B25.");
+    const done = await finish(lab.client, task.id, t.signal);
+    assert.equal(done.state, "succeeded", done.error ?? done.state);
+    assert.equal(done.output, "Missing original invoices: B12, B25.");
     const files = await lab.client.listArtifacts(task.id);
     assert.deepEqual(files.map(({ name }) => name), [filename]);
     const [file] = files;
