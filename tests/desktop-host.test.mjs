@@ -7,6 +7,7 @@ import test from "node:test";
 import { writeProfile } from "./support/profiles.mjs";
 import { fileURLToPath } from "node:url";
 import { createDesktopHost } from "../packages/computer/dist/desktop-host.js";
+import { DesktopExportError } from "../packages/computer-protocol/dist/index.js";
 import { RemoteComputerBackend } from "../packages/computer/dist/remote-computer.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { start, stop } from "./support/process.mjs";
@@ -32,7 +33,13 @@ function fixtureBackend() {
     async browser(id, command) { assert(running.has(id)); return JSON.stringify(command); },
     async input(id, action) { assert(running.has(id)); inputs.push(action); },
     async clearClipboard(id) { assert(running.has(id)); },
-    async exportFile(id, path) { assert(running.has(id)); assert.equal(path, "Downloads/report.bin"); return Buffer.from([0, 127, 128, 255]); },
+    async exportFile(id, path) {
+      assert(running.has(id));
+      if (path === "Downloads/missing.txt") throw new DesktopExportError("computer_file_unavailable", 66);
+      if (path === "Downloads/pending.txt") throw new DesktopExportError("computer_export_timeout", 124);
+      assert.equal(path, "Downloads/report.bin");
+      return Buffer.from([0, 127, 128, 255]);
+    },
     async stageArtifact(id, runId, artifact, bytes) {
       assert(running.has(id));
       staged.set(artifact.id, Buffer.from(bytes));
@@ -110,6 +117,8 @@ test("the private desktop protocol authenticates and bounds transfers and serial
   await remote.running();
   assert.equal(remote.browserAvailable, false);
   await assert.rejects(remote.browser(id, { operation: "tabs" }), /operation failed/);
+  await assert.rejects(remote.exportFile(id, "Downloads/missing.txt"), { code: "computer_file_unavailable" });
+  await assert.rejects(remote.exportFile(id, "Downloads/pending.txt"), { code: "computer_export_timeout" });
   assert.deepEqual(await remote.exportFile(id, "Downloads/report.bin"), Buffer.from([0, 127, 128, 255]));
   await assert.rejects(remote.exportFile(id, "Downloads/../private-file"), /operation failed/);
   const runId = randomUUID();

@@ -101,6 +101,6 @@ export class BotMemorySearch implements ScopedToolProvider {
       if (current) matches.push({ id, version: current.version, text });
       if (matches.length === limit) break;
     }
-    return { content: JSON.stringify({ matches }) };
+    return { content: JSON.stringify({ matches }), memoryReferences: matches };
   }
 }

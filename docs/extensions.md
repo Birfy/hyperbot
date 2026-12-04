@@ -22,6 +22,12 @@ A minimal embedding installs the `@hyperbot/platform` archive and its required d
 
 Resolve extension paths relative to the profile file. The same profile can be used by the API, migration command, and backup and restore commands. Disable a feature to omit its known provider services. When the API uses a dedicated desktop socket, configure the local backend on the desktop host's profile and retain the socket adapter in the API profile.
 
+## Tool discovery and memory references
+
+A tool definition may specify `discovery: "deferred"` to expose its schema after the Agent Core `tool_search` selects it. Use `"eager"` for a tool needed on the first turn. Omitting the field or selecting `"auto"` uses the built-in policy for app catalogs and Computer Shell. Execution grants, schema checks and approvals apply to all three modes.
+
+Tools that reveal saved Bot notes return `memoryReferences: [{ id, version, text }]` alongside `content`. Include each note shown to the model, with the displayed text from the same authorized revision. The host persists the references with the tool result and rechecks them before continuing. A replacement for `search_bot_memory` may also use the existing JSON `matches` envelope. A tool with custom formatting supplies explicit references, including an empty array for zero matches.
+
 ## Replace a plugin
 
 With Bot memory enabled, `bot-memory-search` provides `toolServices.memorySearch`. Replace this scoped tool provider to change the chat search interface, or replace `agentServices.memoryRecall` to change the ranking used by both automatic recall and active search. Storage adapters may implement `iterateMemories(botId, visibility)` to stream candidates.

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand, type ComputerShellRequest } from "@hyperbot/core";
-import { desktopHeight, desktopIdPattern, desktopRevision, desktopShellTimeoutMs, desktopWidth, maxComputerFrameBytes, maxDesktopBrowserBytes,
+import { DesktopExportError, desktopHeight, desktopIdPattern, desktopRevision, desktopShellTimeoutMs, desktopWidth, maxComputerFrameBytes, maxDesktopBrowserBytes,
   maxDesktopShellBytes, maxDesktopWindowBytes, parseShellCommand, validComputerFrame } from "@hyperbot/computer-protocol";
 
 const label = "org.hyperbot.computer-id";
@@ -191,9 +191,18 @@ export class DockerComputerBackend implements ComputerBackend {
       });
       child.stdin.on("error", () => {});
       child.stdin.end(options.input);
-      child.once("error", reject);
+      child.once("error", error => {
+        if (args.at(-1) === "export-file" && signal.aborted && !options.signal?.aborted) {
+          reject(new DesktopExportError("computer_export_timeout"));
+        } else reject(error);
+      });
       child.once("close", (status) => {
-        if (status !== 0 || oversized) reject(new Error(`Desktop command failed: ${args[0]}`));
+        if (args.at(-1) === "export-file" && (status !== 0 || oversized)) {
+          const code = oversized || status === 65 ? "computer_file_rejected"
+            : status === 66 ? "computer_file_unavailable"
+            : status === 124 || status === 137 ? "computer_export_timeout" : "computer_export_failed";
+          reject(new DesktopExportError(code, status ?? undefined));
+        } else if (status !== 0 || oversized) reject(new Error(`Desktop command failed: ${args[0]}`));
         else resolve(Buffer.concat(chunks));
       });
     });

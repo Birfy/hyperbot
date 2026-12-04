@@ -26,7 +26,7 @@ The execution plugin opens its own ephemeral loopback listener for Agent Core ca
 
 ## Installed headless server
 
-Extract the release candidate with Node 24 and Python 3.12 available. Set `HYPERBOT_HOME` to the absolute extraction path and install the Worker requirements into the archive's virtual environment.
+Use the [versioned release guide](releases/v0.0.1.md) to download and verify the checksums. Extract the archive with Node 24 and Python 3.12 available. Set `HYPERBOT_HOME` to the absolute extraction path and install the Worker requirements into the archive's virtual environment.
 
 ```sh
 python3.12 -m venv "$HYPERBOT_HOME/.venv"
@@ -131,3 +131,9 @@ HYPERBOT_LIVE_GROUP_CONNECTOR_READ=1 node --env-file=.env.composio --test \
 ```
 
 See [the setup preflight](../tests/live/check-group-setup.mjs) and [workflow environment variables](../.github/workflows/live-group.yml) for the real-event scenario. Run it only against the dedicated test repository.
+
+## Interpreting release evidence
+
+The GAIA workflow retains the first-pass score, requires real model usage for all 165 cases and checks rendered Chat output against the stored answer for every successful run. A failure before scoring leaves the score unknown. The trusted integration gate exports a `ci-gates-reports` artifact. Each named suite identifies fixture or live execution and reports a pass, failure or unverified run. Missing credentials and excluded live scenarios remain visible.
+
+To publish a version, dispatch the release workflow on main with the matching package version in `publish_version`. The release gate checks the archived server, separately installed SDK, prior SDK and independently built extensions. Publication attaches the verified archives, individual SDK packages and checksum manifest to the tested commit. Leaving the version input empty produces a candidate.

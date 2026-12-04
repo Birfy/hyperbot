@@ -428,13 +428,14 @@ export type ExecutionEvent = { id: number; runId: string; attempt: number; at: s
 );
 
 export interface ToolDefinition {
+  discovery?: "auto" | "eager" | "deferred";
   name: string;
   version: string;
   description: string;
   parameters: Record<string, unknown>;
   effect: "read" | "write" | "user_input" | "desktop" | "handoff";
 }
-export interface ToolCatalogEntry extends Omit<ToolDefinition, "parameters"> {
+export interface ToolCatalogEntry extends Omit<ToolDefinition, "parameters" | "discovery"> {
   schemaDigest: string;
 }
 export interface BotTool extends ToolDefinition { enabled: boolean }

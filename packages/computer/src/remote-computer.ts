@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { request } from "node:http";
 import type { Artifact, ComputerInput } from "@hyperbot/contracts";
 import { maxDesktopArtifactBytes, type ComputerBackend, type DesktopBrowserCommand, type ComputerShellRequest } from "@hyperbot/core";
-import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
+import { DesktopExportError, desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
   desktopRevision, desktopRevisionPattern, desktopShellTimeoutMs, desktopSocketOwner, desktopSocketPath, desktopToken, desktopWidth, DesktopCapacityReached, DesktopTransportUnavailable,
   maxComputerFrameBytes, maxDesktopBrowserBytes, maxDesktopShellBytes, maxDesktopWindowBytes, validComputerFrame } from "@hyperbot/computer-protocol";
 
@@ -126,6 +126,12 @@ export class RemoteComputerBackend implements ComputerBackend {
     const result = await this.call({ ...options, path: `${catalog}/${id}/${operation}`,
       headers: { ...options.headers, [desktopInstanceHeader]: instance } });
     if (result.instance !== instance || result.status === 409) throw new DesktopTransportUnavailable("Desktop host connection changed");
+    if (operation === "export" && result.status !== 200) {
+      if (result.status === 404) throw new DesktopExportError("computer_file_unavailable");
+      if (result.status === 422) throw new DesktopExportError("computer_file_rejected");
+      if (result.status === 504) throw new DesktopExportError("computer_export_timeout");
+      if (result.status === 502) throw new DesktopExportError("computer_export_failed");
+    }
     if (result.status === 429) throw new DesktopCapacityReached("Desktop host capacity reached");
     if (result.status !== (options.maxBytes === undefined ? 204 : 200)) throw new Error("Desktop host operation failed");
     return result.bytes;

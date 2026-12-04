@@ -15,3 +15,15 @@ An accepted task can fail later. Check its `state`, `error` and, where available
 | Connectors and automations | Settings and Automations show account, catalog, grant, subscription, schedule, and credential-rotation errors. The webhook sender receives ingress errors such as `invalid_signature` and `webhook_event_conflict`. An accepted run can separately record an unsuccessful delivery. | Verify authorization and the destination. For an unknown subscription or tool outcome, check the remote system before repeating the operation. Retry delivery for pending saved results. |
 
 Chat and Workbench render known codes as product guidance. Unknown HTTP errors use a status-based message and unknown run errors direct users to execution history. Provider-specific rejections can still share `execution_failed`; operators can correlate the run ID with the Worker diagnostics in [Operations](operations.md). Sandbox receipts include a `next` field for recoverable tool errors. The Bot may recover before the task ends. The automated coverage uses local provider responses and desktop fixtures for repeatability.
+
+## Desktop file export
+
+| Tool result code | Recovery |
+| --- | --- |
+| `computer_file_unavailable` | Check the exact filename and its directory under Downloads or Exports on this Bot's desktop. |
+| `computer_file_rejected` | Use a completed regular file within the desktop artifact size limit. |
+| `computer_export_timeout` | Check desktop state and retry the read. |
+| `computer_export_failed` | Inspect controller and desktop host health before retrying. |
+| `computer_backend_unavailable` | Reconnect the configured desktop backend. |
+
+User cancellation interrupts the operation. Rebuild the Computer image from the matching release to enable file-level diagnostics.

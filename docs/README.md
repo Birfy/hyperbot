@@ -2,6 +2,7 @@
 
 | I want to… | Start here |
 | --- | --- |
+| Install a versioned server, SDK or plugin archive | [v0.0.1 release guide](releases/v0.0.1.md) |
 | Run a personal bot, Chat, or the Workbench | [Getting started](getting-started.md) |
 | Understand API, worker, and storage responsibilities | [Architecture](architecture.md) |
 | Follow the plugin architecture migration | [Development goal](development-goal.md) |

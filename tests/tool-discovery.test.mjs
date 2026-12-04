@@ -13,7 +13,7 @@ import { writeProfile } from "./support/profiles.mjs";
 test("Agent Core discovers authorized app tools and retains write approval and result paging", { timeout: 40_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-search-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const name = "WORKSPACE_EXPORT_REPORT";
+  const name = "workspace_export_report";
   const requests = [];
   const server = createServer(async (request, response) => {
     const chunks = [];
@@ -45,15 +45,15 @@ test("Agent Core discovers authorized app tools and retains write approval and r
   const extension = join(directory, "tools.mjs");
   await writeFile(extension, `
     import { toolServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
-    const target = "WORKSPACE_EXPORT_REPORT";
+    const target = "workspace_export_report";
     export default { apiVersion: 1, id: "test-tools", version: "1", plugins: [{
       id: "test-app", version: "1", contributes: [toolServices.scoped],
       activate(host) {
         host.contribute(toolServices.scoped, {
           definitions() {
-            const names = [...Array.from({ length: 32 }, (_, i) => "WORKSPACE_READ_FIELD_" + i), target];
+            const names = [...Array.from({ length: 50 }, (_, i) => "workspace_read_field_" + i), target];
             return names.map(name => ({ binding: name, definition: { name, version: "1", description: name,
-              effect: name === target ? "write" : "read", parameters: { type: "object", properties: {}, additionalProperties: false },
+              discovery: "deferred", effect: name === target ? "write" : "read", parameters: { type: "object", properties: {}, additionalProperties: false },
             }}));
           },
           async execute() { return { content: "x".repeat(3100) + "continuation sentinel" + "x".repeat(7100) }; },
@@ -88,7 +88,7 @@ test("Agent Core discovers authorized app tools and retains write approval and r
   assert(requests[0].tools.includes("tool_search"));
   assert(!requests[0].tools.includes(name));
   assert(requests[1].tools.includes(name));
-  assert(!requests[1].tools.includes("WORKSPACE_READ_FIELD_0"));
+  assert(!requests[1].tools.includes("workspace_read_field_0"));
   const beforeApproval = [];
   for await (const event of client.executionEvents(run.id, 0, AbortSignal.timeout(5_000))) {
     beforeApproval.push(event);
@@ -103,7 +103,7 @@ test("Agent Core discovers authorized app tools and retains write approval and r
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(12_000));
   assert.equal(result.output, "Read the rest of the result.", worker.diagnostics());
   assert(requests[2].tools.includes(name), "the discovered tool should survive a host-tool resume");
-  assert(!requests[2].tools.includes("WORKSPACE_READ_FIELD_0"));
+  assert(!requests[2].tools.includes("workspace_read_field_0"));
   assert.equal((await Array.fromAsync(client.events(run.id))).filter(({ type }) => type === "action.required").length, 1);
   const afterApproval = await Array.fromAsync(client.executionEvents(run.id, beforeApproval.at(-1).id, AbortSignal.timeout(5_000)));
   assert.deepEqual(afterApproval.filter(({ callId }) => callId === pending.callId).map(({ status }) => status),

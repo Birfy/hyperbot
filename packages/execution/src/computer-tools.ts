@@ -180,6 +180,13 @@ export class DesktopTools implements ToolProvider {
           return { content: JSON.stringify({ status: "navigation_unconfirmed", operation: "open_url",
             next: "Inspect this Bot's tabs or Downloads to check whether navigation occurred before trying another route." }) };
         }
+        const exportAdvice: Record<string, string> = {
+          computer_file_unavailable: "Check the filename and path in Downloads or Exports on this Bot's desktop.",
+          computer_file_rejected: "Export a completed, regular file within the size limit.",
+          computer_export_timeout: "Check desktop availability and retry the file read.",
+          computer_export_failed: "Inspect desktop status before retrying the export.",
+        };
+        if (exportAdvice[error.code]) return { content: JSON.stringify({ error: error.code, next: exportAdvice[error.code] }) };
         if (error.code === "computer_window_unavailable") {
           return { content: JSON.stringify({ error: error.code,
             message: "No readable application window was found.",

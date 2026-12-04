@@ -91,7 +91,7 @@ export class Queue {
     this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds, toolBindings }) => {
       if (request.steeringRevision && !this.steeringPolicyMatches(run, request.steeringRevision)) return "steering_unavailable";
       if (!this.runHooksAvailable(run, request.runHooks)) return "run_hooks_changed";
-      if (!this.memoryContextAvailable(run, request.memories, memoryIds, request.tools?.some(tool => tool.name === "search_bot_memory"))) return "memory_context_unavailable";
+      if (!this.memoryContextAvailable(run, request.memories, memoryIds)) return "memory_context_unavailable";
       if (!this.store.inputArtifactContextAvailable(run.id, request.inputArtifacts?.map(({ id }) => id) ?? [])) {
         return "input_artifact_context_unavailable";
       }
@@ -435,10 +435,18 @@ export class Queue {
     signal.throwIfAborted();
     const teamDraft = this.store.isTeamDraft(run.id);
     const visibility = memoryVisibility(this.store, scope);
-    const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
+    const candidates = greeting ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
       .filter((memory) => memory.botId === bot.id && (!visibility || memory.visibility === visibility));
     let notes = new Map<string, string>();
+    if (greeting && this.memories) {
+      // Read only the pinned prefix for greetings; never send a greeting through the retrieval worker.
+      for (const note of this.memories.listMemories(bot.id, 2, visibility)) {
+        if (note.pinned && note.botId === bot.id && (!visibility || note.visibility === visibility)) {
+          notes.set(memoryText(note.text), note.id);
+        }
+      }
+    }
     if (candidates.length) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
       try {
@@ -577,12 +585,12 @@ export class Queue {
       inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks, steeringRevision: request.steeringRevision });
   }
 
-  memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[], includeSearch = false): boolean {
+  memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
     if (ids && ids.length !== texts.length) return false;
     try {
-      const notes = texts.map((text, index) => ({ id: ids?.[index], text }));
+      const notes: { text: string; id?: string; version?: number }[] = texts.map((text, index) => ({ id: ids?.[index], text }));
       // A host can supply a tool with the same name as the Bot memory tool.
-      if (includeSearch && !this.store.hostExecutionRequest?.(run.id)) {
+      if (!this.store.hostExecutionRequest?.(run.id)) {
         notes.push(...this.store.tools.searchedMemoryNotes(run.id, run.attempt ?? 0));
       }
       if (!notes.length) return true;
@@ -590,10 +598,10 @@ export class Queue {
       const store = this.memories;
       if (!scope || !store) return false;
       const sharedOnly = memoryVisibility(this.store, scope) === "shared";
-      return notes.every(({ text, id }) => {
+      return notes.every(({ text, id, version }) => {
         return store.findMemories(scope.botId, id ?? text).some((memory) => {
           if (memory.botId !== scope.botId || (id && memory.id !== id) || (sharedOnly && memory.visibility !== "shared")) return false;
-          if (memoryText(memory.text) === text) return true;
+          if (memoryText(memory.text) === text && (version == null || memory.version === version)) return true;
           // The current run may acknowledge its own approved revision to a memory it was allowed to read.
           const source = memory.updatedFrom;
           return !!id && !sharedOnly && source.kind === "agent" && source.userId === scope.userId
@@ -642,7 +650,7 @@ export class Queue {
     if (!prepared) return;
     if (!this.runHooksAvailable(run, prepared.hooks)) throw new RunHooksChanged();
     if (prepared.steeringRevision && !this.steeringPolicyMatches(run, prepared.steeringRevision)) throw new SteeringUnavailable();
-    if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds, prepared.tools.has("search_bot_memory"))) throw new MemoryContextUnavailable();
+    if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
     if (!this.store.inputArtifactContextAvailable(run.id, prepared.inputArtifactIds)) throw new InputArtifactContextUnavailable();
   }
 
@@ -785,7 +793,16 @@ export class Queue {
         const suffix = "\n[Provider output exceeded the retained result limit.]";
         content = content.slice(0, maxStoredToolResult - suffix.length).toWellFormed() + suffix;
       }
-      this.store.finishTool(call.id, "complete", content.toWellFormed(), artifact, image);
+      let references = result.memoryReferences;
+      if (!context.hostExecution && call.name === "search_bot_memory" && !references) {
+        references = JSON.parse(result.content).matches;
+        if (!Array.isArray(references)) throw new Error("Missing Bot memory references");
+      }
+      if (references && (!Array.isArray(references) || !references.every(note => note && typeof note.id === "string"
+        && Number.isInteger(note.version) && note.version > 0 && typeof note.text === "string"))) {
+        throw new Error("Invalid Bot memory references");
+      }
+      this.store.finishTool(call.id, "complete", content.toWellFormed(), artifact, image, references);
     } catch (error) {
       // Startup recovery classifies an executing tool as an unknown outcome.
       if (this.stopping && control.aborted) throw error;

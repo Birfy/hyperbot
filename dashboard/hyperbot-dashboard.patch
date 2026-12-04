@@ -32,12 +32,13 @@ index 790d8ed..48a38c2 100644
  def parse_artifact(data: bytes):
      """Return a compact gate summary, or ``None`` when the zip is not ci-gates."""
      try:
-@@ -51,12 +63,15 @@ def parse_artifact(data: bytes):
+@@ -51,12 +63,16 @@ def parse_artifact(data: bytes):
              for result in (doc.get("results") or [])[:30]:
                  if not isinstance(result, dict):
                      continue
 -                results.append({
 +                row = {
++                    "id": _text(result.get("id"), 80),
                      "name": _text(result.get("name"), 120),
                      "status": _status(result.get("status")),
                      "exitCode": result.get("exitCode") if isinstance(result.get("exitCode"), int) else None,
@@ -227,7 +228,7 @@ diff --git a/single-repo/static/app.js b/single-repo/static/app.js
 index 87eda85..fc80fa2 100644
 --- a/single-repo/static/app.js
 +++ b/single-repo/static/app.js
-@@ -727,15 +727,20 @@
+@@ -727,15 +727,22 @@
        const GATE_STATE = { pass: ['通过', 'good'], fail: ['失败', 'bad'], observe_fail: ['观察失败', 'warn'], waived: ['豁免', ''], not_applicable: ['不适用', ''], error: ['错误', 'bad'] };
        const STAGE = { discovered: '已发现', 'gates-running': '门禁运行中', 'cases-pending': '用例待补', observing: '观察中', enforced: '已强制', failing: '失败' };
        const c = gates.cases || {};
@@ -241,7 +242,9 @@ index 87eda85..fc80fa2 100644
 -        return `<tr><td><code>${esc(lane.lane)}</code>${lane.level ? ` <span class="muted">${esc(lane.level)}</span>` : ''}</td><td>${badge(name, tone)}</td><td>${passed}/${total}</td><td>${esc(lane.event || '—')}</td></tr>`;
 +        const caseCounts = (lane.results || []).filter((result) => result.metrics).map(({ name, metrics }) =>
 +          `<div${tip(`已执行 ${n(metrics.executed)}/${n(metrics.planned)}`)}>${esc(name)} · ${n(metrics.passed)}/${n(metrics.planned)}</div>`).join('');
-+        return `<tr><td><code>${esc(lane.lane)}</code>${lane.level ? ` <span class="muted">${esc(lane.level)}</span>` : ''}</td><td>${badge(name, tone)}</td><td>${passed}/${total}</td>${hasCaseCounts ? `<td>${caseCounts || '—'}</td>` : ''}<td>${esc(lane.event || '—')}</td></tr>`;
++        const coverage = (lane.results || []).filter(r => ['model','connector','live_group','reference_e2e','advanced_e2e','desktops'].includes(r.id))
++          .map(r => `<div>${esc(r.name)} · ${esc(r.status === 'not_run' ? '本轮未验证' : (GATE_STATE[r.status] || [r.status])[0])}</div>`).join('');
++        return `<tr><td><code>${esc(lane.lane)}</code>${lane.level ? ` <span class="muted">${esc(lane.level)}</span>` : ''}</td><td>${badge(name, tone)}</td><td>${passed}/${total}${coverage}</td>${hasCaseCounts ? `<td>${caseCounts || '—'}</td>` : ''}<td>${esc(lane.event || '—')}</td></tr>`;
        }).join('');
        const run = gates.run || {};
 -      const head = `<div class="muted">最新门禁 run ${run.url ? link(run.url, `#${run.id}`) : '—'} · ${esc(run.event || '—')}${run.sha ? ` · <code>${esc(run.sha.slice(0, 7))}</code>` : ''} · 用例总数 ${n(c.total)}（ready ${n(c.ready)} / todo ${n(c.todo)} / skipped ${n(c.skipped)}）${gates.stage ? ` · ${esc(STAGE[gates.stage] || gates.stage)}` : ''}</div>`;

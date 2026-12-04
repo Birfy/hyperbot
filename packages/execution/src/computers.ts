@@ -5,7 +5,7 @@ import { persistenceServices } from "@hyperbot/persistence/ports";
 import { pluginService, type HyperbotPlugin, type PluginContext } from "@hyperbot/runtime";
 import type { Principal } from "@hyperbot/persistence/access";
 import type { ComputerHandbackAction, RuntimeStore } from "@hyperbot/persistence";
-import { desktopRevision, DesktopCapacityReached, DesktopTransportUnavailable } from "@hyperbot/computer-protocol";
+import { desktopRevision, DesktopCapacityReached, DesktopExportError, DesktopTransportUnavailable } from "@hyperbot/computer-protocol";
 
 type Identity = { id: string; botId: string };
 type ViewState = "sleeping" | "starting" | "stopping" | "ready" | "fault";
@@ -365,7 +365,8 @@ export class ComputerManager {
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof DesktopTransportUnavailable) throw new ComputerError("computer_backend_unavailable", 503);
-        throw new ComputerError("computer_file_unavailable", 404);
+        if (error instanceof DesktopExportError) throw new ComputerError(error.code, error.status);
+        throw new ComputerError("computer_export_failed", 502);
       }
     });
   }

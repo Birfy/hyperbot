@@ -1,4 +1,5 @@
 [
+  {"name":"plugin chooses deferred discovery","schema":"HostToolSchemasReply","value":{"value":[{"name":"reports_lookup","version":"1","discovery":"deferred","description":"Lookup","effect":"read","parameters":{}}]},"valid":true},
   {"name":"deferred tool descriptors carry metadata only","schema":"ToolCatalogEntry","value":{"name":"read_record","version":"1","description":"Read a record","effect":"read","schemaDigest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},"valid":true},
   {"name":"deferred tool descriptors reject schemas","schema":"ToolCatalogEntry","value":{"name":"read_record","version":"1","description":"Read a record","effect":"read","schemaDigest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","parameters":{}},"valid":false},
   {"name":"catalog schema lookup is by selected names","schema":"HostRequest","value":{"operation":"toolSchemas","names":["read_record"]},"valid":true},

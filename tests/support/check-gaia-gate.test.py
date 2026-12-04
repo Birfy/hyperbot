@@ -14,10 +14,15 @@ publish = runpy.run_path(str(Path(__file__).with_name("publish-gaia-dashboard.py
 class OfficialGaiaGateTest(unittest.TestCase):
     def setUp(self):
         self.summary = {"total": 165, "finished": 165, "with_model_calls": 165,
-                        "states": {"succeeded": 155, "timed_out": 10}, "correct": 100}
+                        "browser_verified": 155, "states": {"succeeded": 155, "timed_out": 10}, "correct": 100}
 
     def test_complete_real_evaluation_can_pass_a_floor(self):
         check(self.summary, 100)
+
+    def test_missing_browser_delivery_fails_independently_of_score(self):
+        for verified in (0, 154):
+            with self.assertRaisesRegex(ValueError, "final replies in Chromium"):
+                check(dict(self.summary, correct=129, browser_verified=verified), 100)
 
     def test_incomplete_corpus_fails(self):
         with self.assertRaisesRegex(ValueError, "all 165 questions"):
@@ -41,6 +46,18 @@ class OfficialGaiaGateTest(unittest.TestCase):
             check(self.summary, 101)
         with self.assertRaisesRegex(ValueError, "0 to 165"):
             check(self.summary, 166)
+
+    def test_integration_coverage_distinguishes_live_and_fixture_execution(self):
+        coverage = runpy.run_path(str(Path(__file__).with_name("integration-coverage.py")))["coverage"]
+        env = dict(REFERENCE_E2E="success", ADVANCED_E2E="success", MODEL="success", MODEL_AVAILABLE="true",
+                   CONNECTOR="success", CONNECTOR_AVAILABLE="false", LIVE_GROUP="skipped", DESKTOPS="success",
+                   GITHUB_REPOSITORY="example/project", GITHUB_SHA="a"*40, GITHUB_EVENT_NAME="schedule",
+                   GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_SERVER_URL="https://github.com")
+        report = coverage(env)
+        self.assertEqual(report["verdict"], "not_run")
+        states = {row["id"]: row["status"] for row in report["results"]}
+        self.assertEqual((states["model"], states["connector"], states["live_group"]), ("pass", "not_run", "not_run"))
+        self.assertEqual(coverage(dict(env, REFERENCE_E2E="failure"))["verdict"], "fail")
 
     def test_dashboard_records_score_and_gate_outcome_independently(self):
         env = {

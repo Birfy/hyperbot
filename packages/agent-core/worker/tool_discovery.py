@@ -22,7 +22,9 @@ def discovery_params(request):
     defer_apps = sum(bool(APP_TOOL.fullmatch(tool.name)) for tool in permitted) > 8
     candidates = [
         {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
-        for tool in permitted if tool.name == "computer_shell" or (defer_apps and APP_TOOL.fullmatch(tool.name))
+        for tool in permitted if (tool.discovery == "deferred" or
+                                  (tool.discovery == "auto" and
+                                   (tool.name == "computer_shell" or (defer_apps and APP_TOOL.fullmatch(tool.name)))))
     ]
     catalog = getattr(request, "toolCatalog", None)
     if catalog:

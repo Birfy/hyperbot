@@ -17,7 +17,7 @@ export function invocationDefinition(offer: ToolOffer, parameters: Record<string
 
 export function sameToolContract(original: ToolDefinition | undefined, current: ToolDefinition): boolean {
   return !!original && original.name === current.name && original.version === current.version
-    && original.effect === current.effect && isDeepStrictEqual(original.parameters, current.parameters);
+    && original.effect === current.effect && (original.discovery ?? "auto") === (current.discovery ?? "auto") && isDeepStrictEqual(original.parameters, current.parameters);
 }
 
 export class ToolRegistry {

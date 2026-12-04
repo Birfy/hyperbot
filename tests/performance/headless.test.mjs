@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { Store } from "../../packages/persistence/dist/index.js";
 import { HyperbotClient } from "../../packages/sdk/dist/index.js";
 import { modelReply, startModelStream } from "../support/openai.mjs";
 import { distribution, writePerformanceReport } from "../support/performance.mjs";
@@ -255,6 +256,32 @@ test("records the headless performance baseline with real PersistentAgent, SDK a
     assert.equal(provider.calls(), 31);
     assert(provider.compactions() > 0);
     report.nativeCompactionCalls = provider.compactions();
+    report.memoryFirstDeltaMs = {};
+    const seed = new Store(join(directory, "hyperbot.sqlite"));
+    try {
+      for (const count of [0, 1_000, 10_000]) {
+        const bot = await client.createBot("Memory benchmark", "Reply briefly.");
+        for (let i = 0; i < count; i++) seed.addMemory(bot.id, i ? `Archived preference ${i}.` : "Use the Kestrel signature.");
+        const measurements = {};
+        for (const [kind, prompt] of [["greeting", "你好！"], ["followup", "Recall my Kestrel signature."]]) {
+          const samples = [];
+          for (let trial = 0; trial < 5; trial++) {
+            const conversation = await client.createConversation(bot.id);
+            const held = provider.hold(1, true);
+            try {
+              const start = performance.now();
+              const run = await client.sendMessage(conversation.id, prompt, randomUUID());
+              const observed = await firstStatesAndPreview(client, run.id, AbortSignal.timeout(8_000), held.startPreview);
+              samples.push(observed.previewReceivedAt - start);
+              held.release();
+              await client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000));
+            } finally { held.release(); }
+          }
+          measurements[kind] = distribution(samples);
+        }
+        report.memoryFirstDeltaMs[count] = measurements;
+      }
+    } finally { seed.close(); }
     report.twoBotSubmitToCompletionMs = distribution(concurrent);
     const limits = { submitToQueueReceipt: 300, submitToSdkRunning: 1_000 };
     report.p95LimitsMs = limits;
