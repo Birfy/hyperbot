@@ -78,10 +78,9 @@ export async function faultProxy(t, address, faults, observe = () => {}) {
   return new HyperbotClient(`http://127.0.0.1:${server.address().port}`, token);
 }
 
-export const finish = (client, id) => client.waitForRun(id, undefined, AbortSignal.timeout(8_000));
+export const finish = (client, id, signal = AbortSignal.timeout(8_000)) => client.waitForRun(id, undefined, signal);
 
-export async function pendingAction(client, id) {
-  const signal = AbortSignal.timeout(6_000);
+export async function pendingAction(client, id, signal = AbortSignal.timeout(6_000)) {
   for (;;) {
     signal.throwIfAborted();
     const [action] = await client.listActions(id);
