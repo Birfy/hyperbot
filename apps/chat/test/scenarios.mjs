@@ -711,9 +711,14 @@ scenario("75-visual-desktop", "Desktop conversation keeps message and composer c
   await text(page, "Completed: Review the editorial plan and list the decisions for the next meeting.").waitFor();
   await send(page, "Ask a choice");
   await page.getByRole("region", { name: "Your answer is needed" }).waitFor();
-  const messages = await page.locator(".log-inner").boundingBox();
-  const composer = await page.locator("#composer").boundingBox();
-  assert(Math.abs(messages.x - composer.x) <= 2 && Math.abs(messages.width - composer.width) <= 2);
+  // SSE can replace the log between two Playwright calls. Measure the same rendered layout.
+  const layout = await page.waitForFunction(() => {
+    const log = document.querySelector(".log-inner")?.getBoundingClientRect();
+    const composer = document.querySelector("#composer")?.getBoundingClientRect();
+    if (log?.width && composer?.width) return [log.x - composer.x, log.width - composer.width];
+  });
+  const [offset, widthDifference] = await layout.jsonValue();
+  assert(Math.abs(offset) <= 2 && Math.abs(widthDifference) <= 2);
 }, { viewport: { width: 1320, height: 900 }, screenshot: true });
 scenario("76-visual-connected-apps", "Connected apps shows accounts and a readable catalog without clipping", async (page) => {
   const panel = await sheet(page, "Connected apps");

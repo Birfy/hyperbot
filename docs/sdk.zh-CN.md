@@ -111,6 +111,8 @@ if (task) {
 SDK 的 HTTP 错误类型是 `HyperbotHttpError`，带 `status`、稳定的 `code` 和可选的 `feature`。网络错误和客户端主动中止可能以其他异常返回。按错误码决定操作，把授权、功能未配置、状态冲突和临时服务不可用分别展示给用户。写操作结果不确定时用原幂等键或记录的 run ID 查询。部署错误、文件交付和连接修复见[错误索引](errors.md)。
 
 ```ts
+import { HyperbotHttpError } from "@hyperbot/sdk";
+
 try {
   await client.getRun(runId);
 } catch (error) {
