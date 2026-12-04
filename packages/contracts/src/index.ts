@@ -316,6 +316,36 @@ export type RunFailureStage = "authorization" | "configuration" | "context" | "e
 export interface RunQuery { before?: string; limit?: number; state?: RunState; includeEventCursor?: boolean }
 export interface RunEventFilter { runId?: string; conversationId?: string }
 export interface RunOptions { conversationId?: string; artifactIds?: readonly string[] }
+export interface HostToolCatalogReference { id: string; version: string }
+export interface HostExecutionRequest {
+  version: 1;
+  externalId: string;
+  input: string;
+  modelRoute?: string;
+  toolCatalog?: HostToolCatalogReference;
+  context: {
+    revision: string;
+    history: readonly (Turn & { id: string })[];
+    protectedInstructions?: string;
+  };
+  budget?: { maxModelCalls: number };
+}
+export interface HostExecution {
+  externalId: string;
+  contextRevision: string;
+  modelRoute?: string;
+  toolCatalog?: HostToolCatalogReference;
+  run: Run;
+  wait?: HostToolWait;
+}
+
+export type HostToolWait = {
+  callId: string;
+  kind: "approval" | "job" | "child";
+  reference: string;
+  expiresAt: string;
+};
+export interface HostToolResolution { ok: boolean; content: string }
 export interface Run {
   id: string;
   botId: string;
@@ -369,12 +399,28 @@ export type RunEvent = {
   | { type: "run.delivery_changed"; delivery: Pick<ResultDelivery, "id" | "artifactId" | "status"> }
   | { type: "artifact.published"; artifactId: string }) | ActionInboxEvent;
 
+/** Durable execution metadata. Its cursor is independent of the Bot event stream. */
+export type ExecutionEvent = { id: number; runId: string; attempt: number; at: string } & (
+  | { type: "run.state_changed"; state: RunState; error?: string; failureStage?: RunFailureStage }
+  | { type: "tool.state_changed"; callId: string; modelToolCallId: string; name: string;
+      status: "pending" | "ready" | "executing" | "complete" | "denied" | "failed" | "unknown" }
+  | { type: "tool.waiting"; wait: HostToolWait }
+  | { type: "tool.wait_resolved"; callId: string; ok: boolean }
+  | { type: "model.call_started" | "model.call_denied"; executionId: string; callId: string;
+      modelId: string | null; purpose: ModelCallPurpose }
+  | { type: "model.usage_reported"; executionId: string; callId: string; purpose: ModelCallPurpose; usage:
+      { status: "known"; inputTokens: number; outputTokens: number } | { status: "unknown" } }
+);
+
 export interface ToolDefinition {
   name: string;
   version: string;
   description: string;
   parameters: Record<string, unknown>;
   effect: "read" | "write" | "user_input" | "desktop" | "handoff";
+}
+export interface ToolCatalogEntry extends Omit<ToolDefinition, "parameters"> {
+  schemaDigest: string;
 }
 export interface BotTool extends ToolDefinition { enabled: boolean }
 
@@ -481,6 +527,7 @@ export interface RunContext {
   fragments: ContextFragment[];
   createdAt: string;
   modelHistory: ContextModelInput;
+  sourceRevision?: string;
   model?: BotModel;
   memoryRecall?: MemoryRecall;
 }
@@ -494,6 +541,7 @@ export interface AgentHostGrant {
   principalName: string;
   receivedAt: string;
   groupId?: string;
+  modelConnection?: { baseUrl: string; apiKey: string };
 }
 
 export interface RunSteeringReceipt {
@@ -520,12 +568,14 @@ export interface ExecutionRequest extends ContextModelInput {
   botProfileVersion?: number;
   model?: BotModel;
   input: string;
+  protectedInstructions?: string;
   triggerSource?: AutomationSource;
   memories: string[];
   handoff?: { fromBotId: string; output: string };
   inputArtifacts?: ArtifactReference[];
   quotedMessage?: MessageQuote;
   tools?: ToolDefinition[];
+  toolCatalog?: HostToolCatalogReference & { entries: readonly ToolCatalogEntry[] };
   agentHost?: AgentHostGrant;
   steeringRevision?: string;
   replyPacing?: "adaptive-v1";

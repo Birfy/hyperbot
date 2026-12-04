@@ -61,6 +61,9 @@ export async function verifyMinimalInstallation(t, { directory, application, liv
     }
     assert.equal(result.state, "succeeded", result.error);
     assert.equal(result.output.trim(), marker);
+    const trace = app.executionEventPage(run.id, 0, app.store.access.admin());
+    assert.equal(trace.terminal, true);
+    assert.equal(trace.events.at(-1)?.state, "succeeded");
     return result;
   }
   try {

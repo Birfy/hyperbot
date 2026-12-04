@@ -180,6 +180,7 @@ export async function activatePlugins(plugins: readonly HyperbotPlugin[], requir
   }
   return {
     require,
+    plugins: Object.freeze(Array.from(ordered, ({ id, version }) => Object.freeze({ id, version }))),
     get<T>(service: PluginService<T>): T | undefined { return services.has(service.id) ? require(service) : undefined; },
     collect<T>(collection: PluginCollection<T>): readonly Readonly<{ owner: PluginOwner; value: T }>[] {
       return Array.from(collections.get(collection.id) ?? [], ([{ id, version }, value]) => ({ owner: { id, version }, value: value as T }));

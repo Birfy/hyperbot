@@ -63,6 +63,8 @@ jobs:
           staging="$RUNNER_TEMP/hyperbot-staging"
           archive="$RUNNER_TEMP/hyperbot-headless-${GITHUB_SHA}.tar.gz"
           pnpm --filter @hyperbot/server --prod deploy --legacy "$staging/server"
+          mkdir -p "$staging/server/examples"
+          cp -R examples/trusted-host "$staging/server/examples/"
           mkdir -p "$staging/worker" "$HYPERBOT_HEADLESS_DIR"
           cp packages/agent-core/worker/*.py packages/agent-core/worker/requirements.txt "$staging/worker/"
           tar -C "$staging" -czf "$archive" server worker

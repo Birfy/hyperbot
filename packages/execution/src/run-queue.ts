@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { isArtifactImage, maxUploadBytes, type ContextStrategy, type ExecutionRequest, type ExecutionResult, type HyperbotHealth, type Memory,
+import { isArtifactImage, maxUploadBytes, type AgentHostGrant, type ContextStrategy, type ExecutionRequest, type ExecutionResult,
+  type HostToolCatalogReference, type HyperbotHealth, type Memory,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
-import type { AgentRuntime, ArtifactStore, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks, SteeringPolicy, ToolResult } from "@hyperbot/core";
+import type { AgentRuntime, ArtifactStore, BoundToolCatalogEntry, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks,
+  SteeringPolicy, ToolResult, ToolScope } from "@hyperbot/core";
 import { ContinuationUnavailable, KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched,
   WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
@@ -18,6 +20,7 @@ import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
 
 import { maxStoredToolResult, toolReply } from "./tool-results.js";
+import { parseHostWait } from "./host-execution.js";
 
 class MemoryContextUnavailable extends Error {}
 class InputArtifactContextUnavailable extends Error {}
@@ -53,8 +56,11 @@ async function recallMemories(retriever: MemoryRetriever, input: string, candida
   return recalled;
 }
 
+type PreparedCatalog = { reference: HostToolCatalogReference; entries: ReadonlyMap<string, BoundToolCatalogEntry> };
+
 type PreparedContext = {
   tools: ReadonlyMap<string, ToolOffer>;
+  catalog?: PreparedCatalog;
   memoryTexts: readonly string[];
   memoryIds?: readonly string[];
   inputArtifactIds: readonly string[];
@@ -107,30 +113,36 @@ export class Queue {
   start(computers?: Pick<ComputerService, "available" | "compatible">, desktopBinding: string | null = null): void {
     if (this.stopping || this.wakeTimer) return;
     const cancelExecution = this.runtime.cancelExecution?.bind(this.runtime);
-    this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds }) => {
+    this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds, toolBindings }) => {
       if (request.steeringRevision && !this.steeringPolicyMatches(run, request.steeringRevision)) return "steering_unavailable";
       if (!this.runHooksAvailable(run, request.runHooks)) return "run_hooks_changed";
       if (!this.memoryContextAvailable(run, request.memories, memoryIds)) return "memory_context_unavailable";
       if (!this.store.inputArtifactContextAvailable(run.id, request.inputArtifacts?.map(({ id }) => id) ?? [])) {
         return "input_artifact_context_unavailable";
       }
-      if (!this.store.features.enabled("context-history") &&
-        (request.history.length || request.groupHistory?.length || request.historySummaries?.length)) return false;
       const scope = this.store.toolScope(run.id);
       if (!scope) return false;
+      if (!scope.hostExecution && !this.store.features.enabled("context-history")
+        && (request.history.length || request.groupHistory?.length || request.historySummaries?.length)) return false;
       const desktopRevision = this.store.desktopRevision(run.id);
       if (desktopRevision && computers && !computers.compatible(run.id)) return "computer_backend_changed";
       if (desktopRevision ? !computers : this.store.hasDesktopToolHistory(run.id)) return false;
       const enabled = this.store.tools.enabled(run.botId);
       const offers = this.registry.available(scope, enabled);
       const original = new Map(request.tools?.map((tool) => [tool.name, tool]));
-      return this.store.tools.calls(pause).every((call) => call.status !== "pending" && call.status !== "ready"
-        || offers.some(({ definition, binding }) => sameToolContract(original.get(call.name), definition) && definition.version === call.version
-          && (call.effect === null || definition.effect === call.effect) && (binding ?? null) === call.binding)
-        || (desktopRevision && computers && !computers.available && this.desktopTools?.available(call.name, scope)
-          && enabled.has(call.name) && call.binding === desktopBinding && this.desktopTools.definitions().some((definition) =>
-            sameToolContract(original.get(call.name), definition) && definition.version === call.version
-            && (call.effect === null || definition.effect === call.effect))));
+      const catalog = this.snapshotCatalog(request.toolCatalog, toolBindings);
+      return this.store.tools.calls(pause).every((call) => {
+        if (!call.hostWait && call.status !== "pending" && call.status !== "ready") return true;
+        const deferred = this.resolveCatalogTool(scope, catalog, call.name);
+        const candidates = deferred ? [deferred] : offers.filter(({ definition }) => sameToolContract(original.get(call.name), definition));
+        return candidates.some((offer) => offer.definition.name === call.name && offer.definition.version === call.version
+          && (call.effect === null || offer.definition.effect === call.effect) && (offer.binding ?? null) === call.binding
+          && (!call.hostApproval || (offer.kind === "scoped" && !!offer.provider.prepareHostApproval)))
+          || (desktopRevision && computers && !computers.available && this.desktopTools?.available(call.name, scope)
+            && enabled.has(call.name) && call.binding === desktopBinding && this.desktopTools.definitions().some((definition) =>
+              sameToolContract(original.get(call.name), definition) && definition.version === call.version
+              && (call.effect === null || definition.effect === call.effect)));
+      });
     }, cancelExecution && ((runId, executionId, workerId) => {
       this.stopWorker(runId, () => cancelExecution(runId, executionId, workerId, { executionOnly: true }));
     }));
@@ -304,7 +316,7 @@ export class Queue {
         return;
       }
       const scope = this.store.toolScope(run.id);
-      const answer = !pause && scope && !this.store.isTeamDraft(run.id)
+      const answer = !pause && scope && !this.store.isTeamDraft(run.id) && !this.store.hostExecutionRequest?.(run.id)
         ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId),
           () => this.store.beginRunDispatch(run)) : undefined;
       if (answer !== undefined) {
@@ -397,13 +409,17 @@ export class Queue {
   private prepareToolCalls(run: ClaimedRun, calls: WorkerToolCall[]) {
     const prepared = this.offered.get(run.id);
     const current = this.currentTools(run);
+    const scope = this.store.toolScope(run.id);
     return calls.map((call) => {
-      const offer = prepared?.tools.get(call.name);
-      const definition = offer && !prepared?.hooks?.deniedTools.includes(call.name) && current.some((tool) => sameToolContract(offer.definition, tool.definition)
-        && tool.binding === offer.binding)
-        && this.registry.valid(offer, call.parameters) ? invocationDefinition(offer, call.parameters, run.id) : undefined;
+      const eager = prepared?.tools.get(call.name);
+      const offer = prepared?.hooks?.deniedTools.includes(call.name) ? undefined
+        : eager ? (current.some((tool) => sameToolContract(eager.definition, tool.definition) && eager.binding === tool.binding) ? eager : undefined)
+        : this.resolveCatalogTool(scope, prepared?.catalog, call.name);
+      const definition = offer && this.registry.valid(offer, call.parameters) ? invocationDefinition(offer, call.parameters, run.id) : undefined;
       if (definition && offer?.provider === this.desktopTools) this.desktopTools?.bindRun(run.id);
-      return { ...call, definition, binding: definition ? offer?.binding : undefined };
+      const hostApproval = definition?.effect === "write" && offer?.kind === "scoped" && !!offer.provider.prepareHostApproval
+        && !!this.store.parkHostTool && !!this.store.hostExecutionRequest?.(run.id);
+      return { ...call, definition, binding: definition ? offer?.binding : undefined, ...(hostApproval && { hostApproval }) };
     });
   }
 
@@ -411,20 +427,21 @@ export class Queue {
     const bot = this.store.runBot(run.id);
     const scope = this.store.toolScope(run.id);
     if (!bot || !scope) throw new Error("Bot or execution authorization is unavailable");
-    const runSteeringRevision = steeringRevision(this.steeringPolicy, scope);
+    const hosted = this.store.hostExecutionRequest?.(run.id);
+    const runSteeringRevision = hosted ? undefined : steeringRevision(this.steeringPolicy, scope);
     const model = this.store.runModel(run.id) ?? this.runtime.defaultModel?.(run.workerId);
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
     const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);
     if (missingInputArtifacts) throw new InputArtifactContextUnavailable();
     const input = delegatedInput ?? run.input;
-    const greeting = this.replyPacing === "adaptive-v1" && !run.groupId && !run.triggerSource
+    const greeting = !hosted && this.replyPacing === "adaptive-v1" && !run.groupId && !run.triggerSource
       && !context.quotedMessage && !context.inputArtifacts?.length && isStandaloneGreeting(input);
     const rolling = greeting ? undefined : this.contexts.rollingStrategy;
-    const { history, previous } = this.store.features.enabled("context-history")
+    const { history, previous } = hosted ? { history: this.store.historyBefore(run) } : this.store.features.enabled("context-history")
       ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
       : { history: [] };
-    const budget = greeting ? undefined : this.agentState?.openBudget({ claim: run });
-    const { modelHistory, snapshot } = greeting ? this.contexts.recentForGreeting(history)
+    const budget = hosted || greeting ? undefined : this.agentState?.openBudget({ claim: run });
+    const { modelHistory, snapshot } = hosted ? this.contexts.supplied(history, hosted.context.revision) : greeting ? this.contexts.recentForGreeting(history)
       : await this.contexts.build(history, signal,
         (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
         .finally(() => budget?.close());
@@ -433,7 +450,7 @@ export class Queue {
     const teamDraft = this.store.isTeamDraft(run.id);
     const sharedOnly = teamDraft || !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
     const visibility = sharedOnly ? "shared" : undefined;
-    const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
+    const candidates = hosted ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
       .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared"));
     let notes = new Map<string, string>();
@@ -457,15 +474,20 @@ export class Queue {
       .filter(({ definition }) => (!textOnly || definition.name !== "computer_view")
         && (!teamDraft || this.store.teamDraftToolAllowed(run.id, definition.name, definition.effect))) : [];
     const tools = offers.map(({ definition }) => definition);
-    const hooks = this.resolveRunHooks?.(scope, tools.map(({ name }) => name));
+    const reference = hosted?.toolCatalog;
+    if (reference) this.requireCatalogWorker(run);
+    const catalogEntries = reference ? this.registry.catalog(scope, reference, tools.map(({ name }) => name)) : [];
+    const catalog = reference && { reference, entries: new Map(catalogEntries.map((binding) => [binding.entry.name, binding])) };
+    const hooks = this.resolveRunHooks?.(scope, [...tools.map(({ name }) => name), ...catalogEntries.map(({ entry }) => entry.name)]);
     const memoryTexts = [...notes.keys()];
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
-      memoryTexts, memoryIds: [...notes.values()],
+      catalog, memoryTexts, memoryIds: [...notes.values()],
       inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [], hooks, steeringRevision: runSteeringRevision });
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
-      ...(this.replyPacing && { replyPacing: this.replyPacing }),
+      ...(!hosted && this.replyPacing && { replyPacing: this.replyPacing }),
+      ...(hosted?.context.protectedInstructions && { protectedInstructions: hosted.context.protectedInstructions }),
       ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
       ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
       ...(this.nativeToolIterations !== undefined && { nativeToolIterations: this.nativeToolIterations }),
@@ -474,6 +496,7 @@ export class Queue {
       ...modelHistory,
       memories: memoryTexts,
       ...context, ...(tools.length ? { tools } : {}),
+      ...(reference && { toolCatalog: { ...reference, entries: catalogEntries.map(({ entry }) => entry) } }),
     };
     return { request, principalId: scope.userId };
   }
@@ -487,22 +510,28 @@ export class Queue {
       return withDeadline(this.runtime.execute(request, target), signal);
     }
     const prepared = this.offered.get(run.id);
-    const toolBindings = Object.fromEntries(Array.from(prepared?.tools.values() ?? [])
-      .flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]));
+    const toolBindings = Object.fromEntries([
+      ...Array.from(prepared?.tools.values() ?? []).flatMap(({ definition, binding }) => binding === undefined ? [] : [[definition.name, binding]]),
+      ...Array.from(prepared?.catalog?.entries.values() ?? [], ({ entry, binding }) => [entry.name, binding]),
+    ]);
     const snapshot = { request, toolBindings, memoryIds: prepared?.memoryIds };
     const frozen = this.store.rememberNativeRequest(run, snapshot);
     this.restoreToolOffers(run, frozen);
     if (frozen !== snapshot) this.requirePreparedContext(run);
-    const connection = this.agentState.open(run, principalId, (calls) => this.prepareToolCalls(run, calls),
-      frozen.request.steeringRevision);
+    const connection = this.openAgentState(run, principalId, frozen.request);
     try {
       this.store.beginRunDispatch(run);
-      const result = await withDeadline(this.runtime.execute({ ...frozen.request, agentHost: connection.grant }, target), signal);
+      const result = await withDeadline(this.runtime.execute({ ...frozen.request, agentHost: this.workerGrant(run, connection.grant) }, target), signal);
       return this.durableResult(run, result);
     } finally {
       await this.active.get(run.id)?.workerStop;
       connection.close();
     }
+  }
+
+  private workerGrant(run: ClaimedRun, grant: AgentHostGrant): AgentHostGrant {
+    const modelConnection = this.store.hostModelConnection?.(run.id);
+    return modelConnection ? { ...grant, modelConnection } : grant;
   }
 
   private durableResult(run: ClaimedRun, result: ExecutionResult): ExecutionResult {
@@ -517,7 +546,38 @@ export class Queue {
   private currentTools(run: Run): ToolOffer[] {
     const scope = this.store.toolScope(run.id);
     const offers = scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
-    return offers.length === 1 && offers[0].definition.name === "read_tool_result" ? [] : offers;
+    return !scope?.hostExecution?.toolCatalog && offers.length === 1 && offers[0].definition.name === "read_tool_result" ? [] : offers;
+  }
+
+  private snapshotCatalog(catalog: ExecutionRequest["toolCatalog"], bindings: NativeAgentSnapshot["toolBindings"]): PreparedCatalog | undefined {
+    if (!catalog) return;
+    const { id, version, entries } = catalog;
+    return { reference: { id, version }, entries: new Map(entries.flatMap((entry) => Object.hasOwn(bindings, entry.name)
+      ? [[entry.name, { entry, binding: bindings[entry.name] }]] : [])) };
+  }
+
+  private resolveCatalogTool(scope: ToolScope | undefined, catalog: PreparedCatalog | undefined, name: string) {
+    const descriptor = catalog?.entries.get(name);
+    if (scope && catalog && descriptor) return this.registry.resolveCatalogTool(scope, catalog.reference, descriptor);
+  }
+
+  private requireCatalogWorker(run: ClaimedRun) {
+    if (!this.agentState || (run.workerId && this.runtime.workerVersion
+      && this.runtime.workerVersion(run.workerId)?.toolCatalog !== 1)) throw new ContinuationUnavailable();
+  }
+
+  private openAgentState(run: ClaimedRun, principalId: string, request: ExecutionRequest) {
+    return this.agentState!.open(run, principalId, (calls) => this.prepareToolCalls(run, calls), request.steeringRevision,
+      request.toolCatalog && ((names) => {
+        const scope = this.store.toolScope(run.id);
+        const prepared = this.offered.get(run.id);
+        if (!scope || !prepared?.catalog) return [];
+        return [...new Set(names)].flatMap((name) => {
+          if (prepared.hooks?.deniedTools.includes(name)) return [];
+          const offer = this.resolveCatalogTool(scope, prepared.catalog, name);
+          return offer ? [offer.definition] : [];
+        });
+      }));
   }
 
   private restoreToolOffers(run: Run, { request, toolBindings, memoryIds }: NativeAgentSnapshot): void {
@@ -527,7 +587,8 @@ export class Queue {
       const expectedBinding = Object.hasOwn(toolBindings, definition.name) ? toolBindings[definition.name] : undefined;
       return sameToolContract(original, definition) && binding === expectedBinding;
     });
-    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])), memoryTexts: request.memories, memoryIds,
+    this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
+      catalog: this.snapshotCatalog(request.toolCatalog, toolBindings), memoryTexts: request.memories, memoryIds,
       inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks, steeringRevision: request.steeringRevision });
   }
 
@@ -576,8 +637,10 @@ export class Queue {
     const scope = this.store.toolScope(run.id);
     if (!scope) return false;
     try {
-      const frozen = this.store.nativeAgentSnapshot(run)?.request.tools;
-      const names = frozen?.map(({ name }) => name) ?? [...this.offered.get(run.id)?.tools.keys() ?? []];
+      const frozen = this.store.nativeAgentSnapshot(run)?.request;
+      const offered = this.offered.get(run.id);
+      const names = frozen ? [...(frozen.tools ?? []), ...(frozen.toolCatalog?.entries ?? [])].map(({ name }) => name)
+        : [...offered?.tools.keys() ?? [], ...offered?.catalog?.entries.keys() ?? []];
       return hooks?.revision === this.resolveRunHooks?.(scope, names)?.revision;
     } catch {
       return false;
@@ -600,10 +663,11 @@ export class Queue {
       const scope = this.store.toolScope(run.id);
       if (!this.agentState || !snapshot || !scope || !this.store.hasNativePause(run, pause.nativeExecutionId)
         || this.store.tools.hasExecutingCalls(run.id) || !this.runtime.validateContinuation) throw new ContinuationUnavailable();
-      const connection = this.agentState.open(run, scope.userId, (calls) => this.prepareToolCalls(run, calls),
-        snapshot.request.steeringRevision);
+      if (snapshot.request.toolCatalog) this.requireCatalogWorker(run);
+      const connection = this.openAgentState(run, scope.userId, snapshot.request);
       try {
-        const nativeTarget = { ...target, nativeResume: { request: snapshot.request, agentHost: connection.grant, previousExecutionId: pause.nativeExecutionId } };
+        const nativeTarget = { ...target, nativeResume: { request: snapshot.request,
+          agentHost: this.workerGrant(run, connection.grant), previousExecutionId: pause.nativeExecutionId } };
         this.restoreToolOffers(run, snapshot);
         const result = await this.continueTools(run, pause, control, nativeTarget, enterExecution);
         return result && this.durableResult(run, result);
@@ -624,6 +688,7 @@ export class Queue {
     this.requirePreparedContext(run);
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
+      if (call.hostWait && !this.matchingTool(run, call)) throw new ContinuationUnavailable();
       if (call.status === "ready") {
         if (this.runtime.validateContinuation) {
           await withDeadline(this.runtime.validateContinuation(run.id, pause.continuation, target.workerId,
@@ -631,7 +696,9 @@ export class Queue {
         }
         control.throwIfAborted();
         this.requirePreparedContext(run);
-        if (await this.executeTool(run, call, control)) {
+        const disposition = await this.executeTool(run, call, control);
+        if (disposition === "waiting") return undefined;
+        if (disposition === "delegated") {
           await this.discard(run.id, pause.continuation, target.workerId);
           return undefined;
         }
@@ -654,18 +721,19 @@ export class Queue {
   private matchingTool(run: Run, call: ToolCallRecord): ToolOffer | undefined {
     const prepared = this.offered.get(run.id);
     if (prepared?.hooks?.deniedTools.includes(call.name)) return undefined;
-    const original = prepared?.tools.get(call.name);
+    const eager = prepared?.tools.get(call.name);
+    const original = eager ?? this.resolveCatalogTool(this.store.toolScope(run.id), prepared?.catalog, call.name);
     if (!original || original.definition.version !== call.version
       || (call.effect !== null && invocationDefinition(original, call.parameters, run.id).effect !== call.effect)
       || (original.binding ?? null) !== call.binding) return undefined;
-    const current = this.currentTools(run).find(({ definition, binding }) =>
-      sameToolContract(original.definition, definition) && binding === original.binding);
-    if (!current) return undefined;
+    const current = eager ? this.currentTools(run).find(({ definition, binding }) =>
+      sameToolContract(original.definition, definition) && binding === original.binding) : original;
+    if (!current || (call.hostApproval && (current.kind !== "scoped" || !current.provider.prepareHostApproval))) return undefined;
     const definition = invocationDefinition(current, call.parameters, run.id);
     return call.effect === null || definition.effect === call.effect ? { ...current, definition } : undefined;
   }
 
-  private async executeTool(run: ClaimedRun, call: ToolCallRecord, control: AbortSignal): Promise<boolean> {
+  private async executeTool(run: ClaimedRun, call: ToolCallRecord, control: AbortSignal): Promise<"complete" | "delegated" | "waiting"> {
     let offer = this.matchingTool(run, call);
     let preparationFailure: string | undefined;
     if (this.desktopTools && offer?.provider === this.desktopTools && offer.definition.effect !== "user_input"
@@ -683,21 +751,35 @@ export class Queue {
     const timeout = offer?.provider.timeoutMs?.(call.name, call.parameters, run.id) ?? 25_000;
     const signal = AbortSignal.any([control, AbortSignal.timeout(timeout)]);
     const context = this.store.toolContext(run.id, call.id, signal);
-    if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure) {
+    const prepareApproval = offer?.kind === "scoped" && offer.provider.prepareHostApproval?.bind(offer.provider);
+    if (!context || !offer || offer.definition.effect === "user_input" || !this.registry.valid(offer, call.parameters) || preparationFailure
+      || (call.hostApproval && (!prepareApproval || !this.store.parkHostTool || !context.hostExecution))) {
       if (!this.store.tools.denyUnstartedCall(call.id, JSON.stringify(preparationFailure
         ? { error: "desktop_unavailable", message: preparationFailure, next: "Use a non-desktop tool if available." }
         : { error: "tool_unavailable", next: "Check the current tools and arguments. Request access through an available authorization tool if needed." }))) {
         throw new Error("Tool was already claimed");
       }
-      return false;
+      return "complete";
     }
     if (!this.store.tools.beginCall(call.id)) throw new Error("Tool was already claimed");
     try {
+      if (call.hostApproval && offer.kind === "scoped" && prepareApproval) {
+        const approval = await withDeadline(prepareApproval({ definition: offer.definition, binding: offer.originalBinding ?? offer.binding },
+          call.parameters, context), signal);
+        signal.throwIfAborted();
+        this.store.parkHostTool!(run, call.id, parseHostWait({ ...approval, kind: "approval" }));
+        return "waiting";
+      }
       const result = await withDeadline(this.registry.execute(offer, call.parameters, context), signal);
       signal.throwIfAborted();
       if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
+      if (result.wait) {
+        if (!context.hostExecution || !this.store.parkHostTool) throw new Error("Host tool waits require a trusted execution");
+        this.store.parkHostTool(run, call.id, parseHostWait(result.wait));
+        return "waiting";
+      }
       if (result.delegation && offer.definition.effect === "handoff" && call.name === "delegate") {
-        return this.store.completeDelegation(run.id, call.id, result.delegation);
+        return this.store.completeDelegation(run.id, call.id, result.delegation) ? "delegated" : "complete";
       }
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       let content = artifact ? `Artifact ID: ${artifact.id}\n${result.content}` : result.content;
@@ -719,7 +801,7 @@ export class Queue {
       if (this.stopping && control.aborted) throw error;
       if (error instanceof ToolNotDispatched) {
         this.store.finishTool(call.id, "failed", error.message.slice(0, 8192).toWellFormed());
-        return false;
+        return "complete";
       }
       if (error instanceof ComputerBackendChanged) {
         this.store.finishTool(call.id, "failed", "The desktop backend changed before this tool executed.");
@@ -734,7 +816,7 @@ export class Queue {
         error: "tool_read_failed", message: "The tool could not complete.", next: "Try an alternate granted tool or a more specific query. Explain any remaining blocker.",
       }));
     }
-    return false;
+    return "complete";
   }
 
   private resumeComputerWait(run: ClaimedRun): void {

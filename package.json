@@ -13,6 +13,7 @@
     "test:gaia": "node --test tests/gaia-acceptance.test.mjs",
     "test:performance": "node --test tests/performance/*.test.mjs",
     "start": "node apps/server/dist/main.js",
+    "headless": "node apps/server/dist/headless.js",
     "build:chat": "pnpm --filter @hyperbot/chat build",
     "chat": "pnpm --filter @hyperbot/chat start",
     "test:chat": "node --test apps/chat/test/*.test.mjs",

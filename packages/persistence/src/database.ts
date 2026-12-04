@@ -1118,3 +1118,98 @@ export function migrateStepTiming(db: Sqlite): void {
     PRAGMA user_version = 64;
   `));
 }
+
+export function migrateExecutionEvents(db: Sqlite): void {
+  db.transaction(() => {
+    const initialized = db.get("SELECT 1 FROM sqlite_schema WHERE name = 'run_execution_events' AND type = 'table'");
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS run_execution_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      attempt INTEGER NOT NULL,
+      at TEXT NOT NULL,
+      detail TEXT NOT NULL CHECK(json_valid(detail))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS run_execution_events_by_run ON run_execution_events(run_id, id);
+    `);
+    if (!initialized) db.exec(`
+      INSERT INTO run_execution_events(run_id, attempt, at, detail)
+      SELECT run_id, COALESCE(json_extract(payload, '$.attempt'), 0), at,
+        json_patch(json_object('type', kind, 'state', state),
+          json_object('error', json_extract(payload, '$.error'), 'failureStage', json_extract(payload, '$.failureStage')))
+      FROM events WHERE kind = 'run.state_changed' ORDER BY id;
+    `);
+    db.exec(`
+    CREATE TRIGGER IF NOT EXISTS execution_event_run_state AFTER INSERT ON events
+      WHEN NEW.kind = 'run.state_changed' BEGIN
+        INSERT INTO run_execution_events(run_id, attempt, at, detail)
+          VALUES (NEW.run_id, COALESCE(json_extract(NEW.payload, '$.attempt'), 0), NEW.at,
+            json_patch(json_object('type', NEW.kind, 'state', NEW.state),
+              json_object('error', json_extract(NEW.payload, '$.error'), 'failureStage', json_extract(NEW.payload, '$.failureStage'))));
+    END;
+    CREATE TRIGGER IF NOT EXISTS execution_event_tool_offer AFTER INSERT ON tool_calls BEGIN
+      INSERT INTO run_execution_events(run_id, attempt, at, detail)
+        VALUES (NEW.run_id, NEW.attempt, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          json_object('type', 'tool.state_changed', 'callId', NEW.id, 'modelToolCallId', NEW.model_call_id,
+            'name', NEW.name, 'status', NEW.status));
+    END;
+    CREATE TRIGGER IF NOT EXISTS execution_event_tool_state AFTER UPDATE OF status ON tool_calls
+      WHEN OLD.status <> NEW.status BEGIN
+        INSERT INTO run_execution_events(run_id, attempt, at, detail)
+          VALUES (NEW.run_id, NEW.attempt, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+            json_object('type', 'tool.state_changed', 'callId', NEW.id, 'modelToolCallId', NEW.model_call_id,
+              'name', NEW.name, 'status', NEW.status));
+    END;
+    CREATE TRIGGER IF NOT EXISTS execution_event_model_call AFTER INSERT ON agent_model_calls
+      WHEN NEW.purpose <> 'memory_capture' BEGIN
+        INSERT INTO run_execution_events(run_id, attempt, at, detail)
+          VALUES (NEW.run_id, NEW.attempt, strftime('%Y-%m-%dT%H:%M:%fZ', NEW.started_at / 1000.0, 'unixepoch'),
+            json_object('type', CASE NEW.denied WHEN 1 THEN 'model.call_denied' ELSE 'model.call_started' END,
+              'executionId', NEW.execution_id, 'callId', NEW.call_id, 'modelId', NEW.model_id, 'purpose', NEW.purpose));
+    END;
+    CREATE TRIGGER IF NOT EXISTS execution_event_model_usage AFTER UPDATE OF usage ON agent_model_calls
+      WHEN OLD.usage IS NULL AND NEW.usage IS NOT NULL AND NEW.purpose <> 'memory_capture' BEGIN
+        INSERT INTO run_execution_events(run_id, attempt, at, detail)
+          VALUES (NEW.run_id, NEW.attempt, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+            json_object('type', 'model.usage_reported', 'executionId', NEW.execution_id, 'callId', NEW.call_id,
+              'purpose', NEW.purpose, 'usage', json(CASE json_extract(NEW.usage, '$.status') WHEN 'known' THEN
+                json_object('status', 'known', 'inputTokens', json_extract(NEW.usage, '$.input_tokens'),
+                  'outputTokens', json_extract(NEW.usage, '$.output_tokens'))
+                ELSE json_object('status', 'unknown') END)));
+    END;
+    PRAGMA user_version = 65;
+    `);
+  });
+}
+
+export function migrateHostExecutions(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS host_executions (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      profile_id TEXT NOT NULL, profile_version TEXT NOT NULL,
+      route_version TEXT,
+      request TEXT NOT NULL CHECK(json_valid(request))
+    ) STRICT;
+    PRAGMA user_version = 66;
+  `));
+}
+
+export function migrateHostToolWaits(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'host_approval'")) {
+      db.exec("ALTER TABLE tool_calls ADD COLUMN host_approval INTEGER NOT NULL DEFAULT 0 CHECK(host_approval IN (0, 1))");
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS host_tool_waits (
+        call_id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES host_executions(run_id) ON DELETE CASCADE,
+        attempt INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('approval', 'job', 'child')),
+        reference TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        child_run_id TEXT UNIQUE REFERENCES host_executions(run_id),
+        resolution_hash TEXT, cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0, 1))
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS host_tool_waits_run ON host_tool_waits(run_id, attempt)
+        WHERE resolution_hash IS NULL AND cancelled = 0;
+      PRAGMA user_version = 67;
+    `);
+  });
+}

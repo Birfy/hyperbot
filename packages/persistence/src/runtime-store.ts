@@ -1,5 +1,5 @@
 import type { ArtifactStore, AuthorizationPolicy, GroupTeamPlanner, HandoffPolicy, MemoryStore, MessageRouter, ModelUsagePolicy,
-  ResultPublisher } from "@hyperbot/core";
+  ResultPublisher, HostExecutionProfile } from "@hyperbot/core";
 import type { EventTransport } from "@hyperbot/events";
 import type { StorageSelection } from "./data-storage.js";
 import type { FeatureSwitches } from "./features.js";
@@ -7,9 +7,13 @@ import type { Store } from "./store.js";
 
 type StorePorts = Pick<Store, "access" | "workspaces" | "conversations" | "groups" | "webhooks" | "schedules" |
   "tools" | "actions" | "connections" | "connectorTriggers" | "features" | "eventUpdates">;
+type ExecutionEventStorage = Pick<Store, "canReadExecutionEvents" | "executionEventPage">;
+type HostExecutionStorage = Pick<Store, "canSubmitHostExecution" | "enqueueHostExecution" | "getHostExecution" | "retryHostExecution"
+  | "hostExecutionRequest" | "hostModelConnection" | "parkHostTool" | "resolveHostTool">;
 
 /** Public state operations and transaction semantics shared by runtime storage providers. */
-export type RuntimeStore = Omit<Store, keyof StorePorts> & {
+export type RuntimeStore = Omit<Store, keyof StorePorts | keyof ExecutionEventStorage | keyof HostExecutionStorage>
+  & Partial<ExecutionEventStorage & HostExecutionStorage> & {
   readonly [Port in keyof StorePorts]: Pick<StorePorts[Port], keyof StorePorts[Port]>;
 };
 
@@ -20,6 +24,7 @@ export interface RuntimeStorePolicies {
   handoffPolicy?: HandoffPolicy;
   usagePolicy?: ModelUsagePolicy;
   eventTransport?: EventTransport;
+  hostExecutions?: readonly HostExecutionProfile[];
 }
 
 export interface RuntimeStorageOptions {

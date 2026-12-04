@@ -35,7 +35,8 @@ test("model caps reserve calls across concurrent runs and retain scoped usage af
   } finally { store.close(); }
   const legacy = new DatabaseSync(database);
   try {
-    legacy.exec(`DROP INDEX agent_model_calls_started_at; DROP INDEX agent_model_calls_attempt;
+    legacy.exec(`DROP TRIGGER execution_event_model_call; DROP TRIGGER execution_event_model_usage;
+      DROP INDEX agent_model_calls_started_at; DROP INDEX agent_model_calls_attempt;
       ALTER TABLE agent_model_calls DROP COLUMN attempt; ALTER TABLE agent_model_calls DROP COLUMN purpose;
       ALTER TABLE agent_model_calls DROP COLUMN model_id; ALTER TABLE agent_model_calls DROP COLUMN started_at;
       ALTER TABLE agent_model_calls DROP COLUMN denied; PRAGMA user_version = 58;`);
@@ -103,6 +104,11 @@ test("model caps reserve calls across concurrent runs and retain scoped usage af
   assert.equal(calls.buckets[0].key, "usage-fixture");
   assert.equal((await client.runUsage(accepted.id, 0)).totals.measuredCalls, 1);
   assert(calls.totals.inputTokens > 0 && calls.totals.outputTokens > 0);
+  const trace = await Array.fromAsync(client.executionEvents(accepted.id));
+  const usageEvent = trace.find(({ type, usage }) => type === "model.usage_reported" && usage.status === "known");
+  assert(usageEvent);
+  assert(trace.some(({ type, callId }) => type === "model.call_started" && callId === usageEvent.callId));
+  assert.deepEqual(usageEvent.usage, { status: "known", inputTokens: calls.totals.inputTokens, outputTokens: calls.totals.outputTokens });
 
   const memorySource = await client.createConversation(memoryBot.id);
   const note = await client.sendMessage(memorySource.id, "I always prefer the title Forest for my setup instructions.", randomUUID());
@@ -119,6 +125,7 @@ test("model caps reserve calls across concurrent runs and retain scoped usage af
   assert.equal((await complete(await submit(responseBudget, "Give one measured response"))).state, "succeeded");
   const blocked = await complete(await submit(responseBudget, "This input is beyond the reported token cap"));
   assert.equal(blocked.error, "model_budget_exceeded");
+  assert((await Array.fromAsync(client.executionEvents(blocked.id))).some(({ type }) => type === "model.call_denied"));
   assert.equal(messages.length, 3);
 
   const measuredChat = await client.createConversation(measuredMemoryBot.id);

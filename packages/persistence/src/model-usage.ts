@@ -28,7 +28,7 @@ function validModelUsageLimit(limit: ModelUsageLimit): boolean {
 export class ModelUsageStore {
   constructor(private db: Sqlite, private policy?: ModelUsagePolicy) {}
 
-  admit(scope: ModelUsageScope, executionId: string, callId: string, now = Date.now(), auxiliary = false): boolean {
+  admit(scope: ModelUsageScope, executionId: string, callId: string, now = Date.now(), auxiliary = false, hostAttemptLimit?: number): boolean {
     const identity = [scope.runId, executionId, callId] as const;
     const prior = this.db.get<{ denied: number }>(
       "SELECT denied FROM agent_model_calls WHERE run_id = ? AND execution_id = ? AND call_id = ?", ...identity);
@@ -40,7 +40,9 @@ export class ModelUsageStore {
     if (!Array.isArray(limits) || limits.length > 24 || limits.some((limit) => !validModelUsageLimit(limit))) {
       throw new Error("Model usage policy returned invalid limits");
     }
-    const denied = calls >= (auxiliary ? 11 : 12) || limits.some((limit) => this.exceeded(scope, limit, now, auxiliary));
+    const configuredLimitReached = hostAttemptLimit !== undefined && this.exceeded(scope,
+      { scope: "bot", period: "attempt", calls: hostAttemptLimit }, now, auxiliary);
+    const denied = calls >= (auxiliary ? 11 : 12) || configuredLimitReached || limits.some((limit) => this.exceeded(scope, limit, now, auxiliary));
     if (auxiliary && denied) return false;
     this.db.prepare(`INSERT INTO agent_model_calls
       (run_id, execution_id, call_id, attempt, purpose, model_id, started_at, denied)

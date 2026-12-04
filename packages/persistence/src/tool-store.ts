@@ -19,11 +19,14 @@ export interface ToolCallRecord {
   status: "ready" | "pending" | "executing" | "complete" | "denied" | "failed" | "unknown";
   content: string | null;
   imageRef: string | null;
+  hostApproval?: boolean;
+  hostWait?: boolean;
 }
 
 export interface PreparedCall extends WorkerToolCall {
   definition?: ToolDefinition;
   binding?: string;
+  hostApproval?: boolean;
 }
 
 const artifactSelect = `SELECT a.id, a.run_id AS runId, a.name, a.media_type AS mediaType, a.size,
@@ -63,14 +66,14 @@ export class ToolStore {
     for (const call of calls) {
       const id = randomUUID();
       const effect = call.definition?.effect;
-      const status = !effect ? "denied" : effect === "write" || effect === "user_input" ? "pending" : "ready";
+      const status = !effect ? "denied" : (effect === "write" && !call.hostApproval) || effect === "user_input" ? "pending" : "ready";
       this.db.prepare(`
         INSERT INTO tool_calls (id, run_id, continuation, interrupt_id, model_call_id, name, version,
-          parameters, status, content, binding, attempt, effect)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          parameters, status, content, binding, attempt, effect, host_approval)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, runId, continuation, call.interruptId, call.callId, call.name, call.definition?.version ?? "",
         JSON.stringify(effect ? call.parameters : {}), status, effect ? null : "Tool unavailable or arguments invalid.",
-        call.binding ?? null, attempt, effect ?? null);
+        call.binding ?? null, attempt, effect ?? null, Number(call.hostApproval === true));
       if (status === "pending") {
         actions.push({ id, kind: effect === "write" ? "approval" : "clarification" });
       }
@@ -95,14 +98,17 @@ export class ToolStore {
   }
 
   calls(pause: ToolPause): ToolCallRecord[] {
-    return this.db.all<Omit<ToolCallRecord, "parameters"> & { parameters: string }>(`
+    return this.db.all<Omit<ToolCallRecord, "parameters" | "hostApproval" | "hostWait">
+      & { parameters: string; hostApproval: number; hostWait: number }>(`
       SELECT c.id, c.run_id AS runId, c.interrupt_id AS interruptId, c.name, c.version, c.effect,
-        c.parameters, c.status, c.content, c.binding, image.digest AS imageRef
+        c.parameters, c.status, c.content, c.binding, image.digest AS imageRef,
+        c.host_approval AS hostApproval, EXISTS (SELECT 1 FROM host_tool_waits w WHERE w.call_id = c.id) AS hostWait
       FROM tool_calls c LEFT JOIN tool_result_images image ON image.call_id = c.id
       WHERE c.run_id = ? AND c.continuation = ?
       AND c.attempt = (SELECT execution_attempt FROM runs WHERE id = c.run_id) ORDER BY c.rowid
-    `, pause.runId, pause.continuation).map((row) => ({
+    `, pause.runId, pause.continuation).map(({ hostApproval, hostWait, ...row }) => ({
       ...row, parameters: JSON.parse(row.parameters) as Record<string, unknown>,
+      ...(hostApproval && { hostApproval: true }), ...(hostWait && { hostWait: true }),
     }));
   }
 
@@ -255,12 +261,14 @@ export class ToolStore {
   }
 
   hasExecutingCalls(runId: string): boolean {
-    return !!this.db.get("SELECT 1 FROM tool_calls WHERE run_id = ? AND status = 'executing' LIMIT 1", runId);
+    return !!this.db.get(`SELECT 1 FROM tool_calls c WHERE run_id = ? AND status = 'executing'
+      AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE w.call_id = c.id AND w.cancelled = 0) LIMIT 1`, runId);
   }
 
   hasUnconfirmedSideEffects(runId: string): boolean {
     return !!this.db.get(`SELECT 1 FROM tool_calls WHERE run_id = ? AND status IN ('executing', 'unknown')
-      AND (effect IS NULL OR effect IN ('write', 'desktop')) LIMIT 1`, runId);
+      AND (effect IS NULL OR effect IN ('write', 'desktop'))
+      AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE w.call_id = tool_calls.id AND w.kind = 'approval') LIMIT 1`, runId);
   }
 
 }

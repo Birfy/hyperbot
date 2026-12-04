@@ -37,6 +37,15 @@ export class ContextBuilder {
     return this.tokenBudget && this.compressor.reuseSummary === true ? this.strategy : undefined;
   }
 
+  supplied(sources: ContextSource[], revision: string) {
+    const fragments = sources.map(({ id }): ContextFragment => ({ kind: "source", sourceId: id }));
+    const modelHistory = materializeContext(sources, fragments);
+    const estimatedTokens = estimateContextTokens(modelHistory);
+    const snapshot: ContextSnapshot = { strategy: { id: "host-snapshot", version: "1" }, fragments,
+      sourceRevision: revision, tokenBudget: estimatedTokens, estimatedTokens };
+    return { modelHistory, snapshot };
+  }
+
   recentForGreeting(sources: ContextSource[]) {
     const selection = fallback.compact(sources.slice(-2), Math.min(this.tokenBudget, 1_800));
     return this.select(sources, selection, { id: fallback.id, version: fallback.version });

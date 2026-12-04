@@ -67,6 +67,17 @@
           ],
           "default": null,
           "title": "Groupid"
+        },
+        "modelConnection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostModelConnection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -575,6 +586,20 @@
           "title": "Input",
           "type": "string"
         },
+        "protectedInstructions": {
+          "anyOf": [
+            {
+              "maxLength": 12000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Protectedinstructions"
+        },
         "triggerSource": {
           "anyOf": [
             {
@@ -662,6 +687,17 @@
           },
           "title": "Tools",
           "type": "array"
+        },
+        "toolCatalog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCatalog"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "agentHost": {
           "anyOf": [
@@ -1354,6 +1390,29 @@
       "title": "HostMeasuredUsage",
       "type": "object"
     },
+    "HostModelConnection": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "apiKey": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Apikey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseUrl",
+        "apiKey"
+      ],
+      "title": "HostModelConnection",
+      "type": "object"
+    },
     "HostOutputEvent": {
       "additionalProperties": false,
       "properties": {
@@ -1951,6 +2010,9 @@
           "$ref": "#/$defs/HostToolImage"
         },
         {
+          "$ref": "#/$defs/HostToolSchemas"
+        },
+        {
           "$ref": "#/$defs/HostSteeringPull"
         },
         {
@@ -2141,6 +2203,50 @@
         "value"
       ],
       "title": "HostToolImageReply",
+      "type": "object"
+    },
+    "HostToolSchemas": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "toolSchemas",
+          "title": "Operation",
+          "type": "string"
+        },
+        "names": {
+          "items": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "names"
+      ],
+      "title": "HostToolSchemas",
+      "type": "object"
+    },
+    "HostToolSchemasReply": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "items": {
+            "$ref": "#/$defs/ToolDefinition"
+          },
+          "maxItems": 5,
+          "title": "Value",
+          "type": "array"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "HostToolSchemasReply",
       "type": "object"
     },
     "HostUnmeasuredUsage": {
@@ -3463,6 +3569,82 @@
         "status"
       ],
       "title": "TeamDraft",
+      "type": "object"
+    },
+    "ToolCatalog": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Version",
+          "type": "string"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ToolCatalogEntry"
+          },
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "entries"
+      ],
+      "title": "ToolCatalog",
+      "type": "object"
+    },
+    "ToolCatalogEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 5000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write",
+            "user_input",
+            "desktop",
+            "handoff"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "schemaDigest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Schemadigest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "description",
+        "effect",
+        "schemaDigest"
+      ],
+      "title": "ToolCatalogEntry",
       "type": "object"
     },
     "ToolDefinition": {

@@ -12,6 +12,7 @@
     "@hyperbot/agent-core": "workspace:*",
     "@hyperbot/automation": "workspace:*",
     "@hyperbot/computer-protocol": "workspace:*",
+    "@hyperbot/contracts": "workspace:*",
     "@hyperbot/core": "workspace:*",
     "@hyperbot/events": "workspace:*",
     "@hyperbot/execution": "workspace:*",

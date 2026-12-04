@@ -12,6 +12,7 @@ import { createMemoryCaptureRunner, type MemoryCaptureRunner } from "./memory-ca
 import { Queue } from "./run-queue.js";
 import { createRunTools, type RunToolOptions } from "./tool-plugins.js";
 import type { ScopedToolProvider } from "@hyperbot/core";
+import { createHostExecutions } from "./host-execution.js";
 
 export type QueueFactory = (...args: ConstructorParameters<typeof Queue>) => Pick<Queue, keyof Queue>;
 export const createQueue: QueueFactory = (...args) => new Queue(...args);
@@ -79,8 +80,10 @@ export function createExecutionSession({ store, queueFactory = createQueue, agen
   let schedules: BackgroundRunner | undefined;
   let preparation: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
+  const shutdown = new AbortController();
   return {
     queue, tools, artifacts, computers, resumable: !!agentState, capturesMemory: !!capture,
+    hostExecutions: agentState ? createHostExecutions(store, queue, shutdown.signal) : undefined,
     prepare() {
       if (closing) return Promise.reject(new Error("Execution session is closed"));
       return preparation ??= (async () => {
@@ -101,6 +104,7 @@ export function createExecutionSession({ store, queueFactory = createQueue, agen
     },
     close() {
       return closing ??= (async () => {
+        shutdown.abort();
         await preparation?.catch(() => {});
         const results = await Promise.allSettled([
           Promise.resolve().then(() => schedules?.stop()),

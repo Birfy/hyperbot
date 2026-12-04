@@ -12,12 +12,13 @@ import { registerConnectionApi } from "./connection-api.js";
 import { registerConnectorTriggerApi } from "./connector-trigger-api.js";
 import { registerComputerApi } from "./computer-api.js";
 import { registerMemoryApi } from "./memory-api.js";
+import { registerHostExecutionApi } from "./host-execution-api.js";
 import type { ConnectorGateway } from "@hyperbot/persistence";
 import { serveEvents } from "./events.js";
 import type { EventTopic } from "@hyperbot/events";
 import { featureUnavailable, registerUnavailable } from "./features.js";
 import { field, issue, requestKey, validExpectedAttempt, value } from "./http.js";
-import { isTerminal, type AutomationDestinations, type RunState } from "@hyperbot/contracts";
+import { isTerminal, type AutomationDestinations, type BotModel, type HostToolCatalogReference, type RunState } from "@hyperbot/contracts";
 import type { IdentityProvider, ModelCatalog, WebhookIngress } from "@hyperbot/core";
 import { createExecutionSession, type ExecutionSessionOptions } from "@hyperbot/execution";
 
@@ -30,6 +31,11 @@ interface Options extends ExecutionSessionOptions {
   identity?: IdentityProvider;
   webhookIngress?: WebhookIngress;
   modelCatalog?: ModelCatalog;
+  diagnostics?: {
+    plugins: readonly { id: string; version: string }[];
+    hostProfiles: readonly { id: string; version: string; routes: readonly { id: string; version: string; model: BotModel }[];
+      catalogs: readonly HostToolCatalogReference[] }[];
+  };
   connector?: ConnectorGateway;
   logger?: FastifyServerOptions["logger"];
 }
@@ -48,7 +54,9 @@ export function createApi(options: Options) {
     scheduleError(error) { app.log.error({ kind: error instanceof Error ? error.name : "UnknownError" }, "Schedule tick failed"); },
     memoryError(runId) { app.log.warn({ event: "memory.capture_failed", runId }, "Background Bot memory capture failed"); },
   });
-  const { queue, tools, artifacts, computers, resumable, capturesMemory } = execution;
+  const { queue, tools, artifacts, computers, resumable, capturesMemory, hostExecutions } = execution;
+  const canReadExecutionEvents = store.canReadExecutionEvents?.bind(store);
+  const executionEventPage = store.executionEventPage?.bind(store);
   app.setErrorHandler((error, request, reply) => {
     const status = value(error, "statusCode");
     if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500) {
@@ -128,6 +136,7 @@ export function createApi(options: Options) {
   if (features.enabled("group-chat")) registerGroupApi(app, store, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause), canSteerConversation);
   else registerUnavailable(app, "group-chat", "/v1/groups");
   registerTaskApi(app, store, tools, artifacts, () => queue.wake(), authorize, (id, pause) => queue.cancel(id, pause), connector);
+  if (hostExecutions) registerHostExecutionApi(app, hostExecutions, store, authorize);
   if (resumable) registerUsageApi(app, store);
   if (steeringPolicy && resumable) registerSteeringApi(app, store, (run) => queue.canSteer(run));
   registerComputerApi(app, store, computers, () => queue.wake());
@@ -190,10 +199,24 @@ export function createApi(options: Options) {
   });
   app.get("/v1/health", async ({ principal }, reply) =>
     principal.appId === null ? queue.health() : issue(reply, 403, "owner_required"));
+  const { diagnostics, runtime } = options;
+  if (diagnostics) app.get("/v1/diagnostics", async ({ principal }, reply) => {
+    if (principal.appId !== null) return issue(reply, 403, "owner_required");
+    const workerId = await runtime.workerId?.();
+    const workerReady = !runtime.workerId || !!workerId;
+    const models = await modelCatalog?.list(AbortSignal.timeout(4_000)).catch(() => null);
+    return {
+      version: 1, ready: workerReady && !!models?.defaultModelId,
+      worker: { ready: workerReady, ...(workerId && { id: workerId, ...runtime.workerVersion?.(workerId) }) },
+      models: models ?? null,
+      plugins: diagnostics.plugins, hostProfiles: diagnostics.hostProfiles,
+    };
+  });
   app.get("/v1/capabilities", async ({ principal }) => ({
     ...(principal.scopes.includes("bots") ? { botTools: tools.definitions().map(({ name }) => name) } : {}),
     apiVersion: 1, execution: "openjiuwen", features: [
       "run-events", "run-cancel", "actions", "artifacts", "workspaces",
+      ...(hostExecutions?.canSubmit(principal) ? ["host-executions"] : []),
       ...(resumable && (principal.scopes.includes("bots") || principal.scopes.includes("groups")) ? ["model-usage"] : []),
       ...(resumable && steeringPolicy && store.access.isHuman(principal.userId)
         && (principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))) ? ["run-steering"] : []),
@@ -207,7 +230,8 @@ export function createApi(options: Options) {
       ...(principal.scopes.includes("bots") || (principal.scopes.includes("groups") && features.enabled("group-chat"))
         ? ["conversation-messages", "conversation-run-events", "message-quotes"] : []),
       ...(principal.scopes.includes("groups") && features.enabled("group-chat") ? ["group-run-context"] : []),
-      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups") ? ["run-list", "run-context"] : []),
+      ...(principal.scopes.includes("bots") || principal.scopes.includes("groups")
+        ? ["run-list", "run-context", ...(canReadExecutionEvents && executionEventPage ? ["execution-events"] : [])] : []),
       ...(principal.scopes.includes("bots") ? ["direct-runs", "bot-creation-idempotency", "private-conversations", "conversation-run-snapshot", "bot-shares", "run-input-artifacts",
         ...(["bot-memory", "webhooks", "schedules", "local-tools"] as const).filter((feature) => features.enabled(feature))] : []),
       ...(principal.scopes.includes("bots") && webhookBearer ? ["webhook-bearer"] : []),
@@ -469,6 +493,25 @@ export function createApi(options: Options) {
       const finiteReplay = terminal && !follow;
       return { events, done: finiteReplay && !more, drain: finiteReplay && more, idlePollMs: terminal ? 1000 : undefined };
     });
+  });
+
+  app.get<{ Params: { id: string } }>("/v1/runs/:id/execution-events", async (request, reply) => {
+    if (!canReadExecutionEvents || !executionEventPage) {
+      return reply.code(503).send({ error: "capability_unavailable", feature: "execution-events" });
+    }
+    const { id } = request.params;
+    const canRead = () => {
+      const principal = authorize(request);
+      return !!principal && canReadExecutionEvents(id, principal);
+    };
+    if (!canRead()) return issue(reply, 404, "run_not_found");
+    return serveEvents(reply, request.headers["last-event-id"], { updates: store.eventUpdates, topic: `run:${id}` },
+      canRead, (cursor) => {
+        const principal = authorize(request);
+        const page = principal && executionEventPage(id, cursor, principal);
+        if (!page) return { events: [], done: true };
+        return { events: page.events, done: page.terminal && !page.more, drain: page.terminal && page.more };
+      });
   });
 
 

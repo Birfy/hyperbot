@@ -1,0 +1,192 @@
+import type { HostExecutionRequest, HostToolCatalogReference } from "@hyperbot/contracts";
+import { hostExecutionProfiles, type HostExecutionProfile, type HostModelRoute } from "@hyperbot/core";
+import type { RuntimeStore } from "@hyperbot/persistence";
+import type { Principal } from "@hyperbot/persistence/access";
+import type { HyperbotPlugin } from "@hyperbot/runtime";
+import type { Queue } from "./run-queue.js";
+
+const reference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const modelId = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$/;
+const isReference = (value: unknown): value is string => typeof value === "string" && reference.test(value);
+const isText = (value: unknown, limit: number): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= limit && value.isWellFormed();
+
+function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function catalogReference(value: unknown): HostToolCatalogReference | undefined {
+  if (fields(value, ["id", "version"]) && isReference(value.id) && isReference(value.version)) {
+    return { id: value.id, version: value.version };
+  }
+}
+
+function parseRequest(value: unknown): HostExecutionRequest | undefined {
+  if (!fields(value, ["version", "externalId", "input", "modelRoute", "toolCatalog", "context", "budget"]) || value.version !== 1
+    || !isReference(value.externalId) || !isText(value.input, 12_000)) return;
+  const { context, budget, modelRoute } = value;
+  if (modelRoute !== undefined && !isReference(modelRoute)) return;
+  const toolCatalog = catalogReference(value.toolCatalog);
+  if (value.toolCatalog !== undefined && !toolCatalog) return;
+  if (!fields(context, ["revision", "history", "protectedInstructions"]) || !isReference(context.revision)
+    || !Array.isArray(context.history) || context.history.length > 8) return;
+  const protectedInstructions = context.protectedInstructions;
+  if (protectedInstructions !== undefined && !isText(protectedInstructions, 12_000)) return;
+  const ids = new Set<string>();
+  const history: HostExecutionRequest["context"]["history"][number][] = [];
+  for (const turn of context.history as unknown[]) {
+    if (!fields(turn, ["id", "input", "output"]) || !isReference(turn.id) || ids.has(turn.id)
+      || !isText(turn.input, 12_000) || !isText(turn.output, 64_000)) return;
+    ids.add(turn.id);
+    history.push({ id: turn.id, input: turn.input, output: turn.output });
+  }
+  let maxModelCalls: number | undefined;
+  if (budget !== undefined) {
+    if (!fields(budget, ["maxModelCalls"]) || typeof budget.maxModelCalls !== "number"
+      || !Number.isSafeInteger(budget.maxModelCalls) || budget.maxModelCalls < 0 || budget.maxModelCalls > 1024) return;
+    maxModelCalls = budget.maxModelCalls;
+  }
+  const request: HostExecutionRequest = {
+    version: 1, externalId: value.externalId, input: value.input,
+    ...(modelRoute !== undefined && { modelRoute }),
+    ...(toolCatalog && { toolCatalog }),
+    context: { revision: context.revision, history, ...(protectedInstructions !== undefined && { protectedInstructions }) },
+    ...(maxModelCalls !== undefined && { budget: { maxModelCalls } }),
+  };
+  if (Buffer.byteLength(JSON.stringify(request)) <= 192 * 1024) return request;
+}
+
+export function parseHostWait(value: unknown) {
+  if (!fields(value, ["kind", "reference", "request", "timeoutMs"])) throw new Error("Invalid host tool wait");
+  const timeoutMs = value.timeoutMs ?? 60 * 60_000;
+  if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 24 * 60 * 60_000) {
+    throw new Error("Invalid host tool wait deadline");
+  }
+  if ((value.kind === "job" || value.kind === "approval") && isReference(value.reference) && value.request === undefined) {
+    return { kind: value.kind, reference: value.reference, timeoutMs } as const;
+  }
+  if (value.kind === "child" && value.reference === undefined) {
+    const request = parseRequest(value.request);
+    if (request) return { kind: "child" as const, request, timeoutMs };
+  }
+  throw new Error("Invalid host tool wait request");
+}
+
+function bindModelRoutes(routes: readonly HostModelRoute[]): readonly HostModelRoute[] {
+  const ids = new Set<string>();
+  return Object.freeze(routes.map(({ id, version, baseUrl, apiKey, model }) => {
+    const url = typeof baseUrl === "string" && URL.parse(baseUrl);
+    const loopback = url && url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+    if (!isReference(id) || !isReference(version) || ids.has(id) || !url || (url.protocol !== "https:" && !loopback)
+      || url.username || url.password || url.search || url.hash || url.href.length > 2048
+      || typeof apiKey !== "string" || !/^[\x21-\x7e]{1,2048}$/.test(apiKey)
+      || typeof model?.id !== "string" || !modelId.test(model.id) || typeof model.acceptsImages !== "boolean") {
+      throw new Error("Invalid or duplicate trusted host model route");
+    }
+    ids.add(id);
+    return Object.freeze({ id, version, baseUrl: url.href, apiKey,
+      model: Object.freeze({ id: model.id, acceptsImages: model.acceptsImages }) });
+  }));
+}
+
+export function trustedHostExecutionPlugin(profiles: readonly HostExecutionProfile[]): HyperbotPlugin {
+  const subjects = new Set<string>();
+  const ids = new Set<string>();
+  const bindings = profiles.map((profile) => {
+    const { id, version, botId, appId, userId, modelRoutes = [], toolCatalogs = [] } = profile;
+    const subject = JSON.stringify([appId, userId]);
+    if (![id, version, botId, userId].every(isReference) || (appId !== null && !isReference(appId))
+      || subjects.has(subject) || ids.has(id)) throw new Error("Invalid or duplicate trusted host execution profile");
+    subjects.add(subject);
+    ids.add(id);
+    const catalogKeys = new Set<string>();
+    const catalogs = toolCatalogs.map((value) => {
+      const catalog = catalogReference(value);
+      const key = JSON.stringify(catalog);
+      if (!catalog || catalogKeys.has(key)) throw new Error("Invalid or duplicate trusted host tool catalog");
+      catalogKeys.add(key);
+      return Object.freeze(catalog);
+    });
+    return Object.freeze({ id, version, botId, appId, userId, modelRoutes: bindModelRoutes(modelRoutes),
+      toolCatalogs: Object.freeze(catalogs) });
+  });
+  return {
+    id: hostExecutionProfiles.id, version: "1", provides: [hostExecutionProfiles],
+    activate(host) { host.provide(hostExecutionProfiles, Object.freeze(bindings)); },
+  };
+}
+
+export function createHostExecutions(store: RuntimeStore, queue: Pick<Queue, "wake" | "cancel">, shutdown: AbortSignal) {
+  if (!store.enqueueHostExecution || !store.getHostExecution || !store.executionEventPage || !store.canSubmitHostExecution) return;
+  const enqueue = store.enqueueHostExecution.bind(store);
+  const get = store.getHostExecution.bind(store);
+  const read = store.executionEventPage.bind(store);
+  const canSubmit = store.canSubmitHostExecution.bind(store);
+  const resolveTool = store.resolveHostTool?.bind(store);
+  const retry = store.retryHostExecution?.bind(store);
+  return {
+    canSubmit,
+    get,
+    submit(value: unknown, principal: Principal) {
+      if (!canSubmit(principal)) return "host_execution_forbidden" as const;
+      const request = parseRequest(value);
+      if (!request) return "invalid_host_execution" as const;
+      const result = enqueue(request, principal);
+      if (typeof result === "object" && result.created) queue.wake();
+      return result;
+    },
+    cancel(externalId: string, principal: Principal, expectedAttempt?: number) {
+      if (expectedAttempt !== undefined && (!Number.isSafeInteger(expectedAttempt) || expectedAttempt < 0)) {
+        return "invalid_run_attempt" as const;
+      }
+      const execution = get(externalId, principal);
+      if (!execution) return undefined;
+      const result = store.cancelRun(execution.run, expectedAttempt);
+      if (result === "attempt_changed") return "run_attempt_changed" as const;
+      for (const stopped of result.stopped) queue.cancel(stopped.runId, stopped.pause);
+      return get(externalId, principal);
+    },
+    retry(externalId: string, principal: Principal, expectedAttempt: number) {
+      if (!Number.isSafeInteger(expectedAttempt) || expectedAttempt < 0) return "invalid_run_attempt" as const;
+      if (!retry) return "host_retry_unavailable" as const;
+      const result = retry(externalId, principal, expectedAttempt);
+      if (typeof result === "object" && result.created) queue.wake();
+      return result;
+    },
+    events(externalId: string, cursor: number, principal: Principal) {
+      const execution = get(externalId, principal);
+      return execution && read(execution.run.id, cursor, principal);
+    },
+    subscribe(externalId: string, cursor: number, principal: Principal, signal?: AbortSignal) {
+      if (!Number.isSafeInteger(cursor) || cursor < 0) throw new RangeError("Invalid execution event cursor");
+      const control = signal ? AbortSignal.any([signal, shutdown]) : shutdown;
+      const execution = !control.aborted && get(externalId, principal);
+      if (!execution) return undefined;
+      const { id } = execution.run;
+      return (async function* () {
+        while (!control.aborted && get(externalId, principal)) {
+          const page = read(id, cursor, principal);
+          if (!page) return;
+          for (const event of page.events) {
+            if (control.aborted || !get(externalId, principal)) return;
+            cursor = event.id;
+            yield event;
+          }
+          if (page.more) continue;
+          if (page.terminal) return;
+          await store.eventUpdates.wait(`run:${id}`, control, 120);
+        }
+      })();
+    },
+    resolveTool(externalId: string, callId: string, value: unknown, principal: Principal) {
+      if (!resolveTool) return "host_tool_wait_unavailable" as const;
+      if (!isReference(callId) || !fields(value, ["ok", "content"]) || typeof value.ok !== "boolean"
+        || typeof value.content !== "string" || !value.content.isWellFormed() || Buffer.byteLength(value.content) > 128_000) {
+        return "invalid_host_tool_resolution" as const;
+      }
+      const result = resolveTool(externalId, callId, principal, { ok: value.ok, content: value.content });
+      if (typeof result === "object") queue.wake();
+      return result;
+    },
+  };
+}

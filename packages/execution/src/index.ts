@@ -6,6 +6,7 @@ import { agentStateChannelService } from "./agent-channel.js";
 import { computerServices } from "./computers.js";
 
 export { createExecutionSession, createQueue, type ExecutionReports, type ExecutionSessionOptions, type QueueFactory } from "./session.js";
+export { trustedHostExecutionPlugin } from "./host-execution.js";
 
 export const executionServices = Object.freeze({ queue: pluginService<QueueFactory>("execution-queue"),
   memoryCaptureRunner: memoryCaptureRunnerService, agentStateChannel: agentStateChannelService });
