@@ -24,7 +24,7 @@ def discovery_params(request):
         {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
         for tool in permitted if tool.name == "computer_shell" or (defer_apps and APP_TOOL.fullmatch(tool.name))
     ]
-    catalog = request.toolCatalog
+    catalog = getattr(request, "toolCatalog", None)
     if catalog:
         candidates.extend(entry.model_dump() for entry in catalog.entries if entry.name not in denied)
     if not candidates:
