@@ -10,7 +10,7 @@ import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 import { writeProfile } from "./support/profiles.mjs";
 
-test("Agent Core discovers an authorized app tool beyond the first 32 and retains approval and paging", { timeout: 40_000 }, async (t) => {
+test("Agent Core discovers authorized app tools and retains write approval and result paging", { timeout: 40_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-search-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const name = "WORKSPACE_EXPORT_REPORT";
