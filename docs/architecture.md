@@ -43,9 +43,17 @@ flowchart TB
 | [`@hyperbot/execution`](../packages/execution) | Queue, context preparation, tool registry, and the private Agent Core state channel |
 | [`@hyperbot/platform`](../packages/platform) | Profile assembly and the embeddable TypeScript application entry point |
 | [`@hyperbot/http`](../packages/http) | HTTP and SSE transport, request authorization, and capability routes |
+| [`@hyperbot/core`](../packages/core) | Provider interfaces and shared Bot policies |
+| [`@hyperbot/group-routing`](../packages/group-routing) | Choose which eligible group member handles an incoming message |
+| [`@hyperbot/group-team`](../packages/group-team) | Select and coordinate a team plan for group work |
+| [`@hyperbot/computer-shell`](../packages/computer-shell) | Opt-in command execution on a Bot's persistent Computer |
+| [`@hyperbot/sandbox`](../packages/sandbox) | Offline computation and file output in Docker |
+| [`@hyperbot/web-search`](../packages/web-search) | Configurable DSH web search and public evidence retrieval |
+| [`@hyperbot/pptx`](../packages/pptx) | Generate, validate and deliver editable slide decks |
+| [`@hyperbot/local-app`](../packages/local-app) | Shared local-app sessions, credentials and proxy helpers |
 | [apps/server](../apps/server/src) | Public API, desktop, and maintenance launchers |
-| [packages/contracts](../packages/contracts/src) | Shared public types and the worker contract |
-| [packages/sdk](../packages/sdk/src) | HTTP and resumable event-stream client |
+| [`@hyperbot/contracts`](../packages/contracts) | Shared public types and the worker contract |
+| [`@hyperbot/sdk`](../packages/sdk) | HTTP and resumable event-stream client |
 | [packages/core](../packages/core/src) | Extension interfaces and default context policies |
 | [packages/local-app](../packages/local-app/src) | Reference-app sessions, API proxy, and shared browser components |
 | [apps/chat](../apps/chat) and [examples/task-app](../examples/task-app) | Optional local interfaces |

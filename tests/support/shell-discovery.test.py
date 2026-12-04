@@ -5,13 +5,15 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages/agent-core/worker"))
+from worker_protocol import ToolDefinition
 from tool_discovery import HostToolDiscoveryRail, discovery_params
 
 
 class ShellDiscovery(unittest.IsolatedAsyncioTestCase):
-    def params(self, names, denied=()):
-        tools = [SimpleNamespace(name=name, description=name.replace("_", " "),
-                                 parameters={"type": "object", "properties": {}}) for name in names]
+    def params(self, names, denied=(), modes=None):
+        tools = [ToolDefinition(name=name, description=name.replace("_", " "), effect="read", version="1",
+                                discovery=(modes or {}).get(name, "auto"),
+                                parameters={"type": "object", "properties": {}}) for name in names]
         return discovery_params(SimpleNamespace(runId="test", tools=tools, runHooks=SimpleNamespace(deniedTools=denied)))
 
     async def test_only_shell_is_deferred_in_small_catalog(self):
@@ -33,6 +35,11 @@ class ShellDiscovery(unittest.IsolatedAsyncioTestCase):
         after = model_context()
         await rail.before_model_call(after)
         self.assertEqual([tool.name for tool in after.inputs.tools], names)
+
+    def test_explicit_mode_overrides_default_policy(self):
+        names = ["computer_shell", "lookup_report", "denied_report"]
+        params = self.params(names, ["denied_report"], {names[0]: "eager", names[1]: "deferred", names[2]: "deferred"})
+        self.assertEqual([tool["name"] for tool in params["tools"]], ["lookup_report"])
 
     def test_denied_tools_do_not_enter_index(self):
         self.assertIsNone(self.params(["computer_shell", "sandbox_python"], ["computer_shell"]))

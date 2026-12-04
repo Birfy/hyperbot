@@ -18,6 +18,11 @@ class DistributionDocs(unittest.TestCase):
         self.assertIn(f"hyperbot-headless-v{version}-linux-x64.tar.gz", guide.read_text())
         self.assertIn(f"hyperbot-sdk-{version}.tgz", (ROOT / "examples/trusted-host/README.md").read_text())
 
+    def test_package_map_covers_the_workspace(self):
+        architecture = (ROOT / "docs/architecture.md").read_text()
+        for file in ROOT.glob("packages/*/package.json"):
+            self.assertIn(f"(../packages/{file.parent.name})", architecture, file)
+
     def test_local_document_links_resolve(self):
         for file in [ROOT / "README.md", *ROOT.glob("docs/**/*.md"), ROOT / "examples/trusted-host/README.md"]:
             for link in re.findall(r"\[[^\]]*\]\(([^ )]+)\)", file.read_text()):

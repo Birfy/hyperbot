@@ -4,6 +4,8 @@ The API uses `/v1` paths. Pass `Authorization: Bearer <credential>` and send `Co
 
 Use the [installation guide](getting-started.md#browser-applications) to issue a scoped credential. Application credentials stay on the server. Reference clients give browsers a separate session.
 
+For the Chinese SDK guide and complete signatures, see [SDK 使用指南](sdk.zh-CN.md) and [method index](sdk-reference.md). For a runnable external project using release tarballs, see [Build a conversation](sdk-first-app.md).
+
 ## SDK example
 
 ```ts
@@ -21,7 +23,7 @@ console.log(final.output);
 
 For a standalone task, use `createRun(botId, input, key)`. Add `{ conversationId, artifactIds }` to link a conversation or files. Use `runs({ state, before, limit })` to page through runs, `runSummary` to inspect the current attempt, and `runContext` to inspect context for a specific attempt.
 
-From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives produced by the candidate workflow. The SDK imports `@hyperbot/contracts` from its own package dependency.
+From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives from the [versioned distribution](releases/v0.0.1.md). The SDK imports `@hyperbot/contracts` from its own package dependency.
 
 For the HTTP error contract, run diagnostics, and recovery guidance, see [Errors and recovery](errors.md).
 
@@ -53,7 +55,7 @@ An owner can call `client.updateBot(botId, { modelId, expectedVersion })`. Pass 
 Install `trustedHostExecutionPlugin` from `@hyperbot/execution` in the server or embedded profile. Each configured
 entry binds an authenticated application and user to an existing execution Bot. The run uses that Bot's granted tools.
 The host supplies the run input, history, and context revision directly. Dedicated host executions have no Hyperbot
-conversation and skip Bot memory and conversation helpers.
+conversation. The host supplies the history and granted tool catalog. The selected profile controls Bot memory recall and extraction; use a dedicated Bot per trust boundary and configure its memory policy explicitly.
 
 ```ts
 const execution = await client.submitHostExecution({

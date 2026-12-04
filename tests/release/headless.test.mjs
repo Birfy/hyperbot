@@ -202,6 +202,11 @@ test("previous and installed SDKs and independently built extensions work with t
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
+    if (JSON.stringify(body.messages).includes("Which label should I use for release notes?")) {
+      assert(JSON.stringify(body.messages).includes("Use the label Kestrel for my release notes."));
+      modelReply(response, body, { role: "assistant", content: "Kestrel" }, { id: "guide", model: "headless-fixture" });
+      return;
+    }
     if (request.url === "/research/v1/chat/completions") {
       trustedHostCalls.push({ body, authorization: request.headers.authorization });
       const result = body.messages.findLast(({ role }) => role === "tool");
@@ -280,6 +285,15 @@ test("previous and installed SDKs and independently built extensions work with t
   assert.notEqual((await client.createConversation("legacy-bot")).id, legacyCreated.id);
   const creationKey = randomUUID();
   let installed = new InstalledClient(host.address, token);
+  const guide = await readFile(new URL("../../docs/sdk-first-app.md", import.meta.url), "utf8");
+  const script = guide.match(/^```js\n([\s\S]*?)\n```$/m)?.[1];
+  assert(script, "The SDK guide must provide an executable example");
+  await writeFile(join(consumer, "first-chat.mjs"), script);
+  const guideApp = await installed.createApplication("SDK quickstart", ["bots"]);
+  const guideToken = await installed.issueAppCredential(guideApp.id, (await installed.currentUser()).id);
+  const example = await runCommand(process.execPath, ["first-chat.mjs"], { cwd: consumer, timeout: 15_000,
+    env: { ...process.env, HYPERBOT_API_URL: host.address, HYPERBOT_APP_TOKEN: guideToken } });
+  assert.equal(example.stdout.trim(), "Kestrel");
   const botCreationKey = randomUUID();
   const createdBot = await installed.createBot("Candidate Bot", "Stay available after restoration.", { idempotencyKey: botCreationKey });
   const createdComputer = await installed.botComputer(createdBot.id);

@@ -23,7 +23,7 @@ Each Bot has its own instructions, memory, tools, and Computer. In chat it can s
   <a href="docs/assets/demo.mp4?raw=true">Watch the Chat demo</a>
 </p>
 
-[Install the v0.0.1 release or SDK](docs/releases/v0.0.1.md) · [Plugin authoring](docs/extensions.md)
+[中文上手指南](docs/quickstart.zh-CN.md) · [SDK 详细说明](docs/sdk.zh-CN.md) · [Build with the SDK](docs/sdk-first-app.md) · [Install the v0.0.1 release or SDK](docs/releases/v0.0.1.md) · [Plugin authoring](docs/extensions.md)
 
 ## Quickstart
 
