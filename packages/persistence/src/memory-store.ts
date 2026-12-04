@@ -37,14 +37,21 @@ export class SqliteMemories implements PortableMemoryStore {
       ...(visibility ? [botId, visibility, limit] : [botId, limit])).map(decode);
   }
 
+  *iterateMemories(botId: string, visibility?: MemoryVisibility): Iterable<Memory> {
+    for (const row of this.memoryRows(botId, visibility)) yield decode(row);
+  }
+
+  private memoryRows(botId: string, visibility?: MemoryVisibility) {
+    return this.db.prepare(`${select} WHERE m.bot_id = ? AND m.deleted_at IS NULL
+      ${visibility ? "AND m.visibility = ?" : ""} ORDER BY m.pinned DESC, m.rowid DESC`)
+      .iterate(...(visibility ? [botId, visibility] : [botId])) as Iterable<MemoryRow>;
+  }
+
   recallCandidates(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility): Memory[] {
     const matches = memoryKeywordMatcher(input);
     const candidates: Memory[] = [];
     const matchedTexts = new Set<string>();
-    const rows = this.db.prepare(`${select} WHERE m.bot_id = ? AND m.deleted_at IS NULL
-      ${visibility ? "AND m.visibility = ?" : ""} ORDER BY m.pinned DESC, m.rowid DESC`)
-      .iterate(...(visibility ? [botId, visibility] : [botId])) as Iterable<MemoryRow>;
-    for (const row of rows) {
+    for (const row of this.memoryRows(botId, visibility)) {
       const related = !matchedTexts.has(row.text) && matches({ text: row.text, tags: JSON.parse(row.tags) as string[] });
       if (candidates.length >= recentLimit && !related) continue;
       candidates.push(decode(row));

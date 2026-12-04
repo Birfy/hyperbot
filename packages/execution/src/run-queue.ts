@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isArtifactImage, maxUploadBytes, type AgentHostGrant, type ContextStrategy, type ExecutionRequest, type ExecutionResult,
-  type HostToolCatalogReference, type HyperbotHealth, type Memory,
+  type HostToolCatalogReference, type HyperbotHealth,
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, BoundToolCatalogEntry, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks,
   SteeringPolicy, ToolResult, ToolScope } from "@hyperbot/core";
@@ -16,6 +16,7 @@ import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
 import { ComputerBackendChanged, type ComputerService } from "./computers.js";
+import { memoryText, recallMemories, memoryVisibility } from "./memory-search.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
 
@@ -28,33 +29,7 @@ class UnknownToolOutcome extends Error {}
 class RunHooksChanged extends Error {}
 class SteeringUnavailable extends Error {}
 
-const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
 const fallbackMemories = new KeywordMemories();
-
-async function recallMemories(retriever: MemoryRetriever, input: string, candidates: readonly Memory[], signal: AbortSignal) {
-  signal.throwIfAborted();
-  const recalled = new Map<string, string>();
-  if (!candidates.length) return recalled;
-  const selectIds = retriever.retrieveIds?.bind(retriever);
-  const eligible = new Map<string, Pick<Memory, "id" | "text">>();
-  for (const { id, text } of candidates) {
-    const key = selectIds ? id : text;
-    if (!eligible.has(key)) eligible.set(key, { id, text });
-  }
-  const available = structuredClone(candidates);
-  const selected = await (selectIds ? selectIds(input, available, signal) : retriever.retrieve(input, available, signal));
-  signal.throwIfAborted();
-  if (!Array.isArray(selected)) throw new Error("Invalid memory selection");
-  for (const key of selected) {
-    const candidate = eligible.get(key);
-    if (!candidate) continue;
-    const text = memoryText(candidate.text);
-    if (recalled.has(text)) continue;
-    recalled.set(text, candidate.id);
-    if (recalled.size === 5) break;
-  }
-  return recalled;
-}
 
 type PreparedCatalog = { reference: HostToolCatalogReference; entries: ReadonlyMap<string, BoundToolCatalogEntry> };
 
@@ -116,7 +91,7 @@ export class Queue {
     this.store.interruptStaleRuns(!!this.agentState, (run, pause, { request, memoryIds, toolBindings }) => {
       if (request.steeringRevision && !this.steeringPolicyMatches(run, request.steeringRevision)) return "steering_unavailable";
       if (!this.runHooksAvailable(run, request.runHooks)) return "run_hooks_changed";
-      if (!this.memoryContextAvailable(run, request.memories, memoryIds)) return "memory_context_unavailable";
+      if (!this.memoryContextAvailable(run, request.memories, memoryIds, request.tools?.some(tool => tool.name === "search_bot_memory"))) return "memory_context_unavailable";
       if (!this.store.inputArtifactContextAvailable(run.id, request.inputArtifacts?.map(({ id }) => id) ?? [])) {
         return "input_artifact_context_unavailable";
       }
@@ -448,11 +423,10 @@ export class Queue {
     if (model) snapshot.model = model;
     signal.throwIfAborted();
     const teamDraft = this.store.isTeamDraft(run.id);
-    const sharedOnly = teamDraft || !!run.groupId || !this.store.ownsBot(scope.botId, scope.userId);
-    const visibility = sharedOnly ? "shared" : undefined;
+    const visibility = memoryVisibility(this.store, scope);
     const candidates = hosted ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
-      .filter((memory) => memory.botId === bot.id && (!sharedOnly || memory.visibility === "shared"));
+      .filter((memory) => memory.botId === bot.id && (!visibility || memory.visibility === visibility));
     let notes = new Map<string, string>();
     if (candidates.length) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
@@ -592,15 +566,17 @@ export class Queue {
       inputArtifactIds: request.inputArtifacts?.map(({ id }) => id) ?? [], hooks: request.runHooks, steeringRevision: request.steeringRevision });
   }
 
-  memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[]): boolean {
-    if (!texts.length) return true;
-    const scope = this.store.toolScope(run.id);
-    const store = this.memories;
-    if (!scope || !store || (ids && ids.length !== texts.length)) return false;
-    const sharedOnly = !!scope.groupId || !this.store.ownsBot(scope.botId, scope.userId);
+  memoryContextAvailable(run: Run, texts: readonly string[], ids?: readonly string[], includeSearch = false): boolean {
+    if (ids && ids.length !== texts.length) return false;
     try {
-      return texts.every((text, index) => {
-        const id = ids?.[index];
+      const notes = texts.map((text, index) => ({ id: ids?.[index], text }));
+      if (includeSearch) notes.push(...this.store.tools.searchedMemoryNotes(run.id, run.attempt ?? 0));
+      if (!notes.length) return true;
+      const scope = this.store.toolScope(run.id);
+      const store = this.memories;
+      if (!scope || !store) return false;
+      const sharedOnly = memoryVisibility(this.store, scope) === "shared";
+      return notes.every(({ text, id }) => {
         return store.findMemories(scope.botId, id ?? text).some((memory) => {
           if (memory.botId !== scope.botId || (id && memory.id !== id) || (sharedOnly && memory.visibility !== "shared")) return false;
           if (memoryText(memory.text) === text) return true;
@@ -652,7 +628,7 @@ export class Queue {
     if (!prepared) return;
     if (!this.runHooksAvailable(run, prepared.hooks)) throw new RunHooksChanged();
     if (prepared.steeringRevision && !this.steeringPolicyMatches(run, prepared.steeringRevision)) throw new SteeringUnavailable();
-    if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
+    if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds, prepared.tools.has("search_bot_memory"))) throw new MemoryContextUnavailable();
     if (!this.store.inputArtifactContextAvailable(run.id, prepared.inputArtifactIds)) throw new InputArtifactContextUnavailable();
   }
 

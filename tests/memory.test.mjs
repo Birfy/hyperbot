@@ -420,9 +420,14 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
     const current = contexts.findLast(({ current_request }) => typeof current_request === "string")?.current_request ?? input.at(-1)?.content;
     const pause = current?.startsWith("Pause with recalled memory") && !body.messages.some(({ role }) => role === "tool");
     requests.push(contexts.flatMap(({ bot_notes }) => bot_notes ?? []));
-    const message = pause ? { role: "assistant", content: null, tool_calls: [{ id: "confirm-memory", type: "function",
-      function: { name: "ask_user", arguments: JSON.stringify({ question: "Continue?" }) } }] }
-      : { role: "assistant", content: "Finished." };
+    const searching = current === "Lookup then pause";
+    const hasResult = body.messages.some(({ role }) => role === "tool");
+    const lookup = searching && !hasResult;
+    const message = lookup || pause || searching ? { role: "assistant", content: null, tool_calls: [{
+      id: lookup ? "find-memory" : "confirm-memory", type: "function",
+      function: lookup ? { name: "search_bot_memory", arguments: JSON.stringify({ query: "Kestrel" }) }
+        : { name: "ask_user", arguments: JSON.stringify({ question: "Continue?" }) },
+    }] } : { role: "assistant", content: "Finished." };
     modelReply(response, body, message, { id: randomUUID(), model: "memory-resume-fixture" });
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
@@ -461,6 +466,18 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   await admin.addGroupMember(room.id, "user", participant.id);
   await admin.addGroupMember(room.id, "bot", bot.id);
   let reader = new HyperbotClient(base, credential);
+  const lookupOnly = await admin.addMemory(bot.id, "Kestrel signature 849", { visibility: "shared" });
+  const { runs: [lookupRun] } = await reader.postGroupMessage(room.id, {
+    input: "Lookup then pause", mentionedBotIds: [bot.id],
+  }, randomUUID());
+  await actionFor(reader, lookupRun);
+  assert.equal((await reader.runContext(lookupRun.id)).memoryRecall.selectedCount, 0);
+  await admin.updateMemory(bot.id, lookupOnly.id, { visibility: "private" });
+  await app.close();
+  ({ base, admin } = await open());
+  reader = new HyperbotClient(base, credential);
+  assert.equal((await reader.getRun(lookupRun.id)).error, "memory_context_unavailable");
+
   const shared = await admin.addMemory(bot.id, "Originally shared note", { visibility: "shared", pinned: true });
   const sharedCopy = await admin.addMemory(bot.id, shared.text, { visibility: "shared" });
   const { runs: [groupRun] } = await reader.postGroupMessage(room.id, {
@@ -635,4 +652,64 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   const next = await admin.createRun(independent.id, "Continue the conversation", randomUUID());
   assert.equal((await admin.waitForRun(next.id, undefined, AbortSignal.timeout(9_000))).state, "succeeded");
   assert.equal((await admin.runContext(next.id)).memoryRecall, undefined);
+});
+
+test("active Bot memory search ranks old notes, scopes candidates before ranking and rechecks revisions", async t => {
+  const { BotMemorySearch } = await import("../packages/execution/dist/memory-search.js");
+  const db = new Store(":memory:");
+  t.after(() => db.close());
+  const bot = db.createBot("Writer", "Write briefs");
+  const peer = db.createBot("Reviewer", "Review briefs");
+  const scope = { botId: bot.id, runId: "run", userId: "owner", conversationId: "chat", groupId: null, appId: null };
+  let team = false;
+  const store = { ownsBot: (_, userId) => userId === "owner", isTeamDraft: () => team, toolScope: () => scope };
+  let duringRanking;
+  let candidates;
+  const ranker = new KeywordMemories();
+  const search = new BotMemorySearch(store, db, {
+    async retrieveIds(query, rows) {
+      candidates = rows;
+      duringRanking?.();
+      return ranker.retrieveIds(query, rows);
+    },
+  });
+  async function lookup(query, limit) {
+    candidates = [];
+    const result = await search.execute(search.definitions(scope)[0], { query, limit }, { ...scope, signal: new AbortController().signal });
+    return JSON.parse(result.content).matches;
+  }
+  const exact = db.addMemory(bot.id, "周报签名 QX-893", { tags: ["ＣＯＢＡＬＴ"] });
+  for (let i = 0; i < 250; i++) db.addMemory(bot.id, `周报归档 ${i}`);
+  const shared = db.addMemory(bot.id, "周报签名 PUBLIC", { visibility: "shared" });
+  db.addMemory(bot.id, "An unrelated pin", { pinned: true });
+  db.addMemory(peer.id, "周报签名 FOREIGN", { visibility: "shared" });
+  assert((await lookup("周报签名")).some(hit => hit.id === exact.id));
+  assert.equal(candidates.length, 128);
+  assert(!candidates.some(entry => entry.botId === peer.id || entry.pinned));
+  assert.deepEqual(await lookup("zyxwv"), []);
+  assert.equal((await lookup("周报", 1)).length, 1);
+
+  scope.groupId = "group";
+  const expected = [{ id: shared.id, version: 1, text: shared.text }];
+  assert.deepEqual(await lookup("周报签名"), expected);
+  assert.deepEqual(candidates.map(entry => entry.id), [shared.id]);
+  scope.groupId = null;
+  scope.userId = "reader";
+  assert.deepEqual(await lookup("周报签名"), expected);
+  scope.userId = "owner";
+  team = true;
+  assert.deepEqual(await lookup("周报签名"), expected);
+  team = false;
+
+  scope.botId = peer.id;
+  assert.deepEqual((await lookup("周报签名")).map(hit => hit.text), ["周报签名 FOREIGN"]);
+  scope.botId = bot.id;
+  scope.groupId = "group";
+  duringRanking = () => db.updateMemory(bot.id, shared.id, { visibility: "private", expectedVersion: 1 });
+  assert.deepEqual(await lookup("周报签名"), []);
+  scope.groupId = null;
+  duringRanking = () => db.deleteMemory(bot.id, exact.id);
+  assert.deepEqual(await lookup("QX-893"), []);
+  duringRanking = () => { throw new Error("backend unavailable"); };
+  await assert.rejects(lookup("周报"), /backend unavailable/);
 });

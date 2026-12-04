@@ -151,9 +151,11 @@ Nightly publishes separate JUnit, elapsed time, and Chromium recordings for each
 
 ## Bot fundamentals with a live model
 
-The Nightly integration runs HX-61 through HX-72 in `apps/chat/test/bot-basics-live.browser.mjs`. Build the server and Chat with `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_GAIA_MODEL_MODE=live` and `HYPERBOT_GAIA_MODEL_KEY`, then run `node --test apps/chat/test/bot-basics-live.browser.mjs`. Select individual cases with `HYPERBOT_BASICS_CASE`, for example `^HX-69$`. Model and endpoint overrides use the same settings as the GAIA workflows. HX-68 selects a second model from the provider's model catalog. Set `HYPERBOT_BASICS_SECOND_MODEL` locally or as a repository variable to choose a specific model from that catalog.
+The Nightly integration runs HX-61 through HX-73 in `apps/chat/test/bot-basics-live.browser.mjs`. Build the server and Chat with `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_GAIA_MODEL_MODE=live` and `HYPERBOT_GAIA_MODEL_KEY`, then run `node --test apps/chat/test/bot-basics-live.browser.mjs`. Select individual cases with `HYPERBOT_BASICS_CASE`, for example `^HX-69$`. Model and endpoint overrides use the same settings as the GAIA workflows. HX-68 selects a second model from the provider's model catalog. Set `HYPERBOT_BASICS_SECOND_MODEL` locally or as a repository variable to choose a specific model from that catalog.
 
-The model proxy forwards normal calls to the live endpoint and injects only the faults required by a case. Each case saves a result and a trace of SDK calls, run states, receipt IDs, and redacted model and tool metadata under `test-results/bot-basics-live`. HX-64 and HX-69 through HX-72 also record the browser portions of their workflows. Nightly publishes the JUnit report, recordings, traces and available failure screenshots in `bot-basics-live-results`.
+The model proxy forwards normal calls to the live endpoint and injects only the faults required by a case. Each case saves a result and a trace of SDK calls, run states, receipt IDs, and redacted model and tool metadata under `test-results/bot-basics-live`. HX-64 and HX-69 through HX-73 also record the browser portions of their workflows. Nightly publishes the JUnit report, recordings, traces and available failure screenshots in `bot-basics-live-results`.
+
+HX-73 records a private chat saving a unique signature and a new chat retrieving it from behind 140 distractors. It repeats retrieval through the SDK and checks the tool receipt and delivered signature.
 
 ## Gmail acceptance with simulated authorization
 

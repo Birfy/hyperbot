@@ -2531,6 +2531,10 @@ export class Store implements MemoryStore {
     return this.memories.listMemories(botId, limit, visibility);
   }
 
+  iterateMemories(botId: string, visibility?: MemoryVisibility) {
+    return this.memories.iterateMemories(botId, visibility);
+  }
+
   recallCandidates(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility) {
     return this.memories.recallCandidates(botId, input, recentLimit, visibility);
   }
