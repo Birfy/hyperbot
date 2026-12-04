@@ -51,7 +51,7 @@ test("Agent Core discovers authorized app tools and retains write approval and r
       activate(host) {
         host.contribute(toolServices.scoped, {
           definitions() {
-            const names = [target, ...Array.from({ length: 9 }, (_, i) => "WORKSPACE_READ_FIELD_" + i)];
+            const names = [...Array.from({ length: 32 }, (_, i) => "WORKSPACE_READ_FIELD_" + i), target];
             return names.map(name => ({ binding: name, definition: { name, version: "1", description: name,
               effect: name === target ? "write" : "read", parameters: { type: "object", properties: {}, additionalProperties: false },
             }}));

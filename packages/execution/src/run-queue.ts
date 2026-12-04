@@ -455,7 +455,7 @@ export class Queue {
     const textOnly = (model?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
     const offers = this.runtime.resume ? this.currentTools(run)
       .filter(({ definition }) => (!textOnly || definition.name !== "computer_view")
-        && (!teamDraft || this.store.teamDraftToolAllowed(run.id, definition.name, definition.effect))).slice(0, 32) : [];
+        && (!teamDraft || this.store.teamDraftToolAllowed(run.id, definition.name, definition.effect))) : [];
     const tools = offers.map(({ definition }) => definition);
     const hooks = this.resolveRunHooks?.(scope, tools.map(({ name }) => name));
     const memoryTexts = [...notes.keys()];
