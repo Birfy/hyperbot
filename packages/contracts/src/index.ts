@@ -317,12 +317,19 @@ export interface RunQuery { before?: string; limit?: number; state?: RunState; i
 export interface RunEventFilter { runId?: string; conversationId?: string }
 export interface RunOptions { conversationId?: string; artifactIds?: readonly string[] }
 export interface HostToolCatalogReference { id: string; version: string }
+export interface HostToolSpec extends Omit<ToolDefinition, "effect" | "version"> {
+  discover?: boolean;
+}
+export const hostExecutionBodyLimit = 2 * 1024 * 1024;
+export const hostExecutionProtectedInstructionsLimit = 96_000;
 export interface HostExecutionRequest {
   version: 1;
   externalId: string;
   input: string;
   modelRoute?: string;
+  model?: BotModel;
   toolCatalog?: HostToolCatalogReference;
+  tools?: readonly HostToolSpec[];
   context: {
     revision: string;
     history: readonly (Turn & { id: string })[];
@@ -334,6 +341,7 @@ export interface HostExecution {
   externalId: string;
   contextRevision: string;
   modelRoute?: string;
+  model?: BotModel;
   toolCatalog?: HostToolCatalogReference;
   run: Run;
   wait?: HostToolWait;
@@ -344,8 +352,15 @@ export type HostToolWait = {
   kind: "approval" | "job" | "child";
   reference: string;
   expiresAt: string;
+  requiresClaim?: true;
 };
-export interface HostToolResolution { ok: boolean; content: string }
+export interface HostToolResolution { ok: boolean; content: string; claimant?: string }
+export interface HostToolInvocation {
+  callId: string;
+  modelToolCallId: string;
+  name: string;
+  parameters: Record<string, unknown>;
+}
 export interface Run {
   id: string;
   botId: string;

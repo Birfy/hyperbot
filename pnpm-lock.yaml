@@ -51,6 +51,9 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+      '@hyperbot/web-search':
+        specifier: workspace:*
+        version: link:../../packages/web-search
     optionalDependencies:
       '@hyperbot/computer':
         specifier: workspace:*

@@ -1213,3 +1213,18 @@ export function migrateHostToolWaits(db: Sqlite): void {
     `);
   });
 }
+
+export function migrateSubmittedHostTools(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('host_executions') WHERE name = 'submitted_tool_catalog'")) {
+      db.exec("ALTER TABLE host_executions ADD COLUMN submitted_tool_catalog TEXT CHECK(json_valid(submitted_tool_catalog))");
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS host_tool_claims (
+        call_id TEXT PRIMARY KEY NOT NULL REFERENCES host_tool_waits(call_id) ON DELETE CASCADE,
+        claimant TEXT
+      ) STRICT;
+      PRAGMA user_version = 68;
+    `);
+  });
+}

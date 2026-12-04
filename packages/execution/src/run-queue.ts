@@ -415,16 +415,27 @@ export class Queue {
     const { history, previous } = hosted ? { history: this.store.historyBefore(run) } : this.store.features.enabled("context-history")
       ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
       : { history: [] };
-    const budget = hosted || greeting ? undefined : this.agentState?.openBudget({ claim: run });
-    const { modelHistory, snapshot } = hosted ? this.contexts.supplied(history, hosted.context.revision) : greeting ? this.contexts.recentForGreeting(history)
+    const usesContextCompressor = !greeting && (!hosted || this.store.features.enabled("context-history"));
+    const budget = usesContextCompressor ? this.agentState?.openBudget({ claim: run }) : undefined;
+    if (hosted && !this.store.features.enabled("context-history") && history.length > 8) {
+      throw new Error("host_context_history_unavailable");
+    }
+    const hostedContext = hosted && this.store.features.enabled("context-history")
+      ? await this.contexts.build(history, signal,
+        (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
+        .finally(() => budget?.close())
+      : hosted ? this.contexts.supplied(history, hosted.context.revision) : undefined;
+    const builtContext = hosted && hostedContext ? { ...hostedContext, snapshot: { ...hostedContext.snapshot, sourceRevision: hosted.context.revision } }
+      : greeting ? this.contexts.recentForGreeting(history)
       : await this.contexts.build(history, signal,
         (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
         .finally(() => budget?.close());
+    const { modelHistory, snapshot } = builtContext;
     if (model) snapshot.model = model;
     signal.throwIfAborted();
     const teamDraft = this.store.isTeamDraft(run.id);
     const visibility = memoryVisibility(this.store, scope);
-    const candidates = hosted ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
+    const candidates = (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
       .filter((memory) => memory.botId === bot.id && (!visibility || memory.visibility === visibility));
     let notes = new Map<string, string>();
@@ -570,7 +581,10 @@ export class Queue {
     if (ids && ids.length !== texts.length) return false;
     try {
       const notes = texts.map((text, index) => ({ id: ids?.[index], text }));
-      if (includeSearch) notes.push(...this.store.tools.searchedMemoryNotes(run.id, run.attempt ?? 0));
+      // A host can supply a tool with the same name as the Bot memory tool.
+      if (includeSearch && !this.store.hostExecutionRequest?.(run.id)) {
+        notes.push(...this.store.tools.searchedMemoryNotes(run.id, run.attempt ?? 0));
+      }
       if (!notes.length) return true;
       const scope = this.store.toolScope(run.id);
       const store = this.memories;

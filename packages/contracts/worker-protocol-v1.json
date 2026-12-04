@@ -426,7 +426,7 @@
           "items": {
             "$ref": "#/$defs/CompactContextMessage"
           },
-          "maxItems": 65,
+          "maxItems": 513,
           "minItems": 1,
           "title": "Messages",
           "type": "array"
@@ -589,7 +589,7 @@
         "protectedInstructions": {
           "anyOf": [
             {
-              "maxLength": 12000,
+              "maxLength": 96000,
               "minLength": 1,
               "type": "string"
             },
@@ -3159,6 +3159,17 @@
           "pattern": "^[a-f0-9]{64}$",
           "title": "Token",
           "type": "string"
+        },
+        "modelConnection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostModelConnection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

@@ -103,7 +103,7 @@ export class RollingSummary implements ContextCompressor {
     const covered = previous?.sourceIds.length ?? 0;
     if (!covered || covered > older.length || !previous?.sourceIds.every((id, index) => older[index].id === id)) {
       previous = undefined;
-      older = older.slice(-32);
+      older = older.slice(-maxRollingSummarySources);
     }
     const sources = older.slice(previous?.sourceIds.length ?? 0);
     const input = { previous, sources, budget: summaryBudget, ...(model && { model }), ...(usageHost && { usageHost }) };

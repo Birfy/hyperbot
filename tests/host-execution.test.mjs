@@ -29,12 +29,16 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   const otherToken = store.access.issueCredential(otherApp.id, service.id).token;
   const bot = store.createBot("Research executor", "Use the granted tool for a complete answer.", service.id);
   store.addMemory(bot.id, "Private Bot context must stay separate.");
+  store.setMemoryCapture(bot.id, true);
   store.close();
 
   const calls = [];
   const catalogCalls = [];
   const catalogName = "research_publish_final";
   const catalogRef = { id: "research-tools", version: "1" };
+  const submittedRef = { id: "submitted-research-tools", version: "1" };
+  const submittedSchema = { type: "object", properties: { value: { type: "string" } },
+    required: ["value"], additionalProperties: false };
   const finalSchema = { type: "object", properties: { document: { type: "string" } },
     required: ["document"], additionalProperties: false };
   const largeSchema = { type: "object", properties: {}, $comment: "deferred-schema-sentinel ".repeat(600) };
@@ -48,9 +52,18 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   const parentModels = new Set();
   const routeKey = randomUUID();
   const secondRouteKey = randomUUID();
+  const gatewayKey = randomUUID();
+  const executionModels = new Map([
+    ["/gateway/scoped-one/v1/chat/completions", "gateway-model/a"],
+    ["/gateway/scoped-two/v1/chat/completions", "gateway-model/b"],
+    ["/gateway/long-history/v1/chat/completions", "gateway-model/a"],
+    ["/gateway/native-memory-capture/v1/chat/completions", "gateway-model/a"],
+  ]);
+  const gatewayCalls = [];
   const routeCredentials = new Map([
     ["/host-model/v1/chat/completions", routeKey],
     ["/other-model/v1/chat/completions", secondRouteKey],
+    ...Array.from(executionModels.keys(), (path) => [path, gatewayKey]),
   ]);
   const model = createServer(async (request, response) => {
     const apiKey = routeCredentials.get(request.url);
@@ -60,10 +73,44 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
       return;
     }
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    if (executionModels.has(request.url)) {
+      const compacting = body.messages.some(({ role, content }) => role === "system"
+        && typeof content === "string" && content.includes("Respond with TEXT ONLY"));
+      gatewayCalls.push({ path: request.url, model: body.model, compacting,
+        prompt: body.messages.map(({ content }) => typeof content === "string" ? content : JSON.stringify(content)).join("\n") });
+      modelReply(response, body, { role: "assistant", content: compacting
+        ? "The authorized research history records ORBIT-771 as the verified result."
+        : `Gateway handled ${body.model}.` },
+        { id: randomUUID(), model: body.model });
+      return;
+    }
     calls.push(body);
     const result = body.messages.findLast(({ role }) => role === "tool");
     const user = body.messages.findLast(({ role }) => role === "user").content;
     const input = user.startsWith("{") ? JSON.parse(user).current_request : user;
+    if (input === "Call the host-owned tool.") {
+      assert(body.messages.some(({ role, content }) => role === "system" && content.includes("End of the protected instructions.")));
+      const tools = body.tools.map(({ function: tool }) => tool);
+      assert.equal(tools.filter(({ name }) => name.startsWith("host_eager_")).length, 40);
+      const deferred = tools.find(({ name }) => name === "submitted_deferred");
+      if (!result) {
+        assert.equal(deferred, undefined);
+        assert(tools.some(({ name }) => name === "tool_search"));
+        modelReply(response, body, { role: "assistant", content: null, tool_calls: [{
+          id: "submitted-search", type: "function", function: { name: "tool_search",
+            arguments: '{"query":"select:submitted_deferred,submitted_missing","limit":5}' },
+        }] }, { id: randomUUID(), model: "fixture" });
+        return;
+      }
+      assert.deepEqual(deferred?.parameters, submittedSchema);
+      assert(!tools.some(({ name }) => name === "submitted_unused"));
+      const reply = result.tool_call_id === "submitted-search" ? {
+        role: "assistant", content: null, tool_calls: [{ id: "host-owned-call", type: "function",
+          function: { name: "submitted_deferred", arguments: '{"value":"private argument"}' } }],
+      } : { role: "assistant", content: result.content };
+      modelReply(response, body, reply, { id: randomUUID(), model: "fixture" });
+      return;
+    }
     if (input === "Retry a read-only task.") {
       if (++retryModelCalls === 1) {
         retryModelReached.resolve();
@@ -218,11 +265,14 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   };
   const profile = { id: "science-fixture", version: "1", appId: hostApp.id, userId: service.id, botId: bot.id,
     toolCatalogs: [catalogRef, { ...catalogRef, version: "2" }],
+    submittedToolCatalogs: [submittedRef],
     modelRoutes: [
       { id: "research-chat", version: "1", model: { id: "host-fixture", acceptsImages: false },
         baseUrl: `http://127.0.0.1:${model.address().port}/host-model/v1`, apiKey: routeKey },
       { id: "alternative", version: "1", model: { id: "other-fixture", acceptsImages: false },
         baseUrl: `http://127.0.0.1:${model.address().port}/other-model/v1`, apiKey: secondRouteKey },
+      { id: "host-gateway", version: "1", mode: "execution",
+        baseUrl: `http://127.0.0.1:${model.address().port}/gateway/`, apiKey: gatewayKey },
     ] };
   const options = { database, profile: "minimal", worker: { url: worker.address, token: workerToken }, maxActiveRuns: 2,
     plugins: [trustedHostExecutionPlugin([profile]), toolsPlugin, waitTools, catalogPlugin] };
@@ -305,6 +355,61 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
     ["ready", "executing", "complete"]);
   assert.equal(resumed.at(-1).state, "succeeded");
 
+  const modelA = { id: "gateway-model/a", acceptsImages: false };
+  const modelB = { id: "gateway-model/b", acceptsImages: false };
+  const routeA = { ...request, externalId: "scoped-one", modelRoute: "host-gateway", model: modelA };
+  const routeB = { ...routeA, externalId: "scoped-two", model: modelB };
+  await assert.rejects(client.submitHostExecution({ ...routeA, modelRoute: "research-chat" }),
+    { status: 400, code: "host_model_route_unavailable" });
+  const { model: _selectedModel, ...missingModel } = routeA;
+  await assert.rejects(client.submitHostExecution(missingModel), { status: 400, code: "host_model_route_unavailable" });
+  const scoped = await Promise.all([client.submitHostExecution(routeA), client.submitHostExecution(routeB)]);
+  assert.deepEqual(scoped.map(({ model }) => model), [modelA, modelB]);
+  await assert.rejects(client.submitHostExecution({ ...routeA, model: modelB }), { status: 409 });
+  const scopedResults = await Promise.all(scoped.map(({ run }) => client.waitForRun(run.id, undefined, AbortSignal.timeout(8_000))));
+  assert.deepEqual(scopedResults.map(({ output }) => output), ["Gateway handled gateway-model/a.", "Gateway handled gateway-model/b."]);
+  const laterExecutionPaths = new Set(["/gateway/long-history/v1/chat/completions", "/gateway/native-memory-capture/v1/chat/completions"]);
+  assert.deepEqual(new Map(gatewayCalls.filter(({ path }) => !laterExecutionPaths.has(path))
+    .map(({ path, model }) => [path, model])), new Map([...executionModels].filter(([path]) => !laterExecutionPaths.has(path))));
+  assert.deepEqual((await client.runContext(scoped[0].run.id)).model, modelA);
+
+  const historyCode = "ORBIT-771";
+  const longHistory = Array.from({ length: 18 }, (_, index) => ({
+    id: `research-history-${index}`,
+    input: `Research question ${index}. ${index === 0 ? historyCode : "routine observation"} ${"x".repeat(1_200)}`,
+    output: `Research finding ${index}. ${index === 0 ? historyCode : "routine result"} ${"y".repeat(1_200)}`,
+  }));
+  const compacted = await client.submitHostExecution({ ...routeA, externalId: "long-history",
+    input: "Continue from the authorized research history.",
+    context: { revision: "research-history-v1", history: longHistory } });
+  const compactedResult = await client.waitForRun(compacted.run.id, undefined, AbortSignal.timeout(12_000));
+  assert.deepEqual([compactedResult.state, compactedResult.output], ["succeeded", "Gateway handled gateway-model/a."], compactedResult.error);
+  const compressionCalls = gatewayCalls.filter(({ path, compacting: isCompacting }) =>
+    path === "/gateway/long-history/v1/chat/completions" && isCompacting);
+  assert.equal(compressionCalls.length, 1, "Agent Core must compact the supplied ScienceDiscovery history");
+  assert(compressionCalls[0].prompt.includes(historyCode));
+  assert.equal(gatewayCalls.filter(({ path }) => path === "/gateway/long-history/v1/chat/completions").length, 2,
+    "both native compaction and the run model must use the selected ScienceDiscovery gateway");
+  const compactedContext = await client.runContext(compacted.run.id);
+  assert.equal(compactedContext.sourceRevision, "research-history-v1");
+  assert.equal(compactedContext.strategy.id, "agent-core-full-compact");
+  assert(compactedContext.modelHistory.historySummaries.some((summary) => summary.includes(historyCode)));
+
+  const memoryStatement = "I always prefer numbered steps in research reports.";
+  const memoryRun = await client.submitHostExecution({ ...routeA, externalId: "native-memory-capture",
+    input: memoryStatement, context: { revision: "memory-input-v1", history: [] } });
+  const memoryResult = await client.waitForRun(memoryRun.run.id, undefined, AbortSignal.timeout(12_000));
+  assert.equal(memoryResult.state, "succeeded", memoryResult.error);
+  const memoryDeadline = Date.now() + 10_000;
+  while (Date.now() < memoryDeadline && !gatewayCalls.some(({ path, prompt }) =>
+    path === "/gateway/native-memory-capture/v1/chat/completions" && prompt.includes("HX-1"))) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const memoryGatewayCalls = gatewayCalls.filter(({ path }) => path === "/gateway/native-memory-capture/v1/chat/completions");
+  assert(memoryGatewayCalls.length >= 2, "native memory extraction must call the per-run gateway after the main response");
+  assert(memoryGatewayCalls.some(({ prompt }) => prompt.includes("HX-1") && prompt.includes(memoryStatement)),
+    "Agent Core must extract memory from the host-authorized request through the selected ScienceDiscovery gateway");
+
   const capped = await client.submitHostExecution({ ...request, externalId: "budget-test", budget: { maxModelCalls: 1 } });
   await pending(client, capped.externalId);
   const [cappedAction] = await operator.listActions(capped.run.id);
@@ -382,6 +487,42 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   assert.equal((await client.getHostExecution(revokedJob.externalId)).run.state, "interrupted");
   await assert.rejects(client.resolveHostTool(revokedJob.externalId, revokedWait.wait.callId, { ok: true, content: "late result" }),
     { status: 409, code: "host_tool_wait_closed" });
+
+  const submittedRequest = { ...request, externalId: "submitted-catalog", input: "Call the host-owned tool.",
+    budget: { maxModelCalls: 3 },
+    context: { ...request.context, protectedInstructions: `${"Keep all supplied instructions. ".repeat(500)}End of the protected instructions.` },
+    toolCatalog: submittedRef, tools: [
+      ...Array.from({ length: 40 }, (_, index) => ({ name: `host_eager_${index}`, description: "Eager host fixture.", parameters: submittedSchema })),
+      { name: "submitted_deferred", description: "Echo a host value.", parameters: submittedSchema, discover: true },
+      { name: "submitted_unused", description: "Remain hidden.", parameters: largeSchema, discover: true },
+    ] };
+  await assert.rejects(client.submitHostExecution({ ...submittedRequest, toolCatalog: catalogRef }),
+    { status: 400, code: "host_tool_catalog_unavailable" });
+  const hostOwned = await client.submitHostExecution(submittedRequest);
+  const { wait: invocationWait, id: invocationCursor } = await waiting(client, hostOwned.externalId);
+  assert.equal(invocationWait.requiresClaim, true);
+  const claimant = randomUUID();
+  const toolResult = { ok: true, content: "Host supplied result." };
+  await assert.rejects(client.resolveHostTool(hostOwned.externalId, invocationWait.callId, toolResult),
+    { status: 409, code: "host_tool_claim_required" });
+  const invocation = await client.claimHostTool(hostOwned.externalId, invocationWait.callId, claimant);
+  assert.deepEqual(invocation, { callId: invocationWait.callId, modelToolCallId: "host-owned-call", name: "submitted_deferred",
+    parameters: { value: "private argument" } });
+  await application.close();
+  await stop(worker.child);
+  worker = await launchWorker();
+  options.worker.url = worker.address;
+  ({ client, other } = await launch());
+  assert.deepEqual(await client.claimHostTool(hostOwned.externalId, invocationWait.callId, claimant), invocation);
+  await assert.rejects(client.claimHostTool(hostOwned.externalId, invocationWait.callId, randomUUID()),
+    { status: 409, code: "host_tool_already_claimed" });
+  await assert.rejects(other.claimHostTool(hostOwned.externalId, invocationWait.callId, claimant), { status: 404 });
+  const receiptWithClaim = { ...toolResult, claimant };
+  const claimedReceipt = await client.resolveHostTool(hostOwned.externalId, invocationWait.callId, receiptWithClaim);
+  assert.deepEqual(await client.resolveHostTool(hostOwned.externalId, invocationWait.callId, receiptWithClaim), claimedReceipt);
+  assert.equal((await client.waitForRun(hostOwned.run.id, undefined, AbortSignal.timeout(8_000))).output, toolResult.content);
+  const claimedTrail = await Array.fromAsync(client.hostExecutionEvents(hostOwned.externalId, invocationCursor));
+  assert(!JSON.stringify(claimedTrail).includes("private argument"));
 
   const publishRequest = { ...request, externalId: "catalog-write", input: "catalog publish", toolCatalog: catalogRef, budget: { maxModelCalls: 4 } };
   await assert.rejects(client.submitHostExecution({ ...publishRequest, toolCatalog: { ...catalogRef, version: "99" } }),
@@ -463,7 +604,7 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   try {
     for (const table of ["host_executions", "agent_requests", "agent_windows"]) {
       const state = JSON.stringify(inspection.prepare(`SELECT * FROM ${table}`).all());
-      assert(!state.includes(routeKey) && !state.includes(secondRouteKey));
+      assert(!state.includes(routeKey) && !state.includes(secondRouteKey) && !state.includes(gatewayKey));
     }
     const snapshot = JSON.parse(inspection.prepare("SELECT body FROM agent_requests WHERE run_id = ?").get(publish.run.id).body);
     assert.equal(snapshot.toolCatalog.entries.length, 96);

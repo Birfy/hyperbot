@@ -33,7 +33,7 @@ interface Options extends ExecutionSessionOptions {
   modelCatalog?: ModelCatalog;
   diagnostics?: {
     plugins: readonly { id: string; version: string }[];
-    hostProfiles: readonly { id: string; version: string; routes: readonly { id: string; version: string; model: BotModel }[];
+    hostProfiles: readonly { id: string; version: string; routes: readonly { id: string; version: string; model?: BotModel; mode?: "execution" }[];
       catalogs: readonly HostToolCatalogReference[] }[];
   };
   connector?: ConnectorGateway;

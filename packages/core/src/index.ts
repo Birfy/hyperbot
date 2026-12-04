@@ -152,15 +152,19 @@ export interface HostExecutionProfile {
   userId: string;
   modelRoutes?: readonly HostModelRoute[];
   toolCatalogs?: readonly HostToolCatalogReference[];
+  submittedToolCatalogs?: readonly HostToolCatalogReference[];
 }
 
-export interface HostModelRoute {
+export type HostModelRoute = {
   id: string;
   version: string;
-  model: BotModel;
   baseUrl: string;
   apiKey: string;
-}
+} & (
+  | { mode?: "fixed"; model: BotModel }
+  /** Use the submitted model and append /<externalId>/v1 to the gateway base. */
+  | { mode: "execution"; model?: never }
+);
 
 export const hostExecutionProfiles = pluginService<readonly HostExecutionProfile[]>("host-execution-profiles");
 
@@ -250,7 +254,7 @@ export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
 export class ToolNotDispatched extends Error {}
 
 export type DeferredHostTool =
-  | { kind: "job"; reference: string; timeoutMs?: number }
+  | { kind: "job" | "invocation"; reference: string; timeoutMs?: number }
   | { kind: "child"; request: HostExecutionRequest; timeoutMs?: number };
 
 export interface ToolResult {
