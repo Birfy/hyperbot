@@ -300,7 +300,7 @@ class ExecutionRequest(RunRequest):
     handoff: Handoff | None = None
     inputArtifacts: list[ArtifactReference] = Field(default_factory=list, max_length=8)
     quotedMessage: MessageQuote | None = None
-    tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
+    tools: list[ToolDefinition] = Field(default_factory=list)
     agentHost: AgentHostGrant | None = None
     replyPacing: Literal["adaptive-v1"] | None = None
     steeringRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")

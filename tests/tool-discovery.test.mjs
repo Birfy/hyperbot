@@ -10,7 +10,7 @@ import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 import { writeProfile } from "./support/profiles.mjs";
 
-test("Agent Core discovers authorized app tools and retains write approval and result paging", { timeout: 40_000 }, async (t) => {
+test("Agent Core discovers an authorized app tool beyond the first 32 and retains approval and paging", { timeout: 40_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-search-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const name = "WORKSPACE_EXPORT_REPORT";
@@ -51,7 +51,7 @@ test("Agent Core discovers authorized app tools and retains write approval and r
       activate(host) {
         host.contribute(toolServices.scoped, {
           definitions() {
-            const names = [target, ...Array.from({ length: 9 }, (_, i) => "WORKSPACE_READ_FIELD_" + i)];
+            const names = [...Array.from({ length: 32 }, (_, i) => "WORKSPACE_READ_FIELD_" + i), target];
             return names.map(name => ({ binding: name, definition: { name, version: "1", description: name,
               effect: name === target ? "write" : "read", parameters: { type: "object", properties: {}, additionalProperties: false },
             }}));

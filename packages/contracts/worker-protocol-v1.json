@@ -660,7 +660,6 @@
           "items": {
             "$ref": "#/$defs/ToolDefinition"
           },
-          "maxItems": 32,
           "title": "Tools",
           "type": "array"
         },
