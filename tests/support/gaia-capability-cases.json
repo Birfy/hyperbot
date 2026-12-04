@@ -1,0 +1,766 @@
+{
+  "headless": [
+    {
+      "id": "GC-01",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "idempotent",
+        "denied"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "native research reuses a run's evidence and gives search and reading separate limits"
+    },
+    {
+      "id": "GC-02",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "GAIA accepts fresh queries and pages after the evidence cache fills"
+    },
+    {
+      "id": "GC-03",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "independent search queries share a bounded result without losing their lower-ranked evidence"
+    },
+    {
+      "id": "GC-04",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "reader distinguishes overlap across pages, empty records and transport errors"
+    },
+    {
+      "id": "GC-05",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "batch webpage artifacts retain ordered extended evidence and respect the shared page budget"
+    },
+    {
+      "id": "GC-06",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "degraded",
+        "denied"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "DeepSeek search uses the configured endpoint and current credential"
+    },
+    {
+      "id": "GC-07",
+      "level": "UT",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "idempotent"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "the published DSH tool merges native DeepSeek searches and renders results for the Bot"
+    },
+    {
+      "id": "GC-08",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "denied"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "native webpage reader refuses non-public URLs before extraction"
+    },
+    {
+      "id": "GC-09",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/web-search.test.mjs",
+      "report": "base-results.xml",
+      "test": "a profile-provided search reaches PersistentAgent only for enabled Bots"
+    },
+    {
+      "id": "GC-10",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "degraded",
+        "denied"
+      ],
+      "source": "tests/gaia-capability-system.test.mjs",
+      "report": "base-results.xml",
+      "test": "GAIA SDK reads native web evidence and downloads a scoped public file"
+    },
+    {
+      "id": "GC-11",
+      "level": "UT",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "base-results.xml",
+      "test": "the application profile composes an installed sandbox with either runner"
+    },
+    {
+      "id": "GC-12",
+      "level": "UT",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "base-results.xml",
+      "test": "sandbox tools stage only authorized input, and file delivery uses a write tool"
+    },
+    {
+      "id": "GC-13",
+      "level": "UT",
+      "feature": "sandbox",
+      "behaviors": [
+        "degraded",
+        "denied",
+        "cancelled"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "base-results.xml",
+      "test": "sandbox rejects malformed input and never publishes failed, missing or excessive output"
+    },
+    {
+      "id": "GC-14",
+      "level": "UT",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "base-results.xml",
+      "test": "intermediate artifacts stay within the task through delivery and lookup"
+    },
+    {
+      "id": "GC-15",
+      "level": "UT",
+      "feature": "attachments",
+      "behaviors": [
+        "expected",
+        "denied",
+        "idempotent"
+      ],
+      "source": "tests/attachment-reader.test.mjs",
+      "report": "base-results.xml",
+      "test": "private follow-ups can read the prior Bot attachment without attaching it again"
+    },
+    {
+      "id": "GC-16",
+      "level": "ST",
+      "feature": "attachments",
+      "behaviors": [
+        "expected",
+        "degraded",
+        "denied"
+      ],
+      "source": "tests/attachment-reader.test.mjs",
+      "report": "base-results.xml",
+      "test": "the default profile reads authorized documents and reports images to a text-only model"
+    },
+    {
+      "id": "GC-17",
+      "level": "ST",
+      "feature": "attachments",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "tests/uploads.test.mjs",
+      "report": "base-results.xml",
+      "test": "a large image tool result survives a cold PersistentAgent restart"
+    },
+    {
+      "id": "GC-18",
+      "level": "ST",
+      "feature": "attachments",
+      "behaviors": [
+        "expected",
+        "revoked",
+        "recovered"
+      ],
+      "source": "tests/persistent-agent.test.mjs",
+      "report": "base-results.xml",
+      "test": "native approval and attachment access are rechecked after a cold Worker and host replacement"
+    },
+    {
+      "id": "GC-19",
+      "level": "UT",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "cancelled",
+        "degraded"
+      ],
+      "source": "tests/gaia-run-evidence.test.mjs",
+      "report": "base-results.xml",
+      "test": "the case clock aborts a pending SDK poll and reports the run deadline"
+    },
+    {
+      "id": "GC-20",
+      "level": "UT",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "expected",
+        "degraded",
+        "idempotent"
+      ],
+      "source": "tests/gaia-run-evidence.test.mjs",
+      "report": "base-results.xml",
+      "test": "evidence distinguishes repeated research, provider failures and Chat delivery without storing tool content"
+    },
+    {
+      "id": "GC-21",
+      "level": "UT",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/gaia-run-evidence.test.mjs",
+      "report": "base-results.xml",
+      "test": "batch retrieval telemetry counts each source and preserves individual failures"
+    },
+    {
+      "id": "GC-22",
+      "level": "UT",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "denied",
+        "expected"
+      ],
+      "source": "tests/gaia-run-evidence.test.mjs",
+      "report": "base-results.xml",
+      "test": "official evaluation resolves granted file approvals for the same run and records the receipt"
+    },
+    {
+      "id": "GC-23",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "expected"
+      ],
+      "source": "tests/agent-run-limit.test.mjs",
+      "report": "base-results.xml",
+      "test": "the official GAIA profile can answer after 65 native tool rounds"
+    },
+    {
+      "id": "GC-24",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "tests/context.test.mjs",
+      "report": "base-results.xml",
+      "test": "rolling summaries carry validated private sources beyond the raw window and across restarts"
+    },
+    {
+      "id": "GC-25",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "cancelled",
+        "idempotent"
+      ],
+      "source": "tests/recovery.test.mjs",
+      "report": "base-results.xml",
+      "test": "Worker deduplicates execution IDs and keeps scoped cancellation separate from a newer attempt"
+    },
+    {
+      "id": "GC-26",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "recovered",
+        "idempotent"
+      ],
+      "source": "tests/recovery.test.mjs",
+      "report": "base-results.xml",
+      "test": "a host crash during streaming clears the preview and replays the terminal result once"
+    },
+    {
+      "id": "GC-27",
+      "level": "ST",
+      "feature": "tool-discovery",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/tool-discovery.test.mjs",
+      "report": "base-results.xml",
+      "test": "Agent Core discovers authorized app tools and retains write approval and result paging"
+    },
+    {
+      "id": "GC-28",
+      "level": "ST",
+      "feature": "tool-discovery",
+      "behaviors": [
+        "denied",
+        "revoked"
+      ],
+      "source": "tests/run-hooks.test.mjs",
+      "report": "base-results.xml",
+      "test": "native run Hooks supply scoped guidance, deny tools and invalidate a paused run after policy changes"
+    },
+    {
+      "id": "GC-29",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "expected",
+        "denied",
+        "recovered"
+      ],
+      "source": "tests/persistent-agent.test.mjs",
+      "report": "base-results.xml",
+      "test": "native group handoff keeps scoped context and resumes after both processes restart"
+    },
+    {
+      "id": "GC-30",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "revoked"
+      ],
+      "source": "tests/groups.test.mjs",
+      "report": "base-results.xml",
+      "test": "removing a group member ends affected executions and handoffs even if they rejoin"
+    },
+    {
+      "id": "GC-31",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "idempotent",
+        "recovered"
+      ],
+      "source": "tests/handoff.test.mjs",
+      "report": "base-results.xml",
+      "test": "HX-54 Agent Core retries one child and restores only its pending group delivery"
+    },
+    {
+      "id": "GC-32",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "expected",
+        "idempotent"
+      ],
+      "source": "tests/webhooks.test.mjs",
+      "report": "base-results.xml",
+      "test": "signed webhook enqueues exactly once and delivers through the original group handoff"
+    },
+    {
+      "id": "GC-33",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "tests/conversation-schedules.test.mjs",
+      "report": "base-results.xml",
+      "test": "approved private and recurring group follow-ups deliver in the originating conversation across restarts"
+    },
+    {
+      "id": "GC-34",
+      "level": "UT",
+      "feature": "computer-use",
+      "behaviors": [
+        "degraded",
+        "idempotent"
+      ],
+      "source": "tests/computers.test.mjs",
+      "report": "base-results.xml",
+      "test": "lost browser navigation receipts reconcile by observation without replaying input"
+    },
+    {
+      "id": "GC-35",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "revoked",
+        "cancelled"
+      ],
+      "source": "tests/computers.test.mjs",
+      "report": "base-results.xml",
+      "test": "revoking a takeover credential, disconnecting or stopping the host cancels pending desktop input"
+    },
+    {
+      "id": "GC-63",
+      "level": "UT",
+      "feature": "native-readers",
+      "behaviors": [
+        "expected",
+        "degraded",
+        "denied",
+        "cancelled"
+      ],
+      "source": "tests/gaia-capability-system.test.mjs",
+      "report": "base-results.xml",
+      "test": "GAIA Python reader boundaries cover native extraction, archive scope and cancellation"
+    }
+  ],
+  "chat": [
+    {
+      "id": "GC-36",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "expected"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Chromium GAIA web search cites the official Python documentation"
+    },
+    {
+      "id": "GC-37",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "degraded"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Chromium GAIA web search reports a query without official matches"
+    },
+    {
+      "id": "GC-38",
+      "level": "ST",
+      "feature": "file-delivery",
+      "behaviors": [
+        "expected"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Chromium GAIA implements, checks and downloads code from an uploaded specification"
+    },
+    {
+      "id": "GC-39",
+      "level": "ST",
+      "feature": "file-delivery",
+      "behaviors": [
+        "denied"
+      ],
+      "source": "apps/chat/test/scenarios.test.mjs",
+      "report": "chat-results.xml",
+      "test": "35-deny-file Denying file creation resumes without the artifact"
+    },
+    {
+      "id": "GC-40",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "apps/chat/test/group-team.test.mjs",
+      "report": "chat-results.xml",
+      "test": "the team runs private drafts in parallel and publishes only the coordinator reply"
+    },
+    {
+      "id": "GC-41",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "idempotent",
+        "recovered"
+      ],
+      "source": "apps/chat/test/group-routing.test.mjs",
+      "report": "chat-results.xml",
+      "test": "group routing is visible in Chat and idempotent through SDK replay and restart"
+    },
+    {
+      "id": "GC-42",
+      "level": "ST",
+      "feature": "connectors",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Composio Gmail in Chromium requires a verified callback and an explicit one-shot search"
+    },
+    {
+      "id": "GC-43",
+      "level": "ST",
+      "feature": "connectors",
+      "behaviors": [
+        "degraded"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Composio Gmail reuses an existing account and reports an empty search"
+    },
+    {
+      "id": "GC-44",
+      "level": "ST",
+      "feature": "connectors",
+      "behaviors": [
+        "revoked"
+      ],
+      "source": "apps/chat/test/gaia.test.mjs",
+      "report": "chat-results.xml",
+      "test": "Composio Gmail blocks a one-shot approval after the simulated account is revoked"
+    }
+  ],
+  "sandbox": [
+    {
+      "id": "GC-45",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "sandbox-results.xml",
+      "test": "a real isolated Python container calculates from an uploaded CSV and returns a file"
+    },
+    {
+      "id": "GC-46",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "sandbox-results.xml",
+      "test": "default sandbox tools run Bash with a scoped file and no desktop or network"
+    },
+    {
+      "id": "GC-47",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "degraded"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "sandbox-results.xml",
+      "test": "the default offline Bash image provides curl for staged files and reports network failures"
+    },
+    {
+      "id": "GC-48",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "sandbox-results.xml",
+      "test": "the Bot can request Debian tools and Python wheels for offline calculations"
+    },
+    {
+      "id": "GC-49",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/sandbox.test.mjs",
+      "report": "sandbox-results.xml",
+      "test": "a real sandbox returns a large private photo and reports the decoded limit for an oversized PNG"
+    },
+    {
+      "id": "GC-50",
+      "level": "ST",
+      "feature": "sandbox",
+      "behaviors": [
+        "expected",
+        "denied",
+        "idempotent"
+      ],
+      "source": "tests/gaia-capability-system.test.mjs",
+      "report": "sandbox-sdk-results.xml",
+      "test": "GAIA SDK delivers sandbox output once after approval and honors denial"
+    }
+  ],
+  "desktop": [
+    {
+      "id": "GC-51",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "expected",
+        "idempotent"
+      ],
+      "source": "tests/live/desktops.test.mjs",
+      "report": "desktop-e2e-results.xml",
+      "test": "HX-55 SDK and Chromium share the real desktop lease lifecycle"
+    },
+    {
+      "id": "GC-52",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "tests/live/desktops.test.mjs",
+      "report": "desktop-results.xml",
+      "test": "two real Linux desktops isolate files and login through host restart, sleep and disaster recovery"
+    },
+    {
+      "id": "GC-53",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "tests/live/advanced-desktops.test.mjs",
+      "report": "advanced-desktop-e2e-results.xml",
+      "test": "HX-09 real Chromium filters, paginates, checks invoice frames and exports open April exceptions"
+    },
+    {
+      "id": "GC-54",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "expected",
+        "idempotent"
+      ],
+      "source": "tests/live/advanced-desktops.test.mjs",
+      "report": "advanced-desktop-e2e-results.xml",
+      "test": "HX-11 real browser reconciles lost save receipts and retries only a rejected inventory submission"
+    },
+    {
+      "id": "GC-55",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "denied"
+      ],
+      "source": "tests/live/advanced-desktops.test.mjs",
+      "report": "advanced-desktop-e2e-results.xml",
+      "test": "HX-33 separate Linux desktops keep conflicting same-name files isolated while handing off only the sanitized workbook"
+    },
+    {
+      "id": "GC-56",
+      "level": "ST",
+      "feature": "computer-use",
+      "behaviors": [
+        "revoked",
+        "idempotent"
+      ],
+      "source": "tests/live/advanced-desktops.test.mjs",
+      "report": "advanced-desktop-e2e-results.xml",
+      "test": "HX-35 two Chromium sessions contend for one real desktop, expire the old lease and hand back once"
+    }
+  ],
+  "nightly": [
+    {
+      "id": "GC-57",
+      "level": "ST",
+      "feature": "research",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "apps/chat/test/advanced-product-sources.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-31 saturated search falls back to verifiable first-party pages and declines stale evidence alone"
+    },
+    {
+      "id": "GC-58",
+      "level": "ST",
+      "feature": "attachments",
+      "behaviors": [
+        "expected",
+        "revoked"
+      ],
+      "source": "apps/chat/test/advanced-product-materials.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-23 a long finance manual stays paginated and task-scoped when invoice permission is revoked and regranted"
+    },
+    {
+      "id": "GC-59",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "expected",
+        "recovered"
+      ],
+      "source": "apps/chat/test/advanced-product-runtime.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-26 two Agent Core window changes and a Worker restart preserve the approved early contract exception"
+    },
+    {
+      "id": "GC-60",
+      "level": "ST",
+      "feature": "long-run-evidence",
+      "behaviors": [
+        "cancelled"
+      ],
+      "source": "apps/chat/test/advanced-product-runtime.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-28 stop and steering races leave old receipts behind and a new attempt produces only the European handover"
+    },
+    {
+      "id": "GC-61",
+      "level": "ST",
+      "feature": "collaboration",
+      "behaviors": [
+        "expected",
+        "denied"
+      ],
+      "source": "apps/chat/test/advanced-product-handoff.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-18 selected private quotes reach only Reviewer and the revised recommendation is the only public file"
+    },
+    {
+      "id": "GC-62",
+      "level": "ST",
+      "feature": "file-delivery",
+      "behaviors": [
+        "expected",
+        "degraded"
+      ],
+      "source": "apps/chat/test/advanced-product-office.e2e.mjs",
+      "report": "advanced-product-e2e-results.xml",
+      "test": "HX-39 failed workbook generation leaves successful files accessible and only invalidated charts are regenerated"
+    }
+  ]
+}

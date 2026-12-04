@@ -69,23 +69,39 @@ Set `HYPERBOT_GAIA_INCLUDE_REASONING=1` to run all 100 repository cases, includi
 
 ## Official GAIA validation
 
-The official 2023 validation set contains 165 questions. Download the authorized `2023/validation` split from [the official dataset](https://huggingface.co/datasets/gaia-benchmark/GAIA) into the private evaluation directory's `dataset` subdirectory. Save the [official scoring module](https://huggingface.co/spaces/gaia-benchmark/leaderboard/blob/main/scorer.py) as `scorer.py` in the evaluation directory. Record both upstream revisions. Keep the dataset, answer key and recordings private.
+The official 2023 validation set contains 165 questions. The download script requires authorized `HF_TOKEN` access and pins the validation split and official scorer. Keep the dataset, answer key and recordings private. The [December 1 baseline](benchmarks/gaia-2023/README.md) records the historical first pass and the separate retry.
 
 Build the server, Chat and the sandbox image (`docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image`). Set `HYPERBOT_GAIA_OFFICIAL_DIR` to the private evaluation directory. The browser run requires `HYPERBOT_GAIA_MODEL_MODE=live`, `HYPERBOT_GAIA_MODEL_KEY` and `DEEPSEEK_API_KEY` for real web search. The default nightly profile uses web research and the isolated Python/Bash sandbox. Each question starts with a fresh Bot, conversation and Chromium recording context. The runner checks that the no-computer profile exposes zero `computer_*` tools. It records granted tools in `tool-grants.json` and file approvals in the case outcome.
 
 For the desktop comparison, build `hyperbot-gaia-desktop:local` from `apps/computer-image` and set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/gaia-validation-tools.mjs`. Each Bot can then use its own computer. Both profiles use the same evaluator Bot instructions, user-message formatting request and official scorer.
 
 ```bash
+umask 077
+# Use the Python environment that has both Worker and GAIA dependencies installed.
+export HYPERBOT_TEST_PYTHON="$(command -v python)"
+export HYPERBOT_GAIA_MODEL_MODE=live
+export HYPERBOT_GAIA_MODEL_KEY="$DEEPSEEK_API_KEY"
+export HYPERBOT_GAIA_OFFICIAL_CONCURRENCY=12
+python tests/support/download-gaia.py "$HYPERBOT_GAIA_OFFICIAL_DIR"
 python tests/support/gaia-official.py prepare "$HYPERBOT_GAIA_OFFICIAL_DIR"
 node --test apps/chat/test/gaia-official.browser.mjs
 python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR"
 ```
 
-Set `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to continue a run from its existing case receipts. The scorer publishes aggregate results and per-task status without including question text, answers or attachment contents.
+Install `tests/support/gaia-requirements.txt` alongside the Worker requirements before running the commands. Attempt 1 is the first pass. Use `HYPERBOT_GAIA_OFFICIAL_RESUME=1` to fill missing receipts using the recorded settings. Existing receipts, including incorrect answers and timeouts, are preserved. If the runner was forcibly stopped and left an empty `.running` directory, remove that directory after verifying the runner has exited.
+
+To re-evaluate selected cases with the same settings, set `HYPERBOT_GAIA_CASE` to a task-ID regex and put the results in attempt 2. Later retries can use 3 and above.
+
+```bash
+HYPERBOT_GAIA_OFFICIAL_ATTEMPT=2 node --test apps/chat/test/gaia-official.browser.mjs
+python tests/support/gaia-official.py score "$HYPERBOT_GAIA_OFFICIAL_DIR" --attempt 2
+```
+
+Retry outcomes, recordings, `provenance.json`, `summary.json` and `scores.csv` are written under `attempts/2`. For a filtered retry the summary reports both the number scored and the 165-question corpus size. Use `score --partial` with an incomplete first pass to inspect progress without creating a score artifact. CSV rows contain task ID, outcome, counters and verification flags.
 
 Set `HYPERBOT_GAIA_OFFICIAL_EXTENSION=examples/web-research-plugin.mjs` to compare native webpage extraction and research progress in a research-only profile. Use the same live model, task filter and time budget in both runs. Save each run in a separate evaluation directory.
 
-Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. Each case waits for the run to finish or for cancellation. The GAIA research profile accepts additional search queries and pages throughout the run. Provider I/O timeouts, per-call payload sizes, and the CI runner's own lifetime still apply.
+Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. By default each case waits for the run to finish or for cancellation. Set `HYPERBOT_GAIA_OFFICIAL_RUN_TIMEOUT_MS` to apply the same post-dispatch wait budget across comparison runs. Provider I/O timeouts, per-call limits and the CI runner's lifetime still apply. The provenance records the wait budget, concurrency, model, tools, code and profile revisions, and the fingerprints of the prepared question manifest and scorer.
 
 ## Advanced browser benchmark
 
@@ -161,6 +177,21 @@ Every PR runs the headless unit and SDK suite, Chromium Chat and reference app s
 
 The feature matrix tracks behavioral coverage. The V8 report measures exercised JavaScript lines and branches. The live GAIA benchmark measures answer accuracy independently.
 
+## GAIA capability UT and ST evidence
+
+The [GAIA capability matrix](../tests/support/gaia-capability-cases.json) maps each `GC-*` ID to its capability, covered outcomes, test source, exact JUnit case, and suite. Unit tests cover provider policy, research budgets and evidence accounting, sandbox validation, native reader boundaries, archive paths and cancellation. System tests use the public SDK or Chromium for native page extraction and scoped download, approval and Docker sandbox delivery, attachment authorization, long runs and recovery, and collaboration. The [Python reader suite](../tests/support/worker-readers.test.py) runs through the headless JUnit suite so its result is included in UT evidence.
+
+The PR gate verifies headless, Chromium, Docker sandbox, and Linux desktop evidence from the existing jobs. Trusted Nightly also checks selected advanced Chat workflows. Each report shows planned, executed, and passed counts by level. A matched assertion failure counts as executed and fails the gate. A missing, skipped, or duplicate required test also fails the gate. Each case must come from its registered file. The `gaia-capabilities-*.json` artifacts contain case metadata and verdicts without raw fixture or provider output.
+
+After installing the Worker dependencies and running `pnpm build` and `pnpm build:chat`, the CI commands and exact JUnit file names are in [CI](../.github/workflows/ci.yml), [Chromium E2E](../.github/workflows/reference-e2e.yml), [Linux desktops](../.github/workflows/desktops.yml), and [trusted Nightly](../.github/workflows/integration.yml). To validate one lane with collected reports, run:
+
+```sh
+python3 tests/support/report-gaia-capabilities.py headless \
+  --reports . --output test-results/gaia-capabilities-headless.json
+```
+
+Deterministic UT/ST use local fixtures and require no provider credentials. Chromium needs its browser runtime, and the sandbox and desktop jobs need their Linux Docker images. The sandbox dependency-installation case also uses Debian and PyPI to build its dependency image, then executes the calculation offline. Official scoring uses the separate `Hyperbot GAIA nightly` workflow and its own dataset and provider credentials.
+
 The dedicated `Hyperbot GAIA nightly` workflow runs the pinned 165-question validation split at 18:40 UTC and on manual runs from `main`. Pull requests and pushes to `main` run regular CI with model fixtures. Set repository secret `HF_TOKEN` with approved GAIA dataset access, plus `DEEPSEEK_API_KEY` for official inference and web search. For local runs with the official API, set `HYPERBOT_GAIA_MODEL_KEY` to the same DeepSeek key. The workflow fails on missing credentials, incomplete runs, missing model usage on any question, browser harness errors, or a score below 100/165 unless `HYPERBOT_GAIA_MIN_CORRECT` overrides the floor.
 
-The workflow publishes GAIA's aggregate and provenance in `gaia-validation-aggregate`, test counts in `gaia-validation-results`, and the Daily verdict in `ci-gates-reports`. When setup fails before scoring, the Daily verdict reports an error and GAIA counts are unavailable. Gated questions, per-question answers, logs and recordings stay in the runner's private directory.
+The workflow publishes first-pass `summary.json`, `scores.csv` and `provenance.json` in `gaia-validation-aggregate`, test counts in `gaia-validation-results`, and the Daily verdict in `ci-gates-reports`. When setup or browser execution fails before scoring, the Daily verdict reports an error and GAIA counts are unavailable. Gated questions, per-question answers, logs and recordings stay in the runner's private directory.

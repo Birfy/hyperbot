@@ -50,11 +50,12 @@ jobs:
       - name: Run Python boundary unit tests
         run: |
           python tests/support/check-gaia-gate.test.py
-          python tests/support/worker-readers.test.py
+          python tests/support/gaia-official.test.py
           python tests/support/worker-stream.test.py
           python tests/support/shell-discovery.test.py
           python tests/support/computer-shell.test.py
           python tests/support/report-release-acceptance.test.py
+          python tests/support/report-gaia-capabilities.test.py
       - name: Run unit and SDK system tests with V8 coverage
         id: base-tests
         run: |
@@ -73,6 +74,9 @@ jobs:
       - name: Verify headless release acceptance evidence
         if: ${{ !cancelled() }}
         run: python tests/support/report-release-acceptance.py headless --output test-results/acceptance-headless.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Verify headless GAIA capability UT and ST evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-gaia-capabilities.py headless --output test-results/gaia-capabilities-headless.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
@@ -83,6 +87,7 @@ jobs:
             minimal-results.xml
             unit-sdk-coverage.txt
             test-results/acceptance-headless.json
+            test-results/gaia-capabilities-headless.json
           if-no-files-found: ignore
       - name: Upload Node.js V8 coverage for Dashboard
         if: always() && github.ref == 'refs/heads/main' && steps.base-tests.outcome == 'success'
@@ -107,7 +112,7 @@ jobs:
   sandbox:
     name: Python sandbox system tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -115,8 +120,14 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packages/agent-core/worker/requirements.txt
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
+      - run: python -m pip install -r packages/agent-core/worker/requirements.txt
       - run: docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image
       - run: pnpm build
       - name: Verify sandbox against real Docker
@@ -125,12 +136,31 @@ jobs:
             --test-reporter=junit --test-reporter-destination=sandbox-results.xml tests/sandbox.test.mjs
         env:
           HYPERBOT_TEST_REAL_SANDBOX: "1"
+      - name: Verify approval and sandbox delivery through the public SDK
+        run: |
+          node --test --test-name-pattern='^GAIA SDK delivers sandbox' --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=sandbox-sdk-results.xml tests/gaia-capability-system.test.mjs
+        env:
+          HYPERBOT_TEST_PYTHON: python
+          HYPERBOT_TEST_REAL_SANDBOX: "1"
+      - name: Verify GAIA sandbox ST evidence
+        if: ${{ !cancelled() }}
+        run: python tests/support/report-gaia-capabilities.py sandbox --output test-results/gaia-capabilities-sandbox.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: sandbox-system-test-results
           path: sandbox-results.xml
           if-no-files-found: ignore
+      - name: Upload GAIA sandbox SDK and capability evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gaia-sandbox-capability-evidence
+          path: |
+            sandbox-sdk-results.xml
+            test-results/gaia-capabilities-sandbox.json
+          if-no-files-found: warn
 
   required-checks:
     name: Hyperbot required checks
