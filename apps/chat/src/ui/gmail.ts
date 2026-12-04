@@ -1,5 +1,5 @@
 import type { AppConnection, ConnectionLink, ConnectionLinkStatus } from "@hyperbot/contracts";
-import { $, api, choiceOptions, controls, formValues, h, segment, submitted } from "@hyperbot/local-app/view";
+import { $, api, choiceOptions, controls, errorMessage, formValues, h, segment, submitted } from "@hyperbot/local-app/view";
 
 export async function reviewGmail(actionId: string, query: string, refresh: () => Promise<void>) {
   const dialog = controls("Gmail through Composio", '<div class="sheet-body" data-gmail><p role="status">Loading Gmail connections…</p></div>');
@@ -52,7 +52,7 @@ export async function reviewGmail(actionId: string, query: string, refresh: () =
     if (!open()) return;
     const status = view.querySelector<HTMLElement>("[data-gmail-error]") ?? view;
     status.hidden = false;
-    status.textContent = error instanceof Error ? error.message : String(error);
+    status.textContent = errorMessage(error);
   }
   await update().catch(showError);
 }

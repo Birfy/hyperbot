@@ -73,10 +73,19 @@ export function openLocalApp(options: LocalAppOptions, cookie: string) {
     }
     const status: unknown = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
     if (typeof status === "number" && status >= 400 && status < 500) {
-      return reply.code(status).send({ error: status === 413 ? "upload_too_large" : "invalid_request" });
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "FST_ERR_CTP_INVALID_JSON_BODY" || code === "FST_ERR_CTP_EMPTY_JSON_BODY") {
+        return reply.code(status).send({ error: "invalid_json" });
+      }
+      if (status === 413) return reply.code(status).send({
+        error: request.routeOptions.url === "/api/artifacts/uploads" ? "upload_too_large" : "request_too_large",
+      });
+      if (status === 415) return reply.code(status).send({ error: "unsupported_media_type" });
+      return reply.code(status).send({ error: status === 400 ? "invalid_request" : "request_failed" });
     }
     return reply.code(502).send({ error: "hyperbot_unavailable" });
   });
+  app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: "route_not_found" }));
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "no-referrer").header("Cross-Origin-Resource-Policy", "same-origin")
@@ -297,9 +306,11 @@ export async function startLocalApp(name: string, prefix: "HYPERBOT_CHAT" | "HYP
   const file = process.env[accountVariable];
   const credential = process.env[`${prefix}_CREDENTIAL`];
   const accessKey = process.env[`${prefix}_ACCESS_KEY`];
-  const base = new URL(process.env.HYPERBOT_API_URL ?? "http://127.0.0.1:8701");
+  const base = URL.parse(process.env.HYPERBOT_API_URL ?? "http://127.0.0.1:8701");
+  if (!base) throw new Error("HYPERBOT_API_URL must be a valid Hyperbot API URL");
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname);
-  if (base.username || base.password || !(base.protocol === "https:" || (loopback && base.protocol === "http:"))) {
+  if (base.username || base.password) throw new Error("HYPERBOT_API_URL must not contain credentials");
+  if (!(base.protocol === "https:" || (loopback && base.protocol === "http:"))) {
     throw new Error("Use HTTPS for a remote Hyperbot API");
   }
   let accounts: LocalAppAccount[];

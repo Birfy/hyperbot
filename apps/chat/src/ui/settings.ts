@@ -1,6 +1,6 @@
 import type { AppConnection, Bot, BotModelCatalog, BotTool, ConnectionGrant, ConnectionLink, ConnectionLinkStatus, ConnectorToolkit, Group, LocalUser, Memory,
   MemoryRevision } from "@hyperbot/contracts";
-import { $, ChatError, api, avatar, choiceOptions, controls, formValues, h, notice, segment, submitted } from "@hyperbot/local-app/view";
+import { $, ChatError, api, avatar, choiceOptions, controls, errorMessage, formValues, h, notice, noticeError, segment, submitted } from "@hyperbot/local-app/view";
 
 import { bindPanelTabs, panelTabBar } from "./panel-tabs.js";
 
@@ -10,9 +10,9 @@ export function botAvatarUrl(bot?: Pick<Bot, "id" | "hasAvatar" | "profileVersio
 
 async function encodeAvatar(file: File) {
   if (file.size > 8 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-    throw new Error("Choose a PNG, JPEG, or WebP image up to 8 MB.");
+    throw new ChatError(400, "invalid_avatar_image");
   }
-  const image = await createImageBitmap(file).catch(() => { throw new Error("This image could not be read. Choose another avatar."); });
+  const image = await createImageBitmap(file).catch(() => { throw new ChatError(400, "unreadable_avatar_image"); });
   try {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 96;
@@ -118,14 +118,14 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
   for (const box of dialog.querySelectorAll<HTMLInputElement>("input[data-tool]")) box.onchange = async () => {
     box.disabled = true;
     try { await api(`${path}/tools`, { name: box.dataset.tool, enabled: box.checked }, "PUT"); }
-    catch (error) { box.checked = !box.checked; notice(error); }
+    catch (error) { box.checked = !box.checked; noticeError(error); }
     finally { box.disabled = false; }
   };
   const captureBox = dialog.querySelector<HTMLInputElement>("#memory-capture");
   if (captureBox) captureBox.onchange = async () => {
     captureBox.disabled = true;
     try { await api(`${path}/memory-capture`, { enabled: captureBox.checked }, "PUT"); }
-    catch (error) { captureBox.checked = !captureBox.checked; notice(error); }
+    catch (error) { captureBox.checked = !captureBox.checked; noticeError(error); }
     finally { captureBox.disabled = false; }
   };
   const form = dialog.querySelector<HTMLFormElement>("#memory-form");
@@ -144,7 +144,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
     });
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-edit-memory]")) button.onclick = () =>
-    void reopen(button.dataset.editMemory).catch(notice);
+    void reopen(button.dataset.editMemory).catch(noticeError);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-memory-history]")) button.onclick = async () => {
     const panel = $<HTMLElement>("[data-memory-revisions]", button.closest("li")!);
     panel.hidden = !panel.hidden;
@@ -156,7 +156,7 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
       const revisions = await api<MemoryRevision[]>(`${path}/memories/${segment(button.dataset.memoryHistory!)}/history`);
       if (dialog.open && panel.isConnected) panel.innerHTML = memoryHistory(revisions, user);
     } catch (error) {
-      if (dialog.open && panel.isConnected) panel.textContent = error instanceof Error ? error.message : String(error);
+      if (dialog.open && panel.isConnected) panel.textContent = errorMessage(error);
     } finally { button.disabled = false; }
   };
   for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-delete-memory]")) button.onclick = async () => {
@@ -169,10 +169,10 @@ export async function botSettings(botId: string, memoryEnabled: boolean, capture
     } catch (error) {
       if (!dialog.open || !button.isConnected) return;
       if (error instanceof ChatError && error.code === "memory_version_conflict") await reopen().catch(() => {});
-      notice(error);
+      noticeError(error);
     } finally { button.disabled = false; }
   };
-  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void reopen().catch(notice));
+  dialog.querySelector("[data-close-memory-edit]")?.addEventListener("click", () => void reopen().catch(noticeError));
   if (editing) form.querySelector("textarea")?.focus();
 }
 
@@ -341,7 +341,7 @@ export function connections(bots: Bot[], groups: Group[]) {
         if (!isOpen() || pending !== link) return;
         showAuthorization(link, next.status);
         if (next.status === "active") await showAccounts();
-      } catch (error) { if (isOpen()) notice(error); }
+      } catch (error) { if (isOpen()) noticeError(error); }
       finally { refresh.disabled = false; }
     };
   }
@@ -391,7 +391,7 @@ export function connections(bots: Bot[], groups: Group[]) {
           for (const button of grants.querySelectorAll<HTMLButtonElement>("[data-revoke]")) button.onclick = async () => {
             button.disabled = true;
             try { await api(path + `/grants/${segment(button.dataset.revoke!)}`, undefined, "DELETE"); await showGrants(); }
-            catch (error) { if (isOpen()) notice(error); }
+            catch (error) { if (isOpen()) noticeError(error); }
             finally { button.disabled = false; }
           };
         } catch {
@@ -430,10 +430,12 @@ export function connections(bots: Bot[], groups: Group[]) {
         void submitted(grant, async () => {
           const value = formValues(grant);
           const raw = value("args");
-          const fixedArguments: unknown = raw ? JSON.parse(raw) : undefined;
+          let fixedArguments: unknown;
+          try { fixedArguments = raw ? JSON.parse(raw) : undefined; }
+          catch { throw new ChatError(400, "invalid_fixed_arguments"); }
           if (fixedArguments !== undefined && (!fixedArguments || typeof fixedArguments !== "object" || Array.isArray(fixedArguments)
             || Object.values(fixedArguments).some((item) => typeof item !== "string"))) {
-            throw new Error("Fixed arguments must be a JSON object with string values.");
+            throw new ChatError(400, "invalid_fixed_arguments");
           }
           await api(`${path}/grants`, { botId: value("botId"), tool: value("tool"),
             groupId: value("groupId") || undefined, fixedArguments });
@@ -452,9 +454,9 @@ export function connections(bots: Bot[], groups: Group[]) {
         }
         if (!isOpen()) return;
         await showAccounts();
-        if (isOpen()) notice(unconfirmed ? "Local access was revoked.Composio has not confirmed revocation."
+        if (isOpen()) notice(unconfirmed ? "Local access was revoked. Check Composio to confirm the remote account was disconnected."
           : "Account disconnected. Remote revocation confirmed.");
-      } catch (error) { if (isOpen()) notice(error); }
+      } catch (error) { if (isOpen()) noticeError(error); }
       finally { button.disabled = false; }
     };
   }

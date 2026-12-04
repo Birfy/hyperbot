@@ -8,9 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { createApi } from "../packages/http/dist/api.js";
+import { maxUploadBytes } from "../packages/contracts/dist/index.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
-import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { HyperbotClient, HyperbotHttpError } from "../packages/sdk/dist/index.js";
 import { revertApplicationCredentials } from "./support/legacy-db.mjs";
 
 const adminToken = "access-test-owner-token";
@@ -23,6 +24,35 @@ async function serve(t, store, runtime = { execute: async () => assert.fail("Une
   const base = await app.listen({ port: 0, host: "127.0.0.1" });
   return { base, admin: new HyperbotClient(base, adminToken) };
 }
+
+test("framework request errors use safe API codes and retain HTTP status", async (t) => {
+  const marker = "private-framework-fixture-value";
+  const { base, admin } = await serve(t, new Store(":memory:"), undefined, (app) => {
+    app.get("/fixture-400", async () => {
+      throw Object.assign(new Error(marker), { statusCode: 400, code: marker });
+    });
+    app.get("/fixture-500", async () => { throw new Error(marker); });
+  });
+  const auth = { authorization: `Bearer ${adminToken}` };
+  const cases = [
+    ["/v1/bots", { method: "POST", headers: { "content-type": "application/json" }, body: `{"name":${marker}` }, 400, "invalid_json"],
+    ["/v1/bots", { method: "POST", headers: { "content-type": "application/xml" }, body: "<payload/>" }, 415, "unsupported_media_type"],
+    ["/v1/bots", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "x".repeat(256_000) }) },
+      413, "request_too_large"],
+    ["/fixture-400", {}, 400, "invalid_request"],
+    ["/fixture-500", {}, 500, "internal_error"],
+    [`/missing/${marker}`, {}, 404, "route_not_found"],
+  ];
+  for (const [path, { headers, ...init }, status, error] of cases) {
+    const response = await fetch(new URL(path, base), { ...init, headers: { ...auth, ...headers } });
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error });
+  }
+  await assert.rejects(admin.uploadArtifact("large.bin", new Blob([new Uint8Array(maxUploadBytes + 1)]), "oversized"),
+    (error) => error instanceof HyperbotHttpError && error.status === 413 && error.code === "upload_too_large");
+  await assert.rejects(new HyperbotClient(base, "incorrect").listBots(),
+    (error) => error instanceof HyperbotHttpError && error.status === 401 && error.code === "unauthorized");
+});
 
 async function subscribe(base, path, token, origin, cursor) {
   const response = await fetch(new URL(path, base), { headers: {

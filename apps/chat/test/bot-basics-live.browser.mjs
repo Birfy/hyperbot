@@ -713,7 +713,7 @@ add("HX-71", "opening failure and model budget preserve the main call", {}, asyn
   assert.equal(denied.error, "model_budget_exceeded");
   assert.equal(denied.output, null);
   assert.equal(capped.calls.length, 1);
-  await capped.page.getByText("This task reached a model usage limit.", { exact: true }).waitFor();
+  await capped.page.getByText("This task reached a model usage limit.", { exact: false }).waitFor();
   await sleep(1_500);
 });
 

@@ -106,7 +106,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/admin/service-principals/${encodeURIComponent(id)}/operator`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ operatorId }),
     });
-    return await response.json() as ServicePrincipal;
+    return await this.readJson<ServicePrincipal>(response);
   }
 
   createApplication(name: string, scopes: AppScope[], options?: { allowedOrigins?: string[]; workspaceId?: string }): Promise<ApplicationRegistration> {
@@ -121,7 +121,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/admin/apps/${encodeURIComponent(appId)}/origins`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ allowedOrigins }),
     });
-    return await response.json() as ApplicationRegistration;
+    return await this.readJson<ApplicationRegistration>(response);
   }
 
   listAppCredentials(appId: string): Promise<ApplicationCredential[]> {
@@ -233,7 +233,7 @@ export class HyperbotClient {
       return result.secret;
     }
     const response = await this.fetch(path, { method: "POST" });
-    const result = await response.json() as { secret: string };
+    const result = await this.readJson<{ secret: string }>(response);
     return result.secret;
   }
 
@@ -249,7 +249,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/schedules/${encodeURIComponent(id)}/state`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
     });
-    return await response.json() as Schedule;
+    return await this.readJson<Schedule>(response);
   }
 
   scheduleHistory(id: string): Promise<ScheduleOccurrence[]> {
@@ -260,7 +260,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/schedules/${encodeURIComponent(id)}/run`, {
       method: "POST", headers: { "idempotency-key": key },
     });
-    return await response.json() as ScheduleOccurrence;
+    return await this.readJson<ScheduleOccurrence>(response);
   }
 
   listGroups(): Promise<Group[]> {
@@ -340,7 +340,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}`, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(edit),
     });
-    return await response.json() as Bot;
+    return await this.readJson<Bot>(response);
   }
 
   botAvatar(botId: string, groupId?: string): Promise<Response> {
@@ -428,7 +428,7 @@ export class HyperbotClient {
 
   async publishArtifact(id: string): Promise<Artifact> {
     const response = await this.fetch(`/v1/artifacts/${encodeURIComponent(id)}/publish`, { method: "POST" });
-    return await response.json() as Artifact;
+    return await this.readJson<Artifact>(response);
   }
 
   downloadArtifact(id: string): Promise<Response> {
@@ -440,7 +440,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/artifacts/uploads${query}`, { method: "POST", body, headers: {
       "content-type": "application/octet-stream", "idempotency-key": key, "x-hyperbot-file-name": encodeURIComponent(name),
     } });
-    return await response.json() as Artifact;
+    return await this.readJson<Artifact>(response);
   }
 
   artifactImage(id: string): Promise<Response> {
@@ -568,7 +568,7 @@ export class HyperbotClient {
     const path = `/v1/runs/${encodeURIComponent(id)}/cancel`;
     if (expectedAttempt !== undefined) return this.request(path, { expectedAttempt });
     const response = await this.fetch(path, { method: "POST" });
-    return await response.json() as Run;
+    return await this.readJson<Run>(response);
   }
 
   retryHandoff(runId: string, idempotencyKey: string, expectedAttempt?: number): Promise<Run> {
@@ -587,7 +587,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memory-capture`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
     });
-    return await response.json() as { enabled: boolean };
+    return await this.readJson<{ enabled: boolean }>(response);
   }
 
   listMemories(botId: string): Promise<Memory[]> {
@@ -602,7 +602,7 @@ export class HyperbotClient {
     const response = await this.fetch(`/v1/bots/${encodeURIComponent(botId)}/memories/${encodeURIComponent(memoryId)}`, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(edit),
     });
-    return await response.json() as Memory;
+    return await this.readJson<Memory>(response);
   }
 
   memoryHistory(botId: string, memoryId: string): Promise<MemoryRevision[]> {
@@ -643,9 +643,10 @@ export class HyperbotClient {
     return this.stream(`/v1/conversations/${encodeURIComponent(conversationId)}/events`, cursor, signal);
   }
 
-  private async *stream<T>(path: string, cursor: number, signal?: AbortSignal): AsyncGenerator<T> {
+  private async *stream<T extends { id: number }>(path: string, cursor: number, signal?: AbortSignal): AsyncGenerator<T> {
     const response = await this.fetch(path, { headers: { "Last-Event-ID": String(cursor) }, signal });
-    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    if (!response.body) throw new HyperbotHttpError(502, "invalid_response");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     try {
       while (true) {
@@ -656,7 +657,13 @@ export class HyperbotClient {
         while (end !== -1) {
           const data = buffer.slice(0, end).split("\n").find((line) => line.startsWith("data: "));
           buffer = buffer.slice(end + 2);
-          if (data) yield JSON.parse(data.slice(6)) as T;
+          if (data) {
+            let event: T;
+            try { event = JSON.parse(data.slice(6)) as T; }
+            catch { throw new HyperbotHttpError(502, "invalid_response"); }
+            if (!Number.isSafeInteger(event?.id)) throw new HyperbotHttpError(502, "invalid_response");
+            yield event;
+          }
           end = buffer.indexOf("\n\n");
         }
       }
@@ -705,7 +712,18 @@ export class HyperbotClient {
     const response = await this.fetch(path, {
       method: data ? "POST" : "GET", headers, body: data ? JSON.stringify(data) : undefined, signal,
     });
-    return await response.json() as T;
+    return this.readJson<T>(response, signal);
+  }
+
+  private async readJson<T>(response: Response, signal?: AbortSignal): Promise<T> {
+    let result: unknown;
+    try { result = await response.json(); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    if (!result || typeof result !== "object") throw new HyperbotHttpError(502, "invalid_response");
+    return result as T;
   }
 
   private async fetch(path: string, init: RequestInit): Promise<Response> {
@@ -714,8 +732,11 @@ export class HyperbotClient {
     if (this.origin) headers.set("origin", this.origin);
     const response = await fetch(new URL(path, this.baseUrl), { ...init, headers, redirect: "error" });
     if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as { error?: string; feature?: string };
-      throw new HyperbotHttpError(response.status, body.error ?? "request_failed", body.feature);
+      const body = await response.json().catch(() => null) as { error?: unknown; feature?: unknown } | null;
+      init.signal?.throwIfAborted();
+      const code = typeof body?.error === "string" && /^[a-z][a-z0-9_]{0,95}$/.test(body.error) ? body.error : "request_failed";
+      const feature = typeof body?.feature === "string" && /^[a-z][a-z0-9-]{0,95}$/.test(body.feature) ? body.feature : undefined;
+      throw new HyperbotHttpError(response.status, code, feature);
     }
     return response;
   }

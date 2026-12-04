@@ -1,5 +1,5 @@
 import type { BotComputer, ComputerInput, ComputerLease, ComputerTakeoverTarget } from "@hyperbot/contracts";
-import { $, api, ChatError, controls, h, notice, request, segment, submitted } from "./view.js";
+import { $, api, ChatError, controls, errorMessage, h, noticeError, readJson, request, segment, submitted } from "./view.js";
 
 type Target = { botId: string; name: string } & ComputerTakeoverTarget;
 type ActiveLease = ComputerLease & Pick<Target, "runId" | "actionId">;
@@ -119,7 +119,7 @@ export function openDesktop(target: Target, returned: () => void) {
     const observedLease = heldLease();
     try {
       const status = await request(path + query, { signal: controller.signal });
-      computer = await status.json() as BotComputer;
+      computer = await readJson<BotComputer>(status, controller.signal);
       if (controller.signal.aborted) return;
       if (observedLease && !busy) {
         const canSeeLease = !computer.requiresLeaseForFrame || computer.runId === observedLease.runId;
@@ -148,7 +148,7 @@ export function openDesktop(target: Target, returned: () => void) {
       if (observedLease && localLease(observedLease) && denied) forget(observedLease);
       hideFrame("The desktop view is currently unavailable.");
       render();
-      if (navigator.onLine) state.textContent = error instanceof Error ? error.message : String(error);
+      if (navigator.onLine) state.textContent = errorMessage(error);
     } finally {
       reading = false;
     }
@@ -158,7 +158,7 @@ export function openDesktop(target: Target, returned: () => void) {
     if (busy || !navigator.onLine) return;
     busy = true;
     render();
-    try { await action(); } catch (error) { if (!controller.signal.aborted) notice(error); }
+    try { await action(); } catch (error) { if (!controller.signal.aborted) noticeError(error); }
     finally { busy = false; if (!controller.signal.aborted) { render(); void poll(); } }
   }
 
@@ -170,7 +170,7 @@ export function openDesktop(target: Target, returned: () => void) {
       return true;
     } catch (error) {
       if (leaseUnavailable(error)) forget(lease);
-      if (!controller.signal.aborted) { render(); notice(error); }
+      if (!controller.signal.aborted) { render(); noticeError(error); }
       return false;
     } finally { void poll(); }
   }

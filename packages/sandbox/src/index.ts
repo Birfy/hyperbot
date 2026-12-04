@@ -38,6 +38,19 @@ const inputs = { type: "array", maxItems: 8, uniqueItems: true, items: { type: "
 const code = { type: "string", minLength: 1, maxLength: 12_000 };
 const filename = "[A-Za-z0-9][A-Za-z0-9 _.()-]{0,119}";
 const outputName = new RegExp(`^${filename}$`);
+const sandboxRecovery = {
+  invalid_request: "Supply a script up to 12,000 characters and use a simple filename if requesting output.",
+  invalid_packages: "Check that the tool supports packages and supply valid apt or pip package names.",
+  invalid_artifact_ids: "Supply up to eight distinct artifact IDs from this task.",
+  input_unavailable_or_too_large: "Use accessible attachments or same-task artifacts within the 16 MiB combined limit.",
+  sandbox_unavailable: "Report that the sandbox could not start or complete. Use another granted tool if appropriate.",
+  timed_out: "Reduce the amount of work or split the script into smaller steps.",
+  package_install_failed: "Check the package names and versions, or use already installed packages.",
+};
+
+function sandboxFailure(status: keyof typeof sandboxRecovery) {
+  return { content: JSON.stringify({ status, next: sandboxRecovery[status] }) };
+}
 const calculate = {
   name: "sandbox_python", version: "3", effect: "read",
   description: "Run Python in an isolated task sandbox to verify a calculation. Pass up to eight attached or same-task generated artifact IDs (16 MiB total). Read staged files in inputs/ and print the verified result. To inspect a derived file in a later step, set intermediate_filename and write output/<that name>. The artifact ID is private to this task. PNG, JPEG and WebP files can be up to 8 MiB. For larger images crop to the relevant region or reduce the image size. Networking is unavailable.",
@@ -102,17 +115,17 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
           const output = name === exportFile.name ? parameters.filename : name === calculate.name ? parameters.intermediate_filename : undefined;
           if (typeof parameters.code !== "string" || parameters.code.length > 12_000
             || ((name === exportFile.name || output !== undefined) && (typeof output !== "string" || !outputName.test(output)))) {
-            return { content: JSON.stringify({ status: "invalid_request" }) };
+            return sandboxFailure("invalid_request");
           }
           const packages = parameters.packages === undefined && runner.supportsPackages
             ? installedPackages(runId) : parsePackages(parameters.packages);
           if (parameters.packages !== undefined && (!runner.supportsPackages || !packages)) {
-            return { content: JSON.stringify({ status: "invalid_packages" }) };
+            return sandboxFailure("invalid_packages");
           }
           const ids = parameters.artifact_ids ?? [];
           if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length
             || ids.some(id => typeof id !== "string")) {
-            return { content: JSON.stringify({ status: "invalid_artifact_ids" }) };
+            return sandboxFailure("invalid_artifact_ids");
           }
           const authorized = [...state.authorizedInputArtifacts(runId), ...state.tools.artifacts(runId, true, true)];
           const staged: SandboxRequest["inputs"] = [];
@@ -120,10 +133,10 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
           for (const id of ids) {
             const file = authorized.find(artifact => artifact.id === id);
             if (!file || (bytes += file.size) > maxCombinedInput) {
-              return { content: JSON.stringify({ status: "input_unavailable_or_too_large" }) };
+              return sandboxFailure("input_unavailable_or_too_large");
             }
             const data = state.tools.readContent(storage, file);
-            if (!data) return { content: JSON.stringify({ status: "input_unavailable_or_too_large" }) };
+            if (!data) return sandboxFailure("input_unavailable_or_too_large");
             const safe = file.name.replace(/[^A-Za-z0-9 _.()-]/g, "_").slice(0, 100);
             staged.push({ name: `${staged.length + 1}-${safe}`, data: Buffer.from(data).toString("base64") });
           }
@@ -132,7 +145,9 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
               code: parameters.code, inputs: staged, ...(packages && { packages }), ...(name === shell.name && { language: "bash" as const }),
               ...(typeof output === "string" && { output }),
             }, signal);
-            const receipt = { ...result, inputs: staged.map(item => item.name),
+            const next = result.status !== "completed" ? sandboxRecovery[result.status]
+              : result.exitCode !== 0 ? "Review stderr, correct the script, and verify its exit status." : undefined;
+            const receipt = { ...result, inputs: staged.map(item => item.name), ...(next && { next }),
               ...(packages && result.status !== "package_install_failed" && { installedPackages: packages }) };
             const content = JSON.stringify(receipt);
             if (typeof output !== "string" || result.status !== "completed" || result.exitCode !== 0) return { content };
@@ -149,7 +164,7 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
               ...((name === calculate.name || parameters.delivery !== "conversation") && { intermediate: true }) } };
           } catch {
             signal.throwIfAborted();
-            return { content: JSON.stringify({ status: "sandbox_unavailable" }) };
+            return sandboxFailure("sandbox_unavailable");
           }
         },
       };

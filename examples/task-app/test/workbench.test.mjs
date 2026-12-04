@@ -369,7 +369,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
     const accepted = await route.fetch();
     assert.equal(accepted.ok(), true);
     acceptedRun = await accepted.json();
-    await route.abort();
+    await route.fulfill({ status: 201, json: { error: "private malformed response fixture" } });
   });
   async function sendWithoutOpeningResult() {
     await page.getByRole("button", { name: "+ New task", exact: true }).click();
@@ -385,7 +385,8 @@ test("task workbench and chat continue the same authorized Agent Core run across
   assert.equal((await sdk.listConversations(bot.id)).length, conversationsBefore + 1);
   await page.reload();
   await sendWithoutOpeningResult();
-  await page.getByText("Connection lost. Retry when back online.", { exact: true }).waitFor();
+  await page.getByText("Hyperbot returned an unreadable response.", { exact: false }).waitFor();
+  assert.equal(await page.getByText("private malformed response fixture").count(), 0);
   assert.equal(acceptedRun?.conversationId, createdConversation.id);
   await page.reload();
   await sendWithoutOpeningResult();
@@ -440,7 +441,7 @@ test("task workbench and chat continue the same authorized Agent Core run across
     await route.fulfill({ status: 503, json: { error: "computer_backend_unavailable" } });
   }, { times: 1 });
   await desktop.getByRole("button", { name: "Return computer" }).click();
-  await desktop.getByText("The desktop service is temporarily unavailable.", { exact: true }).waitFor();
+  await desktop.getByText("The desktop service is temporarily unavailable. Check that the desktop host is running.", { exact: true }).waitFor();
   assert.equal((await sdk.getRun(desktopRun.id)).state, "waiting_user");
   await page.route(`**/api/bots/${bot.id}/computer/lease`, async (route) => {
     assert.equal(route.request().method(), "DELETE");
@@ -486,8 +487,16 @@ test("task workbench and chat continue the same authorized Agent Core run across
   const occurrence = await sdk.runScheduleNow(schedule.id, randomUUID());
   assert.equal((await sdk.waitForRun(occurrence.runId, undefined, AbortSignal.timeout(8_000))).state, "failed");
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  const unknownRunError = "private legacy error fixture";
+  await page.route(`**/api/runs/${occurrence.runId}/summary`, async (route) => {
+    const response = await route.fetch();
+    const summary = await response.json();
+    await route.fulfill({ response, json: { ...summary, run: { ...summary.run, error: unknownRunError } } });
+  }, { times: 1 });
   await queue.getByRole("button", { name: /Retry an automation task/ }).click();
   await page.getByText("Complete", { exact: true }).waitFor();
+  await page.getByText("The task ended unexpectedly.", { exact: false }).waitFor();
+  assert.equal(await page.getByText(unknownRunError).count(), 0);
   await page.route(`**/api/runs/${occurrence.runId}/retry-automation`, async (route) => {
     const accepted = await route.fetch();
     assert(accepted.ok());

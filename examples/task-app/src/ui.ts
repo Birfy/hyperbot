@@ -2,8 +2,8 @@ import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Bo
   RunSummary } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview, uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
-import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, formValues, h, isDone, labels,
-  mergeRunPreview, notice, observeEvents, PendingSubmissions, request, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
+import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, errorMessage, formValues, h, isDone, labels,
+  mergeRunPreview, notice, noticeError, observeEvents, PendingSubmissions, readJson, request, segment, submitted, time, type EventFeed } from "@hyperbot/local-app/view";
 
 type Workspace = { user: LocalUser; features: string[]; bots: Bot[] };
 const connectionLabels = { connecting: "Connecting", connected: "Live updates", reconnecting: "Reconnecting…",
@@ -62,7 +62,7 @@ async function boot() {
   catch (error) {
     if (error instanceof ChatError && error.code === "sign_in_required") return signIn();
     root.innerHTML = `<main class="sign-in"><div class="login-card"><h1>Could not open the workbench</h1>
-      <p>${h(error instanceof Error ? error.message : error)}</p><button type="button" data-cmd="retry-boot">Retry</button></div></main>`;
+      <p>${h(errorMessage(error))}</p><button type="button" data-cmd="retry-boot">Retry</button></div></main>`;
     root.setAttribute("aria-busy", "false");
     return;
   }
@@ -86,7 +86,7 @@ async function boot() {
   root.setAttribute("aria-busy", "false");
   $<HTMLSelectElement>("#state-filter").onchange = () => {
     state = ($<HTMLSelectElement>("#state-filter").value || undefined) as RunState | undefined;
-    void refreshList().catch(notice);
+    void refreshList().catch(noticeError);
   };
   const activeWorkspace = workspace;
   const linkedTask = selectedFromHash();
@@ -95,7 +95,7 @@ async function boot() {
   const list = initialList.catch((error: unknown) => {
     if (workspace !== activeWorkspace || initialListSequence !== listSequence) return;
     markup($("#task-list"), "<p class=\"empty\">Could not load tasks.</p>");
-    notice(error);
+    noticeError(error);
   });
   if (linkedTask) await select(linkedTask, false);
   await list;
@@ -238,7 +238,7 @@ async function select(id: string, updateHistory = true) {
   catch (error) {
     if (selection === current) {
       $("#task-detail").innerHTML = `<div class="empty detail-empty"><h2>Could not open task</h2>
-        <p>${h(error instanceof Error ? error.message : error)}</p>
+        <p>${h(errorMessage(error))}</p>
         <button type="button" data-cmd="retry-detail">Reload task details</button></div>`;
     }
     return;
@@ -288,7 +288,7 @@ async function refreshDeliveryStatus(current: Selection) {
   const sequence = ++current.deliverySequence;
   const signal = AbortSignal.timeout(8_000);
   const snapshots = await Promise.allSettled(targets.map(async (id) =>
-    (await request(`${pathOf(id)}/deliveries`, { signal })).json() as Promise<ResultDelivery[]>));
+    readJson<ResultDelivery[]>(await request(`${pathOf(id)}/deliveries`, { signal }), signal)));
   if (selection !== current || targets !== current.deliveryTargets || sequence !== current.deliverySequence) return;
   current.deliveries = snapshots.flatMap((snapshot, index) =>
     snapshot.status === "fulfilled" ? snapshot.value.filter(({ artifactId }) => index === 0 || artifactId === null) : []);
@@ -370,7 +370,7 @@ function scheduleDetailRefresh(current: Selection) {
   current.reload = setTimeout(() => {
     current.reload = undefined;
     void refreshDetail(current).catch((error: unknown) => {
-      if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) notice(error);
+      if (selection === current && (!(error instanceof ChatError) || error.code !== "network_offline")) noticeError(error);
     });
   }, 55);
 }
@@ -492,7 +492,7 @@ function newTask(botId = "", initialFile?: Artifact) {
       if (serial !== lookup) return;
       conversations.innerHTML = without + choiceOptions(items.map((item, index) =>
         ({ id: item.id, name: `Conversation ${items.length - index}` }))) + '<option value="new">New conversation</option>';
-    } catch (error) { if (serial === lookup) notice(error); }
+    } catch (error) { if (serial === lookup) noticeError(error); }
     finally { if (serial === lookup) conversations.disabled = false; }
   }
   bots.onchange = () => void loadConversations();
@@ -516,6 +516,7 @@ function newTask(botId = "", initialFile?: Artifact) {
       const run = await api<Run>("/api/runs", { botId: bot, input, key: pending.key,
         conversationId: target === "new" ? pending.conversationId : target || undefined,
         artifactIds });
+      if (typeof run.id !== "string" || !run.id) throw new ChatError(502, "invalid_response");
       pendingTasks.complete(pending);
       dialog.close();
       state = undefined;
@@ -558,8 +559,9 @@ function openInbox() {
         if (status === "unavailable") feed = undefined;
         if (reconnected) void refresh();
       });
-    } catch {
-      if (active() && request === generation) markup(content, '<p role="status">Could not load pending requests.</p><button type="button" data-inbox-retry>Retry</button>');
+    } catch (error) {
+      if (active() && request === generation) markup(content,
+        `<p role="status">Could not load pending requests. ${h(errorMessage(error))}</p><button type="button" data-inbox-retry>Retry</button>`);
     }
   }
   content.onclick = (event) => {
@@ -643,12 +645,12 @@ async function perform(button: HTMLButtonElement) {
     }
     case "publish":
       try { await api(`/api/artifacts/${segment(id)}/publish`, {}); }
-      finally { if (current && selection === current) await refreshDetail(current); }
+      finally { if (current && selection === current) await refreshDetail(current).catch(noticeError); }
       break;
     case "desktop":
       return openDesktop({ botId: id, name: button.dataset.name ?? "Bot", runId: button.dataset.run || undefined,
         actionId: button.dataset.action || undefined, expectedAttempt: button.dataset.attempt ? Number(button.dataset.attempt) : undefined,
-      }, () => { if (current) void refreshDetail(current).catch(notice); });
+      }, () => { if (current) void refreshDetail(current).catch(noticeError); });
   }
 }
 
@@ -656,7 +658,7 @@ document.addEventListener("click", (event) => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cmd]") : null;
   if (!button || button.disabled) return;
   button.disabled = button.dataset.cmd !== "preview-artifact";
-  void perform(button).catch(notice).finally(() => { button.disabled = false; });
+  void perform(button).catch(noticeError).finally(() => { button.disabled = false; });
 });
 document.addEventListener("submit", (event) => {
   if (!(event.target instanceof HTMLFormElement) || !event.target.matches(".answer-form")) return;
