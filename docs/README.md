@@ -1,19 +1,34 @@
 # Hyperbot documentation
 
-| I want to… | Start here |
-| --- | --- |
-| 用中文从头启动个人 Bot、接工具或群聊 | [中文上手指南](quickstart.zh-CN.md) |
-| 查阅 SDK 鉴权、完整调用流程和每个方法签名 | [SDK 详细说明](sdk.zh-CN.md) · [方法索引](sdk-reference.md) |
-| Build and verify a conversation from an external Node app | [First SDK application](sdk-first-app.md) |
-| Install a versioned server, SDK or plugin archive | [v0.0.1 release guide](releases/v0.0.1.md) |
-| Run a personal bot, Chat, or the Workbench | [Getting started](getting-started.md) |
-| Understand API, worker, and storage responsibilities | [Architecture](architecture.md) |
-| Follow the plugin architecture migration | [Development goal](development-goal.md) |
-| Integrate an application or use the TypeScript SDK | [API and SDK](api.md) |
-| Diagnose request, task, and delivery failures | [Errors and recovery](errors.md) |
-| Set up triggers, deliveries, or connected apps | [Automation and integrations](automation.md) |
-| Give bots persistent browsers or Linux desktops | [Bot computers](computers.md) |
-| Implement a custom tool, policy, retriever, or storage adapter | [Server extensions](extensions.md) |
-| Deploy, monitor, back up, or validate a release | [Operations](operations.md) |
+Hyperbot is a headless platform for applications that need persistent Bots. A TypeScript host manages identity, conversations, files and delivery. A Python Worker runs openJiuwen Agent Core. The Chat and Task Workbench apps use the same public interfaces as an external SDK client.
 
-The [repository README](../README.md) contains the quickstart and recorded demo.
+## Start here
+
+| If you are… | Follow this path | First verifiable result |
+| --- | --- | --- |
+| Trying Hyperbot locally | [Run your first Bot](quickstart.md) → [configure Chat](getting-started.md#browser-applications) | A reply in your private conversation |
+| Building an application | [First SDK application](sdk-first-app.md) → [SDK guide](sdk-guide.md) → [method reference](sdk-reference.md) | A saved reply that your application can retrieve after reconnecting |
+| Adding a capability | [Architecture and package ownership](architecture.md) → [extension guide](extensions.md) | A tool or replacement provider active in a selected profile |
+| Operating a deployment | [Install v0.0.1](releases/v0.0.1.md) → [deployment and recovery](operations.md) | A verified archive, a healthy Worker and a recoverable database |
+| Contributing a change | [Development conventions](../AGENTS.md) → [acceptance tests](browser-acceptance.md) | A change exercised through its public entry point |
+
+## Understand the runtime
+
+Read [Core concepts](concepts.md) for the relationship between a Bot, a conversation, a run, an attempt and a delivered result. The [architecture](architecture.md) describes the runtime, individual packages, profiles and embedding. The [development goal](development-goal.md) records architectural direction.
+
+## Integrate a capability
+
+| Capability | Guide | Reference |
+| --- | --- | --- |
+| Bot instructions, memory and context | [Configure a Bot and inspect its run](sdk-guide.md#bot-instructions-and-model-selection) | [SDK methods](sdk-reference.md) |
+| Files, images and editable presentations | [Upload and deliver files](sdk-guide.md#files-and-delivery) | [PowerPoint plugin](extensions.md#powerpoint-file-generation) |
+| Group members, mentions and Bot handoff | [Group routing](api.md#groups-and-handoffs) | [HTTP API and SDK](api.md) |
+| Search, connectors and scheduled work | [Web search](extensions.md#web-search) · [Composio, webhooks and schedules](automation.md) | [Setup and credentials](getting-started.md) |
+| Code execution and desktop control | [Offline Sandbox](sandbox.md) · [persistent Bot computers](computers.md) | [Desktop export errors](errors.md#desktop-file-export) |
+| Host-owned history or tools | [Trusted host execution](api.md#trusted-host-execution) | [Standalone host example](../examples/trusted-host/README.md) |
+
+## Verify and operate
+
+Use [Errors and recovery](errors.md) for a failed request, run or delivery. Use [Operations](operations.md) for backup, restore, upgrades and release evidence. [Browser and SDK acceptance](browser-acceptance.md) describes the available suites, commands and recordings. The [advanced scenario catalog](advanced-browser-benchmark.md) defines product acceptance criteria. The [official GAIA evaluation](benchmarks/gaia-2023/README.md) documents a separate 165-question benchmark and its scoring method.
+
+Release-specific installation commands and compatibility notes live in the [v0.0.1 release guide](releases/v0.0.1.md). When deploying a tagged release, read the documentation at that tag.

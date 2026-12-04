@@ -34,3 +34,9 @@ Use Node.js 24, the pnpm version pinned in `package.json`, and Python 3.12. Foll
 | Docker Sandbox, desktop or external integration | Use the matching system test and its setup in the [CI workflows](.github/workflows). Cover the externally visible outcome, such as a file downloaded from the original chat or a run resumed after approval. |
 
 For a bug fix, add a regression case at the first public boundary that exposes the failure when existing tests miss it. Keep PR checks reproducible with fixtures. Use the trusted live workflows for provider acceptance and Nightly for the official 165-question GAIA run. Constrain answer format in the prompt and score the delivered reply. Report first-pass scores separately from retries and infrastructure failures. Keep credentials, private fixtures, and raw live-provider or evaluation traces out of commits and public logs.
+
+## Maintaining documentation
+
+Write repository documentation in English. Use the root README for orientation and the [documentation home](docs/README.md) for navigation. Keep first-run tutorials focused on a verifiable outcome. Put task-specific procedures in guides, package responsibilities in the architecture document, public signatures in the SDK reference, and version-specific installation or compatibility information in release notes. Link to the authoritative page when several workflows share a concept.
+
+When a public interface changes, update the usage guide and rebuild the SDK before running `pnpm docs:sdk`. The external-client tutorial runs against the packaged server and SDK in release acceptance. Preserve scenario IDs, fixture conditions and expected outcomes when editing the acceptance catalog. Document which checks used a fixture, an external service or a real desktop, and identify any skipped coverage.

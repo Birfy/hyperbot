@@ -46,7 +46,7 @@ HYPERBOT_BROWSER_RECORDINGS=test-results/chat/recorded pnpm test:chat
 
 Each numbered case has a `browser.webm` and `result.json`, plus a screenshot on failure. Set `HYPERBOT_BROWSER_CASE='^65-'` to repeat an individual numbered case. The reference Chat and Linux desktop CI jobs publish their recordings as artifacts.
 
-Pull request CI and the nightly `Hyperbot trusted integration` workflow both run the full reference Chat and Task browser suites. Chat and Task report independently so a Chat failure still produces Task results. Find each suite's JUnit counts and elapsed time under **E2E → E2E 最近执行与耗时** and use the trigger column to find Nightly runs. Live-provider browser scenarios have their own reports.
+Pull request CI and the nightly `Hyperbot trusted integration` workflow both run the full reference Chat and Task browser suites. Chat and Task report independently so a Chat failure still produces Task results. Find each suite's JUnit counts and elapsed time under **E2E → recent runs and durations** and use the trigger column to find Nightly runs. Live-provider browser scenarios have their own reports.
 
 ## GAIA-inspired browser workflows
 
@@ -126,7 +126,7 @@ The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the
 
 Install Playwright Chromium and the Python Worker dependencies, then run `pnpm build` and `pnpm build:chat`. Run the SDK and Chat E2E cases with `node --test apps/chat/test/advanced-sdk.e2e.mjs apps/chat/test/advanced-runtime.e2e.mjs apps/chat/test/advanced-native.e2e.mjs tests/handoff.test.mjs tests/bot-profiles.test.mjs`. With the Linux desktop image available, run HX-55 with `node --test --test-name-pattern='^HX-55 ' tests/live/desktops.test.mjs`.
 
-Nightly uploads JUnit and elapsed time as `advanced-sdk-e2e-results` and `desktop-e2e-results`, shown under **E2E → E2E 最近执行与耗时**. Chromium recordings are uploaded with the corresponding evidence. Live Bot fundamentals and official GAIA publish separate results.
+Nightly uploads JUnit and elapsed time as `advanced-sdk-e2e-results` and `desktop-e2e-results`, shown under **E2E → recent runs and durations**. Chromium recordings are uploaded with the corresponding evidence. Live Bot fundamentals and official GAIA publish separate results.
 
 ## Advanced product E2E
 
@@ -134,8 +134,8 @@ The [advanced case catalog](advanced-browser-benchmark.md) defines HX-01 through
 
 | Dashboard suite | Entries | Checks |
 | --- | --- | --- |
-| 高阶产品 E2E | HX-01–HX-08, HX-13–HX-23, HX-25–HX-32, HX-36–HX-48 | Public SDK and Chat flows, native Worker checkpoints, approval and connector receipts, editable Office files, rendered PDFs, and recalculated workbooks |
-| 高阶 Linux 桌面 E2E | HX-09–HX-12, HX-24, HX-33–HX-35 | Isolated Linux Chromium, real desktop downloads and handback, cross-desktop file hashes, capacity, and expired operator leases |
+| Advanced product E2E | HX-01–HX-08, HX-13–HX-23, HX-25–HX-32, HX-36–HX-48 | Public SDK and Chat flows, native Worker checkpoints, approval and connector receipts, editable Office files, rendered PDFs, and recalculated workbooks |
+| Advanced Linux desktop E2E | HX-09–HX-12, HX-24, HX-33–HX-35 | Isolated Linux Chromium, real desktop downloads and handback, cross-desktop file hashes, capacity, and expired operator leases |
 
 Install Node, Playwright Chromium, the Python Worker dependencies and the packages in `tests/support/nightly-office-requirements.txt`. Build the server and Chat with `pnpm build` and `pnpm build:chat`. Set `HYPERBOT_TEST_PYTHON` to the Python interpreter and install headless LibreOffice Writer, Calc, and Impress for document checks.
 
@@ -147,7 +147,7 @@ docker build -t hyperbot-desktop:test apps/computer-image
 node --test tests/live/advanced-desktops.test.mjs
 ```
 
-Nightly publishes separate JUnit, elapsed time, and Chromium recordings for each suite. The Dashboard lists the reports under **E2E → E2E 最近执行与耗时**. Model and external service fixtures exercise deterministic responses and faults through the real application. The trusted live workflow uses the official DeepSeek API when configured.
+Nightly publishes separate JUnit, elapsed time, and Chromium recordings for each suite. The Dashboard lists the reports under **E2E → recent runs and durations**. Model and external service fixtures exercise deterministic responses and faults through the real application. The trusted live workflow uses the official DeepSeek API when configured.
 
 ## Bot fundamentals with a live model
 

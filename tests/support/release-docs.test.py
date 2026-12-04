@@ -24,11 +24,26 @@ class DistributionDocs(unittest.TestCase):
             self.assertIn(f"(../packages/{file.parent.name})", architecture, file)
 
     def test_local_document_links_resolve(self):
-        for file in [ROOT / "README.md", *ROOT.glob("docs/**/*.md"), ROOT / "examples/trusted-host/README.md"]:
+        files = [ROOT / "AGENTS.md", ROOT / "README.md", *ROOT.glob("docs/**/*.md"), ROOT / "examples/trusted-host/README.md"]
+        version = json.loads((ROOT / "package.json").read_text())["version"]
+        release_prefix = f"https://github.com/Birfy/hyperbot/blob/v{version}/"
+        for file in files:
             for link in re.findall(r"\[[^\]]*\]\(([^ )]+)\)", file.read_text()):
-                path = link.partition("#")[0].partition("?")[0]
-                if path and not re.match(r"^\w+:", path):
-                    self.assertTrue((file.parent / path).exists(), f"{file.relative_to(ROOT)} links to {link}")
+                base = file.parent
+                if link.startswith(release_prefix):
+                    link = link.removeprefix(release_prefix)
+                    base = ROOT
+                elif re.match(r"^\w+:", link):
+                    continue
+                path, _, fragment = link.partition("#")
+                path = path.partition("?")[0]
+                target = base / path if path else file
+                reference = f"{file.relative_to(ROOT)} links to {link}"
+                self.assertTrue(target.exists(), reference)
+                if fragment and target.suffix == ".md":
+                    headings = re.findall(r"^#{1,6} (.+)$", target.read_text(), re.MULTILINE)
+                    anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+                    self.assertIn(fragment, anchors, reference)
 
 
 if __name__ == "__main__":

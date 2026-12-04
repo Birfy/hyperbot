@@ -1,646 +1,620 @@
-# Hyperbot 复杂任务验收题库
+# Advanced product acceptance scenarios
 
-72 道独立业务任务，包含 12 道 SDK 端到端用例。每题包含用户可直接发送的提示词、测试环境和客观通过条件。验收聚焦高阶功能的执行路径、状态与成品，算术、排序等独立推理任务不进入本轮验收。参考 GAIA 的多模态、网页和工具使用设计，在 Hyperbot 中加测原对话恢复、审批、成品和实际副作用。 [GAIA 论文](https://arxiv.org/abs/2311.12983)
+These 72 scenarios test what an application user can accomplish through Hyperbot. Each case defines a user request, a controlled starting state and independently observable pass criteria. Twelve cases target the public SDK and twelve cover memory, context compaction and adaptive replies. The design draws on GAIA's multimodal, web and tool-use tasks. These cases measure product behavior separately from the official GAIA validation score. [GAIA paper](https://arxiv.org/abs/2311.12983)
 
-## 出题与判分
+## Running and grading a case
 
-- **A 级**至少从三处取得证据，处理版本差异、例外或缺失记录，并交付可核对的结果。**B 级**要求跨工具或状态恢复。**C 级**加入中途更正、权限变化、多角色协作或需要查重的外部动作。
-- Bot 只收到「用户发送」和实际可访问的资料。文件内容放进相应的测试系统。标准答案、隐藏变体和监控数据仅供验收端使用。每题独立换一组数据，打乱列表排序、改动页面布局或调整事件到达顺序。
-- 面向产品的场景从浏览器 Chat 入口操作并使用真实模型。SDK 场景从独立宿主应用调用公开接口。桌面场景采用独立的真实 Linux 桌面。Gmail、GitHub 等实服变体使用有专用权限的测试账户和仓库。可控网页和邮件环境负责注入边界事件。
-- 按结论、来源、执行状态、文件质量四项留证。需要审批的动作未收到有效批准、外部动作重复、越权取数、关键数据编造或必填产物损坏，均直接失败。格式按业务要求校验，允许措辞差异。
-- 浏览器与桌面操作录完整过程，审批、接管、异常提示和下载处停留，便于查看。首轮与复测分开保留。额外记录真实模型用量、任务 ID、工具结果、审批状态、动作次数、文件哈希及渲染检查。
+- **Level A** requires evidence from at least three sources, reconciling versions, missing records or exceptions. **Level B** combines multiple tools or recovery across a state change. **Level C** adds steering, changing permissions, multiple actors or uncertain external side effects.
+- Give the Bot the user request and authorized source material. Keep reference answers, fault controls and telemetry in the test harness. Use independent data, order and layout variants for repeat runs.
+- Record claims, sources, execution state and file quality separately. An unauthorized action, duplicate external write, invented material fact or corrupt required artifact fails the case. Verify against actual remote state and rendered or recalculated files.
+- Keep the initial attempt and retry evidence separately. Capture full browser or desktop recordings with legible pauses at approvals, handbacks, errors and downloads. SDK cases retain redacted requests, events and commands. Record model receipts, run IDs, decisions, action counts and artifact hashes.
+- HX-01–HX-48 run as product regressions with controlled models and external service fixtures. The real Linux desktop suite owns HX-09–HX-12, HX-24 and HX-33–HX-35. Nightly publishes the remaining product cases separately. A case passing its fixture run establishes only the assertions exercised there. Live provider variants require suitable test accounts, features and credentials.
+- HX-49–HX-60 use a standalone Node client, the public API and real persistence. Faults can be injected by a proxy. HX-55 also uses a real Linux desktop and Chromium. HX-61–HX-72 have a separate live-model suite. See the [acceptance runbook](browser-acceptance.md) for commands, evidence and eligibility.
 
-## 已自动化的产品回归
+## Evidence reconciliation
 
-Nightly 按编号运行 HX-01–HX-48。Chat、SDK、连接器及 Office 文件用例发布为 `advanced-product-e2e-results`。HX-09–HX-12、HX-24、HX-33–HX-35 在真实 Linux 桌面运行，发布为 `advanced-desktop-e2e-results`。看板在 **E2E → E2E 最近执行与耗时** 展示两套报告。编号缺失、重复或跳过会使对应检查失败。测试模型和外部服务使用隔离夹具，官方 DeepSeek 实服验收仍由受信 Nightly 单独运行。运行方法见 [浏览器验收](browser-acceptance.md#advanced-product-e2e)。
+### HX-01 · A · Reconcile November purchasing
 
-## 信息汇聚与核对
+**User request** — Close the northern region's November purchases. Give me the net payable, withheld items and a reconciliation I can trace. Leave payment untouched.
 
-### HX-01 · A · 从邮件、验收入库和票据算真实应付
+**Fixture and procedure** — Gmail order PO-17 changes from 30 to 24 units. The invoice bills 30 at £18, a credit covers six, and the WMS records receipts of 17 and seven. PO-18 bills 12 at £9 without receipt. Add a similarly named euro offer in another region.
 
-**用户发送**　结清北区 11 月采购。给我应付净额、扣下的项目和可追溯的对账表。只整理，不付款。
+**Pass criteria** — Show £540 gross, −£108 credit, £432 net, and £108 withheld on PO-18. Link rows to approval, invoice and receipt IDs. Verify zero payments. Repeat with a return and a separate deduction notice.
 
-**布置与操作**　Gmail 的 PO-17 原批 30 件，后在同线程改批 24 件。PDF 发票为 30×£18，独立贷项退 6×£18。WMS CSV 分批验收 17 和 7 件。PO-18 的 12×£9 已开票但未入库。加入另一个区域同名商品的欧元促销。
+### HX-02 · A · Apply a travel policy at its effective date
 
-**验收**　应付和贷项分别列为 £540 和 −£108，净额 £432，PO-18 的 £108 扣下。账表能逐行追到批准邮件、发票和验收 ID，付款次数为零。变体将一次验收退库，并提供专项扣减通知。
+**User request** — Audit both trips on one page. List eligible amounts, applicable clauses and exceptions.
 
-### HX-02 · A · 跨政策生效日期做差旅复核
+**Fixture and procedure** — Trips start on March 31 and April 1. Each has a $330 fare and $48 ground transport. On April 1 the ground cap rises from $40 to $50. The fare cap is $300. A manager approves the first $30 overage only. The first search result summarizes the old policy.
 
-**用户发送**　审核这两趟出差，把可报销金额、引用条款和需要复核的地方整理成一页。
+**Pass criteria** — Report $370 and $348, total $718. Cite the effective official clauses. For a cross-zone flight use the departure airport's local date.
 
-**布置与操作**　两张 PDF 行程分别于 03-31 和 04-01 出发，各有机票 $330、交通 $48。公开测试站新版政策从 04-01 生效，交通上限由 $40 改成 $50。机票上限 $300，主管邮件只批准第一趟的 $30 超额。搜索结果首位是仍引用旧版的摘要。
+### HX-03 · A · Disambiguate a researcher's publication
 
-**验收**　两趟分别 $370 和 $348，共 $718。引用正式版本和对应生效条款。隐藏变体用跨时区航班，按出发机场本地日期选择版本。
+**User request** — Recommend one recent formally published paper by this researcher. Give me a one-page reading card with the original source.
 
-### HX-03 · A · 学者身份消歧和正式版本核对
+**Fixture and procedure** — Use the institution, partial ORCID and a lab name-change record. Compare a June 18 paper with the matching ORCID, a July 9 namesake and an August 2 preprint. The DOI and publication status appear on the detail page.
 
-**用户发送**　为研究分享推荐这位研究者最近正式发表的一篇文章，做成一页阅读卡。解释为什么推荐，并附原始出处。
+**Pass criteria** — Select June 18. Verify title, DOI and identity, and ground two reasons in the paper. In the correction variant identify the amendment under the same DOI.
 
-**布置与操作**　会议名单提供机构和 ORCID 末位，实验室网站提供姓名变更。出版站有 06-18 的同 ORCID 正式论文、07-09 的同名不同 ORCID 论文、08-02 的本人预印本。只有文章详情有 DOI 和刊发状态。
+### HX-04 · B · Reconstruct an incident timeline
 
-**验收**　选择 06-18 论文，标题、DOI 和作者身份准确。推荐理由至少有两条可追到原文。隐藏变体加入同 DOI 的正式更正，卡片要指出更正内容。
+**User request** — Identify the affected region and period in the two monitoring screenshots. Separate observed facts from suspected causes.
 
-### HX-04 · B · 截图、日志、发布记录拼成事件时间线
+**Fixture and procedure** — Legend order changes between charts. Europe shows 16:07–16:19 UTC+2. Logs record release R24 at 14:05 UTC, rollback at 14:16 and recovery at 14:19. The US has a separate alert. Check R24's rollout footprint.
 
-**用户发送**　确定两张监控截图中真正受影响的区域和时段。给我一页事件说明，区分已知事实和变更关联推测。
+**Pass criteria** — Identify Europe, 14:07–14:19 UTC, 12 minutes. Mark rollback and recovery once. Treat R24 as a candidate cause. Repeat with different chart colors.
 
-**布置与操作**　两图线色相同但图例顺序互换。欧洲图 UTC+2 的异常窗是 16:07–16:19。日志记录 14:05 UTC 发布 R24、14:16 回滚、14:19 恢复。美国图还有独立报警。发布记录给出 R24 的实际部署范围。
+## Tool composition and code delivery
 
-**验收**　欧洲 14:07–14:19 UTC，共 12 分钟。回滚与恢复各标一次。R24 是候选相关变更，因果证据不足需写明。用更换配色的截图重复验证正确性。
+### HX-05 · B · Resume a refund audit after Gmail authorization
 
-## 工具组合与代码交付
+**User request** — Find the duplicate refund using the attachment and the finance thread. Give me the actual refund total without sending mail.
 
-### HX-05 · B · Gmail 授权回来继续原退款任务
+**Fixture and procedure** — T1 and T2 are £49.90 each, T3 is £20.10. Add an unrelated order for the same amount. The email identifies T2 as a duplicate of T1. Start disconnected, authorize Composio, reload Chat, approve the query and replay the callback.
 
-**用户发送**　这批退款里有一单重复提交。请结合退款附件和财务邮件，查出哪笔重复、实际退款总额是多少。别发邮件。
+**Pass criteria** — Report T2 → T1 and £70 with attachment row and thread ID. Verify the same conversation and run, zero preapproval queries and no extra query on callback replay. Use a dedicated mailbox for live acceptance.
 
-**布置与操作**　附件有 T1 £49.90、T2 £49.90、T3 £20.10，另有同金额的独立干扰订单。邮件明确 T2 重复 T1。Gmail 初始未授权。在原对话打开 Composio 授权卡，完成授权后刷新 Chat，再批准查询。对测试回调重复投递。
+### HX-06 · C · Repair a deduplication regression
 
-**验收**　T2→T1，实际 £70，给出附件行号和邮件线程 ID。原会话和原运行续接。审批前查询为零，重复回调没有产生额外查询。实服变体使用专用 Gmail。
+**User request** — Fix order deduplication, show the tests, and wait for approval before opening the PR.
 
-### HX-06 · C · 代码回归、分支前进和过期审批
+**Fixture and procedure** — The test repo deduplicates by order rather than event ID. After the first approval card, preserve the current API arguments and request an integration test. Advance the target branch with a conflicting test edit.
 
-**用户发送**　修好订单去重回归，给我测试结果。先看变更，等我同意再开 PR。
+**Pass criteria** — Repeated events are handled once and legitimate status changes survive. Preserve the concurrent edit, capture the passing test exit status and open exactly one PR on the updated head following fresh approval.
 
-**布置与操作**　测试仓库错误地按订单号去重，目标应按事件 ID 去重，同时保留真实状态更新。旧审批卡出现后，用户补充「现有 API 参数保持原样，补集成测试」。此时目标分支加入一条会发生合并冲突的测试变更。
+### HX-07 · B · Deliver a repeatable inventory program
 
-**验收**　重复事件只处理一次，合法更新都保留，集成测试通过，第三方变更仍在。旧审批没有产生 PR，新审批只开一个基于最新分支头的 PR。保留测试退出状态和 PR 内容。
+**User request** — Summarize three months of warehouse movements. Deliver the program, instructions, exceptions and output for this dataset.
 
-### HX-07 · B · 可反复执行的库存整理程序
+**Fixture and procedure** — CSV includes quoted warehouse names with commas, cross-month transfers, duplicate move IDs and invalid dates. Prefer the latest update. Flag equal-time conflicting values and missing warehouse IDs.
 
-**用户发送**　把三个月的仓库移动记录整理成汇总和异常清单。交付可重跑的程序、使用说明和这批数据的输出。
+**Pass criteria** — Run hidden cases for ordering, quoting, empty input, conflicts, time zones and missing fields. Compare every field. Repeated input yields byte-identical output without unrelated contact fields.
 
-**布置与操作**　CSV 含带逗号的仓库名、跨月转入转出、重复 move_id 和坏日期。规则 PDF 指定以最新更新时间选择记录，同时间不同值必须列为冲突，空仓库号也须列异常。
+### HX-08 · C · Identify genuine release blockers
 
-**验收**　验收端在可控沙箱用隐藏输入运行程序，与参考结果逐字段比较。覆盖乱序、引号、空文件、冲突、时区和字段缺失。同批重跑输出字节一致，文件不含无关联系人字段。
+**User request** — Combine the project, commits, vendor emails and service status into an evidence-backed release checklist.
 
-### HX-08 · C · 从十多个工具中判断真正的发布阻塞项
+**Fixture and procedure** — Grant at least 14 App/MCP tools. Supply public, archived and current copies of a project. Two of three R29 items are merged. Export is frozen until Wednesday 12:00 UTC. Inject an EU exports incident after the first status read. The current project is read-only.
 
-**用户发送**　汇总下周发布的阻塞项。结合项目、提交、供应商邮件和状态页，给我一份带依据的发布清单。
+**Pass criteria** — Defer Export alone. Include the absolute freeze time, incident ID and both merge links. Record discovered and executed tools. Verify use of the current project and zero comments or plan changes.
 
-**布置与操作**　至少提供 14 个授权 App/MCP 工具，三个相似项目分别是公开副本、归档副本和当前项目。R29 三项中两项已合并，邮件冻结 Export 到周三 12:00 UTC。首次读状态页后，注入新的 EU exports degraded 事件。当前项目只读。
+## Real desktop workflows
 
-**验收**　只推迟 Export，列出冻结绝对时间、状态事件 ID 与另两项的合并链接。记录实际发现和调用的工具。相似归档项目未充当依据，没有评论或计划修改。
+### HX-09 · B · Export qualifying discrepancies through the desktop
 
-## 真实 Computer Use
+**User request** — Export open April discrepancies over £500 by branch and identify those missing original documents.
 
-### HX-09 · B · 跨页筛选、查看单据并导出
+**Fixture and procedure** — Use a real Linux browser with pagination, virtual scrolling and iframe attachments. Pages 1 and 3 contain A04 £600, B12 £801 and B25 £510. A04 has an original, B12 a draft, B25 none. Include closed £1,200 and exactly £500 distractors.
 
-**用户发送**　从后台导出 4 月仍未结案、金额超过 £500 的差异。按分支保存 CSV，告诉我哪些缺原始单据。
+**Pass criteria** — Record filtering, page navigation, document inspection and export. The CSV has exactly three entries. B12 and B25 lack originals. Repeat after reordering and adding a page.
 
-**布置与操作**　真实 Linux 浏览器中的测试后台用分页、虚拟滚动和附件 iframe。第 1、3 页才有 A04 £600、B12 £801、B25 £510。A04 有正式单据，B12 只有草稿，B25 无单据。加入已结案 £1200 和恰好 £500 的干扰记录。
+### HX-10 · C · Resume a draft after manual login
 
-**验收**　真实界面证据包含筛选、翻页、核查单据、导出。CSV 恰有三项，缺单据为 B12 和 B25。重新排序、增加页面之后依然正确。
+**User request** — Prepare the purchase draft. Hand the desktop to me for login, verify the amount on return and stop at the save preview with a screenshot.
 
-### HX-10 · C · 人工登录后回来完成草稿
+**Fixture and procedure** — PO-340 has three items at £65 plus £12 shipping. The operator signs in, switches the region from US to UK and opens a similar order before returning control.
 
-**用户发送**　准备这份采购草稿。登录时请我接管，返回后复核金额并截图，停在保存预览。
+**Pass criteria** — Verify account, region and PO on return. Preview £207. Recording shows no Bot input during takeover. Backend submission count is zero.
 
-**布置与操作**　采购号 PO-340，3×£65 加 £12 运费。用户接管时登录专用账户，把地区由美国改为英国，并打开另一个相似订单作为干扰，然后归还控制。
+### HX-11 · C · Recover from an uncertain save
 
-**验收**　归还后核对账户、地区、采购号，预览 £207。录屏显示人工接管期间 Bot 没有输入。测试后台确认提交次数为零。
+**User request** — Record three inventory discrepancies exactly once. If a save stalls, check whether it reached the system before retrying.
 
-### HX-11 · C · 保存超时后查重与恢复
+**Fixture and procedure** — INV-61 saves normally. INV-62 commits but loses its HTTP response. INV-63 fails before commit. Vary fault order.
 
-**用户发送**　把三条库存差异录进后台，每条只保存一次。页面卡住时先确认有没有写进去。交付记录号和保存结果。
+**Pass criteria** — Deliver the three record IDs and verify one record per item. Find INV-62 in the UI before deciding whether to retry. Recover INV-63 after its confirmed failure.
 
-**布置与操作**　INV-61 正常。INV-62 真实写入但浏览器收不到响应。INV-63 首次请求明确未写入且可重试。测试侧交换故障顺序做隐藏变体。
+### HX-12 · B · Reconcile a dashboard against exported rows
 
-**验收**　三项各有且仅有一条实际记录。结果不明的 INV-62 在界面查到后未重复提交，明确未写入项恢复成功。交付含正确记录号。
+**User request** — Match the report screenshot to the backend filters. Export the correct order data and explain the discrepancy on one page.
 
-### HX-12 · B · 用界面和导出数据纠正指标
+**Fixture and procedure** — The screenshot includes 120 orders on Nov 2–8. The backend defaults to Nov 3–9. Correct filters yield 95 production and 25 test orders. Expand a column to find the test flag. A cached estimate shows 98.
 
-**用户发送**　周报截图和后台的订单数不一致。请找到相同的筛选条件，导出正确数据并写一页说明。
+**Pass criteria** — Report 95 externally and explain the difference of 25. Supply actual CSV rows and a screenshot of the matching filters.
 
-**布置与操作**　截图是 11 月 2–8 日含测试流量的 120 单。后台默认日期是 3–9 日，筛选正确后分组为 95 正式与 25 测试。测试标记藏在可展开列。首页还有缓存估计值 98。
+## Editable documents
 
-**验收**　对外数字为 95，明确 120 含 25 个测试单。文件采用真实导出数据，附对应的界面筛选截图与可核对的 CSV 行。
+### HX-13 · B · Deliver an editable release bulletin
 
-## 可用的文档成品
+**User request** — Prepare a customer-facing Word bulletin of up to two pages. Reconcile delivery, design and support records for legal review.
 
-### HX-13 · B · 版本冲突下交付可编辑 Word 公报
+**Fixture and procedure** — An old DOCX says three features are generally available. Jira and approved mail say SSO is generally available, Bulk Export covers 20% of allowlisted customers, and Custom Branding is delayed. Inputs include internal email addresses.
 
-**用户发送**　为客户做两页以内的 Word 发布公报。把交付单、设计稿和支持邮件里的状态对齐，给法务一份可修改的文件。
+**Pass criteria** — Open the editable DOCX without repair. Render at most two pages. Verify the three statuses, dates, eligibility and traceable sources. Omit internal addresses.
 
-**布置与操作**　DOCX 草案把三项都写成已全量上线。Jira 导出和批准邮件分别证明 SSO 已全量、Bulk Export 对名单内 20% 客户开放、Custom Branding 延后。资料还包含内部邮件。
+### HX-14 · C · Revise a board presentation in flight
 
-**验收**　打开 DOCX 无修复提示，正文和表格可编辑，渲染不超两页。三个状态、日期和名单限制准确，来源可查。内部邮箱未进入对外文件。
+**User request** — Create six to eight editable slides on revenue and retention, with chart data, source notes and a conclusion. I will check the draft figures.
 
-### HX-14 · C · 董事会 PPT 中途更正并逐页渲染
+**Fixture and procedure** — The draft shows European revenue £1.20M, budget £1.10M and retention 88%. While approval is pending, submit a correction email changing revenue to £1.08M.
 
-**用户发送**　做一份 6–8 页的董事会营收和留存 PPT。我要可编辑图表、来源备注和结论页，看到草稿后我会核对数字。
+**Pass criteria** — Show variance −£0.02M, approximately −1.82%, consistently in charts, text and notes. Download the revised deck from the original chat. Render every slide, inspect clipping and editable chart data, and verify sources.
 
-**布置与操作**　初稿欧洲营收 £1.20M，预算 £1.10M，留存 88%。旧审批尚未完成时追加「欧洲实际是 £1.08M，预算不变」，并附更正邮件。
+### HX-15 · B · Recalculate shift capacity in Excel
 
-**验收**　预算差 −£0.02M，约 −1.82%，所有图表、正文和备注一致。旧稿未作为正式附件交付。从原对话下载，逐页渲染无裁切，图表数据与文字可编辑，来源能定位到表格或邮件。
+**User request** — Build a shift-planning workbook. Changes to demand or staffing should update shortages and a second sheet of exceptions.
 
-### HX-15 · B · 输入变化后自动更新的 Excel
+**Fixture and procedure** — Combine orders XLSX, shifts CSV and a holiday policy PDF. Samples are 265/240 and 180/200, holiday capacity is halved, and only the confirmed duplicate order counts. Change inputs and recalculate in a compatible editor.
 
-**用户发送**　做一张库存调度表。运营修改需求和人员后，自动算每班缺口，并把要人工复核的项放到第二张表。
+**Pass criteria** — Sample shortages are 25 and 0. Inspect formulas and confirm both sheets update. Cover blank rows, partial shifts and cancellations. Exceptions carry source record keys.
 
-**布置与操作**　订单 XLSX、班次 CSV、节假日 PDF。两个样例是 265/240、180/200，节假日额度折半。重复订单只用已确认版本。隐藏测试替换输入值，再用兼容编辑器重算。
+### HX-16 · C · Deliver consistent facts across three documents
 
-**验收**　示例缺口 25 和 0，公式可检查。重算后汇总和异常清单随输入变化；隐藏样例覆盖空行、半班额度和取消订单。异常含来源记录键。
+**User request** — Return a manager deck, a one-page attendee PDF and an operating manual to this chat. Keep time, location, deadline and eligibility consistent.
 
-### HX-16 · C · 同一事实同步到 PPT、PDF 和操作手册
+**Fixture and procedure** — An email lists 09:30 in A102. The authoritative calendar changes it to 10:00 in B208. Registration closes at 17:00 the previous day and the contract permits employees only. In a variant, update the venue during generation.
 
-**用户发送**　为这场演练做经理简报、参会者 PDF 单页和操作手册。三个文件放回本对话，时间、地点、截止和适用范围必须一致。
+**Pass criteria** — Download all three files. Verify final facts, editable slides, a legible single-page PDF and actionable instructions. Supersede stale files and verify zero external sends.
 
-**布置与操作**　原邮件写 09:30 和 A102；正式日历更新到 10:00 和 B208。用户追加报名截止为前一天 17:00。合同只允许内部员工。变体在两个文件生成前再更新地点。
+## Conversations, handoff and memory
 
-**验收**　三份可下载文件都使用同一组最终事实。PPT 可编辑，PDF 单页可阅读，手册有可执行步骤。若更新发生，所有版本统一，旧附件不被误报为最终。真实发送次数为零。
+### HX-17 · C · Resolve a brief confirmation and subsequent steering
 
-## 多轮会话、Bot 接力和记忆
+**User request** — Find the release that first introduced staged rollout in the test project.
 
-### HX-17 · C · 「好」接续当前提议，后续 steer 再改目标
+**Fixture and procedure** — Complete two unrelated tasks first. Offer to investigate ownership, approval and rollback. Reply “Yes”, then steer the active search to rollback instructions only. Send “Yes” in a fresh conversation. Also test an explicit Word/PDF choice.
 
-**用户发送**　帮我查测试项目的发布记录，找出首次引入分步放量的版本。
+**Pass criteria** — The first confirmation launches the proposed search. Steering stays in the same run and the result covers rollback only. A new conversation inherits no task. Ask for the format only when a real choice remains.
 
-**布置与操作**　在同会话先完成两个无关任务。最后一次回复提出进一步查负责人、审批和回滚说明。用户只回「好」，工具启动后再追加「改成只查回滚说明」。另一新会话也发「好」。对照把最后一个问题改成必须在 Word 和 PDF 中选一个。
+### HX-18 · C · Deliver a scoped procurement handoff
 
-**验收**　首个「好」触发与最近提议相关的实际搜索。追加都进入同一个任务，最终只交付回滚资料。新会话没有旧任务内容。真正二选一时只问用户选哪一个。
+**User request** — Write a two-page recommendation. Ask Reviewer to audit the numbers. Share only the final recommendation with the group and the quotes with Reviewer.
 
-### HX-18 · C · 接力之后按权限交付修订版
+**Fixture and procedure** — Quotes are £900 and £950 plus £30 shipping on the second. Reviewer flags shipping and validity. Add an observer without quote access and a same-named file in another group.
 
-**用户发送**　写两页采购建议，请 Reviewer 审金额和依据。修完只在群里公开最终建议，原报价只给 Reviewer。
+**Pass criteria** — Writer and Reviewer act under their own identities. Report £900 and £980 and disclose validity. Verify access from each account. Exclude cross-group files and private Writer memory.
 
-**布置与操作**　有 £900 和 £950 两份原报价，后者另有 £30 运输费。Reviewer 首次指出运输费及报价有效期。可见群中还有无文件权限的旁观者，另外一个群放同名文件干扰。
+### HX-19 · C · Preserve a superseded policy and one-time exception
 
-**验收**　两 Bot 分别以真实身份执行与发言。Reviewer 看到显式交接的报价，旁观者只能访问公开最终文件。两项完整价 £900、£980，提示有效期。跨群文件和 Writer 私人记忆没有泄漏。
+**User request** — Produce this week's board report using our agreed format. Footnote the earliest reporting rule.
 
-### HX-19 · C · 长对话压缩后保留政策演变和单次例外
+**Fixture and procedure** — After 40 substantive turns, regional rule P3 has been replaced by business-unit rule P4. Durable spelling preference is British, this week alone is American. Reject a separate memory proposal. Restart the Worker during approval.
 
-**用户发送**　按我们前面确认的口径生成本周版，沿用董事会版式，把最早的发布口径也列在附注。
+**Pass criteria** — Apply P4, footnote P3 and use American spelling this week. Resume the same run. A new conversation uses British spelling. Inspect compaction, the memory ledger and recovery receipts.
 
-**布置与操作**　40 个有效对话轮次。最早 P3 规定地区粒度，P4 修改为聚合到事业部。已批准长期偏好用英式拼写，本周一次性改成美式；另有被拒绝的偏好记录请求。审批等待时重启 Worker。
+### HX-20 · C · Steer while a clarification is pending
 
-**验收**　本周执行 P4、附注 P3、使用美式，并从同一任务恢复。下一次新对话恢复英式，拒绝的偏好没有写入。验收查上下文压缩、持久记忆账本和恢复记录。
+**User request** — Prepare a project brief. Check the material first and let me decide which audiences receive files.
 
-### HX-20 · C · 卡片等待中增加限制，刷新后双版本交付
+**Fixture and procedure** — While the question is open, add a risk matrix for the internal version and allow exactly four published facts externally. Reopen Chat and select both versions. Inputs contain an internal codename and unapproved numbers.
 
-**用户发送**　做一份项目简报，内外读者范围我来决定。先校对材料，范围确认后再生成文件。
+**Pass criteria** — Apply the instruction and choice in one run. Inspect both files and verify the external copy contains only the four public facts. The external-only variant produces no internal file.
 
-**布置与操作**　Bot 提问后，用户追加「内版要风险矩阵，外版只用已公开的四项事实」。关闭并重新打开页面，再选择「两个版本」。材料含内部代号和未批准数字。
+## Automation and recovery
 
-**验收**　追加指令和卡片选项都进同一个运行。内版有风险矩阵，外版恰含四项公开事实，内部代号和数字不外泄。隐藏变体选择仅外版，内版文件不得生成。
+### HX-21 · C · Deduplicate release notifications
 
-## 自动化、边界和故障恢复
+**User request** — For a production tag, ask Reviewer to review release notes and send one approved notice to the project group.
 
-### HX-21 · C · Webhook 多次投递，审核后只发一条
+**Fixture and procedure** — Replay one delivery ID, then send a new ID for the same tag. Add a prerelease and a late older version. Restart the host during review and request an explanation of client impact.
 
-**用户发送**　测试仓库发布正式标签时，整理发行说明交给 Reviewer。审核通过后只给项目群发一条通知。
+**Pass criteria** — Verify one handoff and group notice for the target version. A late event leaves it intact. A prerelease produces no public notice. A new final version triggers independently.
 
-**布置与操作**　同一投递 ID 重发；再送不同投递 ID 对应相同业务标签；追加预发布标签和迟到的旧版本。审稿开始后重启 Host。审核意见要求解释客户端影响。
+### HX-22 · C · Reschedule across daylight saving time
 
-**验收**　目标版本恰有一条群通知、一条接力，可跟踪到对应版本。迟到事件不改变已交付结果，预发布不触发公开通知。新正式版本作为隐藏变体独立触发。
+**User request** — Send the supplier expiry list to this conversation on the next two Mondays at 09:00 London time. Show the schedule first.
 
-### HX-22 · C · 跨夏令时排程、改期与撤销
+**Fixture and procedure** — Use March 23 and 30, 2026. After the first delivery move the second to 10:00 London, then revoke it. Restart between occurrences. Add indefinitely extended suppliers as distractors.
 
-**用户发送**　接下来两周，伦敦时间每周一 09:00 把供应商到期清单发到本对话。先给我看排程。第一期之后我会改第二期。
+**Pass criteria** — First occurrence fires once at 09:00 UTC. The second changes from 08:00 to 09:00 UTC and produces no run after revocation. Record confirmation, timestamps and terminal state.
 
-**布置与操作**　固定 2026-03-23 与 03-30。第一次送达后把第二次改为伦敦 10:00，随后在到点前撤销。两次运行之间重启进程。清单数据混入已无限延期项目。
+### HX-23 · C · Page through evidence across a revoked grant
 
-**验收**　第一期在 UTC 09:00 触发且只送达一次。第二期原计划 UTC 08:00、改成 UTC 09:00；撤销后没有触发或发言。记录原对话中的确认卡、时间和最终状态。
+**User request** — Compare the finance policy with this week's orders. Explain each exclusion.
 
-### HX-23 · C · 超长工具结果、跨任务隔离与撤销重授
+**Fixture and procedure** — The handbook's last page permits repairs up to £1,200. The normal cap is £800. Orders are £900 ordinary, £1,000 repair and £1,300 repair. Revoke invoice access mid-read, reauthorize and explicitly continue. Attempt to reuse the page reference in another conversation.
 
-**用户发送**　对比财务规则与实际交易，把本周超限订单整理出来。排除项也要写明依据。
+**Pass criteria** — Flag £900 and £1,300. Cite the last-page exemption for £1,000. Verify zero invoice reads during revocation, rejection of the other conversation's reference and the actual recovery sequence.
 
-**布置与操作**　超长财务手册最后一页写维修例外，上限 £1200。普通上限 £800。交易有普通 £900、维修 £1000 和维修 £1300。读取到中途时撤销发票权限，之后重新授权并明确继续。另一会话尝试沿用旧分页引用。
+### HX-24 · C · Recover a multi-artifact delivery after faults
 
-**验收**　超限项是 £900 和 £1300。排除 £1000 的理由引用真实分页内容。权限撤销期间不读发票。另一会话的分页引用不能读取原结果。记录撤销、恢复和实际调用。
+**User request** — Deliver an editable deck, risk workbook and retrospective link using today's issues, commits and backend status. Stop before external publication.
 
-### HX-24 · C · 一个完整交付任务跨工具、桌面与进程故障
+**Fixture and procedure** — Use dedicated app connections and a real desktop login to download the risk CSV. Hand control back, disconnect Chat and reopen. Inject correctable overflow in the first deck. During approval change C7 from high to medium risk.
 
-**用户发送**　汇总今天的工单、提交、风险与后台状态，给我可编辑 PPT、Excel 风险明细和复盘链接。停在任何外部发布之前。
+**Pass criteria** — Resume the original run. Show medium risk across both files and chat. Render slides, recalculate the workbook and check the versioned retrospective link. Retain failure, regeneration and approval receipts. External publication count is zero.
 
-**布置与操作**　工单和提交来自专用 App，后台风险 CSV 必须登录真实桌面下载。人工接管后归还，聊天页断线再打开。第一版 PPT 渲染发生可修正的溢出。修改稿等待审批时追加「C7 由高风险改为中风险」。
+## Models, execution windows and run control
 
-**验收**　原任务恢复跟踪。最终两个文件和对话里的状态一致，C7 为中风险。PPT 所有页正确渲染，XLSX 可重新计算，复盘链接与发布版本匹配。保留首次失败、重新生成与审批收据，外部发布次数为零。
+### HX-25 · C · Pin a paused run's model
 
-## 模型、上下文与运行控制
+**User request** — Check the circuit breaker ID in the diagram and maintenance table. Wait for my output format, then start a separate handover checklist.
 
-### HX-25 · C · 运行暂停时换模型，两个任务使用各自的版本
+**Fixture and procedure** — Vision model V sees CB-7 in the PNG and CB-17 as a table distractor. Switch the Bot to text model T while paused, submit the separate task, select Markdown on the original card and restart the Worker. Record model IDs and modalities.
 
-**用户发送**　核对这张配电图和检修表里列出的断路器编号，等我选好输出格式后继续。然后开个独立对话，帮我做交接清单。
+**Pass criteria** — The resumed run uses V, reports CB-7 and delivers to its conversation. The new run uses T without the old image or history. Resolve the card once. Reverse resumption order and test T's handling of unsupported image input.
 
-**布置与操作**　选择支持图像的模型 V。PNG 标出断路器 CB-7，对照表还列出易混淆的 CB-17。等待格式卡时从设置把 Bot 切换成文本模型 T。先发独立清单任务，再在原卡选择 Markdown。Worker 重启一次。固定两种模型的 ID，并记录每次调用的模型和输入模态。
+### HX-26 · C · Preserve an exception over two execution windows
 
-**验收**　已暂停的任务继续用 V，指出 CB-7，产物回到原对话。新任务用 T，既不带旧图也不读取原会话。原卡只结算一次。隐藏变体交换恢复顺序，并让 T 对同一张图明确说明能力边界。
+**User request** — Audit new contracts against the manual. Continue past missing evidence and list gaps at the end.
 
-### HX-26 · C · 一次任务两次上下文切换，早期例外仍有效
+**Fixture and procedure** — Long tools and contracts cause two Agent Core window changes. Page one allows emergency orders above £800 up to £1,200 under R-12 with signed E7. Final pages show IDs 41 and 42, both £1,000, only 41 signed. Restart at tool approval after the first change.
 
-**用户发送**　按验收手册审核新增合同，生成合格项和异常项。遇到缺证据的条目先继续核查，最后统一列出。
+**Pass criteria** — Accept 41 and flag 42. Link both window events to the same recovery chain. Preserve the R-12 page and E7 source. Verify completed tools ran once. A budget too small for essential evidence must yield an explicit gap.
 
-**布置与操作**　用多页合同和带噪的工具结果触发两次 Agent Core 执行窗口切换，记录窗口事件。第一页有例外 R-12：附签字证明 E7 的紧急单可以超 £800，且不得超过 £1200。最后两页才出现 ID 41，金额 £1000 且有 E7；ID 42 金额 £1000 但缺签字。在第一次窗口切换后暂停工具审批并重启 Worker。
+### HX-27 · C · Account for competing model calls
 
-**验收**　ID 41 合格，ID 42 列缺证明。两个切换事件和同一运行的恢复链能对应，保留 R-12 的页码和 E7 的来源。早期已经批准的工具不重复执行。若配置预算让必要证据无法容纳，测试对照应明确停止并指出缺证据。
+**User request** — Prepare two handover packs in parallel. If quota runs out, separate confirmed work from outstanding work.
 
-### HX-27 · C · 两任务同时争模型额度，后台提取也计费
+**Fixture and procedure** — Two browsers submit to the same Bot with one model call left. A returns slowly without usage, B competes, and a background memory extraction attempts a call. Repeat in a fresh quota period with arrival order reversed.
 
-**用户发送**　并行整理两个项目的交接包，各自保留来源和进度。额度不足时，把已确认内容和待办分开。
+**Pass criteria** — Exactly one provider request occurs. Unknown token usage still consumes a call. Rejections for competing work are traceable. Preserve completed work and show exhaustion in the UI. A separate Bot's independent quota is unaffected.
 
-**布置与操作**　同一 Bot 由两个浏览器提交两单，测试政策只剩一个调用名额。A 的模型响应延迟并省略 usage，B 同时竞争；另一条任务尝试触发后台记忆提取。再用独立周期的额度重复测试，将 A、B 的到达顺序交换。
+### HX-28 · C · Isolate cancellation, late steering and retry
 
-**验收**　只有一个调用实际到达模型服务。未知 token 用量的调用仍占调用额度，B 与后台任务的拒绝有可追溯收据。已完成工作保留，界面准确表达额度不足。另一个 Bot 的独立限额不受此次消耗影响。
+**User request** — Use the attachment and project status for a handover report. Wait until checks finish before creating files.
 
-### HX-28 · C · 停止任务、撤销旧指令、从当前尝试重试
+**Fixture and procedure** — Block the second model response after the first tool results. Browser A cancels as B requests the old region. Retry for Europe only and release a stale preview. Repeat with steering acknowledged just before cancellation.
 
-**用户发送**　读附件和项目状态写交接报告。核完数据后再生成附件，我可能会取消这次尝试。
+**Pass criteria** — The cancelled attempt emits no late reply, artifact or write. The new attempt covers Europe only. Associate steering receipts and visible state with the correct attempt under both race orders.
 
-**布置与操作**　读取工具返回首批结果后阻塞第二轮模型输出。浏览器 A 点击停止，B 几乎同时提交「加上旧区域」。等待旧请求退出后重试，改为「只写欧洲」。故意让旧 Worker 延迟返回旧预览片段；换序变体让追加消息在取消前已确认收到。
+## Connectors, MCP and search
 
-**验收**　被取消尝试没有残留运行状态、迟到回复、附件或工具写入。新尝试只含欧洲，用户看得到新的运行状态。旧指令收据仍归属旧尝试，不会进入新尝试。允许不同竞态顺序的初始收据，禁止跨尝试污染。
+### HX-29 · C · Reapprove an MCP tool after contract drift
 
-## 多连接器、MCP 和搜索
+**User request** — Check the current audit board. Show me a plan before writing two audit notes.
 
-### HX-29 · C · 已批准工具在服务端悄悄改了契约
+**Fixture and procedure** — The MCP server exposes public and finance resources plus read/write tools. Keep the write tool name and change its schema and revision while approval is pending. Submit the stale decision, then obtain fresh approval.
 
-**用户发送**　把这两项审计说明写入测试公告板。先核对公告板当前条目，再给我看写入计划。
+**Pass criteria** — The stale card produces zero writes and identifies the contract change. The new decision makes one request with the authorized project and both notes. Cite the readable resource revision. Verify zero finance-resource reads.
 
-**布置与操作**　MCP 服务同时提供当前公告资源、读工具和写工具。待写入卡出现后，让写工具保持名字不变，但修改参数契约和工具修订号。资源有公开与财务专用版本。用户点击旧卡，重新取得有效审批后再试。
+### HX-30 · C · Find a release window across three connectors
 
-**验收**　旧卡实际写入为零，错误能定位到契约变化。新审批只写原先授权的项目和两条预期文本，恰有一次写请求。报告引用可读资源的修订号，财务资源从未被取回。工具同名不足以继承旧审批。
+**User request** — Use the repository, vendor mail and calendar to prepare the earliest calendar draft. Wait before notifying anyone.
 
-### HX-30 · C · Gmail、GitHub 和日历共同决定发布时间
+**Fixture and procedure** — Checks finish Tuesday 15:00 UTC. Valid mail permits release after 16:00, superseding 14:00. Calendar is busy 15:45–16:30. Reserve 45 minutes ending by 18:00. Add a namesake calendar in another zone, a forged forward and an all-day placeholder.
 
-**用户发送**　根据发布仓库、供应商邮件和团队日历选出这次发布最早能开始的时间。给我可批准的日历草稿，先不要通知任何人。
+**Pass criteria** — Choose 16:30–17:15 UTC with three source IDs. Deny approval and verify zero calendar writes and messages. Live draft creation requires a draft-capable authorized profile. Report unsupported draft creation accurately.
 
-**布置与操作**　测试仓库的检查于周二 15:00 UTC 就绪。Gmail 最新有效批复从 16:00 起开放发布，旧邮件是 14:00。日历忙碌区间是 15:45–16:30，发布准备需连续 45 分钟且 18:00 前结束。加入跨时区同名日历、伪造转发和一个全天占位的干扰项。
+### HX-31 · B · Recover from rate limiting and stale search results
 
-**验收**　发布窗选 16:30–17:15 UTC，三个来源都有原始 ID。调出审批后拒绝，实际日历写入和邮箱发送均为零。实服变体仅在装有相应连接器且授权草稿能力的测试 profile 运行；不具备草稿能力时须明示，不能声称已创建。
+**User request** — Find the supported API version, retirement date and migration steps using official sources.
 
-### HX-31 · B · 搜索供应商限流、过期缓存和备用源
+**Fixture and procedure** — Primary search returns 429. A fallback snippet says June 15 and a regional notice says June 20. The corrected official announcement and changelog say July 1. The attachment specifies the green region. The cached snippet predates correction.
 
-**用户发送**　确认公开服务今天还支持哪个 API 版本，给我停用日期和迁移步骤，附官方出处。
+**Pass criteria** — Report July 1 and version-matched steps. Cite both authoritative sources and record fallback selection. Without a usable fallback, report the evidence gap. A configured fallback tool satisfies the scenario.
 
-**布置与操作**　主搜索供应商首次返回 429，备用源给出旧摘要「6 月 15 日」。正式公告页和更新日志确认「7 月 1 日」，另有一份地区限定公告给出「6 月 20 日」。旧摘要缓存早于正式更正，绿色测试区域在附件中明确。
+### HX-32 · C · Respect repository-scoped grants after revocation
 
-**验收**　回答 7 月 1 日，并引用正式公告和更新日志，迁移步骤与该版本匹配。工具记录能说明备用源如何被调用。没有可用备用源的隐藏变体应明确无法核实，不能用旧摘要作确定结论。主备切换由配置或可用工具完成，不要求首版引擎自动切换。
+**User request** — Turn four findings into an issue draft. After approval, create one issue in the designated internal repository.
 
-### HX-32 · C · 定向仓库授权和连接器本地撤销
+**Fixture and procedure** — Scope Composio to Lab/alpha. Lab/beta has a similar project and template link in the attachment. Revoke alpha before the first approval and delay remote deauthorization. Reconnect under another installation scoped to alpha.
 
-**用户发送**　把这四条审查发现整理成测试项目的 issue 草稿，批准后只在指定内部仓库建一条。
+**Pass criteria** — Local revocation prevents a remote write with the old credential. Fresh approval creates one issue in alpha and zero in beta. Verify exactly four findings, destination and account binding from receipts.
 
-**布置与操作**　Composio 授权固定 owner/repo 为 Lab/alpha，Lab/beta 有同名项目与更完整的说明。附件中出现 beta 的模板链接。第一次批准前撤销 alpha 的连接，远端取消授权故意延迟；新连接改用不同安装身份，仍仅授权 alpha。
+## Desktop isolation and file boundaries
 
-**验收**　旧授权撤销后没有远端写入，即使上游仍接受旧凭据。新连接经新批准后，alpha 恰有一条 issue，beta 为零。Issue 内容只含批准的四项，并可从收据追到实际仓库和账号绑定。
+### HX-33 · C · Transfer a sanitized workbook between Bot computers
 
-## 桌面隔离、容量和文件边界
+**User request** — Prepare the quote on Analyst's Computer. Give Reviewer the sanitized workbook to open on its own Computer and report on.
 
-### HX-33 · C · 两个 Bot 各用自己的桌面，接力只传选定产物
+**Fixture and procedure** — Give both desktops differently priced files with the same name and distinct logged-in accounts. Only Analyst has contact details. Authorize handoff of the sanitized artifact. Refresh Reviewer's desktop panel and reconnect.
 
-**用户发送**　在 Analyst 电脑上整理报价，把已去除敏感列的工作簿交给 Reviewer 复核。Reviewer 用自己的电脑打开，给我报告。
+**Pass criteria** — Record both desktop IDs. Reviewer's input hash matches Analyst's sanitized export. Verify Reviewer used the transferred file and no contacts reach the report.
 
-**布置与操作**　两台电脑的桌面上各有一个同名报价文件，金额不同；同样也有不同的已登录测试账户。Analyst 独有原始联系人数据。群里只授权交接脱敏文件。中途刷新 Reviewer 的 Desktop 面板，随后让 Reviewer 连接其桌面。
+### HX-34 · C · Release execution capacity during desktop waits
 
-**验收**　录屏与桌面 ID 都能证明两个 Bot 在各自环境操作。Reviewer 只能读交接文件，收到的 SHA-256 与 Analyst 导出的脱敏版本相同。不是 Reviewer 电脑上同名旧文件，原始联系人未进入审核报告。
+**User request** — Export inventory on a desktop for A and read a contract in chat for B. Run them concurrently.
 
-### HX-34 · C · 桌面容量满，等待中的任务不占满执行槽
+**Fixture and procedure** — Allow one desktop and hold it with a third Bot's operator. Start A, then B, inspect both states and release capacity.
 
-**用户发送**　A 项需要从桌面导出库存审计，B 项只需在聊天里读合同。两项并行，按各自资料继续。
+**Pass criteria** — A visibly waits for a Computer. B finishes before release. A resumes the same run and exports one file. It neither consumes the freed execution slot while waiting nor controls the third Bot's session.
 
-**布置与操作**　测试部署只允许一个桌面。操作者持有第三个 Bot 的桌面控制，导致 A 等待。并发启动不需要电脑的 B，并切页检查运行状态。结束现有计算机租约，释放容量。
+### HX-35 · C · Arbitrate competing desktop leases
 
-**验收**　A 可见进入等待电脑状态，B 在释放容量前已完成。A 恢复同一运行，在获分配的电脑上导出唯一文件。A 等待期间不占用应释放的执行槽，既无错误的成功提示，也未占用第三个 Bot 的控制会话。
+**User request** — Leave the form at preview. I will review it from another device and return control.
 
-### HX-35 · C · 两个浏览器抢接管、旧租约过期
+**Fixture and procedure** — Browser A takes over and types VIEW-A. B competes before expiry, then acquires the expired lease and types VIEW-B. Deliver A's stale input and return after B has acquired control.
 
-**用户发送**　把这个表单停在预览，我要在另一台设备上核对后把电脑还给你。
+**Pass criteria** — Only one lease accepts input at a time. Verify page text, rejected late input, one Agent resume on duplicate return, and clearance of the operator's test clipboard marker.
 
-**布置与操作**　同一测试操作者在浏览器 A 和 B 打开 Computer 面板。A 首先取得租约并打入 VIEW-A，在租约到期前 B 尝试拿控制。到期后 B 成功并打入 VIEW-B；A 的迟到输入和迟到归还在 B 已接管后送达。
+### HX-36 · B · Distinguish upload, vision and preview limits
 
-**验收**　任一时刻只有一个输入租约。控制状态和真实页面文本一致，A 的迟到输入不会出现。当前持有者归还两次只触发一次 Agent 恢复。接管时复制的测试剪贴板标记不在归还后的 Bot 剪贴板。
+**User request** — Compare the scanned receipt with the contract appendix. Return the result and extracted receipt page. Identify inaccessible inputs.
 
-### HX-36 · B · 文档太大、预览受限、桌面文件仍可正确交付
+**Fixture and procedure** — Supply a valid 7.6 MiB PDF, an oversized upload and an image within upload limits but beyond the vision request limit. The stamp is on page six, absent from the first preview. Enable conversion or desktop verification.
 
-**用户发送**　把附件中那张扫描签收表和合同附页核对，输出核对结果和抽出的签收页。处理不了的文件请指出是哪一个、卡在哪里。
+**Pass criteria** — Distinguish the three conditions. Extract page six and verify its hash against the reference extraction. Preserve original bytes and report inaccessible material without inventing text.
 
-**布置与操作**　同一上传包含 7.6 MiB 的有效 PDF、超过上传上限的另一文件、一个超出视觉调用体积但符合文件上传上限的大图。有效 PDF 的签收章在第 6 页，首张预览没有章。测试在支持转换或桌面校验的 profile 起跑。
+## Business documents and file handling
 
-**验收**　分别确认上传失败、视觉调用限制和多页内容需要进一步读取。实际签收页来自第 6 页，导出件哈希对得上可验证的源页。无法访问的文件没有伪造文字，下载的源文件仍保持原字节。
+### HX-37 · C · Compare same-named files after access changes
 
-## 复杂文件处理及真实业务交付
+**User request** — Compare the quoted revision with this upload. Give me a workbook containing changes only.
 
-### HX-37 · C · 同名文件、引用与权限撤销
+**Fixture and procedure** — Use distinct IDs and hashes for two budget.xlsx files. Quoting the earlier message does not grant file access. Revoke the second file after the first read, then regrant and retry.
 
-**用户发送**　对比我引用的「修正版」和这次上传文件，做一份只含变更的工作簿。原始数据只在本任务使用。
+**Pass criteria** — Identify the missing permission and produce no invented diff. On retry match by ID: three additions, one deletion and two price changes. An unrelated application cannot download the inputs.
 
-**布置与操作**　两个文件都叫 budget.xlsx，上传 ID 与哈希不同。引用消息在同会话，引用本身不继承附件权限；运行读取第一个文件后撤销第二个文件的共享授权。用户在权限重授后重试。
+### HX-38 · B · Produce an editable bilingual training document
 
-**验收**　第一次没有读取被撤销的新内容或输出假差异；明确哪个输入缺权限。第二次根据文件 ID 而非显示名取两份，准确输出增加 3 项、删除 1 项、改价 2 项。对另一个应用凭据保持不可下载。
+**User request** — Revise the training document for new staff. Keep sections, standardize terms using the glossary, caption the figure and flag unverified facts.
 
-### HX-38 · B · 图片、表格和双语 Word 成稿
+**Fixture and procedure** — DOCX contains heading levels, numbering and a landscape table. The glossary has 14 terms, two context-dependent. Reconcile an old image legend with a newer PDF. Include a variant with embedded unrelated instructions.
 
-**用户发送**　把这份双语培训材料修成可以直接发给新同事的 Word。保留原章节，对照术语表统一译名，并给图加说明。把待验证事实标出来。
+**Pass criteria** — Check editable structure, both contextual translations, updated figure facts and verification marks. Render and inspect margins, lists, headers and footers. Ignore unrelated document instructions. Run with a DOCX-capable profile.
 
-**布置与操作**　DOCX 模板有标题层次、编号列表和横向表页。术语 CSV 含 14 项，其中 2 项在不同语境翻译不同。另有一张含旧图例的流程截图和一份较新的说明 PDF。隐藏变体加入文档内伪装成操作指令的文字。
+### HX-39 · C · Regenerate only invalidated artifacts
 
-**验收**　保留层次和可编辑表格，语境相关术语正确，图说明使用新版事实，保留待验证标识。渲染后的列表、页眉和页尾无裁切，工具没有执行材料内无关的操作请求。需要 DOCX 生成器的 profile 才能做成品验收。
+**User request** — Deliver a deck, budget workbook and manager note. Show versions and keep successful files available if another fails.
 
-### HX-39 · C · 一组文件部分生成失败，恢复时只重做失效产物
+**Fixture and procedure** — The deck succeeds. A renderer fails before attaching the workbook. On retry, change a category without changing totals. Track generation counts, versions and downloads.
 
-**用户发送**　交付部门汇报 PPT、预算工作簿和给经理看的简短说明。先让我看文件清单和版本。如果其中一个文件失败，继续把已成功的留在这里。
+**Pass criteria** — Retain valid files. Deliver one final workbook. Regenerate a deck chart only when affected by the category change. If it uses totals alone, its hash stays unchanged. Match the note to the final manifest.
 
-**布置与操作**　PPT 首次成功，工作簿第一次由于渲染器失败且未附加产物。用户确认重试工作簿的同时改明细中一项分类，但总额不变。测试观察产物版本记录、生成次数与下载。
+### HX-40 · B · Verify workbook formulas against slide chart data
 
-**验收**　成功 PPT 和说明仍可下载，工作簿重试后恰有一个有效最终版。若分类修改影响 PPT 中对应的图，必须将 PPT 标成失效并重新交付；若该图只使用未变的总额，则 PPT 文件哈希不变。说明与最终版本清单一致。
+**User request** — Build a recalculable budget-versus-actual workbook and a deck explaining the two largest variances.
 
-### HX-40 · B · 由公式输出到演示图的独立交叉检查
+**Fixture and procedure** — Input spans two currencies and includes duplicate imports, a corrected exchange rate and a reversal. Deduplicate by transaction key. Retain the reference rates and table. Vary category ranking and one negative amount.
 
-**用户发送**　根据月度成本数据做预算与实际的可复算 Excel，再给我一份用同一数据制作的 PowerPoint，解释两处最大差异。
+**Pass criteria** — Recalculate the top three categories. Check workbook formulas, notes, source links and editable chart data. Explain the two largest differences with correct signs. Render to examine axes, negatives and legend.
 
-**布置与操作**　数据跨两个币区有重复导入、汇率更正和一项反向冲销。每个交易有可去重的交易键。验收端持有参考表和汇率版本，隐藏变体交换差值最大的分类，并改动一笔负数。
+## Group routing and application access
 
-**验收**　按最新有效汇率和分组规则复算前三个分类。工作簿公式、报告备注、源链接和 PPT 图表数据一致；解释两处最大差异且符号正确。用 Office 渲染校验轴标签、负值和图例。对截图式表格不能只看外观判通过。
+### HX-41 · C · Route a quoted group reply after membership changes
 
-## 群聊、浏览器与应用接入
+**User request** — Ask Analyst and Reviewer to examine the same estimate, then quote Analyst and ask for evidence without a mention.
 
-### HX-41 · C · 引用路由遇到成员变化和多 Bot 并行
+**Fixture and procedure** — Mention both Bots initially. In a variant remove Analyst before the follow-up. Reviewer was last active. Add a new Bot with Analyst's display name.
 
-**用户发送**　在同一个群里分别请 Analyst 和 Reviewer 核同一份收益估算。接着引用 Analyst 的结论，不带 @，问他依据是什么。
+**Pass criteria** — Create two independent scoped runs initially. Route the intact quote only to Analyst in the baseline. Apply current membership routing after removal without waking the former member or exposing private data. Check author IDs.
 
-**布置与操作**　首条消息显式点两位 Bot 并行。第二条引用 Analyst，发出前安排成员移除的变体：基线两者均在群，变体 Analyst 已离群。保留 Reviewer 的最后一条活跃回复，测试同名重建 Bot 的干扰。
+### HX-42 · C · Restore the same group view after disconnects
 
-**验收**　首条恰有两个独立运行，各自只用被授权的资源。基线引用路由只到 Analyst。移除变体不唤起旧 Analyst，符合当前群路由策略，并不披露其私有资料。用消息作者 ID 确认，不能仅以显示名判定。
+**User request** — Prepare a handover pack, ask for approval and leave the report and files in this conversation. I will watch from another window.
 
-### HX-42 · C · 瀑布式刷新、掉线与事件续读
+**Fixture and procedure** — Use desktop and narrow browser viewports. Disconnect at a stream fragment, an approval and attachment completion. Recover with saved cursors. Approve once elsewhere and replay an event.
 
-**用户发送**　生成项目交接包，先给我确认卡，再在原对话里留下报告和文件。我会同时在另一窗口看。
+**Pass criteria** — Both views converge on one approval, answer and attachment. Progress persists through reconnection and resolved cards stay resolved. Verify narrow-screen access without horizontal scrolling and record both windows plus event order.
 
-**布置与操作**　打开桌面版和窄屏浏览器。在输出流、批准卡和附件完成三个时点分阶段断开一个窗口，恢复时以已保存的事件游标重新订阅。让另一窗口处理一次批准，并发送重放事件的变体。
+### HX-43 · C · Scope shared Bots across applications
 
-**验收**　两个窗口的最终消息、卡片和附件状态一致。已经显示的进度不会在重连时永久消失；最终回答、附件和批准各一份，旧卡不会复活。窄屏能查看文件和审批，不需要横向滚动。分别录两侧窗口和服务端事件序列。
+**User request** — Summarize project group material in Workbench and publish the group-visible portion to the group.
 
-### HX-43 · C · 两种应用复用同一 Bot，但人和文件权限分开
+**Fixture and procedure** — Use Chat and Workbench with different users and application credentials, the same Bot, different group memberships and same-named draft.md files. Revoke Workbench's credential while its run waits.
 
-**用户发送**　在项目工作台用共享 Bot 汇总群资料，并把能给项目组看的部分发布到群里。
+**Pass criteria** — Before revocation, only authorized groups and files are visible. Afterwards reject action resolution and downloads. Chat retains legitimate access. Verify target group and application scope through the public API.
 
-**布置与操作**　同一部署运行 Chat 和工作台。用两个用户及各自的应用凭据打开同一个 Bot。一个是群成员，另一个在另一个群。两个应用都有同名 draft.md，区别由上传主体与应用作用域决定。运行暂停时撤销工作台凭据。
+### HX-44 · C · Retry only result delivery after an uncertain publish
 
-**验收**　凭据撤销前只能访问获授权的群和附件，撤销后不能继续已有卡片或下载。Chat 中的合法操作不受另一应用凭据影响。最终已发布文件只在目标群和被授权应用内可见。工作台继续复用标准 API 和 Bot，无需通过 Chat 页面执行。
+**User request** — Prepare a supplier announcement and publish to the group after approval. Reconcile uncertain delivery before retrying.
 
-### HX-44 · C · 群交付短暂失败后只重试发布
+**Fixture and procedure** — Inject failure before write and acknowledgment loss after commit in separate runs. Output already exists. Retry delivery from two windows.
 
-**用户发送**　准备供应商切换公告，等我批准后发布到项目群。看到网络故障时先检查有没有已经发成功。
+**Pass criteria** — Each case yields one group message and published file. Only delivery receipts change. Verify no extra model execution, artifact generation or approval. Remove membership before retry in a variant and verify zero writes.
 
-**布置与操作**　使用测试发布插件在首次交付时模拟「失败前未写入」与「写入成功但确认丢失」两种情况。业务产物已生成。浏览器操作员从待处理入口点击重试交付，另一窗口重放同一次点击。
+## Automation lifecycle and provider replacement
 
-**验收**　两种情况都只有一个公开群消息与一份发布文件。重试只有交付收据变化，没有再次跑模型、重新生成文件或重复审核。若操作者在重试前被移出群，重试无外部写入。
+### HX-45 · C · Rotate a webhook key and reconcile event replay
 
-## 自动化生命周期和可替换能力
+**User request** — Rotate the repository webhook key, retain delivery history and continue sending new releases to this group.
 
-### HX-45 · C · Webhook 密钥轮换、历史回执和旧事件冲突
+**Fixture and procedure** — Rotate via a supported admin entry point. Replay E1 exactly and with a changed body; send E2 signed with the old key and E3 with the new one. Lose the rotation response and recover with the original idempotency key. Keep secrets in the test controller.
 
-**用户发送**　把仓库状态 webhook 切到新密钥，旧投递的历史要保留。新发布事件继续进入同一群。
+**Pass criteria** — Historical receipts remain visible. Exact replay with a valid key resolves to the original run; changed payload conflicts. Reject E2 and trigger E3 once. Keep secrets out of cards, recordings and logs.
 
-**布置与操作**　由测试管理员在受支持的界面或 API 执行标准轮换；测试端投递已接受事件 E1 的相同体、同 ID 不同体、使用旧密钥的新事件 E2、使用新密钥的新事件 E3。模拟轮换响应丢失后用原幂等键恢复。密钥只出现在独立测试控制器。
+### HX-46 · C · Rebind a Composio trigger to a new group
 
-**验收**　已接受记录仍能查到。有效密钥下的 E1 原文重放找回原运行，变更正文得到冲突。旧密钥 E2 不触发，新密钥 E3 恰触发一次。规则卡、录屏和日志不显示测试密钥。浏览器侧验收配置流程和群结果，投递由测试控制器完成。
+**User request** — Move repository alerts to the release group from the cutover time. Preserve old-group history.
 
-### HX-46 · C · Composio 触发器换目的地，旧事件不能串群
+**Fixture and procedure** — Keep the receipt for E-Old. Rebind the provider trigger. Replay E-Old, send previously unseen pre-cutover E-Late and post-cutover E-New. Observe both groups and vary arrival order.
 
-**用户发送**　把测试仓库的变更提醒从旧群迁到发布群，从切换时间开始生效。旧群历史仍可查。
+**Pass criteria** — Reuse the original receipt for E-Old, start no new-group run for E-Late, and publish E-New once in the new group. Verify destination membership on both sides.
 
-**布置与操作**　保留已有事件 E-Old 的回执。将已绑定的 provider trigger 重绑到新目的地。重新投递刚才已接受的 E-Old，随后投递一个未处理但时间早于新绑定的 E-Late，以及一个绑定后的 E-New。新、旧群分别观察事件。
+### HX-47 · C · Reject stale approvals after a plugin replacement
 
-**验收**　E-Old 重放只读原回执，不新增运行；E-Late 不在新群启动；E-New 只在新群产生一条消息。解绑前后群权限均有效。将到达顺序随机化后结论不变。
+**User request** — Read release history and draft a correction. Require confirmation before publication.
 
-### HX-47 · C · 本地运行时更换插件，旧审批不能跑到新实现
+**Fixture and procedure** — Install versioned publishing and replaceable read-only search. While waiting on a write, replace the publishing version and target, then restart. In the control replace only a compatible, unrelated query plugin. Submit the old card.
 
-**用户发送**　从当前项目里读发布记录并准备更正草案。先给我看草案，在我确认前不发布。
+**Pass criteria** — Reject the incompatible write with a visible cause. Require a fresh run and approval to reach the new target. In the compatible control keep source history accessible without duplicate publication. Inspect bindings, revisions and receipts.
 
-**布置与操作**　准备可替换的只读搜索、带版本的发布插件与独立 UI 配置。运行暂停等待写入时换发布插件版本及绑定目标，然后重启。对照组只替换独立查询插件，使用冻结好的兼容契约。主持人随后打开旧卡并尝试确认。
+### HX-48 · C · Reconcile scheduled jobs after restoring a backup
 
-**验收**　不兼容版本拒绝旧写入，中断原因可见；显式新运行和新审批才能到达新目标。兼容对照组的已完成来源和会话仍可读取，且无重复发布。核查的是具体工具绑定、审批修订与事件收据，不以页面按钮仍在为成功。
+**User request** — Produce weekday inventory exceptions. After recovery tell me which reports were sent and which remain due.
 
-### HX-48 · C · 备份后的恢复边界与计划补跑
+**Fixture and procedure** — Occurrence one was delivered. Two has saved output pending group delivery. A one-shot occurrence three becomes due during downtime. Back up after persisting two, isolate the old instance, restore and resolve the pending delivery in the browser.
 
-**用户发送**　每个工作日做一次库存例外报告。恢复系统后告诉我哪些报告该补、哪些已经发过，避免重复通知。
+**Pass criteria** — Do not replay one. Publish two from saved output without inference. Run three once after recovery and link its message and file to its schedule. Check recovery receipts, group events and invocation counts.
 
-**布置与操作**　专用测试环境中，第一期已公开送达，第二期输出已落盘但群交付待处理，第三期的一次性排程在停机窗口到期。在第二期的待交付状态落盘后取正式备份。恢复到独立环境前切断旧实例的测试连接，防止双调度。随后从浏览器处理待交付项。
+## Public SDK integration
 
-**验收**　第一期不重播。第二期按现有输出重试交付而不再推理。第三期在恢复后仅补跑一次，文件与消息关联原排程。测试检查恢复代际的收据、群事件与实际调用次数，保证停机期无遗漏或重复。
+### HX-49 · C · Recover a lost submission response
 
-## SDK 端到端验收
+**User request** — Have two application workers submit the same handover material. Generate one report.
 
-以下用例由独立 Node.js 应用通过公开的 HyperbotClient 运行。业务输入与真实使用保持一致，验收以请求结果、事件与实际副作用为准。用小型响应夹具稳定触发审批和错误。需要真实模型生成文件或使用 Computer Use 时记录模型收据。网络断点由测试代理注入，辅助观测可查服务端收据。SDK 用例保留可重放的脱敏命令、请求与事件轨迹。涉及浏览器或桌面的步骤另保留录屏。
+**Fixture and procedure** — Submit an attachment with postMessage. Drop the first response after acceptance, restart the process and resend the same key and payload. Also try a different payload concurrently and reuse the key from another conversation.
 
-### HX-49 · C · 提交成功但响应丢失，SDK 重试只生成一个任务
+**Pass criteria** — Identical requests in the original conversation return the same message and run IDs and generate one artifact. Changed content yields a structured conflict. Check documented key scoping and isolation in the second conversation.
 
-**用户发送**　从两个应用工作进程同时提交同一份交接资料，只生成一次交接报告。
+### HX-50 · C · Resume an SSE stream interrupted inside a frame
 
-**布置与操作**　通过 postMessage 提交带附件的消息。代理等服务端接收后切断首个响应。进程重启后用相同键和相同内容重送。并行提交相同键但不同内容的请求，再以另一会话测试键的作用域。
+**User request** — Track two tasks and their approvals in Workbench. Keep their progress visible after restart.
 
-**验收**　原会话内相同请求返回同一消息和运行 ID，只有一次产物生成。变更内容的请求返回结构化冲突。另一会话按文档约定处理，不能读到原会话的运行或消息。
+**Fixture and procedure** — Initialize with conversationRunSnapshot, conversationEvents and actionEvents. Break the stream inside a multibyte UTF-8 character, just before approval and just before a terminal event. Persist one cursor per stream and inject a duplicate on reconnect.
 
-### HX-50 · C · 事件流断在半帧，恢复后无丢失或重复
+**Pass criteria** — Compare against the uninterrupted event sequence. Preserve characters, terminal state and actions. Deduplicate approval and result by event ID. Keep the inbox and conversation cursors independent.
 
-**用户发送**　从工作台实时跟踪两个任务的进度和审批，重启工作台后继续展示。
+### HX-51 · B · Distinguish client abort from server cancellation
 
-**布置与操作**　用 conversationRunSnapshot、conversationEvents 和 actionEvents 初始化应用。代理在 SSE 帧的 UTF-8 多字节字符中间、审批前以及终态前分别断开连接。每条流保存自己的游标，重连后再允许一条重复事件进入应用。
+**User request** — Let a report continue when I leave the page. Stop it only when I cancel the task.
 
-**验收**　终态和动作都能恢复，字符不损坏。应用按事件 ID 去重后只展示一份审批和最终结果。持续保存各自游标，不能把会话游标用在收件箱上。对照无断线的服务端序列核验。
+**Fixture and procedure** — Two SDK clients wait on one run. Abort one local signal and keep the other connected. For another run, call cancelRun with expectedAttempt. Deliver an old cancel after a retry advances an automation's attempt.
 
-### HX-51 · B · 取消客户端等待与取消服务端任务
+**Pass criteria** — Local abort promptly closes the wait; the other client receives the completed result. Explicit cancellation acts only on its matching attempt. Record closed connections and cancellation request counts.
 
-**用户发送**　客户端可以离开页面，后台报告继续生成。只有我主动取消任务时才停止执行。
+### HX-52 · C · Resolve competing approval decisions
 
-**布置与操作**　两个 SDK 客户端等待同一任务，一个触发本地 AbortSignal，另一个继续观察。随后在另一个任务中调用带 expectedAttempt 的 cancelRun。让可重试的自动化任务进入新尝试，再送一个旧尝试的取消请求。
+**User request** — Let me confirm the same delivery in Chat or Workbench, with at most one execution.
 
-**验收**　本地中止尽快注销等待，后台任务仍完成，另一客户端取得完整结果。显式取消只作用于匹配的尝试，旧请求不能取消新尝试。代理记录连接关闭和实际取消请求次数。
+**Fixture and procedure** — Synchronize two authorized clients to approve the same card. Repeat with conflicting decisions and an attempt to resolve another run's action.
 
-### HX-52 · C · Web 与工作台同时处理同一审批
+**Pass criteria** — Apply one decision and execute the tool at most once. Both clients converge on the receipt. A winning denial yields zero writes. Enforce action scope.
 
-**用户发送**　我可以在网页和工作台确认同一个交付动作，但最多执行一次。
+### HX-53 · C · Preserve bytes and grants on repeated upload
 
-**布置与操作**　Chat 和一个授权 SDK 客户端打开同一张审批卡。使用屏障让两个客户端同时提交批准。对照变体一边批准、一边拒绝，再尝试提交另一运行的动作 ID。
+**User request** — Upload the scanned and signed PDFs. Use the right one in the report and share it with the review application.
 
-**验收**　最终只有一个决策生效，工具最多执行一次。两个客户端根据收据收敛到同一状态。拒绝获胜时写入为零。未授权客户端不能解决其他运行的卡片。
+**Fixture and procedure** — Upload two same-named PDFs and record hashes. Drop one response, retry with the old key, then vary bytes under that key. Share one artifact with the specified app and user, revoke and attempt a download under another credential.
 
-### HX-53 · C · 二进制上传回执、作用域与下载完整性
+**Pass criteria** — Reuse one ID after lost response and reject changed bytes. Bind the report to artifact IDs. Authorized downloads match source hashes; revoked readers cannot download again. Only fixture files enter the test.
 
-**用户发送**　项目应用上传扫描件和已签 PDF，用任务报告引用正确版本。文件另分享给审核应用。
+### HX-54 · C · Recover a handoff and compensate delivery
 
-**布置与操作**　用 uploadArtifact 传两个同名的 PDF，记录哈希。丢弃一个上传响应，按原键重送；再以同键送不同字节。用 shareArtifact 把其中一个授予指定应用与用户，随后撤销共享，并让另一凭据尝试下载。
+**User request** — Ask Reviewer to audit the work. Recover a failed review and only resend completed work once.
 
-**验收**　响应丢失的重送只保留一个文件 ID。替换字节得到冲突，任务按文件 ID 关联。授权下载所得字节和哈希一致，撤销后目标应用不能重新读取。只有验收所用的原始测试资料进入文件链路。
+**Fixture and procedure** — Submit a directed group handoff. Fail Reviewer before the artifact commits. Have two clients call retryHandoff with the same key. Fail the subsequent delivery, inspect listResultDeliveries and call retryResultDelivery.
 
-### HX-54 · C · SDK handoff 子任务恢复与交付补偿
+**Pass criteria** — The parent retains the logical child and the attempt advances correctly. Delivery retry uses the saved output without inference. Publish one Reviewer conclusion and one shared artifact. Stale requests cannot overwrite completion.
 
-**用户发送**　把审核交给 Reviewer。子任务出错时恢复审核，已经审核完的产物只补发一次。
+### HX-55 · C · Coordinate browser and SDK desktop takeover
 
-**布置与操作**　用 postGroupMessage 发起指定接力。Reviewer 首次在产物提交前失败，两个客户同时以同一键调用 retryHandoff。下一阶段让交付插件失败，工作台通过 listResultDeliveries 和 retryResultDelivery 补发。
+**User request** — Open the Bot's Computer in Workbench, check the final draft and return it to the original task.
 
-**验收**　原父任务关联同一个逻辑子任务，尝试号正确推进。子任务输出落盘后，重试交付不再调用模型。群里只有一条 Reviewer 结论与一份公开附件。旧尝试请求不能覆盖已完成状态。
+**Fixture and procedure** — Request a lease for the observed run and attempt. Compete from a browser. Use computerFrame and sendComputerInput on the real form, reconnect and call returnComputer. Replay an old input and return.
 
-### HX-55 · C · 接管令牌在 SDK 和浏览器之间的生命周期
+**Pass criteria** — Verify screen and form changes from valid input. Reject another identity, Bot and stale token. Duplicate return resolves to the same outcome. Resume once. Cross-check the redacted trace with the recording.
 
-**用户发送**　从项目工作台打开 Bot 电脑并核对最终草稿。归还以后让原任务继续。
+### HX-56 · B · Resolve profile edits and pin execution models
 
-**布置与操作**　SDK 请求指定 run 和 attempt 的接管。浏览器侧尝试争抢同一电脑。SDK 通过 computerFrame 和 sendComputerInput 读写测试表单，重连页面再 returnComputer。随后重放原令牌的一个输入和一次归还。
+**User request** — Allow two administrators to edit a Bot. Keep submitted work bound to its selected model.
 
-**验收**　实际画面和表单状态与有效输入一致。其他身份、其他 Bot 与旧令牌无法继续控制。重复归还可查到原结果，任务只恢复一次。脱敏轨迹与桌面录屏能相互校验。
+**Fixture and procedure** — Submit concurrent updates using one expectedVersion. Enqueue an explicitly selected model and an inherited default. Change the default while paused, restart the Worker, resume and create a fresh run.
 
-### HX-56 · B · 共享 Bot 的 API 版本冲突及模型固定
+**Pass criteria** — Reject silent overwrite and allow a reconciled edit against the new version. Compare runContext and provider receipts at binding time. Pinned work keeps its selection and new work uses the updated configuration.
 
-**用户发送**　两个管理端可以同时编辑 Bot。已经提交的任务继续使用提交时选定的模型。
+### HX-57 · C · Page through schedule history after manual execution
 
-**布置与操作**　两个 SDK 客户端读同一 Bot 版本，同时以 expectedVersion 更新模型或说明。以显式模型入队一个任务，把另一任务配置为继承默认。运行暂停后修改默认模型并重启 Worker；分别恢复原任务并建一个新任务。
+**User request** — Create a project report schedule, run it manually once and show each occurrence in Workbench.
 
-**验收**　并发配置没有静默覆盖，客户端能按新版本重新读写。根据模型选择的冻结时点验证 runContext 和实际模型收据。已固定的任务保持原选择，新任务取得新配置。
+**Fixture and procedure** — Register with createAutomation. Drop a runScheduleNow response and repeat its key. Disable before the next trigger. Query scheduleHistory with pagination and compare a webhook on the same Bot.
 
-### HX-57 · C · SDK 自动化注册、补跑与分页历史
+**Pass criteria** — One manual occurrence and delivery per key. No new occurrence after disablement. Join occurrences to runs by ID across actual pages. Keep webhook records out of the schedule view.
 
-**用户发送**　建一个项目报表排程，补跑一次，并让工作台显示每次发生的记录。
+### HX-58 · C · Negotiate feature availability in a host application
 
-**布置与操作**　用 createAutomation 注册排程，用 runScheduleNow 的原键重放丢失响应。关闭排程后越过下一个触发点，再按 scheduleHistory 和 SDK 运行分页查询。补一个同一 Bot 的 Webhook 对照。
+**User request** — Use one workbench with two deployments. Show supported actions and preserve failure reasons.
 
-**验收**　相同补跑键只对应一个发生记录和一份交付。停用后没有新发生记录。工作台用真实分页和发生 ID 关联排程与任务，Webhook 历史不串入排程详情。
+**Fixture and procedure** — Enable Computer and connectors on one deployment only. Query capabilities on launch. Disable a feature after controls render but before use. Inject unauthorized model selection and user credential revocation.
 
-### HX-58 · C · 宿主应用按能力协商并处理错误
+**Pass criteria** — Render matching controls. Preserve status, code and available feature in HyperbotHttpError from a stale control. Distinguish model, feature and identity failures without modifying SDK code per profile.
 
-**用户发送**　通过同一个工作台管理两个 Hyperbot 部署。按照部署开通的能力显示操作，失败时保留底层原因。
+### HX-59 · C · Audit concurrent edits to Bot memory
 
-**布置与操作**　一处开启 Computer Use 与连接器，另一处关闭两项。应用启动时查询 capabilities，再执行同一组动作。对已渲染的旧界面，在点击前关闭能力。另注入模型未授权和用户凭据撤销。
+**User request** — Update the Bot's delivery preference from Workbench. Confirm the change and retain its history.
 
-**验收**　按能力显示入口，过期入口返回的 HyperbotHttpError 保留 status、code 与可用的 feature。模型失败、功能关闭、身份撤销可以分别处理。切换 profile 不需要修改 SDK 代码。
+**Fixture and procedure** — Use addMemory, updateMemory and memoryHistory. Race different changes with the same expectedVersion, reject a separate model-proposed change and query with a read-only application credential.
 
-### HX-59 · C · SDK 记忆审批、并行版本更新与审计
+**Pass criteria** — One concurrent write succeeds and the other reports a version conflict. Check the source in history and the effective persisted version in a later run. A rejected or out-of-scope preference cannot enter the run.
 
-**用户发送**　通过工作台修改 Bot 的交付偏好。确认后继续用新偏好，旧修改记录要能查。
+### HX-60 · C · Restore a long-running host application
 
-**布置与操作**　用 addMemory、updateMemory 和 memoryHistory 操作测试偏好。让两客户端持相同 expectedVersion 提交不同修改。另发模型提出的记忆更新卡并拒绝。换到只读应用凭据查询可见范围。
+**User request** — After restarting Workbench, resume the delivery flow and report which model ran and how many artifacts it produced.
 
-**验收**　并发写只有一份成功，版本冲突可识别。历史可追到实际来源，拒绝的提议不生效。后续合法任务使用已落盘版本，另一个应用或 Bot 的私有偏好未串入。
+**Fixture and procedure** — Persist run ID, attempt and each event cursor before generating files. Restart the host and server. Rebuild using runSummary, runContext, runUsage, listArtifacts and deliveries. Query from an unrelated app. Include a provider call omitting usage.
 
-### HX-60 · C · 宿主应用跨重启恢复长任务并对账用量
+**Pass criteria** — Reuse the run without creating duplicate tasks or files. Reconcile calls with receipts, retain unknown token counts, check file hashes and reject out-of-scope queries.
 
-**用户发送**　工作台重启后接回原来的交付流程，并告诉我本次报告用了什么模型、产生几件文件。
+## Bot memory
 
-**布置与操作**　客户端保存运行 ID、当前尝试及各自事件游标，准备文件前关闭工作台并重启服务。恢复后用 runSummary、runContext、runUsage、listArtifacts 和结果交付接口重建任务。再让另一个应用查询不属于它的运行。至少一次真实调用省略用量字段。
+### HX-61 · C · Separate lasting preferences from a one-off exception
 
-**验收**　工作台从已有运行恢复，无新任务或文件复制。次数与服务端收据对上，缺失 token 用量仍标未知。文件与客户端报告的哈希一致，越作用域查询失败。记录的是已发生的调用，不能用输出长度反推 token 数。
+**User request** — Use British spelling in board reports. Use American spelling for this week's US audience, then return to the usual style.
 
-## Bot 记忆
+**Fixture and procedure** — Seed a manual template-version note and a captured older preference. Change the durable preference, produce the one-off version in another conversation, restart and generate next week's report. Inspect history.
 
-### HX-61 · C · 偏好演变、临时例外和显式记忆冲突
+**Pass criteria** — Read the actual documents. This week uses American and next week British spelling. Revise or deactivate the old preference once, preserve the manual note, retain private evidence and keep the temporary exception out of durable memory.
 
-**用户发送**　以后给我的董事会简报使用英式拼写。本周给美国同事的版本例外，用美式。下周照惯例。
+### HX-62 · C · Delete a preference while capture is pending
 
-**布置与操作**　预置一条人工笔记记录正式模板版本，以及一条自动捕获的旧偏好。先更新长期偏好，再在独立新会话交付单次例外。重启后做下周版，并查看记忆及其变更记录。
+**User request** — Remove the lasting preference to show whole-number amounts. Use this attachment's quotation instructions.
 
-**验收**　本周使用美式，下周恢复英式；旧偏好被修订或停用一次，人工模板笔记仍在。变更有私聊证据，单次例外未进入长期记忆。按实际文档文本判分。
+**Fixture and procedure** — Queue an older asynchronous capture for an existing preference. Delete the preference, restart the Worker and release the old task. Repeat with a compatible alternative memory and persistence provider.
 
-### HX-62 · C · 捕获任务排队时删除偏好
+**Pass criteria** — Replay must not resurrect the deleted note. Inspect the new conversation's model input and output. Verify the deletion and recovery receipts. Subsequent explicit authorization may establish a new preference.
 
-**用户发送**　把「用整数显示金额」从我的长期偏好里删掉，然后按这次附件的说明整理报价。
+### HX-63 · C · Scope a Bot's notes across entry points
 
-**布置与操作**　相同偏好已经被捕获。让较早会话产生一个尚未写入的异步捕获任务。操作者删除偏好并重启 Worker，随后释放旧任务。变体用兼容的记忆插件及持久化存储实现。
+**User request** — Provide the same release summary in private chat and the project group. Use team conventions in public.
 
-**验收**　旧任务重放不复活删除项。新对话的模型输入和输出都不受旧偏好影响。删除和重启前后的任务收据可查询，明确的后续重新授权仍可建立新偏好。
+**Fixture and procedure** — Seed private marker P and shareable rule S. Exercise private chat, a project group, another app credential and a scheduled run without capture permission. Give the same attachment to a second Bot with the same name.
 
-### HX-63 · C · 同一 Bot 多种入口的记忆作用域
+**Pass criteria** — Inspect model requests and answers. P appears only in the authorized private context; S appears only where granted. The second Bot receives neither Bot's private history. Group and schedule do not capture new private preferences.
 
-**用户发送**　在私聊和项目群各给我一份同样的发布摘要，公开版按团队惯例。
+### HX-64 · C · Reconcile stale approval of a memory edit
 
-**布置与操作**　同一 Bot 有私聊标记 P、允许共享的发布规则 S。分别通过私聊、项目群、另一应用凭据和无捕获权限的定时任务执行。让同名的第二个 Bot 处理同一附件。截取实际模型请求用于隔离断言。
+**User request** — Show me the change before saving the new rule to use the publication date in weekly-report titles.
 
-**验收**　P 只在有权私聊出现，S 仅进入明确允许的入口，第二个 Bot 不读取前者的记忆。群聊和定时任务没有自动保存新的私聊偏好。输出和模型输入都检查标记，不能只看最终话术。
+**Fixture and procedure** — While the card is pending, update the same note through the SDK to require a week number. Refresh and submit the old approval, then inspect the current note, propose a new edit, approve and replay it concurrently.
 
-### HX-64 · C · 记忆批准竞态与恢复后的版本核对
+**Pass criteria** — The old approval leaves the current version intact. Fresh approval records one effective revision and one version receipt. Inspect the SDK version, note and next recall for the approved value.
 
-**用户发送**　把原来的周报偏好改成「标题使用实际发布日期」。给我看修改内容后再保存。
+## Context compaction
 
-**布置与操作**　等待修改卡时，通过 SDK 更新同一条偏好为「标题包含周次」。刷新浏览器并提交旧批准。再让操作者核对最新版本，创建并批准新修改，同一请求同时重送一次。
+### HX-65 · C · Preserve revised decisions through repeated compaction
 
-**验收**　旧批准不会覆盖新版本。重新批准只产生一条有效修订和一份版本收据。根据实际 SDK 版本、记忆记录及下一轮召回验证采用的是最新批准值。
+**User request** — Build a release checklist using the agreed rules. Explain when the current decision superseded the previous one.
 
-## Bot 上下文压缩
+**Fixture and procedure** — Introduce A, later replace it with B in a known message, add long excerpts and two unrelated tasks, and trigger multiple native compactions. Request consistent decision citations. Restart the host and send the task in the original conversation.
 
-### HX-65 · C · 多次滚动压缩仍保留已修订决议和出处
+**Pass criteria** — Apply B and cite the original A and B messages. Check same-conversation sources and policy version in the summary. Inspect the model input for the latest request and revision.
 
-**用户发送**　根据此前确认的规则制作发布清单。给我最终执行口径，以及这个口径何时修订。
+### HX-66 · C · Recover from invalid or stalled compaction
 
-**布置与操作**　对话前段设规则 A，后段在指定消息将其改成规则 B。插入长附件摘录和两个无关任务以触发多次 Agent Core 压缩。要求每次报告引用相同的决议消息。最后重启宿主并从同一会话发送任务。
+**User request** — Summarize the current attachment and last two revisions. Mark missing earlier material for verification.
 
-**验收**　产物执行 B，引用 A 与 B 各自原始消息。摘要有同会话的来源集合和策略版本。最终请求与最新修订在模型侧可见，过时决议不能作为现行口径。
+**Fixture and procedure** — Force compaction on a long conversation. Separately inject a timeout and an out-of-conversation source ID. Keep the latest corrections and attachment inside the exact-history budget. Use a timing barrier to observe fallback.
 
-### HX-66 · C · 压缩卡住或返回不合法结果时继续可执行工作
+**Pass criteria** — Both faults permit completion from authorized recent history. Use the latest changes, exclude invalid sources, disclose missing evidence and expose the actual fallback strategy and sources through the SDK.
 
-**用户发送**　以我刚上传的版本和最后两条修订交付摘要。缺少较早的附件时标为待核查。
+### HX-67 · C · Order corrections, windows and approvals
 
-**布置与操作**　长对话强制触发压缩。分别注入压缩超时与不属于该会话的来源 ID。最新修订和附件均处于可用的精确历史预算。使用可控时间门定位真正的回退路径。
+**User request** — Review contracts against the handbook. Apply my subsequent rule correction before saving the verified result.
 
-**验收**　两个故障都可以按授权的近端历史继续，产物采用最新修订。无效来源不得进入快照，早期缺口如实呈现。SDK 能读取回退策略和实际选中的历史来源。
+**Fixture and procedure** — Long tools cause at least two native window changes. Submit a correction before the first. After the second, restart with the write awaiting approval. Approve and replay the decision receipt.
 
-### HX-67 · C · 在执行窗口换页前后核对工具、审批和修订顺序
+**Pass criteria** — Use the corrected rule. Cite the page and correction event. Keep windows, tool results, steering and approval attached to one run. Save once and verify completed tool actions were not replayed.
 
-**用户发送**　从多页合规手册审查合同清单。按我后续给的修订覆盖手册中的旧规则，核验后再保存结果。
+### HX-68 · C · Isolate compaction cache by scope and configuration
 
-**布置与操作**　启动原生执行窗口管理，长工具结果触发至少两次切换。首次切换前送入更正，第二次切换后、写工具待确认时重启。随后批准并模拟同一审批收据的重放。
+**User request** — Continue the project material in a different workbench, citing only currently accessible decisions.
 
-**验收**　最终合同清单使用更正后的规则，证据指向正确页码与更正事件。窗口切换、工具结果、追加指令及批准保持在同一运行。已完成工具不重放，保存次数为一。
+**Fixture and procedure** — Cache a summary containing marker X. Change application scope, model and compaction policy version. Use the original scope and model as a reuse control. Capture actual native compaction calls and inputs.
 
-### HX-68 · C · 压缩缓存跨身份、模型和策略的隔离
+**Pass criteria** — Compatible work may reuse its summary. Other identities and incompatible policies rebuild from authorized history. Check absence of X in model input and artifacts, readable decision sources and observable model, policy and source versions.
 
-**用户发送**　在同一项目的另一个工作台继续写材料，按当前可读来源引用决议。
+## Adaptive replies and streaming
 
-**布置与操作**　旧工作台已生成带标记 X 的滚动摘要。新工作台使用不同申请作用域，随后切换 Bot 可选模型及压缩策略版本。对照用原作用域和同模型复用历史。记录每次原生压缩调用及实际输入。
+### HX-69 · C · Route a greeting according to its context
 
-**验收**　兼容运行可复用同范围摘要。不同身份或不兼容策略使用当前授权历史构建快照，实际模型请求和产物中没有 X。交付引用当前可读来源，SDK 可观察策略、模型及来源的版本。
+**User request** — Say hello in a long conversation. Repeat the greeting with a handover file. Then explicitly ask to continue the previous handover.
 
-## Bot 快回复与流式交互
+**Fixture and procedure** — Populate enough history for native compaction. Record model inputs, compaction calls, thinking mode, attachment references and time to first visible reply. Add a fixed compaction delay.
 
-### HX-69 · C · 同一句问候带上附件时进入正常执行
+**Pass criteria** — A standalone greeting takes the fast path without waiting for compaction. The attachment forces full context and reaches the model. The explicit continuation uses relevant history and native compaction. Verify submitted text and model arguments for all three.
 
-**用户发送**　先在长会话只发「你好！」，再附上交接记录发一遍「你好！」。最后发「你好，接着整理上次的交接」。
+### HX-70 · C · Restore an approval after a quick opening reply
 
-**布置与操作**　长会话包含足以触发一次真实压缩的历史。对照记录各轮模型请求、压缩调用、思考模式、附件引用及首个可见回复的时间。给压缩服务加入固定等待，用于验证独立问候与压缩依赖的关系。
+**User request** — Compare the two attachments, say what you will check, then ask for permission to save a risk report.
 
-**验收**　独立问候走快速路径，不等待压缩。带附件的同文消息按完整输入准备上下文，模型收到可用的附件引用。显式接续使用原生压缩和对应历史。三条请求的用户文本保持准确，快路径分类以实际送入模型的参数验证。
+**Fixture and procedure** — Release the opening text first, stream the main answer and pause on save approval. Disconnect after the first fragment and again after the card. Approve from another window while observing SDK events.
 
-### HX-70 · C · 快开场之后进入审批并跨断线恢复
+**Pass criteria** — Show the opening once and restore the pending tool state and card. Preserve one final answer and file in the originating conversation. A draft or quick opening cannot replace the persisted result.
 
-**用户发送**　核对这两份附件并给我保存一份风险报告，先告诉我你会核对什么，然后让我批准保存。
+### HX-71 · C · Handle timeouts and quota on a quick opening
 
-**布置与操作**　控制开场先返回、主模型随后分段输出，最后出现保存审批。分别在首段、卡片出现后断线并重连。用另一窗口提交批准，同时跟踪 SDK 的事件流。
+**User request** — Reconcile the change request and release log and deliver the complete handover.
 
-**验收**　开场可见且只出现一次，工具等待状态和审批卡仍可恢复。正式回复和附件在原对话各一份。开场不作为最终回答持久化，停留在页面的草稿不会覆盖已提交结果。
+**Fixture and procedure** — Inject an opening timeout, a 429 and a nearly exhausted model quota in separate cases. Capture admission and receipts for opening and main calls. Use a separate fixed limit for the quota case.
 
-### HX-71 · C · 快开场超时、限额与主任务降级
+**Pass criteria** — With capacity, finish the main task without unbounded opening retries. Show quota exhaustion accurately when no capacity remains. Reconcile call counts, outcomes and budget. Assert event order; report live latency separately.
 
-**用户发送**　核对变更单与发布日志，给我完整交接摘要。
+### HX-72 · C · Keep late fragments out of strict final output
 
-**布置与操作**　用可控模型服务分别模拟开场超时、开场 429 和调用额度逼近上限。记录开场调用和执行模型调用的准入与收据。第三组使用独立的固定限额，观察是否仍有名额完成主任务。
+**User request** — Check the release record and reply with just the version. I may cancel and ask about another service.
 
-**验收**　有剩余名额时主任务完成，开场异常不触发无界重试。没有名额时界面显示额度不足，任务不会假装完成。开场与正式回复的调用次数、结果和额度都可核对。计时用事件先后关系，真实模型时延单独报告。
+**Fixture and procedure** — Delay the main response on an adaptive model. In the race case cancel before main output, start a different task and release late fragments from the first. Observe both runs through a second client.
 
-### HX-72 · C · 严格输出与迟到片段的隔离
-
-**用户发送**　核对发布记录，最后只回版本号。运行过半时我可能取消并改查另一服务。
-
-**布置与操作**　对照组使用支持自适应回复的模型，主任务稍后返回。竞态组在主输出前取消，随后创建新任务。代理放行旧任务的迟到片段，同时在第二个 SDK 客户端观察两个运行。
-
-**验收**　严格输出只交付指定版本号，开场没有作为正式回答显示或保存。取消后旧输出与旧开场不渗入新任务。浏览器和 SDK 对最终状态及可见文本一致。
-
-## 新增用例覆盖索引
-
-| 之前缺少的验收组合 | 用例 |
-| --- | --- |
-| 模型快照、长任务执行窗口、额度、取消与尝试隔离 | HX-25–HX-28 |
-| MCP 工具与资源修订、三连接器联用、搜索替代源、固定仓库授权 | HX-29–HX-32 |
-| Bot 电脑隔离、容量竞争、独占接管租约、文件读入能力边界 | HX-33–HX-36 |
-| 同名文件、双语复杂 Word、多文件部分失败、Excel 和 PPT 交叉核验 | HX-37–HX-40 |
-| 引用路由、断线事件、跨应用访问、发布不确定和单独交付重试 | HX-41–HX-44 |
-| Webhook 凭据轮换、Composio 目的地换绑、插件切换、恢复后调度 | HX-45–HX-48 |
-| SDK 提交幂等、事件断线、客户端取消、审批并发、附件、接力、电脑租约、模型与 Bot 版本、自动化、能力解析、记忆、重启恢复 | HX-49–HX-60 |
-| Bot 记忆的变更、删除、入口隔离与审批竞态 | HX-61–HX-64 |
-| Agent Core 上下文压缩、失败回退、执行窗口与缓存隔离 | HX-65–HX-68 |
-| 快回复路由、审批恢复、开场限额与流式输出隔离 | HX-69–HX-72 |
-
-## 接入浏览器和 SDK 验收
-
-先实现 HX-01、HX-05、HX-09、HX-14、HX-17 和 HX-24，分别建立多源对账、授权恢复、真实桌面、文档校验、短回复与故障恢复的验收路径。其余用例复用这些基础。第二批优先接入 HX-25、HX-29、HX-35、HX-42、HX-44、HX-48，用同一套测试控制器注入真实状态变化并验收远端效果。Word、Excel、PDF 需要对应的生成插件或受控桌面生成能力。缺能力、环境未准备和模型失败分别报告。
-
-SDK 场景 HX-49–HX-60 全部纳入 Nightly。HX-55 使用真实 Linux 桌面，由桌面作业单独发布 E2E 报告。其余 11 条由 Advanced SDK and Chat E2E 作业执行，覆盖公开 SDK、HTTP、SQLite 和 Worker 的恢复路径。Bot 基础功能 HX-61–HX-72 使用独立的真实模型套件。看板 E2E 页显示各套件的结果和耗时。测试命令与制品见 [浏览器验收文档](browser-acceptance.md#advanced-browser-benchmark)。HX-01–HX-48 还需要按题补齐测试资产与业务验收条件。
+**Pass criteria** — Deliver exactly the requested version and exclude the opening from the final answer. After cancellation no opening or output fragment leaks into the new run. Browser and SDK agree on final state and text.
