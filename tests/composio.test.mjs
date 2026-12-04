@@ -314,7 +314,7 @@ test("Composio links, fixed-account tools, approval binding, signed triggers, an
   assert.equal((await owner.waitForRun(blocked.id)).output, "tool not exposed");
   const shared = await observer.postGroupMessage(group.id, { input: "read", mentionedBotIds: [bot.id] }, randomUUID());
   assert.equal((await observer.waitForRun(shared.runs[0].id)).output, "tool completed");
-  assert.deepEqual(definitionsByRun.get(shared.runs[0].id), [read]);
+  assert.deepEqual(definitionsByRun.get(shared.runs[0].id), ["search_bot_memory", read]);
   assert.deepEqual(operations, [{ tool: read, remoteId: links[0].remoteId, userId: "local-owner", input: fixedArguments }]);
 
   const wrong = await owner.postGroupMessage(group.id, { input: "read wrong target", mentionedBotIds: [bot.id] }, randomUUID());

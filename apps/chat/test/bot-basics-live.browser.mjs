@@ -752,3 +752,26 @@ add("HX-72", "strict output and cancellation isolate a delayed reply", { browser
   await page.getByText("NEW-337", { exact: true }).waitFor();
   assert.equal(await page.getByText("OLD-298", { exact: true }).count(), 0);
 });
+
+add("HX-73", "recall and apply a buried Bot preference in a new conversation", { browser: true }, async env => {
+  const marker = `LARK-${randomUUID().slice(0, 8)}`;
+  await env.finish(await env.send(`Remember: The cobalt release brief uses the signature ${marker}.`, { ui: true }));
+  for (let i = 0; i < 140; i++) await env.client.addMemory(env.bot.id, `Release archive ${i} uses ordinary filing.`);
+
+  async function check(chatId, ui) {
+    const run = await env.finish(await env.send("Sign a cobalt release brief using my saved signature. Return only the signature.", { chatId, ui }));
+    assert.equal(run.output.trim(), marker);
+    assert((await env.client.runContext(run.id)).memoryRecall.selectedCount > 0);
+    const calls = env.sql("SELECT name, status, content FROM tool_calls WHERE run_id = ? AND name = 'search_bot_memory'", run.id);
+    assert(calls.some(call => call.status === "complete" && JSON.parse(call.content).matches.some(hit => hit.text.includes(marker))));
+  }
+
+  const next = await env.client.createConversation(env.bot.id);
+  await env.page.goto(env.chatUrl.replace(env.conversation.id, next.id));
+  const before = env.calls.length;
+  await check(next.id, true);
+  assert(!JSON.stringify(env.calls.slice(before).find(call => call.kind === "execution").messages).includes(marker),
+    "The new conversation must recover the signature through active search");
+  await env.page.getByText(marker, { exact: true }).waitFor();
+  await check((await env.client.createConversation(env.bot.id)).id, false);
+});

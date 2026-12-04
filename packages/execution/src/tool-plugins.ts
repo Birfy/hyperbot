@@ -1,10 +1,11 @@
-import { platformServices, toolServices, type ArtifactStore, type AttachmentTextReader, type MemoryStore, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
+import { agentServices, platformServices, toolServices, type ArtifactStore, type AttachmentTextReader, type MemoryRetriever, type MemoryStore, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
 import { pluginService, type activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
 import { persistenceServices } from "@hyperbot/persistence/ports";
 import type { FeatureSwitches } from "@hyperbot/persistence/features";
 import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ComputerService } from "./computers.js";
 import { DesktopTools, type DesktopToolProvider } from "./computer-tools.js";
+import { BotMemorySearch } from "./memory-search.js";
 import { MemoryTools } from "./memory-tools.js";
 import { AttachmentTools, HandoffTools } from "./task-materials.js";
 import { ToolResultPages } from "./tool-results.js";
@@ -33,7 +34,7 @@ const createDesktopTools: DesktopToolFactory = (store, computers, artifacts) => 
 const createMemoryTools = (store: RuntimeStore, memories: MemoryStore) => new MemoryTools(memories, (scope) => store.ownsBot(scope.botId, scope.userId));
 
 export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] {
-  const { local, memory, handoff, attachments, attachmentReader } = toolServices;
+  const { local, memory, memorySearch, handoff, attachments, attachmentReader } = toolServices;
   const { desktop } = executionToolServices;
   const { store, memories, artifacts } = persistenceServices;
   const plugins: HyperbotPlugin[] = [{
@@ -54,6 +55,12 @@ export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] 
   if (features.enabled("bot-memory")) plugins.push({
     id: memory.id, version: "1", requires: [store, memories], provides: [memory],
     activate(host) { host.provide(memory, builtIn(createMemoryTools(host.require(store), host.require(memories)))); },
+  }, {
+    id: memorySearch.id, version: "1", requires: [store, memories, agentServices.memoryRecall], provides: [memorySearch],
+    activate(host) {
+      const search = new BotMemorySearch(host.require(store), host.require(memories), host.require(agentServices.memoryRecall));
+      host.provide(memorySearch, builtIn(search));
+    },
   });
   if (features.enabled("bot-handoff")) plugins.push({
     id: handoff.id, version: "1", requires: [store], provides: [handoff],
@@ -74,6 +81,7 @@ export function builtinToolPlugins(features: FeatureSwitches): HyperbotPlugin[] 
 export interface ProfileToolProviders {
   local?: ToolProvider;
   memory?: ToolProvider;
+  memorySearch?: ScopedToolProvider;
   handoff?: ScopedToolProvider;
   attachments?: ScopedToolProvider;
   desktop?: DesktopToolFactory;
@@ -134,7 +142,7 @@ export function toolsFromPlugins(host: Awaited<ReturnType<typeof activatePlugins
   } : undefined;
   return {
     ...(profile ? { profileToolProviders: {
-      local, memory: single(toolServices.memory), handoff: single(toolServices.handoff), attachments: single(toolServices.attachments),
+      local, memory: single(toolServices.memory), memorySearch: single(toolServices.memorySearch), handoff: single(toolServices.handoff), attachments: single(toolServices.attachments),
       desktop: desktopFactory,
     } } : { localTools: local, attachmentTextReader: validateAttachmentReader(host.get(toolServices.attachmentReader)) }),
     toolProviders: host.collect(toolServices.registered).map(({ value, owner }) => bind(value, owner)),
@@ -143,8 +151,8 @@ export function toolsFromPlugins(host: Awaited<ReturnType<typeof activatePlugins
   };
 }
 
-export function createRunTools({ store, memories, artifacts, computers, connector }: {
-  store: RuntimeStore; memories: MemoryStore; artifacts: ArtifactStore; computers?: ComputerService; connector?: ScopedToolProvider;
+export function createRunTools({ store, memories, retriever, artifacts, computers, connector }: {
+  store: RuntimeStore; memories: MemoryStore; retriever: MemoryRetriever; artifacts: ArtifactStore; computers?: ComputerService; connector?: ScopedToolProvider;
 }, { profileToolProviders, localTools, toolProviders = [], scopedToolProviders = [], toolProviderBindings,
   attachmentTextReader, connectorToolBinding, desktopManagerBinding, tools }: RunToolOptions) {
   if (tools) return { registry: tools, desktopTools: undefined, desktopBinding: null };
@@ -152,6 +160,7 @@ export function createRunTools({ store, memories, artifacts, computers, connecto
   const selected = profileToolProviders ?? {
     local: localTools ?? new LocalTextTools(),
     memory: features.enabled("bot-memory") ? createMemoryTools(store, memories) : undefined,
+    memorySearch: features.enabled("bot-memory") ? new BotMemorySearch(store, memories, retriever) : undefined,
     handoff: features.enabled("bot-handoff") ? new HandoffTools(store) : undefined,
     attachments: new AttachmentTools(store, artifacts, attachmentTextReader),
     desktop: createDesktopTools,
@@ -167,6 +176,7 @@ export function createRunTools({ store, memories, artifacts, computers, connecto
     ...(enabledLocal ? [selected.local, ...toolProviders] : []),
     features.enabled("bot-memory") ? selected.memory : undefined, desktopTools,
   ].filter((provider) => provider !== undefined), [
+    features.enabled("bot-memory") ? selected.memorySearch : undefined,
     features.enabled("bot-handoff") ? selected.handoff : undefined, selected.attachments, connector,
     ...(enabledLocal ? scopedToolProviders : []),
   ].filter((provider) => provider !== undefined), bindings);

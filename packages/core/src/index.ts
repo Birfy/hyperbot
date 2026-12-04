@@ -193,6 +193,7 @@ export type ScheduleRunner = (options: {
 export const toolServices = Object.freeze({
   local: pluginService<ToolProvider>("local-tools"),
   memory: pluginService<ToolProvider>("bot-memory-tools"),
+  memorySearch: pluginService<ScopedToolProvider>("bot-memory-search"),
   handoff: pluginService<ScopedToolProvider>("handoff-tools"),
   attachments: pluginService<ScopedToolProvider>("attachment-tools"),
   registered: pluginCollection<ToolProvider>("registered-tools"),
@@ -355,6 +356,8 @@ export type CapturedMemoryChange = { text: string; replace?: Pick<Memory, "id" |
 
 export interface MemoryStore {
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
+  /** Stream the full visible corpus for an explicit Bot search. */
+  iterateMemories?(botId: string, visibility?: MemoryVisibility): Iterable<Memory>;
   /** Include relevant older entries alongside the recent candidates for the same Bot and visibility. */
   recallCandidates?(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility): Memory[];
   addMemory(botId: string, text: string, settings?: MemorySettings, source?: MemorySource): Memory;

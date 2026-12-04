@@ -77,8 +77,10 @@ export function openStorage(directory: string, selection?: StorageSelection): Op
   const memories = openAdapter(directory, selection?.memoryStore, ["listMemories", "addMemory", "updateMemory",
     "deleteMemory", "findMemories", "memoryHistory", "exportState", "importState"]);
   try {
-    if (memories?.recallCandidates !== undefined && typeof memories.recallCandidates !== "function") {
-      throw new Error("Memory storage adapter recallCandidates must be a function");
+    for (const method of ["recallCandidates", "iterateMemories"] as const) {
+      if (memories?.[method] !== undefined && typeof memories[method] !== "function") {
+        throw new Error(`Memory storage adapter ${method} must be a function`);
+      }
     }
     const artifacts = openAdapter(directory, selection?.artifactStore, ["put", "read", "importArtifact"]);
     return { memories, artifacts, close() {

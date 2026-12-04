@@ -39,6 +39,13 @@ const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = 
 export class ToolStore {
   constructor(private db: Sqlite) {}
 
+  searchedMemoryNotes(runId: string, attempt: number): { id: string; text: string }[] {
+    return this.db.all(`SELECT DISTINCT hit.value ->> '$.id' AS id, hit.value ->> '$.text' AS text
+      FROM tool_calls c, json_each(c.content, '$.matches') hit
+      WHERE c.run_id = ? AND c.attempt = ? AND c.status = 'complete'
+        AND c.name = 'search_bot_memory' AND c.binding = 'search_bot_memory'`, runId, attempt);
+  }
+
   completedMemoryRevision(runId: string, attempt: number, callId: string, memoryId: string, version: number): boolean {
     return !!this.db.get(`
       SELECT 1 FROM tool_calls WHERE id = ? AND run_id = ? AND attempt = ?

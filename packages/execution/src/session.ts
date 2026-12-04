@@ -57,7 +57,7 @@ export function createExecutionSession({ store, queueFactory = createQueue, agen
   const features = store.features;
   const computers = features.enabled("desktop-cua") ? installedComputers : undefined;
   const memoryEnabled = features.enabled("bot-memory");
-  const { registry: tools, desktopTools, desktopBinding } = createRunTools({ store, memories, artifacts, computers,
+  const { registry: tools, desktopTools, desktopBinding } = createRunTools({ store, memories, retriever, artifacts, computers,
     connector: features.enabled("app-connections") ? connector : undefined }, toolOptions);
   const stateChannel = runtime.usesPersistentAgent
     ? agentStateChannel ? agentStateChannel(steeringPolicy) : createAgentStateChannel(store, steeringPolicy)
