@@ -124,10 +124,10 @@ export async function officeApproval(t, setup, id, prompt, inputs, names) {
   const open = await browserHarness(t, setup.address, setup.token);
   const { page } = await open(id, `/#bot/${setup.bot.id}/${task.conversation.id}`);
   for (const name of names) {
-    assert.equal((await pendingAction(setup.client, task.run.id)).parameters.name, name);
+    assert.equal((await pendingAction(setup.client, task.run.id, t.signal)).parameters.name, name);
     await approvalCard(page).filter({ hasText: name }).getByRole("button", { name: "Allow once" }).click();
   }
-  const final = await finish(setup.client, task.run.id);
+  const final = await finish(setup.client, task.run.id, t.signal);
   assert.equal(final.state, "succeeded", final.error);
   return { ...task, page, artifacts: await setup.client.listArtifacts(task.run.id) };
 }

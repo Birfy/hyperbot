@@ -26,6 +26,21 @@ Build and run the browser checks with `pnpm build`, `pnpm build:chat`, and `pnpm
 
 Run the official documentation lookup through the configured search provider with `HYPERBOT_GAIA_LIVE_BROWSER_SEARCH=1 node --test --test-name-pattern="Chromium GAIA" apps/chat/test/gaia.test.mjs` and a configured `DEEPSEEK_API_KEY`.
 
+## Counting E2E cases
+
+The v0.0.1 candidate's six product E2E reports contain 163 leaf test records. Count a case by its registered test name across the reports. HX-01 and HX-05 also run in the reference Chat suite, which gives 161 distinct release E2E cases. The trusted Nightly adds 90 functional browser workflows and 13 live Bot fundamentals for 264 distinct cases across these suites. The official 165-question GAIA validation, desktop system tests, packaged-install checks and provider smoke tests are reported separately.
+
+| Candidate E2E report | Leaf cases |
+| --- | ---: |
+| Reference Chat | 102 |
+| Task Workbench | 1 |
+| Advanced product | 40 |
+| Advanced SDK | 11 |
+| Advanced Linux desktop | 8 |
+| SDK and browser desktop handback | 1 |
+
+A count describes coverage, not the result of a particular run. Use the JUnit failures and skips for that run. The [candidate reports used for this inventory](https://github.com/Birfy/hyperbot/actions/runs/47335008650) include a failure in HX-15. Count the 81 numbered UI scenarios inside the Chat report once. The GAIA-inspired catalog has 100 prompts and runs 90 functional cases by default.
+
 ## Release acceptance matrix
 
 The [release acceptance matrix](../tests/support/release-acceptance.json) defines the stable `RA-*` IDs, setup, expected outcome and exact JUnit case for each required check. It includes independent browser scenarios, headless and packaged installations, real Linux desktops, and read-only provider acceptance. The related GitHub Actions job publishes an `acceptance-*.json` report and a summary with each case's expected behavior and observed verdict. Job failures still fail the gate. The evidence check also fails if a required case is missing, duplicated, skipped during an enabled run, or has an invalid report.
@@ -105,7 +120,7 @@ Official GAIA validation uses Jiuwen Agent Core's uncapped iteration mode. By de
 
 ## Advanced browser benchmark
 
-The [advanced benchmark design](advanced-browser-benchmark.md) covers 72 multi-step scenarios, including 12 public SDK integration cases and 12 automated cases for memory, context compaction, and adaptive replies.
+The [advanced benchmark design](advanced-browser-benchmark.md) covers 73 multi-step scenarios, including 12 public SDK integration cases and 13 automated cases for memory, context compaction, and adaptive replies.
 
 The **Advanced SDK and Chat E2E** job in `Hyperbot trusted integration` runs the following cases nightly on `main` and on manual runs of that workflow. They exercise the public SDK, HTTP API and SQLite. The suite uses deterministic runtime and loopback faults, including the native Agent Core Worker. HX-52 submits an approval from Chat in Chromium. The desktop job runs HX-55 against a real Linux desktop image.
 

@@ -1,6 +1,6 @@
 # Advanced product acceptance scenarios
 
-These 72 scenarios test what an application user can accomplish through Hyperbot. Each case defines a user request, a controlled starting state and independently observable pass criteria. Twelve cases target the public SDK and twelve cover memory, context compaction and adaptive replies. The design draws on GAIA's multimodal, web and tool-use tasks. These cases measure product behavior separately from the official GAIA validation score. [GAIA paper](https://arxiv.org/abs/2311.12983)
+These 73 scenarios test what an application user can accomplish through Hyperbot. Each case defines a user request, a controlled starting state and independently observable pass criteria. Twelve cases target the public SDK and thirteen cover memory, context compaction and adaptive replies. The design draws on GAIA's multimodal, web and tool-use tasks. These cases measure product behavior separately from the official GAIA validation score. [GAIA paper](https://arxiv.org/abs/2311.12983)
 
 ## Running and grading a case
 
@@ -9,7 +9,7 @@ These 72 scenarios test what an application user can accomplish through Hyperbot
 - Record claims, sources, execution state and file quality separately. An unauthorized action, duplicate external write, invented material fact or corrupt required artifact fails the case. Verify against actual remote state and rendered or recalculated files.
 - Keep the initial attempt and retry evidence separately. Capture full browser or desktop recordings with legible pauses at approvals, handbacks, errors and downloads. SDK cases retain redacted requests, events and commands. Record model receipts, run IDs, decisions, action counts and artifact hashes.
 - HX-01–HX-48 run as product regressions with controlled models and external service fixtures. The real Linux desktop suite owns HX-09–HX-12, HX-24 and HX-33–HX-35. Nightly publishes the remaining product cases separately. A case passing its fixture run establishes only the assertions exercised there. Live provider variants require suitable test accounts, features and credentials.
-- HX-49–HX-60 use a standalone Node client, the public API and real persistence. Faults can be injected by a proxy. HX-55 also uses a real Linux desktop and Chromium. HX-61–HX-72 have a separate live-model suite. See the [acceptance runbook](browser-acceptance.md) for commands, evidence and eligibility.
+- HX-49–HX-60 use a standalone Node client, the public API and real persistence. Faults can be injected by a proxy. HX-55 also uses a real Linux desktop and Chromium. HX-61–HX-73 have a separate live-model suite. See the [acceptance runbook](browser-acceptance.md) for commands, evidence and eligibility.
 
 ## Evidence reconciliation
 
@@ -618,3 +618,11 @@ These 72 scenarios test what an application user can accomplish through Hyperbot
 **Fixture and procedure** — Delay the main response on an adaptive model. In the race case cancel before main output, start a different task and release late fragments from the first. Observe both runs through a second client.
 
 **Pass criteria** — Deliver exactly the requested version and exclude the opening from the final answer. After cancellation no opening or output fragment leaks into the new run. Browser and SDK agree on final state and text.
+
+### HX-73 · C · Recall a buried preference in a new conversation
+
+**User request** — Remember a unique signature for cobalt release briefs. In a new conversation, sign the brief using the saved preference and return only the signature.
+
+**Fixture and procedure** — Save a randomly generated signature through Chat, then insert 140 unrelated release notes for the same Bot. Open a new conversation in the browser and request the signature. Repeat through the SDK in a third conversation.
+
+**Pass criteria** — The initial execution request in the new browser conversation excludes the signature. Check that the Bot actually calls `search_bot_memory`, retrieves a matching note and delivers the exact signature. Verify the visible browser reply, the recalled-note count and a completed tool receipt for both retrievals.

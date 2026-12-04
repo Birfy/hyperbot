@@ -106,7 +106,7 @@ test("HX-14 a corrected board presentation replaces its unapproved draft and eve
   ]);
   const open = await browserHarness(t, setup.address, setup.token);
   const { page } = await open("HX-14", `/#bot/${setup.bot.id}/${task.conversation.id}`);
-  const old = await pendingAction(setup.client, task.run.id);
+  const old = await pendingAction(setup.client, task.run.id, t.signal);
   assert.equal(old.parameters.name, "board-draft.pptx");
   const response = page.waitForResponse((response) =>
     response.request().method() === "POST" && response.url().endsWith("/dispatch"));
@@ -114,7 +114,7 @@ test("HX-14 a corrected board presentation replaces its unapproved draft and eve
   assert.equal((await (await response).json()).steering.runId, task.run.id);
   await approvalCard(page).filter({ hasText: "board-draft.pptx" }).getByRole("button", { name: "Deny", exact: true }).click();
   await approvalCard(page).filter({ hasText: "board-final.pptx" }).getByRole("button", { name: "Allow once" }).click();
-  assert.equal((await finish(setup.client, task.run.id)).state, "succeeded");
+  assert.equal((await finish(setup.client, task.run.id, t.signal)).state, "succeeded");
   const artifacts = await setup.client.listArtifacts(task.run.id);
   assert.deepEqual(artifacts.map(({ name }) => name), ["board-final.pptx"]);
   const { model, pages } = await inspectOutput(setup, artifacts[0], 6);
@@ -328,7 +328,7 @@ test("HX-39 failed workbook generation leaves successful files accessible and on
       await approve("briefing-v2.pptx");
     }
     await approve("versions.md");
-    assert.equal((await finish(setup.client, task.run.id)).state, "succeeded");
+    assert.equal((await finish(setup.client, task.run.id, t.signal)).state, "succeeded");
     const files = await setup.client.listArtifacts(task.run.id);
     assert.equal(files.filter(({ name }) => name === "workbook.xlsx").length, 1);
     const file = (name) => files.find((item) => item.name === name);
