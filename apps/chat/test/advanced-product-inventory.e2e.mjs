@@ -103,10 +103,10 @@ test("HX-07 inventory code, runbook and report can be downloaded and rerun again
   const open = await browserHarness(t, setup.address, setup.token);
   const { page } = await open("HX-07", `/#bot/${bot.id}/${task.conversation.id}`);
   for (const name of ["reconcile.js", "usage.md", "report.json"]) {
-    assert.equal((await pendingAction(setup.client, task.run.id)).parameters.name, name);
+    assert.equal((await pendingAction(setup.client, task.run.id, t.signal)).parameters.name, name);
     await approvalCard(page).filter({ hasText: name }).getByRole("button", { name: "Allow once" }).click();
   }
-  assert.equal((await finish(setup.client, task.run.id)).state, "succeeded");
+  assert.equal((await finish(setup.client, task.run.id, t.signal)).state, "succeeded");
   const files = Object.fromEntries(await Promise.all((await setup.client.listArtifacts(task.run.id)).map(async ({ id, name }) =>
     [name, await (await setup.client.downloadArtifact(id)).text()])));
   assert.equal(files["usage.md"], usage);
