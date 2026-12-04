@@ -260,7 +260,12 @@ def main():
         for selection in ("clipboard", "primary"):
             command("xclip", "-in", "-selection", selection, data=b"")
     elif sys.argv[1:] == ["export-file"]:
-        export_file(json.loads(sys.stdin.buffer.read(4096)))
+        try:
+            export_file(json.loads(sys.stdin.buffer.read(4096)))
+        except FileNotFoundError:
+            sys.exit(66)
+        except (ValueError, PermissionError, NotADirectoryError, IsADirectoryError):
+            sys.exit(65)
     elif len(sys.argv) == 5 and sys.argv[1] == "stage-artifact":
         stage_artifact(*sys.argv[2:])
     elif sys.argv[1:] == ["shutdown"]:

@@ -17,7 +17,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
   migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
-  migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools } from "./database.js";
+  migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary, type GroupTeamPlanner } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
@@ -220,7 +220,7 @@ export class Store implements MemoryStore {
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
         migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
         migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
-        migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools];
+        migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
       this.memories = new SqliteMemories(this.db);
@@ -1374,11 +1374,14 @@ export class Store implements MemoryStore {
   }
 
   finishTool(id: string, status: "complete" | "failed" | "unknown", content: string, artifact?: SavedArtifact,
-             image?: string): void {
+             image?: string, memoryReferences?: readonly { id: string; version: number; text: string }[]): void {
     this.db.transaction(() => {
       const finished = this.tools.finishCall(id, status, content);
       if (finished && artifact) this.tools.registerArtifact(artifact, artifact.sha256);
       if (finished && image) this.tools.rememberImage(id, image);
+      if (finished && memoryReferences?.length) {
+        this.db.prepare("UPDATE tool_calls SET memory_refs = ? WHERE id = ?").run(JSON.stringify(memoryReferences), id);
+      }
     });
   }
 

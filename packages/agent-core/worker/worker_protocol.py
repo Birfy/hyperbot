@@ -53,6 +53,7 @@ class ArtifactReference(ProtocolModel):
 
 
 class ToolDefinition(ProtocolModel):
+    discovery: Literal["auto", "eager", "deferred"] = "auto"
     name: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
     version: str = Field(min_length=1, max_length=40)
     description: str = Field(min_length=1, max_length=5000)

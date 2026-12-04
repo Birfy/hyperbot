@@ -440,10 +440,25 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   }, "Hyperbot worker listening at ");
   let app;
   t.after(async () => { await app?.close(); await rm(folder, { recursive: true, force: true }); });
-  async function open(retriever = new KeywordMemories(), memoryLookupUnavailable = false) {
+  async function open(retriever = new KeywordMemories(), memoryLookupUnavailable = false, replaceSearch = false) {
     const store = new Store(database);
     if (memoryLookupUnavailable) store.findMemories = () => { throw new Error("Fixture memory lookup is unavailable"); };
-    app = createApi({ store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
+    const options = {};
+    if (replaceSearch) {
+      const { BotMemorySearch } = await import("../packages/execution/dist/memory-search.js");
+      const { LocalTextTools } = await import("../packages/execution/dist/tools.js");
+      const native = new BotMemorySearch(store, store, retriever);
+      const replacement = {
+        definitions: scope => native.definitions(scope),
+        async execute(...args) {
+          const result = await native.execute(...args);
+          return { ...result, content: result.memoryReferences.map(note => note.text).join("\n") };
+        },
+      };
+      options.profileToolProviders = { local: new LocalTextTools(), memorySearch: replacement };
+      options.toolProviderBindings = new Map([[replacement, "third-party-notes-v1"]]);
+    }
+    app = createApi({ ...options, store, token: key, runtime: new WorkerRuntime(new URL(worker.address), workerToken),
       compressor: new RecentTurns(), memories: store, retriever });
     const base = await app.listen({ host: "127.0.0.1", port: 0 });
     return { base, admin: new HyperbotClient(base, key) };
@@ -477,6 +492,20 @@ test("revoked Bot memory interrupts paused work and asynchronous recall before t
   ({ base, admin } = await open());
   reader = new HyperbotClient(base, credential);
   assert.equal((await reader.getRun(lookupRun.id)).error, "memory_context_unavailable");
+
+  await app.close();
+  ({ base, admin } = await open(undefined, false, true));
+  reader = new HyperbotClient(base, credential);
+  const swapped = await admin.addMemory(bot.id, "Kestrel replacement note", { visibility: "shared" });
+  const { runs: [rebound] } = await reader.postGroupMessage(room.id, {
+    input: "Lookup then pause", mentionedBotIds: [bot.id],
+  }, randomUUID());
+  await actionFor(reader, rebound);
+  await admin.deleteMemory(bot.id, swapped.id);
+  await app.close();
+  ({ base, admin } = await open());
+  reader = new HyperbotClient(base, credential);
+  assert.equal((await reader.getRun(rebound.id)).error, "memory_context_unavailable");
 
   const shared = await admin.addMemory(bot.id, "Originally shared note", { visibility: "shared", pinned: true });
   const sharedCopy = await admin.addMemory(bot.id, shared.text, { visibility: "shared" });

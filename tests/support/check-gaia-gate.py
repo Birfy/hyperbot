@@ -15,6 +15,8 @@ def check(summary, floor):
         raise ValueError("GAIA did not record real model usage for all 165 questions")
     if summary["states"].get("harness_error", 0):
         raise ValueError("The GAIA browser harness recorded errors")
+    if summary.get("browser_verified") != summary["states"].get("succeeded", 0):
+        raise ValueError("Successful runs require matching final replies in Chromium")
     if not 0 <= floor <= 165:
         raise ValueError("Set HYPERBOT_GAIA_MIN_CORRECT to an integer from 0 to 165")
     if summary["correct"] < floor:

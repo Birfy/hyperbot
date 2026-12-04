@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyReply } from "fastify";
 import { maxDesktopArtifactBytes, type ComputerBackend } from "@hyperbot/core";
-import { desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
+import { DesktopExportError, desktopArtifactHeader, desktopFilenameHeader, desktopHeight, desktopIdPattern, desktopInstanceHeader, desktopRunHeader,
   desktopRevision, desktopToken, desktopWidth, maxDesktopBrowserBytes, maxDesktopShellBytes, maxDesktopWindowBytes, parseBrowserCommand, parseShellCommand, parseComputerInput,
   safeDesktopAppName, safeDesktopExport, safeDesktopName, validComputerFrame } from "@hyperbot/computer-protocol";
 
@@ -35,6 +35,7 @@ export function createDesktopHost(backend: ComputerBackend, token: string, maxAc
   });
 
   app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof DesktopExportError) return reply.code(error.status).send({ error: error.code });
     const code = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined;
     const status = typeof code === "number" && code >= 400 && code < 500 ? code : 503;
     return reply.code(status).send({ error: status === 503 ? "desktop_backend_unavailable" : "invalid_desktop_request" });

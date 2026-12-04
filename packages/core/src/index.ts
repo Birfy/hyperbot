@@ -258,6 +258,8 @@ export type DeferredHostTool =
   | { kind: "child"; request: HostExecutionRequest; timeoutMs?: number };
 
 export interface ToolResult {
+  /** Notes exposed to the model. The host revalidates these references before continuation. */
+  memoryReferences?: readonly { id: string; version: number; text: string }[];
   content: string;
   artifact?: Pick<Artifact, "name" | "mediaType"> & { intermediate?: boolean } & ({ text: string; bytes?: never } | { bytes: Uint8Array; text?: never });
   delegation?: Delegation;

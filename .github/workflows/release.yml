@@ -3,6 +3,10 @@ name: Hyperbot release candidate
 on:
   workflow_dispatch:
     inputs:
+      publish_version:
+        description: Publish the verified archives as this GitHub Release (leave empty for a candidate)
+        type: string
+        required: false
       previous_sdk_sha:
         description: Commit SHA of the previous compatible SDK
         type: string
@@ -137,3 +141,51 @@ jobs:
           printf 'Candidate `%s`\n\n| Check | Result |\n| --- | --- |\n| CI | %s |\n| Trusted integration | %s |\n| Headless and previous SDK | %s |\n' \
             "$GITHUB_SHA" "$CI_RESULT" "$INTEGRATION_RESULT" "$HEADLESS_RESULT" >> "$GITHUB_STEP_SUMMARY"
           test "$CI_RESULT" = success && test "$INTEGRATION_RESULT" = success && test "$HEADLESS_RESULT" = success
+
+  publish:
+    name: Publish verified distribution
+    needs: release-gate
+    if: github.ref == 'refs/heads/main' && inputs.publish_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency: hyperbot-release-publication
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish the tested commit, documentation and packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.publish_version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$VERSION" = "$(jq -r .version package.json)"
+          tag="v$VERSION"
+          notes="docs/releases/$tag.md"
+          test -s "$notes"
+          out="$RUNNER_TEMP/release-assets"
+          mkdir -p "$out"
+          gh run download "$GITHUB_RUN_ID" -n "headless-candidate-$GITHUB_SHA" -D "$out/server"
+          gh run download "$GITHUB_RUN_ID" -n "typescript-server-extensions-$GITHUB_SHA" -D "$out/plugins"
+          gh run download "$GITHUB_RUN_ID" -n "typescript-sdk-$GITHUB_SHA" -D "$out/sdk"
+          mv "$out/server/hyperbot-headless-$GITHUB_SHA.tar.gz" "$out/hyperbot-headless-$tag-linux-x64.tar.gz"
+          for file in "$out"/plugins/*.tgz "$out"/sdk/*.tgz; do
+            test "$(tar -xOzf "$file" package/package.json | jq -r .version)" = "$VERSION"
+          done
+          tar -czf "$out/hyperbot-plugins-$tag.tar.gz" -C "$out/plugins" .
+          cp "$out"/sdk/*.tgz "$out/"
+          (cd "$out" && sha256sum *.tgz *.tar.gz > SHA256SUMS)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+            test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+          else
+            if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::Release tag already exists"; exit 1
+            fi
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --title "Hyperbot $tag" --notes-file "$notes"
+          fi
+          gh release upload "$tag" "$out"/*.tgz "$out"/*.tar.gz "$out/SHA256SUMS" --clobber
+          gh release edit "$tag" --draft=false

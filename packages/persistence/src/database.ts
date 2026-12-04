@@ -1228,3 +1228,18 @@ export function migrateSubmittedHostTools(db: Sqlite): void {
     `);
   });
 }
+
+export function migrateToolMemoryReferences(db: Sqlite): void {
+  db.transaction(() => {
+    if (!db.get("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'memory_refs'")) {
+      db.exec("ALTER TABLE tool_calls ADD COLUMN memory_refs TEXT CHECK(json_valid(memory_refs))");
+      // Older search providers used the public matches envelope instead of a separate receipt.
+      db.exec(`UPDATE tool_calls SET memory_refs = json_extract(content, '$.matches')
+        WHERE name = 'search_bot_memory' AND status = 'complete' AND json_valid(content)
+          AND CASE WHEN json_valid(content) THEN json_type(content, '$.matches') = 'array' END
+          AND NOT EXISTS (SELECT 1 FROM host_executions h WHERE h.run_id = tool_calls.run_id)`);
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS memories_active_pins ON memories(bot_id, pinned) WHERE deleted_at IS NULL");
+    db.exec("PRAGMA user_version = 69");
+  });
+}

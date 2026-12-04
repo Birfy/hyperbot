@@ -23,6 +23,8 @@ Each Bot has its own instructions, memory, tools, and Computer. In chat it can s
   <a href="docs/assets/demo.mp4?raw=true">Watch the Chat demo</a>
 </p>
 
+[中文上手指南](docs/quickstart.zh-CN.md) · [SDK 详细说明](docs/sdk.zh-CN.md) · [Build with the SDK](docs/sdk-first-app.md) · [Install the v0.0.1 release or SDK](docs/releases/v0.0.1.md) · [Plugin authoring](docs/extensions.md)
+
 ## Quickstart
 
 Requires Node.js 24, pnpm 11.25.0, Python 3.12, and an OpenAI-compatible model endpoint with tool calling.

@@ -21,6 +21,17 @@ export function desktopRevision(...parts: string[]): string {
 }
 
 export class DesktopTransportUnavailable extends Error {}
+export class DesktopExportError extends Error {
+  constructor(readonly code: "computer_file_unavailable" | "computer_file_rejected" | "computer_export_timeout" | "computer_export_failed",
+              readonly exitStatus?: number) {
+    super(code);
+  }
+
+  get status(): number {
+    return { computer_file_unavailable: 404, computer_file_rejected: 422, computer_export_timeout: 504, computer_export_failed: 502 }[this.code];
+  }
+}
+
 export class DesktopCapacityReached extends Error {}
 
 export function desktopSocketPath(path: string): string {
