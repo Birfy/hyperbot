@@ -69,7 +69,7 @@ Set `HYPERBOT_GAIA_INCLUDE_REASONING=1` to run all 100 repository cases, includi
 
 ## Official GAIA validation
 
-The official 2023 validation set contains 165 questions. The download script requires authorized `HF_TOKEN` access and pins the validation split and official scorer. Keep the dataset, answer key and recordings private. The [December 1 baseline](benchmarks/gaia-2023/README.md) records the historical first pass and the separate retry.
+The official 2023 validation set contains 165 questions. The download script requires authorized `HF_TOKEN` access and pins the validation split and official scorer. Keep the dataset, answer key and recordings private. The [GAIA validation results](benchmarks/gaia-2023/README.md) include the December 3 no-computer evaluation and the December 1 baseline.
 
 Build the server, Chat and the sandbox image (`docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image`). Set `HYPERBOT_GAIA_OFFICIAL_DIR` to the private evaluation directory. The browser run requires `HYPERBOT_GAIA_MODEL_MODE=live`, `HYPERBOT_GAIA_MODEL_KEY` and `DEEPSEEK_API_KEY` for real web search. The default nightly profile uses web research and the isolated Python/Bash sandbox. Each question starts with a fresh Bot, conversation and Chromium recording context. The runner checks that the no-computer profile exposes zero `computer_*` tools. It records granted tools in `tool-grants.json` and file approvals in the case outcome.
 
