@@ -79,13 +79,13 @@ async function sources(t, definitions, plan) {
 
 async function approveReport(t, setup, id, task, expected) {
   const { address, bot, client, token } = setup;
-  const action = await pendingAction(client, task.run.id);
+  const action = await pendingAction(client, task.run.id, t.signal);
   assert.equal(action.toolName, "save_text_artifact");
   assert.equal(action.parameters.text, expected);
   const open = await browserHarness(t, address, token);
   const { page } = await open(id, `/#bot/${bot.id}/${task.conversation.id}`);
   await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
-  assert.equal((await finish(client, task.run.id)).state, "succeeded");
+  assert.equal((await finish(client, task.run.id, t.signal)).state, "succeeded");
   const files = await client.listArtifacts(task.run.id);
   assert.equal(files.length, 1);
   assert.equal(await (await client.downloadArtifact(files[0].id)).text(), expected);
@@ -243,11 +243,11 @@ test("HX-30 release window joins three provider receipts and leaves a rejected c
     }
   });
   const task = await postFiles(setup.client, setup.bot, "Find the earliest 45-minute approved release window before 18:00 UTC.", []);
-  assert.deepEqual((await pendingAction(setup.client, task.run.id)).parameters, draft);
+  assert.deepEqual((await pendingAction(setup.client, task.run.id, t.signal)).parameters, draft);
   const open = await browserHarness(t, setup.address, setup.token);
   const { page } = await open("HX-30", `/#bot/${setup.bot.id}/${task.conversation.id}`);
   await approvalCard(page).getByRole("button", { name: "Deny", exact: true }).click();
-  assert.equal((await finish(setup.client, task.run.id)).output, "Release window 16:30–17:15 UTC. The calendar draft was declined.");
+  assert.equal((await finish(setup.client, task.run.id, t.signal)).output, "Release window 16:30–17:15 UTC. The calendar draft was declined.");
   assert.deepEqual(setup.calls.map(([name]) => name), ["checks", "supplier", "calendar"]);
 });
 
