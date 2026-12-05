@@ -86,6 +86,28 @@ test("worker heartbeats keep a long step alive while a silent connection expires
   await assert.rejects(runtime.execute(request, target), { code: "worker_timeout" });
 });
 
+test("a persistent continuation can validate beyond the default eight seconds", async (t) => {
+  const request = sample("restorable continuation");
+  const server = createServer(async (req, res) => {
+    req.resume();
+    assert.equal(req.url, "/internal/v1/continuation");
+    await new Promise(resolve => setTimeout(resolve, 8500));
+    res.end(JSON.stringify({ protocol: 1, runId: request.runId }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const old = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
+  t.after(() => {
+    if (old === undefined) delete process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
+    else process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS = old;
+  });
+  process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS = "240";
+  const runtime = new WorkerRuntime(new URL(`http://127.0.0.1:${server.address().port}`), "test");
+  await runtime.validateContinuation(request.runId, request.continuation, "worker", {
+    executionId: request.persistent.agentHost.executionId, nativeResume: request.persistent,
+  });
+});
+
 test("execution cancellation only falls back to run cancellation when allowed", async (t) => {
   const request = sample("minimal execution");
   const execution = "f7f1c61d-6e9a-4bdf-8c15-f0fdad71f348";

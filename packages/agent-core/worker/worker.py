@@ -41,6 +41,10 @@ EXECUTION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 EXECUTION_REPLAY_SECONDS = 180
 STEP_STREAM = "application/x-ndjson"
 STREAM_HEARTBEAT_SECONDS = 10
+control_timeout_setting = os.environ.get("HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS", "0")
+if not re.fullmatch(r"[0-9]+", control_timeout_setting) or int(control_timeout_setting) > 3600:
+    raise ValueError("Invalid worker control timeout")
+CONTROL_TIMEOUT_SECONDS = int(control_timeout_setting)
 AGENT_CORE_VERSION = version("openjiuwen")
 
 
@@ -469,6 +473,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             self.send_error_reply(503, "worker_unavailable")
 
     def do_POST(self):
+        self.request_started = monotonic()
         if not self.authorized():
             return
         worker_id = self.headers.get("X-Hyperbot-Worker-Id")
@@ -531,7 +536,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 if not execution_id or not worker_id:
                     self.send_error_reply(400, "missing_execution_binding")
                     return
-                receipt = self.await_worker(self.runtime.execution_receipt(request.runId, execution_id), 2)
+                receipt = self.await_worker(self.runtime.execution_receipt(request.runId, execution_id), CONTROL_TIMEOUT_SECONDS or 2)
                 if receipt is None:
                     self.send_error_reply(404, "receipt_unavailable")
                     return
@@ -606,14 +611,14 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 fingerprint = sha256(self.path.encode() + b"\0" + raw).digest()
                 mode = self.headers.get("X-Hyperbot-Stream-Mode")
                 receipt = self.await_worker(self.runtime.begin_step(request, handler, execution_id, fingerprint,
-                                                                  streaming and mode != "result"), 2)
+                                                                  streaming and mode != "result"), CONTROL_TIMEOUT_SECONDS or 2)
                 if streaming:
                     self.send_stream(receipt, request.runId, execution_id, heartbeat=mode in {"progress", "result"})
                     return
                 result = self.await_worker(receipt.result())
                 response = self.step_reply(request.runId, result)
             else:
-                timeout = 7 if isinstance(request, Continuation) and request.persistent is not None else 5
+                timeout = (CONTROL_TIMEOUT_SECONDS or 7) if isinstance(request, Continuation) and request.persistent is not None else 5
                 result = self.await_worker(asyncio.wait_for(handler(request), timeout=timeout), timeout + 1)
                 response = RunRequest.model_validate({"protocol": 1, "runId": request.runId, **result})
         except Exception as error:
@@ -623,6 +628,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         self.send_json(200, response.model_dump(exclude_unset=isinstance(response, (SkillLoadReply, MemoryReviewReply))))
 
     def await_worker(self, operation, timeout=None):
+        self.wait_stage = getattr(operation, "__qualname__", "operation").split(".")[-1]
         pending = asyncio.run_coroutine_threadsafe(operation, self.loop)
         try:
             return pending.result(timeout=timeout)
@@ -640,6 +646,10 @@ class WorkerHandler(BaseHTTPRequestHandler):
         if isinstance(error, WorkerBusy):
             return 503, "worker_busy"
         if isinstance(error, TimeoutError):
+            route = self.path.rsplit("/", 1)[-1]
+            stage = getattr(self, "wait_stage", "request")
+            elapsed_ms = int(1000 * (monotonic() - self.request_started))
+            print(f"worker-timeout route={route} stage={stage} elapsed_ms={elapsed_ms}", file=sys.stderr, flush=True)
             return 504, "worker_timeout"
         LOGGER.warning("%s", json.dumps({"event": "worker.execution_failed", "runId": run_id,
                                         "executionId": execution_id, "workerId": self.runtime.worker_id,
@@ -676,7 +686,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                         send(OutputFrame(type="output", text=text))
                     if done:
                         break
-                result = self.step_reply(run_id, self.await_worker(receipt.result(), 1), streaming=True)
+                result = self.step_reply(run_id, self.await_worker(receipt.result(), CONTROL_TIMEOUT_SECONDS or 1), streaming=True)
             except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception as error:
