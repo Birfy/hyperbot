@@ -16,7 +16,7 @@ export function launch(command: string, file: string, env: NodeJS.ProcessEnv, ar
 
 export async function ready({ child, exited }: ReturnType<typeof launch>, label: string, stopping: AbortSignal) {
   const result = Promise.withResolvers<string>();
-  const signal = AbortSignal.any([stopping, AbortSignal.timeout(45_000)]);
+  const signal = AbortSignal.any([stopping, AbortSignal.timeout(120_000)]);
   signal.throwIfAborted();
   const abort = () => result.reject(new Error(`${label} did not finish starting.`));
   const lines = createInterface({ input: child.stdout });

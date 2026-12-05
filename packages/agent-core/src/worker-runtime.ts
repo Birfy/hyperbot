@@ -30,11 +30,18 @@ type WorkerRoute = keyof typeof REQUEST_SCHEMA;
 
 export { ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 
+function controlBudgetMs(): number {
+  const raw = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS ?? "0";
+  const seconds = Number(raw);
+  if (!/^\d+$/.test(raw) || seconds > 3600) throw new Error("Invalid worker control timeout");
+  return seconds * 1000;
+}
+
 export class WorkerRuntime implements AgentCoreRuntime {
   readonly usesPersistentAgent = true;
   private workerModel?: { workerId: string; protocol: number; agentCore?: string; toolCatalog?: 1; acceptsImages?: boolean; model?: BotModel };
 
-  constructor(private baseUrl: URL, private token: string, private streamIdleMs = 95_000) {}
+  constructor(private baseUrl: URL, private token: string, private streamIdleMs = Math.max(95_000, controlBudgetMs() + 2_000)) {}
 
   async workerId(): Promise<string | null> {
     try {
@@ -297,7 +304,10 @@ export class WorkerRuntime implements AgentCoreRuntime {
   private async step<Path extends "execute" | "resume">(path: Path, request: WorkerMessages[(typeof REQUEST_SCHEMA)[Path]],
     target?: ExecutionTarget): Promise<ExecutionResult> {
     const idle = new AbortController();
-    const timer = setTimeout(() => idle.abort(new DOMException("Worker stream idle", "TimeoutError")), this.streamIdleMs);
+    const timer = setTimeout(() => {
+      console.error(`worker-timeout route=${path} stage=stream_idle elapsed_ms=${this.streamIdleMs}`);
+      idle.abort(new DOMException("Worker stream idle", "TimeoutError"));
+    }, this.streamIdleMs);
     const signal = target?.signal ? AbortSignal.any([target.signal, idle.signal]) : idle.signal;
     const read = (response: Response, output?: ExecutionTarget["onOutput"]) => this.stepResponse(response, () => timer.refresh(), output);
     try {
@@ -391,16 +401,18 @@ export class WorkerRuntime implements AgentCoreRuntime {
     if (executionId) headers.set("x-hyperbot-execution-id", executionId);
     const json = JSON.stringify(body);
     const audio = path === "read-attachment" && "format" in body && (body.format === "mp3" || body.format === "wav");
+    const startedAt = Date.now();
     const deadline = isStep ? undefined : AbortSignal.timeout(path === "extract-memory" ? 27_000 : path === "compact-context" ? 23_000 : path === "read-webpage" ? 24_000 : path === "download-public-file" ? 23_000 : audio ? 124_000 : path === "read-attachment" ? 21_000 : path === "load-skill" ? 7_000
         : path === "mcp-call" || path === "mcp-read-resource" ? 23_000
         : path === "mcp-discover" || path === "mcp-discover-resources" ? 13_000
-        : path === "continuation" && executionId ? 8_000 : 2_000);
+        : path === "continuation" && executionId ? Math.max(8_000, controlBudgetMs() + 2_000) : 2_000);
     try {
       return await fetch(new URL(`/internal/v1/${path}`, this.baseUrl), {
         method: "POST", headers, body: json, redirect: "error",
         signal: signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline,
       });
     } catch (error) {
+      if (deadline?.aborted) console.error(`worker-timeout route=${path} stage=client_deadline elapsed_ms=${Date.now() - startedAt}`);
       const cause = error instanceof Error ? error.cause : undefined;
       if (cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED") throw new WorkerUnavailable();
       throw new WorkerInterrupted(transportCode(error), error);
