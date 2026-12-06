@@ -3,9 +3,12 @@
 import asyncio
 from io import BytesIO
 from pathlib import Path
+import shutil
 import socket
 import stat
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile, ZipInfo
@@ -15,10 +18,23 @@ from aiohttp.test_utils import TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"))
 from attachment_parser import readable_member, read_zip
+import webpage_reader
 from webpage_reader import HtmlParsers, PublicResolver, download_public_file, extract_page, public_address, public_url, read_webpage
 
 
 class ReaderBoundaries(unittest.IsolatedAsyncioTestCase):
+    def test_isolated_bundled_html_parser_can_load_sibling_dependencies(self):
+        with TemporaryDirectory() as directory:
+            worker = Path(directory)
+            script = worker / "webpage_reader.py"
+            shutil.copyfile(webpage_reader.__file__, script)
+            dependency = worker / "site-packages" / "aiohttp"
+            dependency.mkdir(parents=True)
+            (dependency / "__init__.py").write_text("", encoding="utf-8")
+            (dependency / "abc.py").write_text("class AbstractResolver: pass\n", encoding="utf-8")
+            result = subprocess.run([sys.executable, "-I", "-S", str(script)], input=b"", capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     async def test_public_download_keeps_binary_bytes_and_checks_redirects_and_size(self):
         body = b"%PDF-1.6\n" + b"\0" * (9 * 1024 * 1024)
 

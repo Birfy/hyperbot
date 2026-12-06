@@ -9,6 +9,13 @@ import sys
 import socket
 from urllib.parse import unquote, urljoin, urlsplit
 
+# The bundled Worker installs its dependencies beside this module. The HTML
+# parser deliberately uses -I, so it cannot inherit the Worker's PYTHONPATH.
+if __name__ == "__main__" and sys.flags.isolated:
+    bundled_packages = Path(__file__).resolve().with_name("site-packages")
+    if bundled_packages.is_dir():
+        sys.path.insert(0, str(bundled_packages))
+
 import aiohttp
 from aiohttp.abc import AbstractResolver
 
