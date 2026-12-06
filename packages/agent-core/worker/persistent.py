@@ -31,6 +31,7 @@ from openjiuwen.harness.schema.deep_agent_spec import RailSpec, TeamModelConfig,
 from conversation_followup import (
     FOLLOWUP_RAIL, ConversationFollowupRail, followup_text, is_conversation_followup,
 )
+from host_history import HOST_HISTORY, HostHistoryRail
 from persistent_group import HostGroupChat, native_message
 from reply_pacing import REPLY_PACING, ReplyPacingRail, fast_model_config, needs_deep_reply, supports_thinking_switch
 from run_hooks import RUN_HOOK, build_run_hooks
@@ -134,6 +135,7 @@ register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollo
 register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
 register_rail_provider(DISCOVERY_RAIL, lambda params, context: HostToolDiscoveryRail(
     **params, checkpoint=context.extras[DISCOVERY_RAIL], host=context.ports.commit))
+register_rail_provider(HOST_HISTORY, lambda _params, context: HostHistoryRail(context))
 register_rail_provider(RESUME_WINDOW, lambda _params, context: ResumeWindowRail(context))
 register_rail_provider(RUN_HOOK, build_run_hooks)
 register_rail_provider(REPLY_PACING, lambda params, context: ReplyPacingRail(context, params))
@@ -311,6 +313,8 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
     if discovery:
         rails.append(RailSpec(type=DISCOVERY_RAIL, params=discovery))
     window = {}
+    if request.hostHistory is not None:
+        rails.append(RailSpec(type=HOST_HISTORY, params={}))
     if request.nativeWindowTokens is not None:
         rails.append(RailSpec(type=RESUME_WINDOW, params={}))
         window = {
@@ -402,7 +406,8 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
                     DISCOVERY_RAIL: (window, f"pa:{spec.card.id}:{execution.session_id}:hyperbot_tool_search:", confirmation is not None),
                     REPLY_PACING: (request, spec.model, host, progress, confirmation is not None),
                     FOLLOWUP_RAIL: (request, query),
-                    RESUME_WINDOW: confirmation is not None},
+                    RESUME_WINDOW: confirmation is not None,
+                    HOST_HISTORY: (request, spec, query, grant, confirmation is not None)},
         )
         if confirmation is None:
             if group is not None:

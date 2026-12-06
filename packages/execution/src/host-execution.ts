@@ -55,9 +55,11 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
   if (value.toolCatalog !== undefined && !toolCatalog) return;
   const tools = submittedTools(value.tools);
   if (value.tools !== undefined && (!toolCatalog || !tools)) return;
-  if (!fields(context, ["revision", "history", "protectedInstructions"]) || !isReference(context.revision)
+  if (!fields(context, ["revision", "history", "protectedInstructions", "windowTokens"]) || !isReference(context.revision)
     || !Array.isArray(context.history) || context.history.length > 256) return;
-  const protectedInstructions = context.protectedInstructions;
+  const { protectedInstructions, windowTokens } = context;
+  if (windowTokens !== undefined && (typeof windowTokens !== "number" || !Number.isSafeInteger(windowTokens)
+    || windowTokens <= 0)) return;
   if (protectedInstructions !== undefined && !isText(protectedInstructions, hostExecutionProtectedInstructionsLimit)) return;
   const ids = new Set<string>();
   const history: HostExecutionRequest["context"]["history"][number][] = [];
@@ -78,7 +80,8 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
     ...(modelRoute !== undefined && { modelRoute }),
     ...(model && { model }),
     ...(toolCatalog && { toolCatalog }),
-    context: { revision: context.revision, history, ...(protectedInstructions !== undefined && { protectedInstructions }) },
+    context: { revision: context.revision, history, ...(protectedInstructions !== undefined && { protectedInstructions }),
+      ...(windowTokens !== undefined && { windowTokens }) },
     ...(maxModelCalls !== undefined && { budget: { maxModelCalls } }),
   };
   if (Buffer.byteLength(JSON.stringify(request)) > hostExecutionBodyLimit) return;

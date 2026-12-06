@@ -90,9 +90,14 @@ base and its credential on the profile. Submit the route alias and a `model` wit
 The Worker calls `<base>/<externalId>/v1/chat/completions` with the selected model. The gateway can use the
 external ID to look up that execution's provider and authorization. Fixed routes continue to select their
 model from the profile.
-Version 1 accepts up to eight supplied turns and 96,000 characters of protected instructions within the 192 KiB
-execution context limit. It validates the snapshot and returns a request error when the
-input exceeds its bounds. The model-call budget applies to the whole attempt, including calls after approval.
+Set `context.windowTokens` to the input window after reserving model output if the host wants supplied turns
+and in-flight messages to share the native Agent Core window. The Worker imports the supplied turns once.
+It compacts older turns when they would fill the initial window and applies native window management as
+the task accumulates more messages and tool results. The host can keep the original conversation transcript.
+This mode accepts up to 256 supplied turns within the 2 MiB submission limit. Host gateways can identify
+the initial summary request via the `X-Hyperbot-Model-Purpose: context-compaction` header.
+Saved requests without `windowTokens` continue to use the profile's existing context strategy.
+The model-call budget applies to the whole attempt, including compaction and calls after approval.
 
 For an eligible interruption or execution failure, call `retryHostExecution(externalId, expectedAttempt)`
 over HTTP or `hostExecutions.retry(externalId, principal, expectedAttempt)` in-process. Use the failed

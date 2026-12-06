@@ -415,12 +415,14 @@ export class Queue {
     const { history, previous } = hosted ? { history: this.store.historyBefore(run) } : this.store.features.enabled("context-history")
       ? rolling ? this.store.rollingHistoryBefore(run, rolling) : { history: this.store.historyBefore(run) }
       : { history: [] };
-    const usesContextCompressor = !greeting && (!hosted || this.store.features.enabled("context-history"));
+    const hostWindow = hosted?.context.windowTokens;
+    const usesContextCompressor = !hostWindow && !greeting && (!hosted || this.store.features.enabled("context-history"));
     const budget = usesContextCompressor ? this.agentState?.openBudget({ claim: run }) : undefined;
-    if (hosted && !this.store.features.enabled("context-history") && history.length > 8) {
+    if (hosted && !hostWindow && !this.store.features.enabled("context-history") && history.length > 8) {
       throw new Error("host_context_history_unavailable");
     }
-    const hostedContext = hosted && this.store.features.enabled("context-history")
+    const hostedContext = hosted && hostWindow ? this.contexts.supplied([], hosted.context.revision)
+      : hosted && this.store.features.enabled("context-history")
       ? await this.contexts.build(history, signal,
         (error) => this.report(error, run.id, "context_compressor_fallback"), previous, model, budget?.grant)
         .finally(() => budget?.close())
@@ -481,7 +483,8 @@ export class Queue {
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
       ...(!hosted && this.replyPacing && { replyPacing: this.replyPacing }),
       ...(hosted?.context.protectedInstructions && { protectedInstructions: hosted.context.protectedInstructions }),
-      ...(this.nativeWindowTokens !== undefined && { nativeWindowTokens: this.nativeWindowTokens }),
+      ...((hostWindow ?? this.nativeWindowTokens) !== undefined && { nativeWindowTokens: hostWindow ?? this.nativeWindowTokens }),
+      ...(hosted && hostWindow && { hostHistory: hosted.context.history.map(({ input, output }) => ({ input, output })) }),
       ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
       ...(this.nativeToolIterations !== undefined && { nativeToolIterations: this.nativeToolIterations }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
