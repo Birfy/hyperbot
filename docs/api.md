@@ -126,7 +126,11 @@ Hosts that own tool execution can enroll references in `submittedToolCatalogs` a
 `discover: true` to make the definition available through `tool_search`. Hyperbot stores the submitted catalog
 with the execution, binds it to the request's idempotency key, and scopes it to the authenticated host.
 The submission supports up to 2 MiB. The Worker request size limit still applies to the model-facing context
-and eager tool schemas.
+and eager tool schemas. When a submitted tool uses the name `read_artifact`, that name stays bound to
+the host. Hyperbot exposes its own task attachment reader as `read_hyperbot_artifact` from the start
+of the run, including for files generated later by tools such as batched webpage reads. The reader
+keeps the existing attachment access checks. If the host also submits `read_hyperbot_artifact`,
+Hyperbot leaves both names to the host.
 
 ### Host-managed tool waits
 

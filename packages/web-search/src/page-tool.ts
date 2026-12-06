@@ -80,6 +80,6 @@ export async function fetchPages(readPage: NonNullable<AgentCoreRuntime["readWeb
   }
   const summary = pages.map(({ requestedUrl, status, reason, httpStatus, evidence, reused, untrustedPage }) =>
     ({ requestedUrl, status, reason, httpStatus, evidence, reused, truncated: untrustedPage?.truncated ?? false }));
-  return { content: JSON.stringify({ pages: summary, next: "Pass the returned Artifact ID in artifact_ids to sandbox_python or sandbox_bash. Read inputs/1-web-pages.json (first staged file). Each entry has requestedUrl, status and untrustedPage.text. Each sandbox call starts with an empty workspace.", remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined }),
+  return { content: JSON.stringify({ pages: summary, next: "Read the returned Artifact ID with read_hyperbot_artifact if offered, otherwise use the native read_artifact. For structured analysis, pass the ID in artifact_ids to sandbox_python or sandbox_bash and read inputs/1-web-pages.json. Each entry has requestedUrl, status and untrustedPage.text.", remainingPages: Number.isFinite(budget) ? budget - progress.pages.size : undefined }),
     artifact: { name: "web-pages.json", mediaType: "text/plain", bytes: Buffer.from(JSON.stringify(pages)) } };
 }
