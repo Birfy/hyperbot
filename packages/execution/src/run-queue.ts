@@ -11,6 +11,7 @@ import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./
 import { steeringRevision, type AgentStatePort } from "./agent-state.js";
 import type { ClaimedRun, NativeAgentSnapshot, RuntimeStore } from "@hyperbot/persistence";
 import type { SavedArtifact, ToolCallRecord, ToolPause } from "@hyperbot/persistence/tool-store";
+import { hostedAttachmentToolName } from "./task-materials.js";
 import { invocationDefinition, sameToolContract, type ToolOffer, type ToolRegistry } from "./tools.js";
 import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
@@ -781,7 +782,7 @@ export class Queue {
       }
       const artifact = result.artifact && this.saveArtifact(run, call.id, result.artifact);
       let content = artifact ? `Artifact ID: ${artifact.id}\n${result.content}` : result.content;
-      const attachmentImage = call.name === "read_artifact" && result.image;
+      const attachmentImage = (call.name === "read_artifact" || call.name === hostedAttachmentToolName) && result.image;
       const textOnly = (this.store.runModel(run.id)?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
       if (attachmentImage && textOnly) content = result.imageFallbackContent
         ?? "The selected model cannot see this image. Tell the user to select a model that supports images or provide a text description.";

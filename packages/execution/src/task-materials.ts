@@ -6,6 +6,7 @@ import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 const artifactId = { type: "string", pattern: "^[a-f0-9-]{36}$" };
 const maxOffset = 100_000;
 const pageSize = 1_000;
+export const hostedAttachmentToolName = "read_hyperbot_artifact";
 const readArtifact = {
   name: "read_artifact", version: "1", effect: "read",
   description: "Read a task attachment by ID, including PDFs, Office documents, text, and images. For document summaries start with this tool and use next_offset for additional text. Use the desktop for files that need a desktop app.",
@@ -63,17 +64,28 @@ export class AttachmentTools implements ScopedToolProvider {
   definitions(scope: ToolScope): BoundTool[] {
     const tools = this.store.tools;
     const enabled = tools.enabled(scope.botId);
-    if (!this.store.authorizedInputArtifacts(scope.runId).length && !tools.artifacts(scope.runId, true, true).length
+    const submitted = scope.hostExecution?.toolCatalog ? this.store.hostSubmittedTools?.(scope.runId) ?? [] : [];
+    const hostOwnsReaderName = submitted.some(tool => tool.name === readArtifact.name);
+    if (hostOwnsReaderName && submitted.some(tool => tool.name === hostedAttachmentToolName)) return [];
+    if (!hostOwnsReaderName && !this.store.authorizedInputArtifacts(scope.runId).length
+        && !tools.artifacts(scope.runId, true, true).length
         && !enabled.has("sandbox_python") && !enabled.has("computer_read_task_file")) return [];
+
+    // Advertise the alias before the model's first call. A native tool can create
+    // an attachment later, after the host's tool names and bindings are frozen.
+    const aliasNote = hostOwnsReaderName ? "Read a Hyperbot task attachment, including files produced by native tools. " : "";
+    const definition = hostOwnsReaderName ? {
+      ...readArtifact, name: hostedAttachmentToolName, description: aliasNote + readArtifact.description,
+    } : readArtifact;
     return [this.reader ? {
       binding: JSON.stringify(["read-input-artifact", this.reader.id, this.reader.version]),
-      definition: { ...readArtifact,
-        description: "Inspect an attached image or read a file by ID, including PDF, DOCX, XLSX, PPTX, ZIP, MP3, and WAV. A ZIP lists its entries by default. To read one supported ZIP file, pass its exact path as member. If next_offset is set, continue at that offset with the same member. For structured files, use an available sandbox tool with the artifact ID.",
+      definition: { ...definition,
+        description: aliasNote + "Inspect an attached image or read a file by ID, including PDF, DOCX, XLSX, PPTX, ZIP, MP3, and WAV. A ZIP lists its entries by default. To read one supported ZIP file, pass its exact path as member. If next_offset is set, continue at that offset with the same member. For structured files, use an available sandbox tool with the artifact ID.",
         parameters: { ...readArtifact.parameters, properties: { ...readArtifact.parameters.properties,
           member: { type: "string", minLength: 1, maxLength: 512, pattern: "^[^\\x00-\\x1f\\x7f]+$" },
         } },
       },
-    } : { binding: "read-input-artifact", definition: readArtifact }];
+    } : { binding: "read-input-artifact", definition }];
   }
 
   async execute(_tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
