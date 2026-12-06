@@ -336,6 +336,7 @@ class ExecutionRequest(RunRequest):
     nativeToolIterations: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
     teamDrafts: list[TeamDraft] | None = Field(default=None, max_length=4)
     nativeWindowTokens: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
+    hostHistory: list[Turn] | None = Field(default=None, max_length=256)
 
 
 class NativeToolResume(ProtocolModel):

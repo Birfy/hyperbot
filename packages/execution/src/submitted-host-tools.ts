@@ -1,9 +1,10 @@
 import type { HostToolSpec, ToolDefinition } from "@hyperbot/contracts";
 import { toolSchemaDigest, type BoundTool, type ScopedToolProvider, type ToolScope } from "@hyperbot/core";
 
-function definition({ name, description, parameters }: HostToolSpec): ToolDefinition {
+function definition({ name, description, parameters, discover }: HostToolSpec): ToolDefinition {
   // The runtime records an invocation. The host owns the tool's effects and permissions.
-  return { name, description, parameters, version: "1", effect: "read" };
+  // An omitted discover flag has always offered the schema on the first turn.
+  return { name, description, parameters, version: "1", effect: "read", ...(!discover && { discovery: "eager" as const }) };
 }
 
 function bound(tool: HostToolSpec): BoundTool {

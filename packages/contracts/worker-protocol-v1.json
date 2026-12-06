@@ -792,6 +792,22 @@
           ],
           "default": null,
           "title": "Nativewindowtokens"
+        },
+        "hostHistory": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Turn"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hosthistory"
         }
       },
       "required": [

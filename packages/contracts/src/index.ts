@@ -334,6 +334,8 @@ export interface HostExecutionRequest {
     revision: string;
     history: readonly (Turn & { id: string })[];
     protectedInstructions?: string;
+    /** Put supplied history and new turns in the same Agent Core context window. */
+    windowTokens?: number;
   };
   budget?: { maxModelCalls: number };
 }
@@ -596,6 +598,7 @@ export interface ExecutionRequest extends ContextModelInput {
   steeringRevision?: string;
   replyPacing?: "adaptive-v1";
   nativeWindowTokens?: number;
+  hostHistory?: Turn[];
   nativeFinalization?: "final_answer";
   nativeToolIterations?: number;
   teamDrafts?: { author: string; output?: string; status: "available" | "unavailable" }[];

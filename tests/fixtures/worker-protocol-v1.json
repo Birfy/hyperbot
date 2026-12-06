@@ -73,6 +73,7 @@
     "valid": true
   },
   {"name":"native rollover accepts a model context window","schema":"ExecutionRequest","value":{"protocol":1,"runId":"window-1","bot":{"id":"bot-001","name":"Scout","instructions":"Investigate."},"input":"Find a result","history":[],"memories":[],"nativeWindowTokens":3072},"valid":true},
+  {"name":"native window imports authorized host history","schema":"ExecutionRequest","value":{"protocol":1,"runId":"window-host","bot":{"id":"bot-001","name":"Scout","instructions":"Investigate."},"input":"Continue","history":[],"memories":[],"nativeWindowTokens":8192,"hostHistory":[{"input":"Remember R7.","output":"Recorded."}]},"valid":true},
   {"name":"native rollover rejects a zero window","schema":"ExecutionRequest","value":{"protocol":1,"runId":"window-1","bot":{"id":"bot-001","name":"Scout","instructions":"Investigate."},"input":"Find a result","history":[],"memories":[],"nativeWindowTokens":0},"valid":false},
   {
     "name": "minimal execution",
