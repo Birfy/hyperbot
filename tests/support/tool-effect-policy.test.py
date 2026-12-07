@@ -84,7 +84,7 @@ class ToolEffectPolicyTests(unittest.TestCase):
 class ToolResultPressureTests(unittest.TestCase):
     def setUp(self):
         tool_effect_policy.clear_registered_read_only_tool_names()
-        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search"])
+        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search", "list_artifacts"])
         tool_effect_policy.ensure_patched()
 
     def tearDown(self):
@@ -121,6 +121,42 @@ class ToolResultPressureTests(unittest.TestCase):
         self.assertEqual(stubbed, 0)
         self.assertEqual(messages[1].content, "short")
         self.assertEqual(len(messages[3].content), 8_000)
+
+    def test_newest_first_can_spare_earlier_cached_results(self):
+        early = ToolCall(id="call_early", type="function", name="europe_pmc_search", arguments="{}")
+        late = ToolCall(id="call_late", type="function", name="list_artifacts", arguments="{}")
+        early_body = "early-prefix-stable " + ("E" * 4_000)
+        late_body = "late-overflow " + ("L" * 4_000)
+        messages = [
+            AssistantMessage(content="", tool_calls=[early]),
+            ToolMessage(content=early_body, tool_call_id="call_early"),
+            AssistantMessage(content="", tool_calls=[late]),
+            ToolMessage(content=late_body, tool_call_id="call_late"),
+        ]
+        stubbed = tool_result_pressure.stub_large_read_only_tool_messages(
+            messages, newest_first=True, max_stubs=1,
+        )
+        self.assertEqual(stubbed, 1)
+        self.assertEqual(messages[1].content, early_body)
+        self.assertIn("[Hyperbot offloaded the remainder", messages[3].content)
+        self.assertTrue(messages[3].content.startswith("late-overflow "))
+
+    def test_already_offloaded_results_are_left_alone(self):
+        call = ToolCall(id="call_done", type="function", name="europe_pmc_search", arguments="{}")
+        body = json.dumps({
+            "status": "offloaded",
+            "tool": "europe_pmc_search",
+            "result_id": "22222222-2222-2222-2222-222222222222",
+            "preview": "x" * 3_000,
+            "note": "already stubbed",
+        })
+        messages = [
+            AssistantMessage(content="", tool_calls=[call]),
+            ToolMessage(content=body, tool_call_id="call_done"),
+        ]
+        stubbed = tool_result_pressure.stub_large_read_only_tool_messages(messages)
+        self.assertEqual(stubbed, 0)
+        self.assertEqual(messages[1].content, body)
 
 
 if __name__ == "__main__":
