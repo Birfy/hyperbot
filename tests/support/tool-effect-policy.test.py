@@ -1,0 +1,127 @@
+"""Unit coverage for Hyperbot PA-11 read-only retention and pressure relief."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[2] / "packages" / "agent-core" / "worker"
+sys.path.insert(0, str(ROOT))
+
+from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, ToolMessage  # noqa: E402
+from openjiuwen.harness.persistent_agent.tools import effect_policy  # noqa: E402
+
+import tool_effect_policy  # noqa: E402
+import tool_result_pressure  # noqa: E402
+
+
+class ToolEffectPolicyTests(unittest.TestCase):
+    def setUp(self):
+        tool_effect_policy.clear_registered_read_only_tool_names()
+        tool_effect_policy.ensure_patched()
+
+    def tearDown(self):
+        tool_effect_policy.clear_registered_read_only_tool_names()
+
+    def test_builtin_allowlist_still_read_only(self):
+        self.assertTrue(effect_policy.is_read_only_tool_name("read_file"))
+        self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("read_file"))
+
+    def test_host_paging_helper_is_always_read_only(self):
+        self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("read_tool_result"))
+        self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("tool_search"))
+
+    def test_request_effect_read_tools_become_optional_at_rollover(self):
+        request = SimpleNamespace(
+            tools=[
+                SimpleNamespace(name="europe_pmc_search", effect="read"),
+                SimpleNamespace(name="write_notes", effect="write"),
+            ],
+            toolCatalog=SimpleNamespace(entries=[
+                SimpleNamespace(name="pubmed_fetch", effect="read"),
+                SimpleNamespace(name="submit_claim", effect="write"),
+            ]),
+        )
+        tool_effect_policy.configure_read_only_tools_from_request(request)
+        self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("europe_pmc_search"))
+        self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("pubmed_fetch"))
+        self.assertFalse(tool_effect_policy.is_hyperbot_read_only_tool_name("write_notes"))
+        self.assertFalse(tool_effect_policy.is_hyperbot_read_only_tool_name("submit_claim"))
+        # window_management imported the symbol by name; the patch must reach that module too.
+        from openjiuwen.harness.persistent_agent.execution import window_management
+        self.assertTrue(window_management.is_read_only_tool_name("europe_pmc_search"))
+        self.assertFalse(window_management.is_read_only_tool_name("write_notes"))
+
+    def test_message_groups_drop_host_read_tools_from_protected_set(self):
+        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search"])
+        from openjiuwen.harness.persistent_agent.execution.window_management import _message_groups
+
+        call = ToolCall(id="call_search", type="function", name="europe_pmc_search", arguments="{}")
+        messages = [
+            AssistantMessage(content="", tool_calls=[call]),
+            ToolMessage(content="x" * 8_000, tool_call_id="call_search"),
+        ]
+        groups = _message_groups(messages, 0, len(messages))
+        self.assertEqual(len(groups), 1)
+        self.assertFalse(groups[0].protected)
+        self.assertFalse(groups[0].completed_write)
+
+    def test_write_tools_without_receipts_remain_protected(self):
+        from openjiuwen.harness.persistent_agent.execution.window_management import _message_groups
+
+        call = ToolCall(id="call_write", type="function", name="bash", arguments='{"command":"echo hi"}')
+        messages = [
+            AssistantMessage(content="", tool_calls=[call]),
+            ToolMessage(content="hi", tool_call_id="call_write"),
+        ]
+        groups = _message_groups(messages, 0, len(messages))
+        self.assertTrue(groups[0].protected)
+
+
+class ToolResultPressureTests(unittest.TestCase):
+    def setUp(self):
+        tool_effect_policy.clear_registered_read_only_tool_names()
+        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search"])
+        tool_effect_policy.ensure_patched()
+
+    def tearDown(self):
+        tool_effect_policy.clear_registered_read_only_tool_names()
+
+    def test_stub_large_paged_read_results(self):
+        payload = json.dumps({
+            "status": "partial",
+            "result_id": "11111111-1111-1111-1111-111111111111",
+            "text": "abstract " * 800,
+            "next_offset": 3000,
+        })
+        call = ToolCall(id="call_page", type="function", name="read_tool_result", arguments="{}")
+        messages = [
+            AssistantMessage(content="", tool_calls=[call]),
+            ToolMessage(content=payload, tool_call_id="call_page"),
+        ]
+        stubbed = tool_result_pressure.stub_large_read_only_tool_messages(messages)
+        self.assertEqual(stubbed, 1)
+        body = json.loads(messages[1].content)
+        self.assertEqual(body["status"], "offloaded")
+        self.assertEqual(body["result_id"], "11111111-1111-1111-1111-111111111111")
+
+    def test_leave_small_and_write_results_alone(self):
+        read_call = ToolCall(id="call_small", type="function", name="europe_pmc_search", arguments="{}")
+        write_call = ToolCall(id="call_write", type="function", name="bash", arguments="{}")
+        messages = [
+            AssistantMessage(content="", tool_calls=[read_call]),
+            ToolMessage(content="short", tool_call_id="call_small"),
+            AssistantMessage(content="", tool_calls=[write_call]),
+            ToolMessage(content="x" * 8_000, tool_call_id="call_write"),
+        ]
+        stubbed = tool_result_pressure.stub_large_read_only_tool_messages(messages)
+        self.assertEqual(stubbed, 0)
+        self.assertEqual(messages[1].content, "short")
+        self.assertEqual(len(messages[3].content), 8_000)
+
+
+if __name__ == "__main__":
+    unittest.main()
