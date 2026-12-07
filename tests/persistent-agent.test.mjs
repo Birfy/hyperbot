@@ -831,3 +831,91 @@ test("optional Agent Core window management rolls over a large tool reply inside
     assert.equal(await readFile(toolInvocations, "utf8"), `${toolName}\n`);
   } finally { db.close(); }
 });
+
+test("host effect=read tool results are not must-keep at native window rollover", { timeout: 35_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-host-read-window-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "state.sqlite");
+  const toolInvocations = join(directory, "tool-invocations.txt");
+  const modelName = "deepseek-v4-flash";
+  const calls = [];
+  let requestedTool = false;
+  // Dense content that exceeds 40% of the tiny native window when treated as protected.
+  const denseReply = "lit_" + Array.from({ length: 8100 }, (_, index) => String.fromCodePoint(0x4e00 + index)).join("");
+  const toolName = "literature_search";
+  const model = await listen(t, createServer(async (request, response) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    const offered = body.tools?.some((tool) => (tool.function?.name || tool.name) === toolName) ?? false;
+    calls.push({
+      messages: body.messages,
+      tools: body.tools?.map((tool) => tool.function?.name || tool.name) ?? [],
+      offered,
+    });
+    // After rollover the optional read result may be gone; do not call the tool again.
+    const answer = offered && !requestedTool ? { role: "assistant", content: null, tool_calls: [{
+      id: "host_read_search", type: "function", function: { name: toolName, arguments: "{}" },
+    }] } : { role: "assistant", content: "Host read window completed." };
+    if (offered && !requestedTool) requestedTool = true;
+    modelReply(response, body, answer, { id: `host-read-${calls.length}`, model: modelName });
+  }));
+  const extension = join(directory, "host-read-window.mjs");
+  await writeFile(extension, `
+    import { appendFile } from "node:fs/promises";
+    import { nativeWindowPlugin } from ${JSON.stringify(new URL("../packages/agent-core/dist/index.js", import.meta.url).href)};
+    import { toolServices } from ${JSON.stringify(new URL("../packages/core/dist/index.js", import.meta.url).href)};
+    export default { apiVersion: 1, id: "host-read-window-fixture", version: "1", plugins: [
+      nativeWindowPlugin(3072),
+      { id: "literature-fixture-tool", version: "1", contributes: [toolServices.registered], activate(host) {
+        host.contribute(toolServices.registered, {
+          definitions: () => [{ name: ${JSON.stringify(toolName)}, version: "1", effect: "read",
+            description: "Search literature abstracts.", parameters: { type: "object", additionalProperties: false } }],
+          async execute() {
+            await appendFile(${JSON.stringify(toolInvocations)}, ${JSON.stringify(toolName + "\n")});
+            return { content: ${JSON.stringify(denseReply)} };
+          },
+        });
+      } },
+    ] };
+  `);
+  const profile = await writeProfile(directory, [extension], [], "minimal");
+  const workerToken = randomUUID();
+  const apiToken = randomUUID();
+  const worker = await start(t, process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python", "packages/agent-core/worker/worker.py", {
+    HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0", HYPERBOT_MODEL: modelName,
+    HYPERBOT_MODEL_URL: `${model}/v1`, HYPERBOT_MODEL_KEY: "loopback-fixture",
+  }, "Hyperbot worker listening at ");
+  const host = await start(t, process.execPath, "apps/server/dist/main.js", {
+    HYPERBOT_PORT: "0", HYPERBOT_API_TOKEN: apiToken, HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_URL: worker.address,
+    HYPERBOT_DB: path, HYPERBOT_PROFILE: profile,
+  }, "Hyperbot API listening at ");
+  const client = new HyperbotClient(host.address, apiToken);
+  const bot = await client.createBot("Host read window", "Search literature and finish.");
+  await client.setBotTool(bot.id, toolName, true);
+  const { id } = await client.createRun(bot.id, "Search the literature fixture.", randomUUID());
+  const result = await client.waitForRun(id, undefined, AbortSignal.timeout(15_000));
+
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const pauses = db.prepare("SELECT json_extract(proposal, '$.payload.reason') AS reason, json_extract(proposal, '$.payload.detail') AS detail FROM agent_events WHERE run_id = ? AND type = 'execution.paused'").all(id);
+    const debug = {
+      error: result.error,
+      pauses,
+      modelCalls: calls.length,
+      offered: calls.map(({ tools, offered }) => ({ tools, offered })),
+      messages: calls.map(({ messages }) => messages.map(({ role, content }) => [role, typeof content === "string" ? content.length : null])),
+      events: db.prepare("SELECT type FROM agent_events WHERE run_id = ? ORDER BY rowid").all(id),
+      windows: db.prepare("SELECT key, length(value) AS bytes FROM agent_windows WHERE run_id = ?").all(id),
+      toolRows: db.prepare("SELECT name, status, length(content) AS bytes FROM tool_calls WHERE run_id = ?").all(id),
+      invocations: await readFile(toolInvocations, "utf8").catch(() => null),
+    };
+    assert.equal(result.output, "Host read window completed.", JSON.stringify(debug));
+    assert(calls.length >= 2, JSON.stringify(debug));
+    assert.equal(pauses.some(({ reason }) => reason === "context_unfit"), false, JSON.stringify(pauses));
+    assert.equal(db.prepare("SELECT count(*) AS count FROM tool_calls WHERE run_id = ? AND name = ?").get(id, toolName).count, 1, JSON.stringify(debug));
+    assert.equal(await readFile(toolInvocations, "utf8"), `${toolName}\n`);
+    const rollover = db.prepare("SELECT proposal FROM agent_events WHERE run_id = ? AND type = 'window.switched'").get(id);
+    assert.equal(JSON.parse(rollover?.proposal ?? "{}").payload?.window_seq, 2, JSON.stringify(debug));
+    const archive = db.prepare("SELECT value FROM agent_windows WHERE run_id = ? AND key LIKE '%:archive:1'").get(id);
+    assert(archive?.value.includes("lit_"), JSON.stringify(debug));
+  } finally { db.close(); }
+});
