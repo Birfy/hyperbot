@@ -93,5 +93,24 @@ class ShellDiscovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(later.inputs.tools[-1].parameters, schema)
 
 
+
+    async def test_eager_attachment_reader_stays_visible_with_hosted_catalog(self):
+        native = ["read_hyperbot_artifact", "web_search", "fetch_webpage", "read_tool_result"]
+        catalog = SimpleNamespace(id="tools", version="1", entries=[
+            ToolCatalogEntry(name="host_report", description="Host report", version="1", effect="read",
+                             schemaDigest="b" * 64)
+        ])
+        params = self.params(native, modes={"read_hyperbot_artifact": "eager"}, catalog=catalog)
+        rail = HostToolDiscoveryRail(**params)
+        state = {}
+        session = SimpleNamespace(get_state=state.get, update_state=state.update)
+        rail.builder = SimpleNamespace(add_section=lambda _: None)
+        first = SimpleNamespace(session=session, inputs=SimpleNamespace(tools=[
+            ToolInfo(name=name, description=name, parameters={"type": "object"}) for name in native
+        ]))
+        await rail.before_model_call(first)
+        self.assertEqual([tool.name for tool in first.inputs.tools],
+                         ["read_hyperbot_artifact", "read_tool_result"])
+
 if __name__ == "__main__":
     unittest.main()
