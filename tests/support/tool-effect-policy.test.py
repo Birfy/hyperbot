@@ -50,7 +50,6 @@ class ToolEffectPolicyTests(unittest.TestCase):
         self.assertTrue(tool_effect_policy.is_hyperbot_read_only_tool_name("pubmed_fetch"))
         self.assertFalse(tool_effect_policy.is_hyperbot_read_only_tool_name("write_notes"))
         self.assertFalse(tool_effect_policy.is_hyperbot_read_only_tool_name("submit_claim"))
-        # window_management imported the symbol by name; the patch must reach that module too.
         from openjiuwen.harness.persistent_agent.execution import window_management
         self.assertTrue(window_management.is_read_only_tool_name("europe_pmc_search"))
         self.assertFalse(window_management.is_read_only_tool_name("write_notes"))
@@ -84,7 +83,7 @@ class ToolEffectPolicyTests(unittest.TestCase):
 class ToolResultPressureTests(unittest.TestCase):
     def setUp(self):
         tool_effect_policy.clear_registered_read_only_tool_names()
-        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search", "list_artifacts"])
+        tool_effect_policy.register_read_only_tool_names(["europe_pmc_search", "list_artifacts", "execution_logs"])
         tool_effect_policy.ensure_patched()
 
     def tearDown(self):
@@ -107,6 +106,7 @@ class ToolResultPressureTests(unittest.TestCase):
         body = json.loads(messages[1].content)
         self.assertEqual(body["status"], "offloaded")
         self.assertEqual(body["result_id"], "11111111-1111-1111-1111-111111111111")
+        self.assertIn("Hyperbot tool result middle pruned", body["preview"])
 
     def test_leave_small_and_write_results_alone(self):
         read_call = ToolCall(id="call_small", type="function", name="europe_pmc_search", arguments="{}")
@@ -126,7 +126,7 @@ class ToolResultPressureTests(unittest.TestCase):
         early = ToolCall(id="call_early", type="function", name="europe_pmc_search", arguments="{}")
         late = ToolCall(id="call_late", type="function", name="list_artifacts", arguments="{}")
         early_body = "early-prefix-stable " + ("E" * 4_000)
-        late_body = "late-overflow " + ("L" * 4_000)
+        late_body = "late-overflow " + ("L" * 4_000) + " EXIT_CODE=1"
         messages = [
             AssistantMessage(content="", tool_calls=[early]),
             ToolMessage(content=early_body, tool_call_id="call_early"),
@@ -138,8 +138,29 @@ class ToolResultPressureTests(unittest.TestCase):
         )
         self.assertEqual(stubbed, 1)
         self.assertEqual(messages[1].content, early_body)
-        self.assertIn("[Hyperbot offloaded the remainder", messages[3].content)
+        self.assertIn("Hyperbot tool result middle pruned", messages[3].content)
         self.assertTrue(messages[3].content.startswith("late-overflow "))
+        self.assertIn("EXIT_CODE=1", messages[3].content)
+        self.assertIn("[Hyperbot offloaded the remainder", messages[3].content)
+
+    def test_head_tail_preview_keeps_footer(self):
+        body = ("HEAD-" + ("x" * 5_000) + "-TAIL-FOOTER")
+        preview = tool_result_pressure._head_tail_preview(body)
+        self.assertTrue(preview.startswith("HEAD-"))
+        self.assertIn("Hyperbot tool result middle pruned", preview)
+        self.assertTrue(preview.endswith("-TAIL-FOOTER") or preview.endswith("TAIL-FOOTER"))
+        self.assertLess(len(preview), len(body))
+
+    def test_relieve_order_prefers_large_recent_before_small_early(self):
+        targets = [
+            (1, "europe_pmc_search", 3_000),
+            (3, "list_artifacts", 9_000),
+            (5, "execution_logs", 4_000),
+        ]
+        ordered = tool_result_pressure._relieve_order(targets)
+        # Newest large-ish results should come before the early small one.
+        self.assertEqual(ordered[0][0], 3)
+        self.assertEqual({item[0] for item in ordered}, {1, 3, 5})
 
     def test_already_offloaded_results_are_left_alone(self):
         call = ToolCall(id="call_done", type="function", name="europe_pmc_search", arguments="{}")
@@ -157,6 +178,16 @@ class ToolResultPressureTests(unittest.TestCase):
         stubbed = tool_result_pressure.stub_large_read_only_tool_messages(messages)
         self.assertEqual(stubbed, 0)
         self.assertEqual(messages[1].content, body)
+
+    def test_agent_core_persisted_marker_is_treated_as_offloaded(self):
+        call = ToolCall(id="call_ac", type="function", name="europe_pmc_search", arguments="{}")
+        body = "<persisted-output>\n" + ("y" * 3_000) + "\n</persisted-output>"
+        messages = [
+            AssistantMessage(content="", tool_calls=[call]),
+            ToolMessage(content=body, tool_call_id="call_ac"),
+        ]
+        stubbed = tool_result_pressure.stub_large_read_only_tool_messages(messages)
+        self.assertEqual(stubbed, 0)
 
 
 if __name__ == "__main__":

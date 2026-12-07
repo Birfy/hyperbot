@@ -6,10 +6,22 @@ read_tool_result can fetch more later. Other large read results keep a short pre
 the agent can re-call the read tool if needed. This is execution-managed message editing
 at the same safe boundary as window management, not a forbidden ContextEngine offloader.
 
-Prefix-cache note: rewriting an earlier ToolMessage invalidates every later cached byte.
-Pressure relief therefore stubs from the newest eligible result backward and stops as
-soon as the request is back under the rollover threshold, leaving the stable prefix
-intact whenever recent stubs alone free enough capacity.
+References (intentionally not ported as ContextEngine processors):
+- openJiuwen agent-core PersistentAgent refuses MessageOffloader /
+  MessageSummaryOffloader / ToolResultBudgetProcessor on the native window
+  (`session_state.offloading_processors`, `PersistentModelCallRail.before_invoke`)
+  because those processors rewrite history on model calls and break cacheable
+  prefixes / PA-11 switch timing (`persistent_agent/schema/spec.py`).
+- agent-core `ToolResultBudgetProcessor` still informs the *algorithm*: skip
+  already-offloaded results, shrink until under budget, keep a leading preview.
+  `ToolResultWindowProcessor` keeps the newest full results and offloads older
+  ones for agent utility; under PA-11 we invert the traversal for prefix cache
+  (stub newest first) so earlier prompt bytes stay stable.
+- DeepSeek Harness `compaction-tool-result-pruner` trims over-budget tool text
+  with a deterministic head + marker + tail once compaction pressure qualifies,
+  and keeps originals in an append-only session log. Hyperbot cannot append
+  replacement events into PA-11's in-window message list, but the head/tail
+  stub shape and pressure-gated trigger are adopted here.
 """
 
 from __future__ import annotations
@@ -26,9 +38,20 @@ from tool_effect_policy import ensure_patched, is_hyperbot_read_only_tool_name
 
 _PROTECTED_TOOL_NAMES = frozenset({"share_file"})
 _RESULT_ID = re.compile(r'"result_id"\s*:\s*"([a-f0-9-]{36})"')
-_KEEP_CHARS = 1_200
+# Align with DSH pruner defaults (8192/4096/1024) at a smaller pressure-stub scale:
+# stubs must free capacity near the 80% boundary, not merely reshape 8k pages.
+_KEEP_HEAD_CHARS = 1_200
+_KEEP_TAIL_CHARS = 400
 _STUB_MIN_CHARS = 2_400
-_OFFLOAD_MARKERS = ('"status": "offloaded"', '"status":"offloaded"', "[Hyperbot offloaded the remainder")
+_PRUNE_MARKER = "\n\n[... Hyperbot tool result middle pruned for window capacity ...]\n\n"
+_OFFLOAD_MARKERS = (
+    '"status": "offloaded"',
+    '"status":"offloaded"',
+    "[Hyperbot offloaded the remainder",
+    "[... Hyperbot tool result middle pruned",
+    "<persisted-output>",
+    "<windowed-output>",
+)
 _patched = False
 _original_before_model_request = None
 
@@ -45,16 +68,28 @@ def _already_offloaded(content: str) -> bool:
     return any(marker in content for marker in _OFFLOAD_MARKERS)
 
 
+def _head_tail_preview(content: str) -> str:
+    """DSH-style deterministic head + marker + tail; never larger than the original."""
+    if len(content) <= _KEEP_HEAD_CHARS + _KEEP_TAIL_CHARS:
+        return content
+    head = content[:_KEEP_HEAD_CHARS]
+    tail = content[-_KEEP_TAIL_CHARS:]
+    return f"{head}{_PRUNE_MARKER}{tail}"
+
+
 def _stub_content(content: str, tool_name: str) -> str:
     match = _RESULT_ID.search(content)
-    preview = content[:_KEEP_CHARS]
+    preview = _head_tail_preview(content)
     if match:
         return json.dumps({
             "status": "offloaded",
             "tool": tool_name,
             "result_id": match.group(1),
             "preview": preview,
-            "note": "Earlier pages were dropped to free window capacity. Use read_tool_result with this result_id if more text is needed.",
+            "note": (
+                "Earlier pages were dropped to free window capacity. "
+                "Use read_tool_result with this result_id if more text is needed."
+            ),
         }, ensure_ascii=False)
     return (
         f"{preview}\n[Hyperbot offloaded the remainder of this read-only `{tool_name}` result "
@@ -62,11 +97,11 @@ def _stub_content(content: str, tool_name: str) -> str:
     )
 
 
-def _stub_targets(messages: list) -> list[tuple[int, str]]:
-    """Return (index, tool_name) for oversized read-only ToolMessages, oldest first."""
+def _stub_targets(messages: list) -> list[tuple[int, str, int]]:
+    """Return (index, tool_name, size) for oversized read-only ToolMessages, oldest first."""
     ensure_patched()
     pending_names: dict[str, str] = {}
-    targets: list[tuple[int, str]] = []
+    targets: list[tuple[int, str, int]] = []
     for index, message in enumerate(messages):
         if isinstance(message, AssistantMessage):
             for call in _tool_calls(message):
@@ -84,7 +119,7 @@ def _stub_targets(messages: list) -> list[tuple[int, str]]:
         content = _as_text(getattr(message, "content", None))
         if content is None or len(content) < _STUB_MIN_CHARS or _already_offloaded(content):
             continue
-        targets.append((index, name))
+        targets.append((index, name, len(content)))
     return targets
 
 
@@ -92,19 +127,23 @@ def stub_large_read_only_tool_messages(
     messages: list,
     *,
     newest_first: bool = False,
+    largest_first: bool = False,
     max_stubs: int | None = None,
 ) -> int:
     """Mutate oversized read-only ToolMessages. Returns how many messages were stubbed.
 
     By default stubs every eligible message (oldest first). Pressure relief passes
-    newest_first=True and a caller-managed stop condition so earlier cached turns
-    stay byte-stable when recent stubs are enough.
+    newest_first=True so earlier cached turns stay byte-stable when recent stubs
+    free enough capacity. largest_first mirrors agent-core ToolResultBudgetProcessor
+    candidate ordering when callers want size priority within a fixed set.
     """
     targets = _stub_targets(messages)
-    if newest_first:
+    if largest_first:
+        targets = sorted(targets, key=lambda item: item[2], reverse=True)
+    elif newest_first:
         targets = list(reversed(targets))
     stubbed = 0
-    for index, name in targets:
+    for index, name, _size in targets:
         if max_stubs is not None and stubbed >= max_stubs:
             break
         content = _as_text(getattr(messages[index], "content", None))
@@ -115,6 +154,30 @@ def stub_large_read_only_tool_messages(
     if stubbed:
         ContextUtils.invalidate_usage_metadata(messages)
     return stubbed
+
+
+def _relieve_order(targets: list[tuple[int, str, int]]) -> list[tuple[int, str, int]]:
+    """Prefix-preserving order informed by agent-core + DSH.
+
+    Walk from the newest message backward (keep early prompt bytes cacheable),
+    and within each pass prefer the largest remaining candidate among the
+    still-protected suffix — a synthesis of ToolResultWindowProcessor's
+    keep-recent utility and ToolResultBudgetProcessor's largest-first shrink.
+    """
+    remaining = list(targets)
+    ordered: list[tuple[int, str, int]] = []
+    while remaining:
+        # Newest index wins; ties on index are impossible. Among the newest third
+        # of what is left, pick the largest so one stub frees more capacity.
+        newest_index = max(item[0] for item in remaining)
+        suffix_start = min(item[0] for item in remaining)
+        # Prefer candidates in the upper half of the remaining index range.
+        mid = (suffix_start + newest_index) // 2
+        pool = [item for item in remaining if item[0] >= mid] or remaining
+        chosen = max(pool, key=lambda item: (item[2], item[0]))
+        ordered.append(chosen)
+        remaining.remove(chosen)
+    return ordered
 
 
 def _relieve_if_needed(manager: WindowSwitchManager, ctx) -> int:
@@ -134,14 +197,14 @@ def _relieve_if_needed(manager: WindowSwitchManager, ctx) -> int:
     messages = list(context.get_messages())
     # Work on copies so a failed stub path cannot leave a half-edited window.
     edited = [deepcopy(message) if isinstance(message, ToolMessage) else message for message in messages]
-    targets = list(reversed(_stub_targets(edited)))
+    targets = _relieve_order(_stub_targets(edited))
     if not targets:
         return 0
     stubbed = 0
     rebuild = getattr(ctx, "request_context_rebuild", None)
-    for index, name in targets:
+    for index, name, _size in targets:
         content = _as_text(getattr(edited[index], "content", None))
-        if content is None:
+        if content is None or _already_offloaded(content):
             continue
         edited[index].content = _stub_content(content, name)
         stubbed += 1
