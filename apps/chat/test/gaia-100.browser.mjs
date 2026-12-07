@@ -30,8 +30,15 @@ async function send(page, input) {
 }
 
 async function seeAnswer(page, entry, live, runId) {
-  const accepted = live && entry.kind === "decline"
-    ? [entry.expected, "文件已被拒绝。", "已拒绝保存文件。"]
+  const locale = {
+    decline: ["文件已被拒绝。", "已拒绝保存文件。"],
+    code: ["已保存 solution.js。"],
+    schedule: ["随访已排定。"],
+    desktop: ["电脑已交还给 Bot。"],
+    memory: ["偏好已保存。"],
+  };
+  const accepted = live && locale[entry.kind]
+    ? [entry.expected, ...locale[entry.kind]]
     : [entry.expected];
   const turn = page.locator(`[data-run-anchor="${runId}"]`);
   const final = turn.locator(`${answerText}:not([data-stream-output])`);
@@ -47,6 +54,10 @@ async function seeAnswer(page, entry, live, runId) {
     const [answer, source] = outcome.trim().split(/\r?\n+/);
     matches ||= source?.trim() === entry.url
       && new RegExp(`(?<![\\w])${RegExp.escape(entry.answer)}(?![\\w])`, "i").test(answer);
+  }
+  if (live && entry.kind === "read") {
+    const lines = outcome.trim().split(/\r?\n+/).map(line => normalize(line)).filter(Boolean);
+    matches ||= lines.at(-1) === normalize(entry.expected);
   }
   if (live && entry.kind === "ask" && entry.steer) {
     const subject = entry.answer === "Markdown" ? /new joiners/i : /British spelling/i;

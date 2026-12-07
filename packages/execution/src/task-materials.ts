@@ -8,7 +8,9 @@ const maxOffset = 100_000;
 const pageSize = 1_000;
 export const hostedAttachmentToolName = "read_hyperbot_artifact";
 const readArtifact = {
-  name: "read_artifact", version: "1", effect: "read",
+  name: "read_artifact", version: "1", effect: "read", discovery: "eager",
+  // Hosted discovery may defer other native tools until tool_search. Attachment
+  // reading stays on the first model call, including the read_hyperbot_artifact alias.
   description: "Read a task attachment by ID, including PDFs, Office documents, text, and images. For document summaries start with this tool and use next_offset for additional text. Use the desktop for files that need a desktop app.",
   parameters: { type: "object", additionalProperties: false, required: ["artifact_id"],
     properties: { artifact_id: artifactId, offset: { type: "integer", minimum: 0, maximum: maxOffset } } },
