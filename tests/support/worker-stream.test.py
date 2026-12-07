@@ -72,6 +72,26 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
                 async for _ in model.stream(messages="fixture"):
                     pass
 
+    async def test_native_model_idle_timeout_disabled_allows_empty_frames(self):
+        config = ModelClientConfig(client_id="stream-idle-off-fixture", client_provider="OpenAI",
+                                   api_base="http://127.0.0.1:1/v1", api_key="fixture",
+                                   stream_first_chunk_timeout=1, stream_idle_timeout=None)
+        model = Model(config, ModelRequestConfig(model_name="fixture"))
+        chunks = {"n": 0}
+
+        async def heartbeat(**kwargs):
+            yield AssistantMessageChunk(content="", reasoning_content="progress")
+            while chunks["n"] < 8:
+                await asyncio.sleep(.02)
+                chunks["n"] += 1
+                yield AssistantMessageChunk(content="")
+
+        with patch.object(model._client, "stream", heartbeat):
+            async with asyncio.timeout(2):
+                async for _ in model.stream(messages="fixture"):
+                    pass
+        self.assertGreaterEqual(chunks["n"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

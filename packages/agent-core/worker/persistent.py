@@ -295,8 +295,14 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
     paced = request.replyPacing == "adaptive-v1" and supports_thinking_switch(model_name) and not request.triggerSource
     card = AgentCard(id=request.bot.id, name=request.bot.name, description="Hyperbot task")
     model = TeamModelConfig(
+        # SD's Hyperbot model gateway withholds tool-call arguments and only
+        # forwards empty delta heartbeats. openjiuwen 0.1.21 does not count those
+        # as progress (carries_output_token), so the default 60s stream_idle_timeout
+        # aborts multi-megabyte tool-arg streams as idle_token. Disable idle so the
+        # hosted gateway path can finish; overall request timeout still applies.
         model_client_config=ModelClientConfig(client_id=f"hyperbot-{request.bot.id}", client_provider="OpenAI",
-                                              api_key=api_key, api_base=api_base, verify_ssl=True),
+                                              api_key=api_key, api_base=api_base, verify_ssl=True,
+                                              stream_idle_timeout=None),
         model_request_config=fast_model_config(model_name) if paced else ModelRequestConfig(model_name=model_name),
     )
     tools = [ToolCard(id=f"{request.runId}_{tool.name}", name=tool.name, description=tool.description,
