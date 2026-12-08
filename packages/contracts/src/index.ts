@@ -322,6 +322,7 @@ export interface HostToolSpec extends Omit<ToolDefinition, "effect" | "version">
 }
 export const hostExecutionBodyLimit = 2 * 1024 * 1024;
 export const hostExecutionProtectedInstructionsLimit = 96_000;
+export const hostExecutionInputLimit = 64_000;
 export interface HostExecutionRequest {
   version: 1;
   externalId: string;
