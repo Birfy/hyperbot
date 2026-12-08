@@ -22,7 +22,9 @@ export class MemoryTools implements ToolProvider {
   constructor(private memory: MemoryStore, private ownsBot: (scope: ToolScope) => boolean) {}
   definitions() { return [proposal, revision]; }
   available(_name: string, scope: ToolScope): boolean {
-    return !!scope.conversationId && !scope.groupId && !scope.triggerSource && this.ownsBot(scope);
+    // Host executions have no Hyperbot conversationId; allow them when the subject owns the Bot.
+    const privateThread = !!(scope.conversationId || scope.hostExecution);
+    return privateThread && !scope.groupId && !scope.triggerSource && this.ownsBot(scope);
   }
 
   async execute(name: string, parameters: Record<string, unknown>, context: ToolContext) {

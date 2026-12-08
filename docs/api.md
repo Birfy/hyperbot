@@ -57,6 +57,7 @@ Install `trustedHostExecutionPlugin` from `@hyperbot/execution` in the server or
 entry binds an authenticated application and user to an existing execution Bot. The run uses that Bot's granted tools.
 The host supplies the run input, history, and context revision directly. Dedicated host executions have no Hyperbot
 conversation. The host supplies the history and granted tool catalog. The selected profile controls Bot memory recall and extraction; use a dedicated Bot per trust boundary and configure its memory policy explicitly.
+When the host subject owns that Bot, Hyperbot also mounts `search_bot_memory` / `read_bot_memory` and (if granted) `propose_bot_memory` / `revise_bot_memory` on the host run—memories stay Bot-scoped, not conversation-scoped. Group chats and automation triggers still omit these tools.
 
 ```ts
 const execution = await client.submitHostExecution({

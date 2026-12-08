@@ -742,3 +742,60 @@ test("active Bot memory search ranks old notes, scopes candidates before ranking
   duringRanking = () => { throw new Error("backend unavailable"); };
   await assert.rejects(lookup("周报"), /backend unavailable/);
 });
+
+test("host executions without conversationId still mount Bot memory tools for the owner", async () => {
+  const { MemoryTools } = await import("../packages/execution/dist/memory-tools.js");
+  const { BotMemorySearch } = await import("../packages/execution/dist/memory-search.js");
+  const db = new Store(":memory:");
+  const bot = db.createBot("Host Memory Bot", "Remember host preferences.");
+  const peer = db.createBot("Other Bot", "Separate notes.");
+  db.addMemory(bot.id, "Prefer short SD answers", { tags: ["host"] });
+  const ownsBot = (scope) => scope.userId === "owner";
+  const tools = new MemoryTools(db, ownsBot);
+  const base = {
+    botId: bot.id, runId: "host-run", userId: "owner", appId: "sd-app", groupId: null,
+    conversationId: null, triggerSource: null,
+  };
+  const hosted = {
+    ...base,
+    hostExecution: { externalId: "sd-session-1", contextRevision: "rev-1" },
+  };
+  assert.equal(tools.available("propose_bot_memory", hosted), true);
+  assert.equal(tools.available("revise_bot_memory", hosted), true);
+  assert.equal(tools.available("propose_bot_memory", { ...hosted, userId: "reader" }), false);
+  assert.equal(tools.available("propose_bot_memory", { ...hosted, groupId: "g1" }), false);
+  assert.equal(tools.available("propose_bot_memory", { ...hosted, triggerSource: "schedule" }), false);
+  assert.equal(tools.available("propose_bot_memory", base), false);
+
+  const store = {
+    ownsBot: (botId, userId) => userId === "owner" && botId === bot.id,
+    isTeamDraft: () => false,
+    toolScope: (runId) => runId === "host-run" ? hosted : undefined,
+  };
+  const search = new BotMemorySearch(store, db, new KeywordMemories());
+  const names = (scope) => search.definitions(scope).map(({ definition }) => definition.name);
+  assert.deepEqual(names(hosted), ["search_bot_memory", "read_bot_memory"]);
+  assert.deepEqual(names({ ...hosted, userId: "reader" }), ["search_bot_memory"]);
+  assert.deepEqual(names({ ...hosted, groupId: "g1" }), ["search_bot_memory"]);
+  assert.deepEqual(names({ ...hosted, triggerSource: "schedule" }), []);
+  assert.deepEqual(names(base), []);
+
+  const offer = search.definitions(hosted)[0];
+  const result = await search.execute(offer, { query: "short SD", limit: 2 }, {
+    ...hosted, signal: new AbortController().signal, callId: "call-1",
+  });
+  const matches = JSON.parse(result.content).matches;
+  assert.equal(matches.length, 1);
+  assert.match(matches[0].text, /Prefer short SD answers/);
+  assert.equal(result.memoryReferences?.[0]?.id, matches[0].id);
+
+  // Memories remain Bot-scoped; a peer Bot does not see them through the host path.
+  const peerScope = { ...hosted, botId: peer.id, runId: "peer-host-run" };
+  store.toolScope = (runId) => runId === "peer-host-run" ? peerScope : hosted;
+  const peerOffer = search.definitions(peerScope)[0];
+  const peerResult = await search.execute(peerOffer, { query: "short SD", limit: 2 }, {
+    ...peerScope, signal: new AbortController().signal, callId: "call-2",
+  });
+  assert.deepEqual(JSON.parse(peerResult.content).matches, []);
+});
+
