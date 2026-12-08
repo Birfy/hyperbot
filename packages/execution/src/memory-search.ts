@@ -28,9 +28,10 @@ export class BotMemorySearch implements ScopedToolProvider {
   constructor(private store: RuntimeStore, private memories: MemoryStore, private retriever: MemoryRetriever) {}
 
   definitions(scope: ToolScope) {
-    if (!(scope.conversationId || scope.groupId) || scope.triggerSource) return [];
-    const detailAllowed = scope.conversationId && !scope.groupId && !this.store.isTeamDraft(scope.runId)
-      && this.store.ownsBot(scope.botId, scope.userId);
+    // Dedicated host executions have no Hyperbot conversation; still mount search when owned.
+    if (!(scope.conversationId || scope.groupId || scope.hostExecution) || scope.triggerSource) return [];
+    const detailAllowed = !!(scope.conversationId || scope.hostExecution) && !scope.groupId
+      && !this.store.isTeamDraft(scope.runId) && this.store.ownsBot(scope.botId, scope.userId);
     return (detailAllowed ? [search, detail] : [search]).map(definition => ({ definition, binding: definition.name }));
   }
 
