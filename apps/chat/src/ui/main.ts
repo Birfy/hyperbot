@@ -1,6 +1,7 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, ArtifactReference, Bot, Conversation, ConversationPage, ConversationRunSnapshot, Group, GroupChatPage, GroupDispatch,
   GroupDeliveryEvent, GroupEvent, GroupMember, GroupMembershipEvent, GroupMessage, GroupRunContext, LocalUser, Message, MessageDispatch, MessageQuote, ResultDelivery, Run,
   RunSummary, ScheduleOccurrence, UsageReport, WebhookCreation } from "@hyperbot/contracts";
+import { hostExecutionInputLimit } from "@hyperbot/contracts";
 import { actionCard, artifactLink, artifactPreviewButton, artifactThumbnail, failure, failureStageName, openArtifactPreview,
   uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
@@ -292,7 +293,7 @@ function drawWorkspace(current: Thread) {
     <div id="chat-log" class="chat-log" aria-label="Chat history"></div>
     <footer class="composer-wrap"><form id="composer" class="composer">
       <div id="composer-quote" class="composer-quote" hidden></div>
-      <textarea name="input" id="message-text" rows="2" disabled maxlength="12000" aria-label="Message" placeholder="${current.kind === "bot" ? "Message " + h(current.name) : "Message the group"}"></textarea>
+      <textarea name="input" id="message-text" rows="2" disabled maxlength="${hostExecutionInputLimit}" aria-label="Message" placeholder="${current.kind === "bot" ? "Message " + h(current.name) : "Message the group"}"></textarea>
       <div id="composer-files" class="actions" hidden></div>
       <div class="composer-actions"><div class="actions"><div id="mention-controls"></div>
         ${has("artifact-uploads") ? `<input id="attachment-picker" type="file" multiple hidden>

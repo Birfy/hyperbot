@@ -47,7 +47,8 @@ export function createApi(options: Options) {
   const connector = features.enabled("app-connections") ? installedConnector : undefined;
   const memoryEnabled = features.enabled("bot-memory");
   const contextEnabled = features.enabled("context-history");
-  const app = Fastify({ bodyLimit: 65_536, logger, logController: new LogController({ disableRequestLogging: true }),
+  // Default JSON bodies must fit a 64k-char Unicode message (hostExecutionInputLimit) as UTF-8.
+  const app = Fastify({ bodyLimit: 1_048_576, logger, logController: new LogController({ disableRequestLogging: true }),
     forceCloseConnections: true, return503OnClosing: false });
   const execution = createExecutionSession(options, {
     queueError(_error, code) { app.log.error({ event: "queue.error", code }, "Job queue failed"); },

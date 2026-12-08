@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { MemberKind } from "@hyperbot/contracts";
+import { hostExecutionInputLimit, type MemberKind } from "@hyperbot/contracts";
 import type { Principal } from "@hyperbot/persistence/access";
 import { serveEvents } from "./events.js";
 import { sendBotAvatar } from "./bot-api.js";
@@ -22,10 +22,10 @@ export function readArtifactIds(input: unknown): string[] | undefined {
 
 export function attachmentMessageInput(body: unknown, files: readonly string[]): string | undefined {
   const input = value(body, "input");
-  if (files.length && typeof input === "string" && input.length <= 12_000 && !input.trim()) {
+  if (files.length && typeof input === "string" && input.length <= hostExecutionInputLimit && !input.trim()) {
     return "Please review the attached files.";
   }
-  return field(body, "input", 12_000);
+  return field(body, "input", hostExecutionInputLimit);
 }
 
 function isKind(kind: string): kind is MemberKind {
