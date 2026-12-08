@@ -18,7 +18,7 @@ class Bot(ProtocolModel):
 
 
 class Turn(ProtocolModel):
-    input: str = Field(min_length=1, max_length=12000)
+    input: str = Field(min_length=1, max_length=64000)
     output: str = Field(min_length=1, max_length=64000)
 
 
@@ -317,7 +317,7 @@ class ExecutionRequest(RunRequest):
     runHooks: RunHooks | None = None
     model: ModelSelection | None = None
     botProfileVersion: Annotated[int, Field(ge=1, le=2**53 - 1), BeforeValidator(normalize_json_integer)] | None = None
-    input: str = Field(min_length=1, max_length=12000)
+    input: str = Field(min_length=1, max_length=64000)
     protectedInstructions: str | None = Field(default=None, min_length=1, max_length=96000)
     triggerSource: Literal["schedule", "webhook", "composio"] | None = None
     history: list[Turn] = Field(max_length=8)

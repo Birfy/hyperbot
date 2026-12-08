@@ -581,7 +581,7 @@
           "title": "Botprofileversion"
         },
         "input": {
-          "maxLength": 12000,
+          "maxLength": 64000,
           "minLength": 1,
           "title": "Input",
           "type": "string"
@@ -3775,7 +3775,7 @@
       "additionalProperties": false,
       "properties": {
         "input": {
-          "maxLength": 12000,
+          "maxLength": 64000,
           "minLength": 1,
           "title": "Input",
           "type": "string"

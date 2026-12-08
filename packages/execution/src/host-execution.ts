@@ -1,4 +1,4 @@
-import { hostExecutionBodyLimit, hostExecutionProtectedInstructionsLimit, type BotModel, type HostExecutionRequest, type HostToolCatalogReference, type HostToolSpec } from "@hyperbot/contracts";
+import { hostExecutionBodyLimit, hostExecutionInputLimit, hostExecutionProtectedInstructionsLimit, type BotModel, type HostExecutionRequest, type HostToolCatalogReference, type HostToolSpec } from "@hyperbot/contracts";
 import { isWorkerMessage } from "@hyperbot/agent-core";
 import { hostExecutionProfiles, type HostExecutionProfile, type HostModelRoute } from "@hyperbot/core";
 import type { RuntimeStore } from "@hyperbot/persistence";
@@ -46,7 +46,7 @@ function submittedTools(value: unknown): HostToolSpec[] | undefined {
 
 function parseRequest(value: unknown): HostExecutionRequest | undefined {
   if (!fields(value, ["version", "externalId", "input", "modelRoute", "model", "toolCatalog", "tools", "context", "budget"]) || value.version !== 1
-    || !isReference(value.externalId) || !isText(value.input, 12_000)) return;
+    || !isReference(value.externalId) || !isText(value.input, hostExecutionInputLimit)) return;
   const { context, budget, modelRoute } = value;
   if (modelRoute !== undefined && !isReference(modelRoute)) return;
   const model = modelSelection(value.model);
@@ -65,7 +65,7 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
   const history: HostExecutionRequest["context"]["history"][number][] = [];
   for (const turn of context.history as unknown[]) {
     if (!fields(turn, ["id", "input", "output"]) || !isReference(turn.id) || ids.has(turn.id)
-      || !isText(turn.input, 12_000) || !isText(turn.output, 64_000)) return;
+      || !isText(turn.input, hostExecutionInputLimit) || !isText(turn.output, 64_000)) return;
     ids.add(turn.id);
     history.push({ id: turn.id, input: turn.input, output: turn.output });
   }
