@@ -1,5 +1,6 @@
 import type { ActionInboxEvent, ActionInboxSnapshot, ActionRequest, Artifact, Bot, Conversation, LocalUser, ResultDelivery, Run, RunEvent, RunPage, RunState,
   RunSummary } from "@hyperbot/contracts";
+import { hostExecutionInputLimit } from "@hyperbot/contracts";
 import { actionCard, artifactLink, failure, failureStageName, openArtifactPreview, uploadAttachments } from "@hyperbot/local-app/actions";
 import { desktopButton, openDesktop } from "@hyperbot/local-app/desktop";
 import { $, api, applyOutputChange, automationLabel, avatar, ChatError, choiceOptions, controls, errorMessage, formValues, h, isDone, labels,
@@ -441,7 +442,7 @@ function newTask(botId = "", initialFile?: Artifact) {
   const activeWorkspace = workspace;
   const dialog = controls("New task", `<form id="new-task" class="sheet-body">
     <label>Run Bot<select name="botId" required>${choiceOptions(workspace.bots)}</select></label>
-    <label>Task description<textarea name="input" rows="5" maxlength="12000" placeholder="Describe what the bot should deliver"></textarea></label>
+    <label>Task description<textarea name="input" rows="5" maxlength="${hostExecutionInputLimit}" placeholder="Describe what the bot should deliver"></textarea></label>
     <label>Linked conversation<select name="conversationId"><option value="">None (run as a standalone task)</option></select></label>
     ${supports("artifact-uploads") ? '<label>Attach files<input name="files" type="file" multiple></label>' : ""}
     <div id="task-attachments"></div>

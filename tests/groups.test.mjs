@@ -8,6 +8,7 @@ import { localAdmin } from "../packages/persistence/dist/access.js";
 import { Store } from "../packages/persistence/dist/store.js";
 import { KeywordMemories, RecentTurns } from "../packages/core/dist/index.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
+import { hostExecutionInputLimit } from "../packages/contracts/dist/index.js";
 import { seedLegacyDatabase } from "./support/legacy-db.mjs";
 
 async function tempDb(t) {
@@ -499,4 +500,36 @@ test("removing a group member ends affected executions and handoffs even if they
   const next = await send(peer, group, target, "New task", "new");
   assert.equal((await finish(next.id)).output, "Finished New task");
   assert.deepEqual(resumed, []);
+});
+
+test("conversation, group and run message inputs accept up to the shared 64k host-execution limit", async (t) => {
+  const store = new Store(":memory:");
+  const token = "message-input-limit-owner-fixture";
+  const app = createApi({ store, token, memories: store, compressor: new RecentTurns(), retriever: new KeywordMemories(),
+    runtime: { async execute(request) { return { protocol: 1, runId: request.runId, output: "Reply" }; } } });
+  t.after(() => app.close());
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const owner = new HyperbotClient(base, token);
+  const bot = await owner.createBot("Reader", "Reply");
+  const privateChat = await owner.createConversation(bot.id);
+  const group = await owner.createGroup("Shared room");
+  await owner.addGroupMember(group.id, "bot", bot.id);
+  const atLimit = "a".repeat(hostExecutionInputLimit);
+  const overLimit = "a".repeat(hostExecutionInputLimit + 1);
+  assert.equal(hostExecutionInputLimit, 64_000);
+
+  const accepted = await owner.sendMessage(privateChat.id, atLimit, "private-at-limit");
+  assert.equal(accepted.input, atLimit);
+  await assert.rejects(owner.sendMessage(privateChat.id, overLimit, "private-over-limit"),
+    { status: 400, code: "invalid_run_or_idempotency_key" });
+
+  const run = await owner.createRun(bot.id, atLimit, "run-at-limit");
+  assert.equal(run.input, atLimit);
+  await assert.rejects(owner.createRun(bot.id, overLimit, "run-over-limit"),
+    { status: 400, code: "invalid_run_or_idempotency_key" });
+
+  const dispatch = await owner.postMessage(group.id, { input: atLimit, mentionedBotIds: [bot.id] }, "group-at-limit");
+  assert.equal(dispatch.message.text, atLimit);
+  await assert.rejects(owner.postMessage(group.id, { input: overLimit, mentionedBotIds: [bot.id] }, "group-over-limit"),
+    { status: 400, code: "invalid_message_or_idempotency_key" });
 });

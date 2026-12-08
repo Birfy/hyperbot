@@ -36,7 +36,8 @@ declare module "fastify" {
 
 export function openLocalApp(options: LocalAppOptions, cookie: string) {
   const { baseUrl, applicationOrigin } = options;
-  const app = Fastify({ bodyLimit: 65_536, forceCloseConnections: true });
+  // Default JSON bodies must fit a 64k-char Unicode message (hostExecutionInputLimit) as UTF-8.
+  const app = Fastify({ bodyLimit: 1_048_576, forceCloseConnections: true });
   const accounts = new Map<string, HyperbotClient>();
   for (const { credential, accessKey } of "accounts" in options ? options.accounts : [options]) {
     const key = digest(accessKey);
