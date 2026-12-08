@@ -1,0 +1,17 @@
+{
+  "name": "@hyperbot/memory-semantic",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hyperbot/core": "workspace:*",
+    "@hyperbot/contracts": "workspace:*",
+    "@hyperbot/runtime": "workspace:*",
+    "@hyperbot/agent-core": "workspace:*"
+  }
+}

@@ -17,7 +17,8 @@ import { validComputerFrame } from "@hyperbot/computer-protocol";
 import { imageMediaType } from "@hyperbot/persistence/artifact-media";
 import { WaitingForComputer, type DesktopToolProvider } from "./computer-tools.js";
 import { ComputerBackendChanged, type ComputerService } from "./computers.js";
-import { memoryText, recallMemories, memoryVisibility } from "./memory-search.js";
+import { memoryText, recallMemories, semanticHits } from "@hyperbot/memory";
+import { memoryVisibility } from "./memory-search.js";
 import { runMemoryCommand } from "./memory-tools.js";
 import { disabledRunCode } from "@hyperbot/persistence/features";
 
@@ -104,7 +105,9 @@ export class Queue {
       if (desktopRevision && computers && !computers.compatible(run.id)) return "computer_backend_changed";
       if (desktopRevision ? !computers : this.store.hasDesktopToolHistory(run.id)) return false;
       const enabled = this.store.tools.enabled(run.botId);
-      const offers = this.registry.available(scope, enabled);
+      const offers = this.currentTools(run);
+      if (!scope.hostExecution && this.store.tools.loadedSkillBindings(run.id, run.attempt ?? 0)
+        .some(binding => !offers.some(o => o.definition.name === "read_skill" && o.binding === binding))) return false;
       const original = new Map(request.tools?.map((tool) => [tool.name, tool]));
       const catalog = this.snapshotCatalog(request.toolCatalog, toolBindings);
       return this.store.tools.calls(pause).every((call) => {
@@ -240,6 +243,12 @@ export class Queue {
           if (!this.stopping || !control.signal.aborted) this.store.releaseRunLease(run);
         } finally {
           this.active.delete(run.id);
+          if (run.conversationId && this.active.size) {
+            for (const { run: child } of this.active.values()) {
+              if (!child.conversationId && this.store.specialist(child.id)?.rootId === run.id
+                && this.store.getRun(child.id)?.state === "cancelled") this.cancel(child.id);
+            }
+          }
           this.wake();
         }
       }).catch((error: unknown) => this.report(error, run.id));
@@ -292,7 +301,7 @@ export class Queue {
         return;
       }
       const scope = this.store.toolScope(run.id);
-      const answer = !pause && scope && !this.store.isTeamDraft(run.id) && !this.store.hostExecutionRequest?.(run.id)
+      const answer = !pause && scope && !this.store.specialist(run.id) && !this.store.isTeamDraft(run.id) && !this.store.hostExecutionRequest?.(run.id)
         ? runMemoryCommand(this.memories, scope, run.input, this.store.ownsBot(scope.botId, scope.userId),
           () => this.store.beginRunDispatch(run)) : undefined;
       if (answer !== undefined) {
@@ -409,7 +418,12 @@ export class Queue {
     if (model && !this.store.bindRunModel(run, model)) throw new Error("Execution lease was removed");
     const { delegatedInput, missingInputArtifacts, ...context } = this.store.executionContext(run.id);
     if (missingInputArtifacts) throw new InputArtifactContextUnavailable();
-    const input = delegatedInput ?? run.input;
+    const specialist = !run.conversationId && this.store.specialist(run.id);
+    const input = specialist
+      ? `You are the private ${specialist.role} specialist. ${specialist.role === "review"
+        ? "Check claims against the evidence. Report contradictions and gaps."
+        : "Gather evidence, cite the source of each finding and flag uncertainty."} Return findings to the parent Bot.\n${run.input}`
+      : delegatedInput ?? run.input;
     const greeting = !hosted && this.replyPacing === "adaptive-v1" && !run.groupId && !run.triggerSource
       && !context.quotedMessage && !context.inputArtifacts?.length && isStandaloneGreeting(input);
     const rolling = greeting ? undefined : this.contexts.rollingStrategy;
@@ -438,7 +452,7 @@ export class Queue {
     signal.throwIfAborted();
     const teamDraft = this.store.isTeamDraft(run.id);
     const visibility = memoryVisibility(this.store, scope);
-    const candidates = greeting ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
+    const candidates = greeting || specialist ? [] : (this.memories?.recallCandidates?.(bot.id, input, 100, visibility)
       ?? this.memories?.listMemories(bot.id, 100, visibility) ?? [])
       .filter((memory) => memory.botId === bot.id && (!visibility || memory.visibility === visibility));
     let notes = new Map<string, string>();
@@ -450,20 +464,29 @@ export class Queue {
         }
       }
     }
-    if (candidates.length) {
+    const semantic = !greeting && !specialist && this.memories && scope
+      ? await semanticHits(this.retriever, this.memories, scope, input, visibility, signal) : [];
+    if (candidates.length || semantic.length) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
       try {
-        notes = await withDeadline(recallMemories(this.retriever, input, candidates, deadline), deadline);
+        notes = await withDeadline(recallMemories(this.retriever, input, candidates, deadline, semantic), deadline);
         snapshot.memoryRecall = { strategy: this.memoryStrategy, selectedCount: notes.size };
       } catch (error) {
         signal.throwIfAborted();
         this.report(error, run.id, "memory_retriever_fallback");
-        notes = await recallMemories(fallbackMemories, input, candidates, signal);
+        notes = await recallMemories(fallbackMemories, input, candidates, signal, semantic);
         snapshot.memoryRecall = { strategy: fallbackMemories.implementation, selectedCount: notes.size,
           fallback: { from: this.memoryStrategy } };
       }
     }
     signal.throwIfAborted();
+    if (semantic.length && this.memories) {
+      for (const [text, id] of notes) {
+        const version = [...candidates, ...semantic].find(m => m.id === id)?.version;
+        if (!this.memories.findMemories(bot.id, id).some(m => m.id === id && m.version === version
+          && m.botId === bot.id && (!visibility || m.visibility === visibility) && memoryText(m.text) === text)) notes.delete(text);
+      }
+    }
     if (!this.store.saveRunContext(run, snapshot)) throw new Error("Execution authorization or lease was removed");
     const textOnly = (model?.acceptsImages ?? this.runtime.acceptsImages?.(run.workerId)) === false;
     const offers = this.runtime.resume ? this.currentTools(run)
@@ -543,6 +566,14 @@ export class Queue {
   private currentTools(run: Run): ToolOffer[] {
     const scope = this.store.toolScope(run.id);
     const offers = scope ? this.registry.available(scope, this.store.tools.enabled(run.botId)) : [];
+    const child = !run.conversationId && this.store.specialist(run.id);
+    if (child) {
+      const parent = this.store.nativeAgentSnapshot(this.store.getRun(child.rootId)!);
+      const allowed = new Set(parent?.request.tools?.filter(tool => tool.effect === "read"
+        && !parent.request.runHooks?.deniedTools.includes(tool.name)).map(tool => tool.name));
+      return offers.filter(({ definition }) => allowed.has(definition.name) && definition.effect === "read"
+        && ["web_search", "fetch_webpage", "read_artifact", "read_skill", "search_skills", "read_tool_result", "get_utc_time"].includes(definition.name));
+    }
     return !scope?.hostExecution?.toolCatalog && offers.length === 1 && offers[0].definition.name === "read_tool_result" ? [] : offers;
   }
 
@@ -652,6 +683,13 @@ export class Queue {
   private requirePreparedContext(run: Run): void {
     const prepared = this.offered.get(run.id);
     if (!prepared) return;
+    if (this.runtime.resume) {
+      const loaded = this.store.tools.loadedSkillBindings(run.id, run.attempt ?? 0);
+      if (loaded.length && !this.store.hostExecutionRequest?.(run.id)) {
+        const current = this.currentTools(run).find(o => o.definition.name === "read_skill");
+        if (loaded.some(binding => binding !== current?.binding)) throw new ContinuationUnavailable();
+      }
+    }
     if (!this.runHooksAvailable(run, prepared.hooks)) throw new RunHooksChanged();
     if (prepared.steeringRevision && !this.steeringPolicyMatches(run, prepared.steeringRevision)) throw new SteeringUnavailable();
     if (!this.memoryContextAvailable(run, prepared.memoryTexts, prepared.memoryIds)) throw new MemoryContextUnavailable();
@@ -775,6 +813,12 @@ export class Queue {
       const result = await withDeadline(this.registry.execute(offer, call.parameters, context), signal);
       signal.throwIfAborted();
       if (!this.store.toolContext(run.id, call.id, signal)) throw new Error("Run permission was removed");
+      if (result.subagent) {
+        const outcome = this.store.applySubagent(run, call.id, result.subagent, child => this.canSteerConversation(child));
+        if (result.subagent.action === "start") this.wake();
+        if ("stopped" in outcome && outcome.stopped) this.cancel(outcome.stopped.id, outcome.stopped.pause);
+        return outcome.waiting ? "waiting" : "complete";
+      }
       if (result.wait) {
         if (!context.hostExecution || !this.store.parkHostTool) throw new Error("Host tool waits require a trusted execution");
         this.store.parkHostTool(run, call.id, parseHostWait(result.wait));

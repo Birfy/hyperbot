@@ -9,7 +9,7 @@ import { dataFile, lockDataDirectory, requireRestoredDirectory, restoreMarkerNam
 import { dockerDesktopArchivesId } from "@hyperbot/computer-protocol";
 import { assertStorage, bindStorage, configuredStorage, openStorage, storedStorage, type OpenStorage, type StorageSelection } from "./data-storage.js";
 import { Sqlite } from "./database.js";
-import { SqliteMemories } from "./memory-store.js";
+import { SqliteMemories } from "@hyperbot/memory-sqlite";
 import { Store } from "./store.js";
 
 const databaseName = "hyperbot.sqlite";

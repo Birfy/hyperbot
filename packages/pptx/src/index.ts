@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { skillSources } from "@hyperbot/skills";
 import { createRequire } from "node:module";
-import { agentServices, runHookServices, ToolNotDispatched, toolServices, type ScopedToolProvider, type ToolProvider } from "@hyperbot/core";
+import { runHookServices, ToolNotDispatched, toolServices, type ToolProvider } from "@hyperbot/core";
 import { persistenceServices } from "@hyperbot/persistence/ports";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 import type { PptxRenderer } from "./render.js";
@@ -10,7 +9,7 @@ export { libreOfficePptxRenderer, type PptxRenderer } from "./render.js";
 
 const toolName = "generate_pptx";
 const skillName = "make-presentation";
-const skillTool = "read_pptx_skill";
+const skillTool = "read_skill";
 const skillDocument = new URL("../skills/SKILL.md", import.meta.url);
 type PptxConstructor = typeof import("pptxgenjs").default;
 type Presentation = InstanceType<PptxConstructor>;
@@ -196,32 +195,17 @@ function drawContent(pptx: Presentation, page: ContentSlide, number: number, cra
 export function pptxPlugin({ renderer }: { renderer?: PptxRenderer } = {}): HyperbotPlugin {
   return {
     id: "pptx", version: "3",
-    requires: [agentServices.runtime, persistenceServices.store],
-    contributes: [toolServices.registered, toolServices.scoped, runHookServices.policies],
+    requires: [persistenceServices.store],
+    contributes: [toolServices.registered, skillSources, runHookServices.policies],
     async activate(host) {
-      const runtime = host.require(agentServices.runtime);
       const store = host.require(persistenceServices.store);
-      if (!runtime.loadSkill) throw new Error("The PPTX plugin requires Agent Core native Skill loading");
-      const skill = await runtime.loadSkill(skillName, await readFile(skillDocument, "utf8"), AbortSignal.timeout(8_000));
-      const binding = createHash("sha256").update(skill.content).digest("hex");
-      const skillProvider: ScopedToolProvider = {
-        definitions(scope) {
-          if (!(scope.conversationId || scope.groupId) || !store.tools.enabled(scope.botId).has(toolName)) return [];
-          return [{ binding, definition: {
-            name: skillTool, effect: "read", version: "1",
-            description: "Read the presentation production Skill before creating a PowerPoint deck.",
-            parameters: { type: "object", properties: {}, additionalProperties: false },
-          } }];
-        },
-        async execute(tool, _parameters, context) {
-          context.signal.throwIfAborted();
-          if (tool.binding !== binding) throw new ToolNotDispatched("The presentation Skill changed. Start a new task to use the current version.");
-          return { content: skill.content };
-        },
-      };
-      host.contribute(toolServices.scoped, skillProvider);
+      host.contribute(skillSources, scope => {
+        if (!(scope.conversationId || scope.groupId) || !store.tools.enabled(scope.botId).has(toolName)) return [];
+        return [{ name: skillName, file: skillDocument, grants: [{ botId: scope.botId, userId: scope.userId,
+          applicationId: scope.appId ?? undefined, groupId: scope.groupId ?? undefined, automationSource: scope.triggerSource ?? undefined }] }];
+      });
       host.contribute(runHookServices.policies, (_scope, names) => names.includes(toolName) && names.includes(skillTool)
-        ? { guidance: ["When the user requests a PowerPoint deck or .pptx, read read_pptx_skill first, then use generate_pptx. Use supplied material when sufficient. Deliver the attached file after tool success. A request for an outline alone does not require a file."] }
+        ? { guidance: ["When the user requests a PowerPoint deck or .pptx, call read_skill with name make-presentation first, then use generate_pptx. Use supplied material when sufficient. Deliver the attached file after tool success. A request for an outline alone does not require a file."] }
         : undefined);
       const provider: ToolProvider = {
         implementation: { id: "pptx-pptxgenjs", version: "2" },

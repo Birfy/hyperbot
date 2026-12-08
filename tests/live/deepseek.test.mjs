@@ -599,7 +599,7 @@ test("DeepSeek follows a native Agent Core Skill granted to one Bot", { timeout:
 
   const client = new HyperbotClient(server.address, token);
   const wait = (run) => client.waitForRun(run.id, undefined, AbortSignal.timeout(45_000));
-  const request = "Give me a status report, using the exact output defined by the status-report Skill. If unavailable, answer exactly Unavailable.";
+  const request = "/status-report Give me a status report, using the exact output defined by the status-report Skill. If unavailable, answer exactly Unavailable.";
   const allowedRun = await wait(await client.createRun(allowed.id, request, randomUUID()));
   assert.equal(allowedRun.state, "succeeded", allowedRun.error);
   assert.equal(allowedRun.output?.trim(), marker);
@@ -728,7 +728,7 @@ async function requestClarification(client, conversationId, states) {
   assert.fail("The live model answered twice without pausing for the requested tool");
 }
 
-test("DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core", { timeout: 420_000 }, async (t) => {
+test("DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core", { timeout: 600_000 }, async (t) => {
   const { model, key, url, endpointType } = deepSeekSettings();
   const states = [];
   t.after(() => writePerformanceReport("test-results/diagnostics/deepseek.json", { states }));
@@ -865,6 +865,25 @@ test("DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core
     assert.equal((await restartedClient.listConversations(bot.id))[0].id, memoryChat.id);
     assert.equal((await terminal("What is my standing default newsletter heading? Reply only with the default heading.")).stdout.trim(), defaultReference);
 
+    const specialistChat = await restartedClient.createConversation(bot.id);
+    const nonce = randomBytes(5).toString("hex");
+    const specialist = await restartedClient.sendMessage(specialistChat.id,
+      `Use spawn_agent with name audit and role review to have a private specialist repeat the code ${nonce}. Use wait_agent for audit, then return only the code from its result.`, randomUUID());
+    const report = await restartedClient.waitForRun(specialist.id, undefined, AbortSignal.timeout(90_000));
+    const tasks = await restartedClient.listSubagents(specialist.id);
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].state, "succeeded");
+    assert(tasks[0].output?.includes(nonce));
+    assert.equal(report.output?.trim(), nonce);
+    t.diagnostic(JSON.stringify({ runId: specialist.id, childId: tasks[0].id, role: tasks[0].role, state: tasks[0].state }));
+
+    const past = await restartedClient.createConversation(bot.id);
+    const lookup = await restartedClient.sendMessage(past.id,
+      "Search prior private sessions for the exact phrase 'name audit' using search_sessions. Read the original turn with read_session_turn. Reply with only the hexadecimal code assigned to audit.", randomUUID());
+    const recalled = await restartedClient.waitForRun(lookup.id, undefined, AbortSignal.timeout(90_000));
+    assert.equal(recalled.output?.trim(), nonce);
+    t.diagnostic(JSON.stringify({ sessionLookup: lookup.id }));
+
     await writePerformanceReport("test-results/performance/deepseek.json", {
       model, endpoint: url.hostname, endpointType,
       execution: "api-and-agent-core",
@@ -872,7 +891,7 @@ test("DeepSeek verifies the personal Bot prompts through Hyperbot and Agent Core
       submitToCompleteMs: Math.round(completedMs),
       runningToFirstPersistedOutputMs: firstOutputAt - runningAt,
       clarificationAttempts: attempt, submitToToolMs, toolAnswerToCompleteMs,
-      personalBotCases: ["direct_reply", "clarification_resume", "memory_recall", "current_preference", "file_approval", "untrusted_event", "restart_same_bot"],
+      personalBotCases: ["direct_reply", "clarification_resume", "memory_recall", "current_preference", "file_approval", "untrusted_event", "restart_same_bot", "private_specialist", "session_search"],
     });
   } finally {
     if (activeServer) await stop(activeServer);

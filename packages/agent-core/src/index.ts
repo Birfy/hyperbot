@@ -1,3 +1,4 @@
+export { AgentCoreMemoryRecall } from "./memory-recall.js";
 export { WorkerRuntime, ContinuationUnavailable, WorkerInterrupted, WorkerUnavailable } from "./worker-runtime.js";
 export { agentHostReplySchemas, isWorkerMessage, type AgentHostEvent, type AgentHostRequest,
   type AgentHostWindowData, type AgentHostWindowRequest, type WorkerMessages } from "./worker-protocol.js";

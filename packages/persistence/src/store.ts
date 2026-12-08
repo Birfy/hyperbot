@@ -1,5 +1,6 @@
 import { GroupTeamStore, awaitingTeam } from "./group-team.js";
-import type { GroupRouteDecision } from "@hyperbot/contracts";
+import type { SubagentCommand } from "@hyperbot/core";
+import type { Subagent, GroupRouteDecision } from "@hyperbot/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { AccessStore, localAdmin, localOwnerId, subjectManages, type Principal } from "./access.js";
@@ -17,7 +18,7 @@ import { Sqlite, migrateGroups, migrateV1, migrateWebhooks, migrateSchedules, mi
   migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
   migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering, migrateModelUsage,
   migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
-  migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences } from "./database.js";
+  migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences, migrateSubagents, migrateMemoryIndex } from "./database.js";
 import { uploadMediaType } from "./artifact-media.js";
 import { maxRollingSummarySources, type ArtifactStore, type CapturedMemoryChange, type ContextSummary, type GroupTeamPlanner } from "@hyperbot/core";
 import type { RuntimeStorePolicies } from "./runtime-store.js";
@@ -26,7 +27,7 @@ import { agentHostReplySchemas, isWorkerMessage, type AgentHostRequest } from "@
 import { AgentStateConflict, InvalidAgentState } from "./agent-state.js";
 import { ConnectionStore } from "./connections.js";
 import { eligibleStatements } from "./memory-eligibility.js";
-import { SqliteMemories } from "./memory-store.js";
+import { SqliteMemories, backfillMemories } from "@hyperbot/memory-sqlite";
 import { ConnectorTriggerStore } from "./connector-triggers.js";
 import type { VerifiedTriggerEvent } from "@hyperbot/core";
 import { conversationMessage, GroupStore } from "./groups.js";
@@ -69,6 +70,8 @@ function publicRunEvent({ id, type, runId, state, at, referenceId, payload }: Ru
 
 const pendingUserAction = `EXISTS (SELECT 1 FROM tool_pauses p JOIN tool_calls c
   ON c.run_id = p.run_id AND c.continuation = p.continuation WHERE p.run_id = runs.id AND c.status = 'pending')`;
+const pendingSpecialist = `EXISTS (SELECT 1 FROM subagent_tasks s WHERE s.root_id = runs.id
+  AND s.attempt = runs.execution_attempt AND s.wait_call IS NOT NULL)`;
 const pendingHostWait = "w.run_id = runs.id AND w.attempt = runs.execution_attempt AND w.resolution_hash IS NULL AND w.cancelled = 0";
 const hasHandoffChild = "EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = runs.id)";
 const isLeased = "EXISTS (SELECT 1 FROM run_leases lease WHERE lease.run_id = runs.id)";
@@ -83,6 +86,7 @@ const computerHandbackReceiptMs = 5 * 60_000;
 export type ComputerHandbackAction = { action: ActionRequest; userId: string; text: string; image?: string };
 
 const projectedState = `CASE WHEN state = 'interrupted' AND error = 'cancelled' THEN 'cancelled'
+  WHEN state = 'running' AND ${pendingSpecialist} THEN 'waiting_child'
   WHEN state = 'queued' AND ${awaitingTeam} THEN 'waiting_child'
   WHEN state = 'running' AND ${pendingUserAction} THEN 'waiting_user'
   WHEN state = 'running' AND EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait} AND w.kind = 'approval') THEN 'waiting_user'
@@ -220,9 +224,10 @@ export class Store implements MemoryStore {
         migrateConnectorTriggerCreationRequests, migrateComputerHandbackReceipts, migrateWebhookRotationRequests,
         migrateConnectorTriggerRebinding, migrateArtifactUploads, migrateMemoryCapture, migrateBotModels, migrateToolResultImages, migrateRunSteering,
         migrateModelUsage, migrateOneTimeFollowUps, migrateGroupRoutes, migrateGroupTeamTasks, migrateTaskIntermediates, migrateStepTiming,
-        migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences];
+        migrateExecutionEvents, migrateHostExecutions, migrateHostToolWaits, migrateSubmittedHostTools, migrateToolMemoryReferences, migrateSubagents, migrateMemoryIndex];
       if (version === undefined || version < 0 || version > migrations.length) throw new Error("Unsupported Hyperbot database version");
       for (const migrate of migrations.slice(version)) migrate(this.db);
+      backfillMemories(this.db);
       this.memories = new SqliteMemories(this.db);
       this.agentState = factories.agentSession(this.db);
       this.steering = new RunSteeringStore(this.db);
@@ -520,6 +525,10 @@ export class Store implements MemoryStore {
 
   private summarizeRun(row: SummaryRow, principal: Principal): RunSummary {
     const summary = runSummary(row, principal.userId);
+    if (row.ownerId === principal.userId && row.conversationId && !row.groupId) {
+      const tasks = this.subagents(row);
+      if (tasks.length) summary.subagents = tasks;
+    }
     const stage = this.latestFailureStage(row.id, row.state, row.error);
     return { ...summary, ...(stage ? { failureStage: stage } : {}),
       ...(row.parentRunId ? { canRetryHandoff: this.mayRetryHandoff(row, principal) } : {}),
@@ -1184,6 +1193,89 @@ export class Store implements MemoryStore {
     return this.getRun(id)!;
   }
 
+  specialist(id: string) {
+    return this.db.get<Pick<Subagent, "mode" | "role" | "name"> & { rootId: string; attempt: number }>(
+      "SELECT root_id AS rootId, attempt, mode, role, name FROM subagent_tasks WHERE child_id = ?", id);
+  }
+
+  subagents(root: Pick<Run, "id" | "attempt">): Subagent[] {
+    return this.db.all<Pick<Subagent, "id" | "name" | "role" | "mode">>(
+      "SELECT child_id AS id, name, role, mode FROM subagent_tasks WHERE root_id = ? AND attempt = ? ORDER BY rowid",
+      root.id, root.attempt ?? 0).map(task => {
+      const child = this.runRecord(task.id)!;
+      return { ...task, state: child.state, error: child.error,
+        output: child.state === "succeeded" && this.authorized(child) ? child.output : null };
+    });
+  }
+
+  applySubagent(root: ClaimedRun, callId: string, command: SubagentCommand, canSteer: (run: Run) => boolean) {
+    return this.db.transaction(() => {
+      const parent = this.runRecord(root.id);
+      if (!parent || parent.state !== "running" || !parent.conversationId || parent.groupId || parent.triggerSource
+        || !this.features.enabled("subagents") || !this.features.enabled("local-tools") || !this.authorized(parent)
+        || !this.db.get("SELECT 1 FROM run_leases WHERE id = ? AND run_id = ?", root.leaseId, root.id)
+        || !this.db.get("SELECT 1 FROM tool_calls WHERE id = ? AND run_id = ? AND status = 'executing'", callId, root.id)) {
+        throw new Error("Specialist operation unavailable");
+      }
+      const finish = (value: unknown) => {
+        if (!this.tools.finishCall(callId, "complete", JSON.stringify(value))) throw new Error("Specialist call closed");
+        return { waiting: false };
+      };
+      const tasks = this.subagents(root);
+      if (command.action === "list") return finish(tasks.map(({ output, ...item }) => item));
+      const task = tasks.find(item => item.name === command.name);
+      if (command.action === "start") {
+        if (task) return finish({ error: "Name already in use", id: task.id, state: task.state });
+        if (tasks.filter(item => !isTerminal(item.state)).length >= 2) return finish({ error: "Wait for an active specialist first." });
+        if (!command.task.trim() || !this.inputArtifactContextAvailable(root.id, command.artifactIds)) {
+          return finish({ error: "Provide an assignment and only authorized input files." });
+        }
+        const child = this.insertRun({ botId: root.botId, input: command.task, key: `subagent:${callId}`,
+          principal: { userId: parent.ownerId, appId: parent.appId }, artifactIds: command.artifactIds });
+        this.db.prepare(`UPDATE runs SET (bot_profile_version, model) = (SELECT bot_profile_version, model FROM runs WHERE id = ?) WHERE id = ?`)
+          .run(root.id, child.id);
+        this.db.prepare(`INSERT INTO subagent_tasks(child_id,root_id,attempt,name,mode,role) VALUES (?,?,?,?,?,?)`)
+          .run(child.id, root.id, root.attempt ?? 0, command.name, command.mode, command.role);
+        return finish({ id: child.id, name: command.name, state: "queued" });
+      }
+      if (!task) return finish({ error: "Unknown specialist" });
+      if (isTerminal(task.state)) return finish(task);
+      if (command.action === "message") {
+        const child = this.getRun(task.id)!;
+        const result = this.steering.submit(child, child.attempt, callId, command.text, canSteer(child), true);
+        return finish(typeof result === "string" ? { error: result } : result.receipt);
+      }
+      if (command.action === "interrupt") {
+        const pause = this.tools.pause(task.id);
+        this.stopSpecialist(task.id);
+        finish({ id: task.id, state: "cancelled" });
+        return { waiting: false, stopped: { id: task.id, pause } };
+      }
+      this.db.prepare("UPDATE subagent_tasks SET wait_call = ? WHERE child_id = ?").run(callId, task.id);
+      this.addEvent(root.id, "waiting_child");
+      return { waiting: true };
+    });
+  }
+
+  private stopSpecialist(id: string) {
+    if (!this.db.prepare("UPDATE runs SET state = 'interrupted', error = 'cancelled' WHERE id = ? AND state IN ('running','queued')").run(id).changes) return;
+    this.interruptTools(id);
+    this.clearRunOutput(id);
+    this.addEvent(id, "cancelled");
+  }
+
+  private resolveSpecialistWait(id: string, steered = false) {
+    const waiting = this.db.get<{ callId: string; rootId: string; attempt: number }>(
+      "SELECT wait_call AS callId, root_id AS rootId, attempt FROM subagent_tasks WHERE child_id = ? AND wait_call IS NOT NULL", id);
+    if (!waiting) return;
+    this.db.prepare("UPDATE subagent_tasks SET wait_call = NULL WHERE child_id = ?").run(id);
+    const parent = this.runRecord(waiting.rootId);
+    if (!parent || isTerminal(parent.state) || (parent.attempt ?? 0) !== waiting.attempt) return;
+    const task = this.subagents(parent).find(item => item.id === id);
+    const content = steered ? { id, status: "Parent received a new instruction. Check the assignment before waiting again." } : task;
+    if (this.tools.finishCall(waiting.callId, "complete", JSON.stringify(content))) this.addEvent(parent.id, "running");
+  }
+
   hasOutstandingWork(): boolean {
     return this.tools.hasPauses() || !!this.db.get("SELECT 1 FROM runs WHERE state = 'queued' LIMIT 1");
   }
@@ -1204,7 +1296,7 @@ export class Store implements MemoryStore {
       const resumable = this.db.get<Run>(`
         SELECT ${runColumns} FROM runs WHERE state = 'running'
         AND EXISTS (SELECT 1 FROM tool_pauses p WHERE p.run_id = runs.id AND (p.desktop_retry_at IS NULL OR p.desktop_retry_at <= ?))
-        AND NOT ${pendingUserAction} AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait}) AND NOT ${isLeased}
+        AND NOT ${pendingUserAction} AND NOT ${pendingSpecialist} AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE ${pendingHostWait}) AND NOT ${isLeased}
         ORDER BY rowid LIMIT 1
       `, Date.now());
       const run = resumable ?? this.db.get<Run>(`
@@ -1300,12 +1392,18 @@ export class Store implements MemoryStore {
     return scope && { ...scope, callId, signal };
   }
 
+  private waitingSpecialist(id: string) {
+    return this.db.get<{ id: string }>("SELECT child_id AS id FROM subagent_tasks WHERE root_id = ? AND wait_call IS NOT NULL", id);
+  }
+
   toolScope(runId: string, includeQueued = false): ToolScope | undefined {
     const run = this.runRecord(runId);
     const hosted = this.hostExecutionRequest(runId);
     if (!run || (!openForSteering(run.state) && !(includeQueued && run.state === "queued")
-      && !(hosted && run.state === "waiting_child")) || !this.authorized(run)) return undefined;
-    return { runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
+      && !(run.state === "waiting_child" && (hosted || this.waitingSpecialist(run.id)))) || !this.authorized(run)) return undefined;
+    const explicitSkill = run.conversationId && !run.triggerSource && !hosted
+      ? /^\/([a-z0-9][a-z0-9-]{0,63})(?:\s|$)/.exec(run.input)?.[1] : undefined;
+    return { ...(explicitSkill && { explicitSkill }), runId, botId: run.botId, userId: run.ownerId, appId: run.appId, groupId: run.groupId,
       conversationId: run.conversationId, triggerSource: run.triggerSource,
       ...(hosted && { hostExecution: { externalId: hosted.externalId, contextRevision: hosted.context.revision,
         ...(hosted.toolCatalog && { toolCatalog: hosted.toolCatalog }) } }) };
@@ -1492,6 +1590,7 @@ export class Store implements MemoryStore {
   }
 
   private blockedExecution(run: RunRecord) {
+    if (!run.conversationId && this.specialist(run.id) && (!this.features.enabled("subagents") || !this.features.enabled("local-tools"))) return "subagents";
     if (run.originConnectionId && !this.features.enabled("app-connections")) return "app-connections";
     return this.features.destination(run.groupId, run.handoffBotId ?? (run.parentRunId ? run.botId : null));
   }
@@ -1612,7 +1711,7 @@ export class Store implements MemoryStore {
       if (isTerminal(current.state)) return { run: current, stopped };
       const coordinator = this.groupTeam.task(current.id)?.coordinatorId;
       const root = this.getRun(coordinator ?? current.parentRunId ?? current.id)!;
-      const ids = [...this.groupTeam.draftIds(root.id), root.id, ...(root.childRunId ? [root.childRunId] : [])];
+      const ids = [...this.groupTeam.draftIds(root.id), ...this.subagents(root).map(task => task.id), root.id, ...(root.childRunId ? [root.childRunId] : [])];
       const descendants = this.db.all<{ id: string }>(`
         WITH RECURSIVE descendants(id) AS (
           SELECT child_run_id FROM host_tool_waits WHERE run_id = ? AND child_run_id IS NOT NULL AND cancelled = 0
@@ -2044,6 +2143,13 @@ export class Store implements MemoryStore {
   }
 
   private authorized(run: RunRecord): boolean {
+    const specialist = !run.conversationId && this.specialist(run.id);
+    if (specialist) {
+      const root = this.runRecord(specialist.rootId);
+      if (!root || root.ownerId !== run.ownerId || root.appId !== run.appId || root.botId !== run.botId
+        || (root.attempt ?? 0) !== specialist.attempt || (!isTerminal(run.state) && isTerminal(root.state))
+        || !this.authorized(root)) return false;
+    }
     const subject = { userId: run.ownerId, appId: run.appId };
     if (!this.access.canUse(subject, run.groupId ? "groups" : "bots")) return false;
     const hosted = this.db.get<{ id: string; version: string; route: string | null; routeVersion: string | null; modelScope: string | null;
@@ -2106,6 +2212,8 @@ export class Store implements MemoryStore {
   }
 
   historyBefore(run: Run): ContextSource[] {
+    const specialist = !run.conversationId && this.specialist(run.id);
+    if (specialist) return specialist.mode === "fork" ? this.privateHistoryBefore(this.getRun(specialist.rootId)!) : [];
     const hosted = this.hostExecutionRequest(run.id);
     if (hosted) return hosted.context.history.map(({ id, input, output }) => ({ kind: "turn", id, value: { input, output } }));
     if (run.groupId) {
@@ -2139,6 +2247,27 @@ export class Store implements MemoryStore {
     // A carry is usable only while every original source belongs to the authorized slice.
     if (!previous.sourceIds.every((id, index) => history[index]?.id === id)) return { history };
     return { history, previous };
+  }
+
+  previousTurns(runId: string, filter: { query: string } | { id: string }) {
+    const scope = this.toolScope(runId);
+    if (!scope?.conversationId || scope.groupId || scope.triggerSource || scope.hostExecution) return [];
+    const detail = "id" in filter;
+    const value = (detail ? filter.id : filter.query).trim();
+    if (!value || value.length > 256) return [];
+    const rows = this.db.all<Turn & { id: string }>(`
+      SELECT r.id, request.text AS input, r.output FROM runs r JOIN messages request ON request.id = r.origin_message_id
+      WHERE r.owner_id = ? AND r.application_id IS ? AND r.bot_id = ? AND r.conversation_id <> ?
+        AND r.group_id IS NULL AND r.trigger_source IS NULL AND r.state = 'succeeded' AND r.output IS NOT NULL
+        AND r.memory_command = 0 AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND ${detail ? "r.id = ?" : "instr(lower(request.text || char(10) || r.output), lower(?)) > 0"}
+      ORDER BY r.rowid DESC LIMIT 5`, scope.userId, scope.appId, scope.botId, scope.conversationId, runId, value);
+    function excerpt(text: string) {
+      if (detail) return text.slice(0, 4000);
+      const start = Math.max(0, text.toLowerCase().indexOf(value.toLowerCase()) - 80);
+      return text.slice(start, start + 320);
+    }
+    return rows.map(({ id, input, output }) => ({ id, input: excerpt(input), output: excerpt(output) }));
   }
 
   private privateHistoryBefore(run: Run, sourceIds?: readonly string[]): ContextSource[] {
@@ -2175,13 +2304,17 @@ export class Store implements MemoryStore {
 
   canSubmitSteering(runId: string, principal: Principal): boolean {
     const run = this.steerableOwnedRun(runId, principal);
-    return !!run && openForSteering(run.state);
+    return !!run && (openForSteering(run.state) || !!this.waitingSpecialist(run.id));
   }
 
   submitSteering(runId: string, principal: Principal, expectedAttempt: number | undefined, key: string, text: string, available: () => boolean) {
     return this.db.transaction(() => {
       const run = this.steerableOwnedRun(runId, principal);
-      return run ? this.steering.submit(run, expectedAttempt, key, text, available()) : undefined;
+      if (!run) return;
+      const wait = this.waitingSpecialist(run.id);
+      const result = this.steering.submit(wait ? { ...run, state: "running" } : run, expectedAttempt, key, text, available());
+      if (wait && typeof result !== "string" && !result.replayed) this.resolveSpecialistWait(wait.id, true);
+      return result;
     });
   }
 
@@ -2207,11 +2340,13 @@ export class Store implements MemoryStore {
         WHERE conversation_id = ? AND owner_id = ? AND application_id IS ? AND state IN ('queued', 'running')
         AND trigger_source IS NULL AND (? IS NULL OR bot_id = ?)
         ORDER BY state = 'running' DESC, queue_order DESC`, id, principal.userId, principal.appId, target, target);
-      const run = candidates.find((candidate) => (candidate.state === "queued" || openForSteering(candidate.state))
+      const run = candidates.find((candidate) => (candidate.state === "queued" || openForSteering(candidate.state) || !!this.waitingSpecialist(candidate.id))
         && this.steerableOwnedRun(candidate.id, principal) && canSteer(candidate));
       if (!run) return undefined;
       if (text.length > 2_000) return "invalid_steering";
-      const result = this.steering.submit(run, run.attempt, requestKey, text, true, true);
+      const wait = this.waitingSpecialist(run.id);
+      const result = this.steering.submit(wait ? { ...run, state: "running" } : run, run.attempt, requestKey, text, true, true);
+      if (wait && typeof result !== "string" && !result.replayed) this.resolveSpecialistWait(wait.id, true);
       if (typeof result === "string") return result;
       const author = this.access.getUser(principal.userId)!;
       const message = group
@@ -2396,7 +2531,7 @@ export class Store implements MemoryStore {
     `, run.id, attempt ?? null, attempt ?? null);
     if (!row) return undefined;
     const saved = JSON.parse(row.snapshot) as ContextSnapshot;
-    const history = run.groupId || saved.sourceRevision !== undefined ? this.historyBefore(run) : this.privateHistoryBefore(run, saved.fragments.flatMap((fragment) =>
+    const history = run.groupId || this.specialist(run.id) || saved.sourceRevision !== undefined ? this.historyBefore(run) : this.privateHistoryBefore(run, saved.fragments.flatMap((fragment) =>
       fragment.kind === "source" ? [fragment.sourceId] : fragment.sourceIds));
     return { ...saved, runId: run.id, attempt: row.attempt, createdAt: row.createdAt,
       modelHistory: materializeContext(history, saved.fragments) };
@@ -2452,6 +2587,12 @@ export class Store implements MemoryStore {
       this.db.prepare("UPDATE runs SET queue_order = ? WHERE id = ?").run(entry.lastInsertRowid, runId);
     }
     this.runEventChanged(runId, route?.conversationId);
+    if (isTerminal(state)) {
+      this.resolveSpecialistWait(runId);
+      for (const task of this.db.all<{ id: string }>("SELECT child_id AS id FROM subagent_tasks WHERE root_id = ?", runId)) {
+        this.stopSpecialist(task.id);
+      }
+    }
     if (route?.groupId) {
       this.addGroupRunEvent(route.groupId, route.messageId, this.withTeamProgress(this.getRun(runId)!), state, at);
     } else if (isTerminal(state)) {
@@ -2588,6 +2729,14 @@ export class Store implements MemoryStore {
 
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility) {
     return this.memories.listMemories(botId, limit, visibility);
+  }
+
+  memoryRevision() {
+    return this.memories.memoryRevision();
+  }
+
+  searchMemories(botId: string, query: string, visibility?: MemoryVisibility) {
+    return this.memories.searchMemories(botId, query, visibility);
   }
 
   iterateMemories(botId: string, visibility?: MemoryVisibility) {

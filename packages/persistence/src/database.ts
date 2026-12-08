@@ -1,3 +1,4 @@
+import { indexTerms } from "@hyperbot/memory-sqlite";
 import { DatabaseSync, type DatabaseSyncOptions } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { EventUpdates, type EventTopic, type EventTransport } from "@hyperbot/events";
@@ -11,6 +12,7 @@ export class Sqlite extends DatabaseSync {
 
   constructor(path: ConstructorParameters<typeof DatabaseSync>[0], options: DatabaseSyncOptions = {}, transport?: EventTransport) {
     super(path, options);
+    this.function("memory_terms", { deterministic: true }, value => indexTerms(String(value)).join(" "));
     this.eventUpdates = new EventUpdates(transport);
   }
 
@@ -1242,4 +1244,36 @@ export function migrateToolMemoryReferences(db: Sqlite): void {
     db.exec("CREATE INDEX IF NOT EXISTS memories_active_pins ON memories(bot_id, pinned) WHERE deleted_at IS NULL");
     db.exec("PRAGMA user_version = 69");
   });
+}
+
+export function migrateSubagents(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS subagent_tasks (
+      child_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      root_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      attempt INTEGER NOT NULL, name TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('spawn','fork')),
+      role TEXT NOT NULL CHECK(role IN ('research','review')), wait_call TEXT UNIQUE,
+      UNIQUE(root_id, attempt, name)
+    ) STRICT;
+    PRAGMA user_version = 70;
+  `));
+}
+
+export function migrateMemoryIndex(db: Sqlite): void {
+  db.transaction(() => db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(terms);
+    CREATE TRIGGER IF NOT EXISTS memory_fts_add AFTER INSERT ON memories WHEN new.deleted_at IS NULL BEGIN
+      INSERT INTO memory_fts(rowid, terms) VALUES(new.rowid, memory_terms(new.text || ' ' || new.tags));
+    END;
+    CREATE TRIGGER IF NOT EXISTS memory_fts_edit AFTER UPDATE ON memories BEGIN
+      DELETE FROM memory_fts WHERE rowid = old.rowid;
+      INSERT INTO memory_fts(rowid, terms) SELECT new.rowid, memory_terms(new.text || ' ' || new.tags) WHERE new.deleted_at IS NULL;
+    END;
+    CREATE TRIGGER IF NOT EXISTS memory_fts_delete AFTER DELETE ON memories BEGIN
+      DELETE FROM memory_fts WHERE rowid = old.rowid;
+    END;
+    CREATE TABLE IF NOT EXISTS memory_index_progress(cursor INTEGER NOT NULL);
+    INSERT INTO memory_index_progress SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM memory_index_progress);
+    PRAGMA user_version = 71;
+  `));
 }

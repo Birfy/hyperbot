@@ -9,6 +9,9 @@ import { computerManagerPlugin, computerServices } from "@hyperbot/execution/com
 import { connectorServices, defaultGroupRouterPlugin, persistenceServices, runtimePersistencePlugin, sqliteConversationSchedules, sqliteRuntimeStorePlugin, sqliteScheduleCandidates,
   sqliteScheduleDispatch, sqliteStatePlugins } from "@hyperbot/persistence";
 import { activatePlugins, type HyperbotPlugin, type PluginService } from "@hyperbot/runtime";
+import { sessionSearchPlugin } from "@hyperbot/session-search";
+import { skillCatalogPlugin, skillSources, type SkillSource } from "@hyperbot/skills";
+import { subagentsPlugin } from "@hyperbot/subagents";
 import { defaultSteeringPlugin } from "@hyperbot/steering";
 import { platformPlugins } from "./platform-plugins.js";
 import { loadProfile } from "./profile.js";
@@ -51,6 +54,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
     plugins.set(plugin.id, plugin);
   }
   const builtins = [...sqliteStatePlugins, runtimePersistencePlugin(database, features)];
+  const sources: SkillSource[] = [];
   const replaceable = run ? builtinToolPlugins(features) : [];
   const external = new Set(plugins.keys());
   const { gateway: connectorGateway } = connectorServices;
@@ -60,6 +64,11 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       || workerUrl.username || workerUrl.password) throw new Error("HYPERBOT_WORKER_URL must be a loopback HTTP URL without credentials");
     builtins.push(...agentPlugins(() => new WorkerRuntime(workerUrl, run.worker.token)));
     replaceable.push(nativeReplyPacingPlugin);
+    if (features.enabled("local-tools")) {
+      replaceable.push(skillCatalogPlugin(sources));
+      if (features.enabled("context-history") && features.enabled("session-search")) replaceable.push(sessionSearchPlugin);
+    }
+    if (features.enabled("local-tools") && features.enabled("subagents")) replaceable.push(subagentsPlugin);
     if (features.enabled("run-steering")) replaceable.push(defaultSteeringPlugin);
     if (features.enabled("group-chat")) replaceable.push(defaultGroupRouterPlugin);
     if (features.enabled("local-tools")) replaceable.push(nativeAttachmentReaderPlugin());
@@ -130,6 +139,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       ...(features.enabled("webhooks") ? [automationServices.webhookIngress] : [])] : []),
   ];
   const host = await activatePlugins([...composition.values()], required, run ? "all" : "required");
+  sources.push(...host.collect(skillSources).map(({ value }) => value));
   return { host, connectorGateway, external, modules };
 }
 

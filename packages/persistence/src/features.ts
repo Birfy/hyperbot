@@ -1,5 +1,5 @@
 const featureIds = [
-  "group-chat", "bot-handoff", "bot-memory", "schedules", "webhooks",
+  "subagents", "session-search", "group-chat", "bot-handoff", "bot-memory", "schedules", "webhooks",
   "desktop-cua", "app-connections", "connector-triggers", "context-history", "local-tools", "run-steering",
 ] as const;
 

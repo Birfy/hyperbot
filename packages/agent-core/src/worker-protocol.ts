@@ -93,6 +93,8 @@ export interface WorkerMessages {
   McpResourceDiscoverRequest: RunEnvelope & { server: McpConnection; uris: readonly string[] };
   McpResourceDiscoverReply: RunEnvelope & { resources: McpCatalogResource[] };
   McpResourceReadRequest: RunEnvelope & { server: McpConnection; uri: string; revision: string };
+  SkillDiscoveryRequest: RunEnvelope & { query: string; skills: readonly { name: string; description: string }[] };
+  SkillDiscoveryReply: RunEnvelope & { names: string[] };
   SkillLoadRequest: RunEnvelope & { name: string; markdown: string; resources?: readonly SkillResource[] };
   SkillLoadReply: RunEnvelope & { description: string; content: string; resources?: SkillResource[] };
   AttachmentReadRequest: RunEnvelope & { format: "pdf" | "docx" | "xlsx" | "pptx" | "zip" | "mp3" | "wav"; data: string; offset: number; member?: string };

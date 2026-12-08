@@ -1708,3 +1708,39 @@ test("reference chat uses the base SDK for private chat, replay, approval, group
   }
   assert.deepEqual(errors, [], worker.diagnostics());
 });
+
+test("Chat shows private specialist progress across reload and one final answer", { timeout: 36_000 }, async t => {
+  const { nativeProduct, modelTurn, answer } = await import("./advanced-product-native-fixture.mjs");
+  const release = Promise.withResolvers();
+  const { client, address, token } = await nativeProduct(t, async body => {
+    const { context, call, results } = modelTurn(body);
+    if (context.current_request.includes("private research")) {
+      await release.promise;
+      return answer("Private finding");
+    }
+    if (!results.length) return call("research", "spawn_agent", { name: "atlas", task: "Check sources." });
+    if (results.length === 1) return call("wait", "wait_agent", { name: "atlas" });
+    return answer("The report is ready.");
+  });
+  const bot = await client.createBot("Analyst", "Research using specialists.");
+  await client.createConversation(bot.id);
+  const chat = createChatApp({ baseUrl: address, credential: token, accessKey });
+  t.after(() => chat.close());
+  const browser = await chromium.launch({ executablePath: process.env.HYPERBOT_BROWSER_PATH || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(9_000);
+  try {
+    await page.goto(await chat.listen({ host: "127.0.0.1", port: 0 }));
+    await page.getByLabel("Access key").fill(accessKey);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Analyst", exact: true }).click();
+    await message(page, "Research this report");
+    await page.getByText("Waiting for specialist").waitFor();
+    await page.reload();
+    await page.getByText(/atlas \(research\)/).waitFor();
+    assert(await page.getByRole("button", { name: "Add instruction" }).isVisible());
+  } finally { release.resolve(); }
+  await page.getByText("The report is ready.", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Private finding").count(), 0);
+});

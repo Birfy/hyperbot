@@ -161,6 +161,7 @@ postMessage(conversationId: string, message: GroupMessageInput, key: string): Pr
 messageEvents(conversationId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<MessageEvent>;
 listRuns(conversationId: string): Promise<Run[]>;
 conversationRunSnapshot(conversationId: string): Promise<ConversationRunSnapshot>;
+listSubagents(runId: string): Promise<import("@hyperbot/contracts").Subagent[]>;
 ```
 
 ## Run state, context, usage and steering

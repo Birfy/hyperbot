@@ -52,6 +52,10 @@ test("native Skills reach authorized PersistentAgent runs and stay outside other
     HYPERBOT_WORKER_TOKEN: workerToken, HYPERBOT_WORKER_PORT: "0",
   }, "Hyperbot worker listening at ");
   const runtime = new WorkerRuntime(new URL(worker.address), workerToken);
+  const hits = await runtime.discoverSkills("report-987", Array.from({ length: 1000 }, (_, i) =>
+    ({ name: `report-${i}`, description: `Prepare document ${i}` })), AbortSignal.timeout(8_000));
+  assert.equal(hits[0], "report-987");
+  assert(hits.length <= 5);
   await assert.rejects(runtime.loadSkill("not-status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000)));
   await assert.rejects(runtime.loadSkill("status-report", "---\nname: status-report\ndescription: Report\n---\nScope.", AbortSignal.timeout(5_000),
     [{ path: "references/../outside", content: "Out of scope" }]));

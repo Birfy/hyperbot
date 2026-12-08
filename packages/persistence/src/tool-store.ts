@@ -39,6 +39,12 @@ const noLease = "NOT EXISTS (SELECT 1 FROM run_leases WHERE run_leases.run_id = 
 export class ToolStore {
   constructor(private db: Sqlite) {}
 
+  loadedSkillBindings(runId: string, attempt: number): string[] {
+    return this.db.all<{ binding: string }>(`SELECT DISTINCT binding FROM tool_calls
+      WHERE run_id = ? AND attempt = ? AND name = 'read_skill' AND status = 'complete' AND binding IS NOT NULL`,
+      runId, attempt).map(row => row.binding);
+  }
+
   searchedMemoryNotes(runId: string, attempt: number): { id: string; text: string; version?: number }[] {
     return this.db.all(`SELECT DISTINCT hit.value ->> '$.id' AS id, hit.value ->> '$.text' AS text,
         hit.value ->> '$.version' AS version
@@ -269,6 +275,7 @@ export class ToolStore {
 
   hasExecutingCalls(runId: string): boolean {
     return !!this.db.get(`SELECT 1 FROM tool_calls c WHERE run_id = ? AND status = 'executing'
+      AND NOT EXISTS (SELECT 1 FROM subagent_tasks s WHERE s.wait_call = c.id)
       AND NOT EXISTS (SELECT 1 FROM host_tool_waits w WHERE w.call_id = c.id AND w.cancelled = 0) LIMIT 1`, runId);
   }
 

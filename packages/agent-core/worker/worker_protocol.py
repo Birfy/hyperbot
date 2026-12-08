@@ -165,6 +165,20 @@ class MemoryRecallReply(RunRequest):
     indices: list[Annotated[int, Field(ge=0, le=127)]] = Field(max_length=128)
 
 
+class SkillSummary(ProtocolModel):
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    description: str = Field(min_length=1, max_length=180)
+
+
+class SkillDiscoveryRequest(RunRequest):
+    query: str = Field(min_length=1, max_length=256)
+    skills: list[SkillSummary] = Field(min_length=1, max_length=1024)
+
+
+class SkillDiscoveryReply(RunRequest):
+    names: list[str] = Field(max_length=5)
+
+
 class SkillResource(ProtocolModel):
     path: str = Field(max_length=88, pattern=r"^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*$")
     content: str = Field(min_length=1, max_length=4096)
@@ -665,7 +679,7 @@ HOST_REPLIES = {
 WIRE_MODELS = {model.__name__: model for model in (
     RunRequest, ExecutionRequest, ToolCatalogEntry, Continuation, ResumeRequest, HealthReply, ModelCatalogReply, CompactContextRequest, CompactContextReply,
     MemoryExtractionRequest, MemoryExtractionReply, MemoryReviewRequest, MemoryReviewReply, MemoryRecallRequest, MemoryRecallReply,
-    SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply, WebpageReadRequest, WebpageReadReply,
+    SkillDiscoveryRequest, SkillDiscoveryReply, SkillLoadRequest, SkillLoadReply, AttachmentReadRequest, AttachmentReadReply, WebpageReadRequest, WebpageReadReply,
     McpDiscoverRequest, McpDiscoverReply, McpCallRequest, McpCallReply, McpResourceDiscoverRequest,
     McpResourceDiscoverReply, McpResourceReadRequest, WorkerAnswer,
     WorkerPause, WorkerError, AnswerFrame, PauseFrame, OutputFrame, ErrorFrame,

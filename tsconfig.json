@@ -56,6 +56,18 @@
       "path": "./packages/usage"
     },
     {
+      "path": "./packages/subagents"
+    },
+    {
+      "path": "./packages/session-search"
+    },
+    {
+      "path": "./packages/skills-filesystem"
+    },
+    {
+      "path": "./packages/memory-semantic"
+    },
+    {
       "path": "./packages/platform"
     },
     {
@@ -78,6 +90,12 @@
     },
     {
       "path": "./packages/pptx"
+    },
+    {
+      "path": "packages/memory"
+    },
+    {
+      "path": "packages/memory-sqlite"
     }
   ]
 }

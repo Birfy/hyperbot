@@ -86,8 +86,9 @@ export class ModelUsageStore {
   }
 
   forRun(runId: string, attempt?: number): UsageReport {
-    const sql = "FROM agent_model_calls c WHERE c.run_id = ? AND (? IS NULL OR c.attempt = ?)";
-    return this.summarize(sql, [runId, attempt ?? null, attempt ?? null], "purpose");
+    const sql = `FROM agent_model_calls c LEFT JOIN subagent_tasks s ON s.child_id = c.run_id AND s.root_id = ?
+      WHERE (c.run_id = ? OR s.child_id IS NOT NULL) AND (? IS NULL OR COALESCE(s.attempt, c.attempt) = ?)`;
+    return this.summarize(sql, [runId, runId, attempt ?? null, attempt ?? null], "purpose");
   }
 
   forOwner(userId: string, appId: string | null, from: number, to: number, botId: string | undefined,
