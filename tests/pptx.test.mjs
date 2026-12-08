@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { ToolNotDispatched, toolServices } from "../packages/core/dist/index.js";
+import { skillCatalogPlugin, skillSources } from "../packages/skills/dist/index.js";
 import { pptxPlugin } from "../packages/pptx/dist/index.js";
 
 test("the optional PPTX plugin emits an approval-gated, editable presentation artifact", async () => {
@@ -22,10 +23,15 @@ test("the optional PPTX plugin emits an approval-gated, editable presentation ar
     contribute(service, value) { contributions.set(service, value); },
   });
   const provider = contributions.get(toolServices.registered);
+  skillCatalogPlugin([contributions.get(skillSources)]).activate({
+    require: () => ({ loadSkill: async (_, content) => ({ content }) }),
+    contribute(service, value) { contributions.set(service, value); },
+  });
+  const scope = { botId: "bot", userId: "user", appId: null, groupId: null, conversationId: "conversation" };
   const skill = contributions.get(toolServices.scoped);
-  const [offer] = skill.definitions({ botId: "bot", conversationId: "conversation" });
-  assert.equal(offer.definition.name, "read_pptx_skill");
-  assert.match((await skill.execute(offer, {}, { signal: AbortSignal.timeout(1_000) })).content, /Move supporting detail to speaker notes/);
+  const [offer] = skill.definitions(scope);
+  assert.equal(offer.definition.name, "read_skill");
+  assert.match((await skill.execute(offer, { name: "make-presentation" }, { ...scope, signal: AbortSignal.timeout(1_000) })).content, /Move supporting detail to speaker notes/);
   const [tool] = provider.definitions();
   assert.equal(tool.name, "generate_pptx");
   assert.equal(tool.effect, "write");

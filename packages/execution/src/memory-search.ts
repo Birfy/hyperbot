@@ -1,37 +1,11 @@
-import type { Memory, ToolDefinition } from "@hyperbot/contracts";
+import { memoryText, recallMemories, searchCandidates, semanticHits } from "@hyperbot/memory";
+import type { ToolDefinition } from "@hyperbot/contracts";
 import type { BoundTool, MemoryRetriever, MemoryStore, ScopedToolProvider, ToolContext, ToolScope } from "@hyperbot/core";
 import type { RuntimeStore } from "@hyperbot/persistence";
 
 export function memoryVisibility(store: RuntimeStore, scope: ToolScope) {
   const sharedOnly = !!scope.groupId || store.isTeamDraft(scope.runId) || !store.ownsBot(scope.botId, scope.userId);
   return sharedOnly ? "shared" : undefined;
-}
-
-export const memoryText = (text: string): string => text.slice(0, 1_000).toWellFormed();
-
-export async function recallMemories(retriever: MemoryRetriever, input: string, candidates: readonly Memory[], signal: AbortSignal) {
-  signal.throwIfAborted();
-  const recalled = new Map<string, string>();
-  if (!candidates.length) return recalled;
-  const selectIds = retriever.retrieveIds?.bind(retriever);
-  const eligible = new Map<string, Pick<Memory, "id" | "text">>();
-  for (const { id, text } of candidates) {
-    const key = selectIds ? id : text;
-    if (!eligible.has(key)) eligible.set(key, { id, text });
-  }
-  const available = structuredClone(candidates);
-  const selected = await (selectIds ? selectIds(input, available, signal) : retriever.retrieve(input, available, signal));
-  signal.throwIfAborted();
-  if (!Array.isArray(selected)) throw new Error("Invalid memory selection");
-  for (const key of selected) {
-    const candidate = eligible.get(key);
-    if (!candidate) continue;
-    const text = memoryText(candidate.text);
-    if (recalled.has(text)) continue;
-    recalled.set(text, candidate.id);
-    if (recalled.size === 5) break;
-  }
-  return recalled;
 }
 
 const search = {
@@ -43,54 +17,46 @@ const search = {
   } },
 } satisfies ToolDefinition;
 
-const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
-const candidateLimit = 128; // Agent Core's memory ranking request accepts up to 128 documents.
-
-function searchCandidates(query: string, entries: Iterable<Memory>, botId: string, sharedOnly: boolean) {
-  const phrase = normalize(query);
-  const words = phrase.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const pairs = Array.from(phrase.matchAll(/(?=(\p{Script=Han}{2}))/gu), match => match[1]);
-  const terms = [...new Set([...words, ...pairs])];
-  const best: { entry: Memory; score: number }[] = [];
-  function trim() {
-    best.sort((a, b) => b.score - a.score);
-    if (best.length > candidateLimit) best.length = candidateLimit;
-  }
-  for (const entry of entries) {
-    if (entry.botId !== botId || (sharedOnly && entry.visibility !== "shared")) continue;
-    const text = normalize([entry.text, ...entry.tags].join("\n"));
-    const score = (text.includes(phrase) ? terms.length + 1 : 0) + terms.filter(term => text.includes(term)).length;
-    if (!score) continue;
-    best.push({ entry, score });
-    if (best.length === candidateLimit * 2) trim();
-  }
-  trim();
-  return best.map(({ entry }) => ({ ...entry, pinned: false }));
-}
+const detail = {
+  name: "read_bot_memory", effect: "read", version: "1",
+  description: "Inspect one current Bot memory and its revision provenance by ID from search_bot_memory.",
+  parameters: { type: "object", properties: { id: { type: "string", minLength: 1, maxLength: 128 } },
+    required: ["id"], additionalProperties: false },
+} satisfies ToolDefinition;
 
 export class BotMemorySearch implements ScopedToolProvider {
   constructor(private store: RuntimeStore, private memories: MemoryStore, private retriever: MemoryRetriever) {}
 
   definitions(scope: ToolScope) {
-    return (scope.conversationId || scope.groupId) && !scope.triggerSource
-      ? [{ definition: search, binding: search.name }] : [];
+    if (!(scope.conversationId || scope.groupId) || scope.triggerSource) return [];
+    const detailAllowed = scope.conversationId && !scope.groupId && !this.store.isTeamDraft(scope.runId)
+      && this.store.ownsBot(scope.botId, scope.userId);
+    return (detailAllowed ? [search, detail] : [search]).map(definition => ({ definition, binding: definition.name }));
   }
 
-  async execute(_tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext) {
+  async execute(tool: BoundTool, parameters: Record<string, unknown>, context: ToolContext) {
     const { botId, signal } = context;
     signal.throwIfAborted();
     const scope = this.store.toolScope(context.runId);
     if (!scope || scope.botId !== botId || !this.definitions(scope).length) throw new Error("Bot memory search unavailable");
+    if (tool?.definition?.name === detail.name) {
+      if (!this.definitions(scope).some(t => t.binding === detail.name)) throw new Error("Owner access required");
+      const note = this.memories.findMemories(botId, String(parameters.id)).find(m => m.id === parameters.id && m.botId === botId);
+      if (!note) return { content: "Memory unavailable" };
+      const ref = { id: note.id, version: note.version, text: memoryText(note.text) };
+      return { content: JSON.stringify({ ...ref, revisions: this.memories.memoryHistory(botId, note.id).slice(-10) }), memoryReferences: [ref] };
+    }
     const query = typeof parameters.query === "string" ? parameters.query.trim() : "";
     const limit = parameters.limit ?? 3;
     if (!query || query.length > 512 || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 5) {
       throw new Error("Invalid Bot memory query");
     }
     const visibility = memoryVisibility(this.store, scope);
-    const entries = this.memories.iterateMemories?.(botId, visibility) ?? this.memories.listMemories(botId, Number.MAX_SAFE_INTEGER, visibility);
+    const entries = this.memories.searchMemories?.(botId, query, visibility) ?? this.memories.iterateMemories?.(botId, visibility) ?? this.memories.listMemories(botId, Number.MAX_SAFE_INTEGER, visibility);
     const candidates = searchCandidates(query, entries, botId, visibility === "shared");
-    const versions = new Map(candidates.map(entry => [entry.id, entry.version]));
-    const ranked = await recallMemories(this.retriever, query, candidates, signal);
+    const semantic = await semanticHits(this.retriever, this.memories, scope, query, visibility, signal);
+    const versions = new Map([...candidates, ...semantic].map(entry => [entry.id, entry.version]));
+    const ranked = await recallMemories(this.retriever, query, candidates, signal, semantic);
     const currentScope = this.store.toolScope(context.runId);
     if (!currentScope || currentScope.botId !== botId) throw new Error("Bot memory search unavailable");
     const currentVisibility = memoryVisibility(this.store, currentScope);

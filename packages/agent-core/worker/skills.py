@@ -56,3 +56,31 @@ async def load_skill(name, markdown, resources):
             reply["content"] = (result.data["skill_content"].rstrip() + "\n\nRead an attached Skill resource using its path:\n"
                                 + "\n".join(item["path"] for item in content))
         return reply
+
+
+def discover_skills(query, summaries):
+    """Build a bounded Symphony view over authorized metadata only."""
+    from openjiuwen.core.context_engine.processor.forked.compressor.recall import BM25Index
+    from openjiuwen.symphony.discovery import DiscoverySettings, SkillFS, SkillRecord
+
+    from hashlib import sha256
+
+    documents = [f"{item.name} {item.description}" for item in summaries]
+    scores = BM25Index.build(documents).scores(query)
+    order = sorted(range(len(summaries)), key=lambda i: (
+        summaries[i].name == query.casefold(), query.casefold() in documents[i].casefold(), scores[i]
+    ), reverse=True)
+    names = tuple(summaries[i].name for i in order[:5]
+                  if scores[i] > 0 or query.casefold() in documents[i].casefold())
+    settings = DiscoverySettings(context_window_tokens=4096, candidate_budget_ratio=0.125,
+                                 prompt_preferred_skills=names, max_list_entries=5)
+    with TemporaryDirectory(prefix="hyperbot-discovery-") as root:
+        # SkillFS validates backing paths. Stage one summary manifest without mounting any operator files.
+        manifest = Path(root) / "summaries.txt"
+        manifest.write_text("\n".join(documents), encoding="utf-8")
+        records = [SkillRecord(worker_id=item.name, name=item.name, description=item.description,
+                               skill_file=str(manifest), source_root=root, content_hash=sha256(doc.encode()).hexdigest())
+                   for item, doc in zip(summaries, documents)]
+        catalog = SkillFS(lambda: records, settings=settings, artifact_root=root)
+        visible = {item.worker_id for item in catalog.prompt_snapshot().entries}
+        return [name for name in names if name in visible]

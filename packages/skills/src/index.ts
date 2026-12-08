@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, closeSync, openSync, readSync, statSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { open } from "node:fs/promises";
 import type { AutomationSource } from "@hyperbot/contracts";
 import { agentServices, toolServices, type BoundTool, type ScopedToolProvider, type ToolScope } from "@hyperbot/core";
-import type { HyperbotPlugin } from "@hyperbot/runtime";
+import { pluginCollection, type HyperbotPlugin } from "@hyperbot/runtime";
 
 export interface SkillGrant {
   botId: string;
@@ -17,16 +18,9 @@ export interface SkillDocument {
   name: string;
   file: URL;
   grants: readonly SkillGrant[];
+  userOnly?: boolean;
+  denied?: readonly SkillGrant[];
   resources?: readonly { path: string; file: URL }[];
-}
-
-interface CatalogSkill {
-  name: string;
-  grants: readonly SkillGrant[];
-  content: string;
-  description: string;
-  revision: string;
-  resources: ReadonlyMap<string, string>;
 }
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -34,7 +28,7 @@ const resourcePathPattern = "^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9
 const validResourcePath = new RegExp(resourcePathPattern);
 
 async function readDocument(path: URL, maxBytes = 7168): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size < 1 || stat.size > maxBytes) throw new Error(`Skill must be a nonempty text file of at most ${maxBytes} bytes`);
@@ -61,77 +55,125 @@ function allows(grant: SkillGrant, scope: ToolScope): boolean {
     && (grant.automationSource ?? null) === (scope.triggerSource ?? null);
 }
 
-export function nativeSkillsPlugin(documents: readonly SkillDocument[]): HyperbotPlugin {
+export type SkillSource = (scope: ToolScope) => readonly SkillDocument[];
+export const skillSources = pluginCollection<SkillSource>("skill-sources");
+
+export function nativeSkillsPlugin(documents: readonly SkillDocument[] | SkillSource): HyperbotPlugin {
   return {
-    id: "agent-native-skills",
-    version: "1",
-    requires: [agentServices.runtime],
-    contributes: [toolServices.scoped],
-    async activate(host) {
+    id: "agent-native-skills", version: "2", contributes: [skillSources],
+    activate(host) {
+      host.contribute(skillSources, typeof documents === "function" ? documents : () => documents);
+    },
+  };
+}
+
+function stamp(file: URL, max: number) {
+  const path = fileURLToPath(file);
+  if (realpathSync(path) !== path) throw new Error("Indirect skill path");
+  const info = statSync(path, { bigint: true });
+  if (!info.isFile() || info.size < 1 || info.size > max) throw new Error("Invalid skill file");
+  return [path, String(info.ino), String(info.ctimeNs), String(info.size)];
+}
+
+function metadata(entry: SkillDocument) {
+  const fd = openSync(entry.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const buffer = Buffer.alloc(2048);
+    const preamble = buffer.toString("utf8", 0, readSync(fd, buffer)).replace(/\r\n/g, "\n");
+    const end = preamble.indexOf("\n---\n");
+    if (end < 0) throw new Error("Missing Skill header terminator");
+    const header = preamble.slice(0, end);
+    const field = (key: string) => new RegExp(`^${key}:[ \\t]*(.+)$`, "m").exec(header)?.[1].trim().replace(/^["']|["']$/g, "");
+    const description = field("description");
+    if (!header.startsWith("---\n") || !description || field("name") !== entry.name) throw new Error("Invalid Skill header");
+    return { description: description.slice(0, 180), userOnly: field("disable-model-invocation") === "true" };
+  } finally { closeSync(fd); }
+}
+
+export function skillCatalogPlugin(sources: readonly SkillSource[], budget = 2048): HyperbotPlugin {
+  return {
+    id: "skill-catalog", version: "1", requires: [agentServices.runtime], contributes: [toolServices.scoped],
+    activate(host) {
       const runtime = host.require(agentServices.runtime);
-      if (!runtime.loadSkill) throw new Error("The selected Agent Core runtime does not support native Skills");
-      const names = new Set<string>();
-      if (!documents.length || documents.length > 16) throw new Error("Configure between 1 and 16 native Skills");
-      for (const entry of documents) {
-        if (!validName.test(entry.name) || names.has(entry.name) || !entry.grants.length
-          || entry.grants.some((grant) => !grant.botId || !grant.userId)) {
-          throw new Error("Native Skills require unique names and explicit Bot and user grants");
+      const cache = new Map<string, ReturnType<typeof metadata>>();
+      function view(scope: ToolScope) {
+        const seen = new Set<string>();
+        const entries = [];
+        const documents = sources.flatMap(source => source(scope));
+        const denied = new Set(documents.filter(entry => entry.denied?.some(g => allows(g, scope))).map(entry => entry.name));
+        for (const entry of documents) {
+          if (!validName.test(entry.name) || seen.has(entry.name) || !entry.grants.some(g => allows(g, scope))
+            || denied.has(entry.name)) continue;
+          try {
+            const files = entry.resources ?? [];
+            if (files.length > 8 || new Set(files.map(r => r.path.toLowerCase())).size !== files.length
+              || files.some(r => !validResourcePath.test(r.path) || r.path.length > 88)) continue;
+            const key = JSON.stringify([entry.name, stamp(entry.file, 7168)]);
+            const meta = cache.get(key) ?? metadata(entry);
+            if (cache.size >= 4096) cache.clear();
+            cache.set(key, meta);
+            seen.add(entry.name);
+            if ((entry.userOnly || meta.userOnly) && scope.explicitSkill !== entry.name) continue;
+            const revision = createHash("sha256").update(JSON.stringify([key, files.map(r => [r.path, stamp(r.file, 4096)])])).digest("hex");
+            entries.push({ ...entry, ...meta, revision });
+          } catch { /* A missing or malformed bundle does not hide unrelated skills. */ }
         }
-        const paths = entry.resources?.map(({ path }) => path) ?? [];
-        if (paths.length > 8 || paths.some((path) => typeof path !== "string" || path.length > 88 || !validResourcePath.test(path))) {
-          throw new Error("Skill resources require up to eight distinct paths under references/, assets/, or scripts/");
-        }
-        const namesWithinSkill = paths.map((path) => path.toLowerCase());
-        if (new Set(namesWithinSkill).size !== paths.length
-          || namesWithinSkill.some((path) => namesWithinSkill.some((other) => other.startsWith(path + "/")))) {
-          throw new Error("Skill resource paths overlap");
-        }
-        names.add(entry.name);
+        const binding = createHash("sha256").update(JSON.stringify(entries.map(e => [e.name, e.revision]))).digest("hex");
+        return { entries, binding };
       }
-      const catalog: CatalogSkill[] = [];
-      for (const entry of documents) {
-        const markdown = await readDocument(entry.file);
-        const resources = await Promise.all([...(entry.resources ?? [])].sort((a, b) => a.path.localeCompare(b.path))
-          .map(async ({ path, file }) => ({ path, content: await readDocument(file, 4096) })));
-        const result = await runtime.loadSkill(entry.name, markdown, AbortSignal.timeout(8_000), resources);
-        const { description, content } = result;
-        const loaded = result.resources ?? [];
-        if (loaded.length !== resources.length || resources.some(({ path }, index) => path !== loaded[index].path)) {
-          throw new Error("Agent Core did not load the configured Skill resources");
-        }
-        catalog.push({ name: entry.name, grants: entry.grants.map((grant) => ({ ...grant })), content, description,
-          resources: new Map(loaded.map(({ path, content }) => [path, content])),
-          revision: createHash("sha256").update(JSON.stringify([description, content, ...(loaded.length ? [loaded] : [])])).digest("hex") });
-      }
-      const scoped = (scope: ToolScope) => catalog.filter(({ grants }) => grants.some((grant) => allows(grant, scope)));
-      const offer = (available: ReturnType<typeof scoped>): BoundTool => {
-        const hasResources = available.some(({ resources }) => resources.size > 0);
-        return {
-          binding: createHash("sha256").update(JSON.stringify(available.map(({ name, revision }) => [name, revision]))).digest("hex"),
-          definition: {
-            name: "read_skill", version: "1", effect: "read",
-            description: "Read a Skill's instructions before carrying out a matching task. Available Skills:\n"
-              + available.map(({ name, description }) => `${name}: ${description}`).join("\n"),
-            parameters: { type: "object", properties: {
-              name: { type: "string", enum: available.map(({ name }) => name) },
-              ...(hasResources && { path: { type: "string", pattern: resourcePathPattern, maxLength: 88,
-                description: "Omit for SKILL.md. Use an attached resource path listed in that Skill's instructions." } }),
-            }, required: ["name"], additionalProperties: false },
-          },
-        };
-      };
       const provider: ScopedToolProvider = {
         definitions(scope) {
-          const available = scoped(scope);
-          return available.length ? [offer(available)] : [];
+          const { entries, binding } = view(scope);
+          if (!entries.length || !runtime.loadSkill) return [];
+          const summaries = entries.map(e => `${e.name}: ${e.description}`).join("\n");
+          const large = summaries.length > budget;
+          const selected = entries.find(e => e.name === scope.explicitSkill);
+          const read: BoundTool = { binding, definition: {
+            name: "read_skill", version: "2", effect: "read",
+            description: "Read a Skill's instructions before carrying out a matching task. "
+              + (selected ? `The user explicitly selected ${selected.name}. ` : "")
+              + (large ? "Use search_skills to discover names." : "Available Skills:\n" + summaries),
+            parameters: { type: "object", properties: {
+              name: { type: "string", ...(large ? {} : { enum: entries.map(e => e.name) }) },
+              path: { type: "string", pattern: resourcePathPattern, maxLength: 88,
+                description: "Omit for SKILL.md. Read an attached Skill resource by relative path." },
+            }, required: ["name"], additionalProperties: false },
+          } };
+          if (!large) return [read];
+          return [read, { binding, definition: { name: "search_skills", version: "1", effect: "read",
+            description: "Find relevant authorized Skills by task or name, then call read_skill.",
+            parameters: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 256 } },
+              required: ["query"], additionalProperties: false } } }];
         },
-        async execute(tool, parameters, context) {
+        async execute(tool, args, context) {
           context.signal.throwIfAborted();
-          const available = scoped(context);
-          const selected = available.find(({ name }) => name === parameters.name);
-          if (!selected || tool.binding !== offer(available).binding) throw new Error("Skill permission or revision changed");
-          const content = parameters.path === undefined ? selected.content : selected.resources.get(String(parameters.path));
-          return { content: content ?? "This resource path is unavailable for the selected Skill. Read the Skill to see its attached resources." };
+          const { entries, binding } = view(context);
+          if (tool.binding !== binding) throw new Error("Skill permission or revision changed");
+          if (tool.definition.name === "search_skills") {
+            const query = String(args.query).toLowerCase();
+            const terms = query.match(/[\p{L}\p{N}-]+/gu) ?? [];
+            const hits = entries.map(({ name, description }) => ({ name, description,
+              score: Number(name === query) * 100 + terms.filter(t => (name + " " + description).toLowerCase().includes(t)).length }))
+              .sort((a,b) => b.score - a.score).slice(0, 1024);
+            const ranked = await runtime.discoverSkills?.(query, hits.map(({ name, description }) => ({ name, description })), context.signal)
+              .catch(() => { context.signal.throwIfAborted(); return []; });
+            const order = new Set([...(ranked ?? []).map(name => hits.findIndex(e => e.name === name)),
+              ...hits.flatMap((hit, i) => hit.score > 0 ? [i] : [])]);
+            if (view(context).binding !== binding) throw new Error("Skill catalog changed");
+            return { content: JSON.stringify([...order].map(i => hits[i]).filter(Boolean).slice(0, 5).map(({ name, description }) => ({ name, description }))) };
+          }
+          const selected = entries.find(e => e.name === args.name);
+          if (!selected || !runtime.loadSkill) throw new Error("Skill unavailable");
+          const resource = selected.resources?.find(r => r.path === args.path);
+          if (args.path !== undefined && !resource) throw new Error("Skill resource unavailable");
+          const markdown = await readDocument(selected.file);
+          const resources = resource ? [{ path: resource.path, content: await readDocument(resource.file, 4096) }] : [];
+          const loaded = await runtime.loadSkill(selected.name, markdown, context.signal, resources);
+          if (view(context).binding !== binding) throw new Error("Skill permission or revision changed");
+          const content = resource ? loaded.resources?.find(r => r.path === resource.path)?.content : loaded.content;
+          if (!content) throw new Error("Skill content unavailable");
+          const paths = !resource && selected.resources?.map(r => r.path);
+          return { content: paths && paths.length ? content + "\nRead an attached Skill resource with read_skill and path: " + paths.join(", ") : content };
         },
       };
       host.contribute(toolServices.scoped, provider);

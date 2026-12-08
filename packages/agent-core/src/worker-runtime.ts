@@ -11,6 +11,7 @@ const REQUEST_SCHEMA = {
   "extract-memory": "MemoryExtractionRequest",
   "review-memory": "MemoryReviewRequest",
   "recall-memory": "MemoryRecallRequest",
+  "discover-skills": "SkillDiscoveryRequest",
   "load-skill": "SkillLoadRequest",
   "read-attachment": "AttachmentReadRequest",
   "read-webpage": "WebpageReadRequest",
@@ -137,6 +138,16 @@ export class WorkerRuntime implements AgentCoreRuntime {
       throw new Error("Invalid Agent Core memory recall reply");
     }
     return result.indices;
+  }
+
+  async discoverSkills(query: string, skills: readonly { name: string; description: string }[], signal: AbortSignal) {
+    const runId = randomUUID();
+    const response = await this.send("discover-skills", { protocol: 1, runId, query, skills }, undefined, undefined, false, signal);
+    await this.check(response);
+    const result: unknown = await response.json();
+    if (!isWorkerMessage("SkillDiscoveryReply", result) || result.runId !== runId
+      || result.names.some(name => !skills.some(skill => skill.name === name))) throw new Error("Invalid Skill selection");
+    return result.names;
   }
 
   async loadSkill(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]) {

@@ -47,6 +47,7 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 | --- | --- |
 | `@hyperbot/agent-core` | Persistent Agent Core runs, adaptive replies, model selection, context compaction, Bot memory, and local PDF, Word, and Excel reading |
 | `@hyperbot/execution` | Durable task queue and recovery, local tools, attachment access, and handoff tools |
+| `@hyperbot/memory` · `@hyperbot/memory-sqlite` | Candidate ranking, Bot notes, version history and Chinese-aware full-text search |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
 | `@hyperbot/sandbox` | Default offline Python and Bash calculations when the sandbox image is available |
@@ -63,7 +64,11 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 | `@hyperbot/computer-shell` | `computerShellPlugin` | Discover an authorized command shell on the Bot’s persistent Computer. [Setup](docs/computers.md#optional-computer-shell) |
 | `@hyperbot/pptx` | `pptxPlugin` | Agent Core presentation Skill, editable PowerPoint generation, optional render validation, and Chat downloads. [Setup](docs/extensions.md#powerpoint-file-generation) |
 | `@hyperbot/mcp` | `mcpPlugin` | Tools and resources from configured MCP servers |
-| `@hyperbot/skills` | `nativeSkillsPlugin` | Grant-scoped Markdown skills and resources |
+| `@hyperbot/subagents` | `subagentsPlugin` | Private research and review tasks with resumable waits. [SDK](docs/sdk-guide.md#private-specialists) |
+| `@hyperbot/session-search` | `sessionSearchPlugin` | Search earlier private conversations and read a matching turn |
+| `@hyperbot/memory-semantic` | `semanticMemoryPlugin` | Optional vector recall alongside Agent Core BM25 |
+| `@hyperbot/skills` | `nativeSkillsPlugin` | Grant-scoped Skill metadata, native discovery and on-demand reads |
+| `@hyperbot/skills-filesystem` | `filesystemSkillsPlugin` | Refresh approved Skill directories without restarting |
 | `@hyperbot/hooks` | `nativeRunHooksPlugin` | Scoped model guidance and tool restrictions |
 | `@hyperbot/steering` | `nativeSteeringPlugin` | Custom grants for adding instructions during an active run |
 | `@hyperbot/usage` | `modelCapsPlugin` | Server and Bot limits on model calls and tokens |

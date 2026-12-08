@@ -19,7 +19,7 @@ type Draft = { input: string; mentions: string[]; handoff: string; references: A
 type PendingDelivery = Pick<ResultDelivery, "id" | "artifactId">;
 type Thread = Selection & {
   name: string; conversations: Conversation[]; members: GroupMember[]; mentions: Set<string>; handoff: string;
-  messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; source: Map<string, string>;
+  messages: Map<string, Message | GroupMessage>; runs: Map<string, Run>; specialists?: Map<string, RunSummary["subagents"]>; source: Map<string, string>;
   artifacts: Map<string, Artifact[]>; pendingDeliveries: Map<string, PendingDelivery[]>; refreshingRuns: Set<string>; before: string | null;
   retryableHandoffs: Set<string>;
   located?: GroupRunContext;
@@ -570,6 +570,13 @@ async function refreshPrivate(current: Thread, includeEventCursor = false) {
   current.runs = new Map(runs.map((run) => [run.id, mergeRunPreview(run, existing.get(run.id))]));
   for (const [id, run] of existing) if (!current.runs.has(id)) current.runs.set(id, run);
   if (messages) loadPage(current, messages);
+  for (const run of runs.filter(r => r.state === "waiting_child")) {
+    void api<RunSummary>(`/api/runs/${segment(run.id)}/summary`).then(summary => {
+      if (thread !== current || request !== current.privateRefresh || !summary.subagents?.length) return;
+      (current.specialists ??= new Map()).set(run.id, summary.subagents);
+      drawLog(current);
+    }).catch(() => { /* The next private snapshot will retry. */ });
+  }
   drawHeader(current);
   drawLog(current);
   void refreshArtifacts(current, runs.filter(({ state }) => isDone(state) || state === "waiting_user").slice(-8).map(({ id }) => id));
@@ -834,18 +841,20 @@ async function startInbox() {
 }
 
 function runCard(current: Thread, run: Run, owned: boolean, replyFiles: readonly ArtifactReference[] = []) {
+  const waiting = current.kind === "bot" && run.state === "waiting_child";
+  const progress = waiting ? current.specialists?.get(run.id)?.map(s => `${s.name} (${s.role}) · ${labels[s.state]}`).join(" · ") : "";
   const stage = run.teamProgress ? "Team" : run.parentRunId ? "Handoff" : run.childRunId ? "Started handoff" : "";
   const action = inbox.filter(({ runId }) => runId === run.id);
   const artifacts = (current.artifacts.get(run.id) ?? []).filter((file) => !replyFiles.some(({ id }) => id === file.id));
   const pending = owned ? current.pendingDeliveries.get(run.id) ?? [] : [];
   if (current.kind === "bot" && run.state === "succeeded" && !artifacts.length) return "";
   return `<section class="run-card" data-run-id="${h(run.id)}"><div class="run-header">
-    <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
-    <span class="status" data-state="${h(run.state)}">${h(labels[run.state])}</span>
+    <span class="run-stage">${h(current.kind === "group" ? nameOf(run.botId) : progress ?? "")}${stage ? ` <span class="muted">· ${stage}</span>` : ""}</span>
+    <span class="status" data-state="${h(run.state)}">${h(waiting ? "Waiting for specialist" : labels[run.state])}</span>
     <div class="actions">
       ${current.kind === "group" && has("bot-computer") && overview.bots.some(({ id, shared }) => id === run.botId && !shared)
         ? desktopButton(run.botId, nameOf(run.botId), run.id, undefined, runAttempt(run)) : ""}
-      ${owned && has("run-steering") && ["running", "waiting_user", "waiting_computer"].includes(run.state)
+      ${owned && has("run-steering") && (waiting || ["running", "waiting_user", "waiting_computer"].includes(run.state))
         ? `<button type="button" data-cmd="steer" data-id="${h(run.id)}">Add instruction</button>` : ""}
       ${owned && !isDone(run.state) ? `<button type="button" data-cmd="cancel" data-id="${h(run.id)}" data-attempt="${runAttempt(run)}">Stop task</button>` : ""}
       ${owned && handoffEndedEarly(run) && current.retryableHandoffs.has(run.id)

@@ -19,6 +19,7 @@
     "@hyperbot/core": "workspace:*",
     "@hyperbot/events": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
-    "@js-temporal/polyfill": "0.5.1"
+    "@js-temporal/polyfill": "0.5.1",
+    "@hyperbot/memory-sqlite": "workspace:*"
   }
 }

@@ -103,6 +103,20 @@ Import `persistenceServices` from `@hyperbot/persistence/ports` to declare depen
 
 `@hyperbot/persistence` exports `stateServices.conversation`, `stateServices.approvals`, and `stateServices.agentSession`. The default plugins are `sqlite-conversations`, `sqlite-approvals`, and `sqlite-agent-sessions`. A replacement provides a synchronous factory that receives the host’s opened SQLite connection after migrations. Reuse `sqliteStateFactories` to delegate to the standard implementation. Keep writes, receipts, and event cursors on the supplied connection so they commit with the host transaction.
 
+## Semantic memory
+
+Register `semanticMemoryPlugin(search)` from `@hyperbot/memory-semantic` in a profile extension. The search callback accepts `{ botId, visibility, query, signal }` and returns ranked `{ id, version }` references. Scope the index by Bot and honor `visibility: "shared"`. The runtime verifies each reference against current storage and ignores foreign, deleted and obsolete rows. A failed search or a 1.5-second deadline leaves lexical recall available.
+
+```js
+import { cosineSearch, semanticMemoryPlugin } from "@hyperbot/memory-semantic";
+
+export function memoryPlugin(embed, visibleVectors) {
+  return semanticMemoryPlugin(cosineSearch(embed, visibleVectors, 0.75));
+}
+```
+
+Supply an async `embed(text, signal)` and a synchronous `visibleVectors(scope)` returning an iterable of `{ id, version, vector }`. Use the same embedding model for queries and indexed notes. The operator owns vector generation, refresh and deletion. The default profile starts without an embedding service.
+
 ## Native Agent Core Skills
 
 Add `nativeSkillsPlugin` from `@hyperbot/skills` to a profile extension. Supply a local Markdown file with YAML `name` and `description`, plus explicit grants for each Bot and operator. Declare `@hyperbot/skills` as a dependency of your extension package.
@@ -132,7 +146,22 @@ description: Organize a status report for the operator.
 Start with the current status. Then list blockers and the next action.
 ```
 
-The Worker must be reachable at activation. Agent Core discovers the staged document with `SkillUseRail` and reads it using `SkillTool`. Authorized runs receive a read-only `read_skill` tool with eligible names and descriptions. The model receives the selected document after calling the tool. PersistentAgent exposes the tool within the Bot’s permission scope. The plugin stages up to 16 UTF-8 Skill documents, each at most 7,168 bytes. Document content is loaded for the lifetime of the profile. Restart with the updated file to load a revision.
+The shared catalog reads authorized metadata first. A small catalog lists names and descriptions in `read_skill`. Above 2,048 characters the model gets `search_skills`. The host shortlists up to 1,024 summaries and Agent Core BM25 and Symphony select up to five. Only the selected document goes to `SkillUseRail` and `SkillTool`. The optional PPTX plugin contributes `make-presentation` to this catalog and keeps `generate_pptx` for file creation.
+
+Use a UTF-8 `SKILL.md` of at most 7,168 bytes with single-line `name` and `description` in the first 2,048 bytes. To require an explicit user command, set `disable-model-invocation: true` in the header or `userOnly: true` on the entry. A message beginning with `/status-report` makes that Skill eligible for the turn. Grant checks still apply.
+
+For a directory of bundles, register this plugin in the same extension. Each direct subdirectory must match its Skill name.
+
+```js
+import { filesystemSkillsPlugin } from "@hyperbot/skills-filesystem";
+
+const localSkills = filesystemSkillsPlugin([{
+  directory: "/srv/hyperbot/approved-skills",
+  grants: [{ botId: "REPLACE_WITH_BOT_ID", userId: "local-owner" }],
+}]);
+```
+
+The first authorized entry wins for duplicate names. A matching `denied` grant excludes the name. The catalog skips malformed headers and symbolic links. Keep roots under operator control. Metadata and resource revisions refresh when offers are rebuilt. A changed catalog invalidates an earlier read binding, so start a fresh task if the bundle changed during a pause.
 
 Add optional `resources` to a Skill entry in the profile. Each entry maps a path inside the Skill to an explicit local file.
 
@@ -382,7 +411,7 @@ Plugins that contribute run hooks receive the frozen offered tool names alongsid
 
 ## Feature switches
 
-Set the profile’s `disableFeatures` array. Supported values are `group-chat`, `bot-handoff`, `bot-memory`, `context-history`, `local-tools`, `schedules`, `webhooks`, `desktop-cua`, `app-connections`, and `connector-triggers`. Disabling groups also disables handoffs. Disabling app connections also disables connector triggers. Stored history stays available under its existing permissions. A run that depends on a now-disabled capability can be interrupted with an explicit code. Clients should inspect `GET /v1/capabilities` before displaying controls.
+Set the profile’s `disableFeatures` array. Supported values are `subagents`, `session-search`, `group-chat`, `bot-handoff`, `bot-memory`, `context-history`, `local-tools`, `schedules`, `webhooks`, `desktop-cua`, `app-connections`, and `connector-triggers`. Disabling groups also disables handoffs. Disabling app connections also disables connector triggers. Stored history stays available under its existing permissions. A run that depends on a now-disabled capability can be interrupted with an explicit code. Clients should inspect `GET /v1/capabilities` before displaying controls.
 ## Native web research
 
 The [web research extension](../examples/web-research-plugin.mjs) combines a replaceable search provider with Agent Core's webpage text extraction. Enable `web_search` and `fetch_webpage` for the Bot. The worker accepts public HTTP or HTTPS pages and verifies each redirect and DNS connection before reading text. The tool supplies the final source URL and marks the extracted content as untrusted evidence.

@@ -9,7 +9,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 const presets = {
   application: [],
   personal: ["group-chat"],
-  minimal: ["group-chat", "schedules", "webhooks", "app-connections", "desktop-cua"],
+  minimal: ["subagents", "session-search", "group-chat", "schedules", "webhooks", "app-connections", "desktop-cua"],
 } as const satisfies Record<string, readonly OptionalFeature[]>;
 type Preset = keyof typeof presets;
 

@@ -18,7 +18,10 @@
     "@hyperbot/execution": "workspace:*",
     "@hyperbot/persistence": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
-    "@hyperbot/steering": "workspace:*"
+    "@hyperbot/subagents": "workspace:*",
+    "@hyperbot/session-search": "workspace:*",
+    "@hyperbot/steering": "workspace:*",
+    "@hyperbot/skills": "workspace:*"
   },
   "optionalDependencies": {
     "@hyperbot/composio": "workspace:*",

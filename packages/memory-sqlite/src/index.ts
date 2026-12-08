@@ -2,7 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryEdit, MemoryRevision, MemorySettings, MemorySource, MemoryVisibility } from "@hyperbot/contracts";
 import { memoryKeywordMatcher, type CapturedMemoryChange, type PortableMemoryStore, type StoredMemory } from "@hyperbot/core";
-import type { Sqlite } from "./database.js";
+import type { DatabaseSync } from "node:sqlite";
+
+export interface MemoryDatabase extends Pick<DatabaseSync, "prepare" | "exec"> {
+  transaction<T>(action: () => T): T;
+  get<T>(sql: string, ...values: (string | number | null)[]): T | undefined;
+  all<T>(sql: string, ...values: (string | number | null)[]): T[];
+}
+
 
 type MemoryRow = Omit<Memory, "tags" | "pinned" | "createdFrom" | "updatedFrom"> & {
   tags: string;
@@ -29,7 +36,7 @@ function captureDigest(text: string): string {
 type StoredMemoryRow = Omit<StoredMemory, "tags" | "pinned" | "revisions"> & { tags: string; pinned: number };
 
 export class SqliteMemories implements PortableMemoryStore {
-  constructor(private db: Sqlite) {}
+  constructor(private db: MemoryDatabase) {}
 
   listMemories(botId: string, limit = 500, visibility?: MemoryVisibility): Memory[] {
     return this.db.all<MemoryRow>(`${select} WHERE m.bot_id = ? AND m.deleted_at IS NULL
@@ -47,15 +54,33 @@ export class SqliteMemories implements PortableMemoryStore {
       .iterate(...(visibility ? [botId, visibility] : [botId])) as Iterable<MemoryRow>;
   }
 
+  memoryRevision(): number {
+    return this.db.get<{ revision: number }>("SELECT COALESCE(max(rowid), 0) AS revision FROM memory_revisions")!.revision;
+  }
+
+  searchMemories(botId: string, query: string, visibility?: MemoryVisibility): Memory[] {
+    const terms = indexTerms(query).slice(0, 128);
+    if (!terms.length) return [...this.iterateMemories(botId, visibility)];
+    const expression = terms.map(term => `"${term}"*`).join(" OR ");
+    try {
+      return this.db.all<MemoryRow>(`${select} JOIN memory_fts ON memory_fts.rowid = m.rowid
+        WHERE memory_fts MATCH ? AND m.bot_id = ? AND m.deleted_at IS NULL ${visibility ? "AND m.visibility = ?" : ""}
+        ORDER BY rank, m.rowid DESC LIMIT 256`, expression, botId, ...(visibility ? [visibility] : [])).map(decode);
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("memory_fts")) throw error;
+      return [...this.iterateMemories(botId, visibility)];
+    }
+  }
+
   recallCandidates(botId: string, input: string, recentLimit: number, visibility?: MemoryVisibility): Memory[] {
+    const candidates = this.listMemories(botId, recentLimit, visibility);
+    if (candidates.length < recentLimit) return candidates;
     const matches = memoryKeywordMatcher(input);
-    const candidates: Memory[] = [];
-    const matchedTexts = new Set<string>();
-    for (const row of this.memoryRows(botId, visibility)) {
-      const related = !matchedTexts.has(row.text) && matches({ text: row.text, tags: JSON.parse(row.tags) as string[] });
-      if (candidates.length >= recentLimit && !related) continue;
-      candidates.push(decode(row));
-      if (related) matchedTexts.add(row.text);
+    const seen = new Set(candidates.filter(matches).map(entry => entry.text));
+    for (const entry of this.searchMemories(botId, input, visibility)) {
+      if (seen.has(entry.text) || !matches(entry)) continue;
+      seen.add(entry.text);
+      candidates.push(entry);
       if (candidates.length >= recentLimit + 5) break;
     }
     return candidates;
@@ -207,5 +232,26 @@ export class SqliteMemories implements PortableMemoryStore {
   private record(id: string, version: number, operation: MemoryRevision["operation"], source: MemorySource): void {
     this.db.prepare("INSERT INTO memory_revisions (memory_id, version, operation, at, source) VALUES (?, ?, ?, ?, ?)")
       .run(id, version, operation, new Date().toISOString(), JSON.stringify(source));
+  }
+}
+
+// Keep CJK bigrams searchable without loading a tokenizer extension.
+export function indexTerms(input: string): string[] {
+  const text = input.normalize("NFKC").toLowerCase();
+  const words = text.replace(/\p{Script=Han}+/gu, " ").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const pairs = Array.from(text.matchAll(/(?=(\p{Script=Han}{2}))/gu), m => m[1]);
+  return [...new Set([...words, ...pairs])];
+}
+
+export function backfillMemories(db: MemoryDatabase): void {
+  while (db.get("SELECT cursor FROM memory_index_progress")) {
+    db.transaction(() => {
+      const row = db.get<{ last: number | null }>(`SELECT max(id) AS last FROM
+        (SELECT rowid AS id FROM memories WHERE rowid > (SELECT cursor FROM memory_index_progress) ORDER BY rowid LIMIT 256)`);
+      if (!row?.last) { db.exec("DELETE FROM memory_index_progress"); return; }
+      db.prepare(`INSERT OR REPLACE INTO memory_fts(rowid, terms) SELECT rowid, memory_terms(text || ' ' || tags)
+        FROM memories WHERE deleted_at IS NULL AND rowid > (SELECT cursor FROM memory_index_progress) AND rowid <= ?`).run(row.last);
+      db.prepare("UPDATE memory_index_progress SET cursor = ?").run(row.last);
+    });
   }
 }

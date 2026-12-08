@@ -77,7 +77,7 @@ export function openStorage(directory: string, selection?: StorageSelection): Op
   const memories = openAdapter(directory, selection?.memoryStore, ["listMemories", "addMemory", "updateMemory",
     "deleteMemory", "findMemories", "memoryHistory", "exportState", "importState"]);
   try {
-    for (const method of ["recallCandidates", "iterateMemories"] as const) {
+    for (const method of ["recallCandidates", "iterateMemories", "searchMemories", "memoryRevision"] as const) {
       if (memories?.[method] !== undefined && typeof memories[method] !== "function") {
         throw new Error(`Memory storage adapter ${method} must be a function`);
       }

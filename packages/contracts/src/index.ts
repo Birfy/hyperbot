@@ -383,7 +383,18 @@ export interface Run {
   teamProgress?: GroupTeamProgress;
   error: string | null;
 }
+export interface Subagent {
+  id: string;
+  name: string;
+  role: "research" | "review";
+  mode: "spawn" | "fork";
+  state: RunState;
+  output: string | null;
+  error: string | null;
+}
+
 export interface RunSummary {
+  subagents?: Subagent[];
   run: Run;
   botName: string;
   groupName: string | null;

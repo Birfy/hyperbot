@@ -37,6 +37,7 @@ For the HTTP error contract, run diagnostics, and recovery guidance, see [Errors
 | Conversations | `POST /v1/conversations`, `GET /v1/conversations/:id`, `/members`, `/messages` | `createConversation`, `conversationChat`, `postMessage` |
 | Groups | `GET/POST /v1/groups`, `GET /v1/groups/:id/members`, `POST /v1/groups/:id/messages` | `createGroup`, `addGroupMember`, `postGroupMessage`, `groupChat` |
 | Runs | `GET/POST /v1/runs`, `GET /v1/runs/:id/summary`, `POST /v1/runs/:id/cancel` | `createRun`, `runSummary`, `cancelRun` |
+| Private specialists | `GET /v1/runs/:id/summary`, existing child run endpoints | `listSubagents`, `waitForRun`, `steerRun`, `cancelRun` |
 | Memory | `GET/POST /v1/bots/:id/memories`, `PATCH /v1/bots/:id/memories/:memoryId` | `addMemory`, `listMemories`, `updateMemory`, `memoryHistory`, `deleteMemory` |
 | Automatic Bot memory | `GET/PUT /v1/bots/:id/memory-capture` | `memoryCapture`, `setMemoryCapture` |
 | Actions | `GET /v1/actions/inbox`, `POST /v1/actions/:id/resolve` | `listActions`, `actionInbox`, `resolveAction` |

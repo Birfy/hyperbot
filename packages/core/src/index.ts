@@ -95,6 +95,7 @@ export interface AgentCoreRuntime extends AgentRuntime {
                 usageHost?: ModelBudgetGrant): Promise<MemoryReview>;
   rankMemory?(query: string, documents: string[], signal?: AbortSignal): Promise<number[]>;
   listModels: ModelCatalog["list"];
+  discoverSkills?(query: string, skills: readonly { name: string; description: string }[], signal: AbortSignal): Promise<string[]>;
   loadSkill?(name: string, markdown: string, signal: AbortSignal, resources?: readonly SkillResource[]):
     Promise<{ description: string; content: string; resources?: SkillResource[] }>;
   readWebpage?(url: string, signal: AbortSignal, extended?: boolean):
@@ -206,6 +207,7 @@ export const toolServices = Object.freeze({
 });
 
 export interface ToolScope {
+  explicitSkill?: string;
   runId: string;
   botId: string;
   userId: string;
@@ -257,7 +259,14 @@ export type DeferredHostTool =
   | { kind: "job" | "invocation"; reference: string; timeoutMs?: number }
   | { kind: "child"; request: HostExecutionRequest; timeoutMs?: number };
 
+export type SubagentCommand =
+  | { action: "start"; mode: "spawn" | "fork"; role: "research" | "review"; name: string; task: string; artifactIds: string[] }
+  | { action: "list" }
+  | { action: "wait" | "interrupt"; name: string }
+  | { action: "message"; name: string; text: string };
+
 export interface ToolResult {
+  subagent?: SubagentCommand;
   /** Notes exposed to the model. The host revalidates these references before continuation. */
   memoryReferences?: readonly { id: string; version: number; text: string }[];
   content: string;
@@ -362,6 +371,8 @@ export type CapturedMemoryChange = { text: string; replace?: Pick<Memory, "id" |
 
 export interface MemoryStore {
   listMemories(botId: string, limit?: number, visibility?: MemoryVisibility): Memory[];
+  memoryRevision?(): number;
+  searchMemories?(botId: string, query: string, visibility?: MemoryVisibility): Memory[];
   /** Stream the full visible corpus for an explicit Bot search. */
   iterateMemories?(botId: string, visibility?: MemoryVisibility): Iterable<Memory>;
   /** Include relevant older entries alongside the recent candidates for the same Bot and visibility. */
@@ -387,6 +398,8 @@ export interface MemoryCapture extends ContextStrategy {
 }
 
 export interface MemoryRetriever {
+  semanticCandidates?(scope: { botId: string; visibility?: MemoryVisibility; query: string; signal: AbortSignal }):
+    Promise<readonly { id: string; version: number }[]>;
   readonly implementation?: Readonly<ContextStrategy>;
   retrieve(input: string, candidates: readonly Memory[], signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
   /** Select the original entries when several candidates have the same text. */

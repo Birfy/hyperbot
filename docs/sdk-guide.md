@@ -89,9 +89,29 @@ Here, `renderRuns`, `applyEvent` and `saveCursor` belong to the client applicati
 
 For a clarification use `resolveAction(id, { decision: "answer", text })`. For an approval submit the user's `approve` or `deny` decision. Resume observing the same run after the decision. Aborting a local `AbortSignal` stops the client wait. Use `cancelRun` with the observed attempt when the user requests a server-side stop.
 
+## Private specialists
+
+The `personal` and `application` profiles let the model call `spawn_agent`, `fork_agent`, `list_agents`, `send_message`, `interrupt_agent` and `wait_agent` in private chat. The `minimal` profile disables specialists and previous-session search. Operators can also disable `subagents` or `session-search` independently.
+
+```ts
+const root = await client.sendMessage(conversation.id,
+  "Use a research specialist and a review specialist. Compare their findings and report gaps.",
+  crypto.randomUUID());
+const final = await client.waitForRun(root.id, undefined, signal);
+const specialists = await client.listSubagents(root.id);
+for (const child of specialists) {
+  console.log(child.name, child.role, child.state);
+}
+console.log(final.output);
+```
+
+The model chooses whether to delegate. To observe work in progress, call `listSubagents(root.id)` when the parent reports `waiting_child`. Each record includes `id`, `name`, `role`, `mode`, `state`, `output` and `error`. Use `client.events(child.id)` for event replay, `client.steerRun(child.id, text, key)` for an instruction, or `client.cancelRun(child.id)` to stop one specialist. `runUsage(root.id)` includes child calls. Avoid adding child usage a second time.
+
 ## Memory and context
 
 `addMemory`, `listMemories`, `updateMemory`, `deleteMemory` and `memoryHistory` manage Bot-owned notes. Supply `expectedVersion` when editing concurrently. Use `setMemoryCapture(bot.id, true)` to enable extraction for that Bot. An authorized Bot can actively recall notes with `search_bot_memory`. Group requests only receive notes eligible for the shared context.
+
+In an owner’s private conversation `read_bot_memory` returns a current note and revision provenance. `search_sessions` looks up literal text in up to five matching turns from other private conversations for the same caller, application and Bot. `read_session_turn` accepts the returned turn ID and provides up to 4,000 characters per side. These tools require conversation history and local tools.
 
 Use `runContext(run.id, attempt)` to inspect the selected history, compaction policy and recalled notes for an attempt. Applications providing their own history should follow the [trusted host execution contract](api.md#trusted-host-execution).
 

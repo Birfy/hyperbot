@@ -13,6 +13,7 @@
     "@hyperbot/core": "workspace:*",
     "@hyperbot/runtime": "workspace:*",
     "pptxgenjs": "4.0.1",
-    "@hyperbot/persistence": "workspace:*"
+    "@hyperbot/persistence": "workspace:*",
+    "@hyperbot/skills": "workspace:*"
   }
 }

@@ -33,6 +33,12 @@ flowchart TB
 | [`@hyperbot/hooks`](../packages/hooks) | Scoped, declarative Agent Core run hooks and tool restrictions |
 | [`@hyperbot/usage`](../packages/usage) | Optional model-call and reported-token policies for the Agent Core budget port |
 | [`@hyperbot/steering`](../packages/steering) | Scoped in-flight instruction policy and Agent Core queue delivery |
+| [`@hyperbot/subagents`](../packages/subagents) | Private specialist tools backed by the shared execution queue |
+| [`@hyperbot/memory`](../packages/memory) | Candidate selection, distinct-note limits and rank fusion |
+| [`@hyperbot/memory-sqlite`](../packages/memory-sqlite) | Transactional notes, revision history and full-text index |
+| [`@hyperbot/memory-semantic`](../packages/memory-semantic) | Optional semantic search callback and cosine scorer |
+| [`@hyperbot/session-search`](../packages/session-search) | Retrieval of authorized past turns outside the active conversation |
+| [`@hyperbot/skills-filesystem`](../packages/skills-filesystem) | Discovery under approved directories |
 | [`@hyperbot/skills`](../packages/skills) | Grant-scoped reading of operator-curated Skills using Agent Core |
 | [`@hyperbot/automation`](../packages/automation) | Schedule polling and Webhook verification |
 | [`@hyperbot/computer-protocol`](../packages/computer-protocol) | Shared desktop input, frame and wire validation |
@@ -92,6 +98,12 @@ Deploy `@hyperbot/platform` with `pnpm --filter @hyperbot/platform --prod --no-o
 
 A fresh enqueue has attempt `0`. Eligible retries retain the run ID and create a new attempt. A client can bind cancellation, retry, or a run-specific takeover to the attempt it displayed.
 
+### Private specialists
+
+A private chat can launch a research or review specialist. Each child runs through the standard PersistentAgent entry point in a separate execution session. The host owns the parent relationship because the pinned PersistentAgent execution mode rejects nested subagents. A spawn starts fresh. A fork reads completed turns preceding the parent request. Only explicitly selected input artifacts pass to children. Children receive a read-only subset of the parent’s tools, cannot spawn descendants and skip automatic memory capture.
+
+The host creates a child and closes its originating tool call in one SQLite transaction. Each name is unique within a parent attempt. Up to two specialists can be active at once. `wait_agent` persists the outstanding call and releases the execution slot. Child settlement completes that call and makes the parent runnable. After a restart a child interrupted during execution can return an interruption status and the parent can report partial evidence. A parent cancellation stops its children. The parent publishes the conversation reply. Group handoffs retain their existing routing and delivery rules.
+
 ## Context and memory
 
 Private chats pass authorized turns from that conversation. Group history stops at the triggering message. Explicit quotes can add an older message. Standalone tasks have an independent context. When older history needs compaction, the default strategy invokes Agent Core's `ContextEngine` with `FullCompactProcessor`. The API validates sources, stores the resulting summary alongside exact recent turns, and can carry the summary between private runs. An extension can replace the host context policy. Run context records the selected policy, budget, and references.
@@ -100,7 +112,9 @@ The TypeScript history budget applies before the run and estimates input size fr
 
 Each bot has a separate memory store. Private memories apply to the owner's private chats. Shared memories can be recalled by eligible group or shared-bot tasks. The host selects eligible notes and promotes pinned entries. Agent Core ranks the remaining notes and their tags in memory with BM25. Selected notes travel with the current request as background data, following OpenMausBot's per-turn recall pattern. The current explicit request takes precedence over a remembered preference. Continuations recheck required memories and attachment access before running. Native compaction and background preference extraction use the model recorded on the source run. [OpenMausBot recall design](https://github.com/milind-soni/OpenMausBot/blob/main/docs/memory.md#recall-before-each-turn)
 
-In private and group conversations the `bot-memory-search` plugin offers the read-only `search_bot_memory({query, limit?})` tool. It searches this Bot’s visible notes across conversations, including older entries outside the automatic recall window. A local scan shortlists up to 128 lexical matches from text and tags, then the active recall provider ranks them without a pin bonus. Search returns the current ID, version and text of up to five matches (three by default). Group and team runs can read only the receiving Bot’s shared notes. The search uses the existing store and recall providers and needs no additional credentials. The cross-conversation acceptance case saves a unique value in one chat and requires a successful tool call and use of that value in a fresh chat. [DSH memory acceptance pattern](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/docs/user/guide/mcp-memory.md)
+`search_bot_memory` and automatic recall both use the scoped SQLite index. Index updates commit in the same transaction as the note. Startup resumes a partial index backfill in batches of 256. The index normalizes text and tags and adds overlapping Han character pairs. Automatic recall keeps up to 100 recent or pinned candidates plus five older matches. Explicit search preselects up to 128 lexical matches for Agent Core. Both paths can merge versioned semantic results by reciprocal rank and return at most five distinct notes. The Bot owner can inspect a current note and its last ten revision records using `read_bot_memory` in private chat.
+
+A semantic provider is optional. The default lexical path can miss paraphrases with no matching terms. `search_sessions` retrieves previous private turns separately. Session results never create a saved preference by themselves. [Configure retrieval](extensions.md#semantic-memory)
 
 When an owner opts into automatic preference capture, Agent Core checks a bounded set of that Bot's private notes for semantic duplicates and conflicts. A clear conflict can revise one previously auto-captured note in place. The store records the source run and checks the previous version before writing. Notes edited or pinned by a person, shared notes, and manually approved proposals are protected from automatic revision. New notes and revisions retain the owner's original wording.
 

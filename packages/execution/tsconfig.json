@@ -28,6 +28,9 @@
     },
     {
       "path": "../computer-protocol"
+    },
+    {
+      "path": "../memory"
     }
   ]
 }

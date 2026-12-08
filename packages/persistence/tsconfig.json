@@ -25,6 +25,9 @@
     },
     {
       "path": "../computer-protocol"
+    },
+    {
+      "path": "../memory-sqlite"
     }
   ]
 }

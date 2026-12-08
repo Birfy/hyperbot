@@ -519,6 +519,11 @@ export class HyperbotClient {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/runs?includeEventCursor=1`);
   }
 
+  /** List private specialists for this run. Use their IDs with getRun, events, steerRun and cancelRun. */
+  async listSubagents(runId: string) {
+    return (await this.runSummary(runId)).subagents ?? [];
+  }
+
   getRun(id: string, signal?: AbortSignal): Promise<Run> {
     return this.request(`/v1/runs/${encodeURIComponent(id)}`, undefined, undefined, signal);
   }

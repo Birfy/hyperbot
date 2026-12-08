@@ -3450,6 +3450,76 @@
       "title": "RunRequest",
       "type": "object"
     },
+    "SkillDiscoveryReply": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "names"
+      ],
+      "title": "SkillDiscoveryReply",
+      "type": "object"
+    },
+    "SkillDiscoveryRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Runid",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/SkillSummary"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Skills",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "runId",
+        "query",
+        "skills"
+      ],
+      "title": "SkillDiscoveryRequest",
+      "type": "object"
+    },
     "SkillLoadReply": {
       "additionalProperties": false,
       "properties": {
@@ -3558,6 +3628,28 @@
         "content"
       ],
       "title": "SkillResource",
+      "type": "object"
+    },
+    "SkillSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 180,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "SkillSummary",
       "type": "object"
     },
     "TeamDraft": {

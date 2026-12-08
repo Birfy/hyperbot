@@ -187,6 +187,9 @@ importers:
       '@hyperbot/core':
         specifier: workspace:*
         version: link:../core
+      '@hyperbot/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@hyperbot/persistence':
         specifier: workspace:*
         version: link:../persistence
@@ -284,6 +287,39 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/memory:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/memory-semantic:
+    dependencies:
+      '@hyperbot/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/memory-sqlite:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/persistence:
     dependencies:
       '@hyperbot/agent-core':
@@ -301,6 +337,9 @@ importers:
       '@hyperbot/events':
         specifier: workspace:*
         version: link:../events
+      '@hyperbot/memory-sqlite':
+        specifier: workspace:*
+        version: link:../memory-sqlite
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -337,9 +376,18 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@hyperbot/session-search':
+        specifier: workspace:*
+        version: link:../session-search
+      '@hyperbot/skills':
+        specifier: workspace:*
+        version: link:../skills
       '@hyperbot/steering':
         specifier: workspace:*
         version: link:../steering
+      '@hyperbot/subagents':
+        specifier: workspace:*
+        version: link:../subagents
     optionalDependencies:
       '@hyperbot/composio':
         specifier: workspace:*
@@ -362,6 +410,9 @@ importers:
       '@hyperbot/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@hyperbot/skills':
+        specifier: workspace:*
+        version: link:../skills
       pptxgenjs:
         specifier: 4.0.1
         version: 4.0.1
@@ -389,6 +440,21 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/session-search:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/persistence':
+        specifier: workspace:*
+        version: link:../persistence
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/skills:
     dependencies:
       '@hyperbot/contracts':
@@ -401,7 +467,31 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/skills-filesystem:
+    dependencies:
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@hyperbot/skills':
+        specifier: workspace:*
+        version: link:../skills
+
   packages/steering:
+    dependencies:
+      '@hyperbot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hyperbot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@hyperbot/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/subagents:
     dependencies:
       '@hyperbot/contracts':
         specifier: workspace:*

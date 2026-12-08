@@ -23,6 +23,8 @@
   {"name": "native memory extraction input", "schema": "MemoryExtractionRequest", "value": {"protocol": 1, "runId": "memory-1", "statements": ["I prefer short answers."]}, "valid": true},
   {"name": "native memory extraction result", "schema": "MemoryExtractionReply", "value": {"protocol": 1, "runId": "memory-1", "indices": [0]}, "valid": true},
   {"name": "native memory extraction rejects out of bounds index", "schema": "MemoryExtractionReply", "value": {"protocol": 1, "runId": "memory-1", "indices": [5]}, "valid": false},
+  {"name": "discover scoped skills", "schema": "SkillDiscoveryRequest", "value": {"protocol": 1, "runId": "catalog", "query": "report", "skills": [{"name": "report", "description": "Compose a report."}]}, "valid": true},
+  {"name": "selected skills", "schema": "SkillDiscoveryReply", "value": {"protocol": 1, "runId": "catalog", "names": ["report"]}, "valid": true},
   {"name": "native memory recall input", "schema": "MemoryRecallRequest", "value": {"protocol": 1, "runId": "memory-2", "query": "delivery template", "documents": ["Use a checklist for the delivery template."]}, "valid": true},
   {"name": "native memory recall rejects an empty corpus", "schema": "MemoryRecallRequest", "value": {"protocol": 1, "runId": "memory-2", "query": "delivery template", "documents": []}, "valid": false},
   {"name": "native memory recall rejects an out of bounds index", "schema": "MemoryRecallReply", "value": {"protocol": 1, "runId": "memory-2", "indices": [128]}, "valid": false},
