@@ -69,7 +69,9 @@ export class AttachmentTools implements ScopedToolProvider {
     const submitted = scope.hostExecution?.toolCatalog ? this.store.hostSubmittedTools?.(scope.runId) ?? [] : [];
     const hostOwnsReaderName = submitted.some(tool => tool.name === readArtifact.name);
     if (hostOwnsReaderName && submitted.some(tool => tool.name === hostedAttachmentToolName)) return [];
-    if (!hostOwnsReaderName && !this.store.authorizedInputArtifacts(scope.runId).length
+    // Hosted web tools can create an attachment after the initial tool list is frozen.
+    const hostedWebAttachments = scope.hostExecution && (enabled.has("web_search") || enabled.has("fetch_webpage"));
+    if (!hostOwnsReaderName && !hostedWebAttachments && !this.store.authorizedInputArtifacts(scope.runId).length
         && !tools.artifacts(scope.runId, true, true).length
         && !enabled.has("sandbox_python") && !enabled.has("computer_read_task_file")) return [];
 

@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { agentServices } from "../packages/core/dist/index.js";
 import { trustedHostExecutionPlugin } from "../packages/execution/dist/index.js";
+import { AttachmentTools } from "../packages/execution/dist/task-materials.js";
 import { createApi } from "../packages/http/dist/index.js";
 import { localOwnerId } from "../packages/persistence/dist/access.js";
 import { Store } from "../packages/persistence/dist/store.js";
@@ -17,7 +18,26 @@ import { webSearchService, webSearchToolPlugin } from "../packages/web-search/di
 import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 
-test("a submitted reader and a native reader remain distinct after a batch webpage read", { timeout: 30_000 }, async (t) => {
+test("hosted web runs offer the native reader before a tool creates an attachment", () => {
+  const store = {
+    tools: { enabled: () => new Set(["web_search"]), artifacts: () => [] },
+    hostSubmittedTools: () => [{ name: "read_project_artifact" }],
+    authorizedInputArtifacts: () => [],
+  };
+  const reader = new AttachmentTools(store, {});
+  const scope = { botId: "bot", runId: "run" };
+  assert.deepEqual(reader.definitions(scope), []);
+  const hosted = reader.definitions({ ...scope, hostExecution: { toolCatalog: { id: "host-tools", version: "1" } } });
+  assert.deepEqual(hosted.map(offer => offer.definition.name), ["read_artifact"]);
+});
+
+test("a submitted reader can claim read_artifact while a native reader handles the batch", { timeout: 30_000 },
+  t => checkReaders(t, "read_artifact", "read_hyperbot_artifact"));
+
+test("native batch attachments use read_artifact when the host names its project reader separately", { timeout: 30_000 },
+  t => checkReaders(t, "read_project_artifact", "read_artifact"));
+
+async function checkReaders(t, hostReader, nativeReader) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-batch-resume-"));
   const database = join(directory, "state.sqlite");
   const store = new Store(database);
@@ -44,9 +64,9 @@ test("a submitted reader and a native reader remain distinct after a batch webpa
       artifactId = result?.content.match(/^Artifact ID: ([a-f0-9-]{36})/)?.[1];
       reply = call("after-batch", "web_search", { queries: ["Find the next source"] });
     } else if (nth === 3) {
-      reply = call("native-read", "read_hyperbot_artifact", { artifact_id: artifactId });
+      reply = call("native-read", nativeReader, { artifact_id: artifactId });
     } else if (nth === 4) {
-      reply = call("host-read", "read_artifact", { host_path: "report.md" });
+      reply = call("host-read", hostReader, { host_path: "report.md" });
     } else {
       reply = { role: "assistant", content: "Read both attachments." };
     }
@@ -91,7 +111,7 @@ test("a submitted reader and a native reader remain distinct after a batch webpa
   const client = new HyperbotClient(await api.listen({ host: "127.0.0.1", port: 0 }), token);
   const execution = await client.submitHostExecution({ version: 1, externalId: "batch-continue", input: "Read two pages and keep going.",
     modelRoute: "fixture", model: { id: "fixture", acceptsImages: false }, toolCatalog: catalog,
-    tools: [{ name: "read_artifact", description: "Read a host-only artifact.", parameters: {
+    tools: [{ name: hostReader, description: "Read a host-only artifact.", parameters: {
       type: "object", properties: { host_path: { type: "string" } }, required: ["host_path"], additionalProperties: false,
     } }],
     context: { revision: "fixture-v1", history: [] } });
@@ -101,7 +121,7 @@ test("a submitted reader and a native reader remain distinct after a batch webpa
     assert.equal(event.wait.requiresClaim, true);
     const claimant = randomUUID();
     const claim = await client.claimHostTool(execution.externalId, event.wait.callId, claimant);
-    assert.equal(claim.name, "read_artifact");
+    assert.equal(claim.name, hostReader);
     assert.deepEqual(claim.parameters, { host_path: "report.md" });
     await client.resolveHostTool(execution.externalId, event.wait.callId, { claimant, ok: true, content: "Host-side report." });
     claimCount += 1;
@@ -117,7 +137,8 @@ test("a submitted reader and a native reader remain distinct after a batch webpa
   assert.equal(outputFor("host-read"), "Host-side report.");
   for (const body of requests.slice(0, 4)) {
     const names = body.tools.map(tool => tool.function.name);
-    assert.equal(names.filter(name => name === "read_artifact").length, 1);
-    assert.equal(names.filter(name => name === "read_hyperbot_artifact").length, 1);
+    assert.equal(names.filter(name => name === hostReader).length, 1);
+    assert.equal(names.filter(name => name === nativeReader).length, 1);
+    if (nativeReader === "read_artifact") assert.ok(!names.includes("read_hyperbot_artifact"));
   }
-});
+}
