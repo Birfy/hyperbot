@@ -405,7 +405,9 @@ For an additional render check, call `pptxPlugin({ renderer: libreOfficePptxRend
 
 ## Tool discovery and large results
 
-When more than eight granted app tools use names such as `GITHUB_LIST_ISSUES`, the Agent Core Worker initially shows `tool_search` in place of those schemas. Agent Core's BM25 search reveals the matching schemas for direct calls under their original tool names. Existing permissions and approvals still apply. An explicit discovery mode on a regular tool overrides the automatic naming rule. See [tool discovery and memory references](#tool-discovery-and-memory-references).
+When more than eight granted app tools use names such as `GITHUB_LIST_ISSUES`, the Agent Core Worker initially shows `tool_search` in place of those schemas. The model also sees a bounded catalog of granted deferred tool names. Groups that exceed its space budget show a count and a browse command. Use `list:all` or `list:<group>` to browse names without loading schemas, and follow the returned query to read the next page. Use a full name, `select:name_a,name_b`, or BM25 keyword search to load the matching schemas and call the tools by their original names. Existing permissions and approvals still apply. An explicit discovery mode on a regular tool overrides the automatic naming rule. See [tool discovery and memory references](#tool-discovery-and-memory-references).
+
+For read-only host tools, the Worker distinguishes returned content, explicitly empty results, and read failures. It prompts the model to change sources or finish when successive reads supply no new evidence. Before answering with deferred tools enabled, the model checks each requested item and names any unresolved items.
 
 Plugins that contribute run hooks receive the frozen offered tool names alongside the run scope. Use them to add task guidance only when its required tools are offered. Tool results exceeding the inline limit can be read in pages within the same run and attempt where the result paging plugin is enabled. The host retains up to 128,000 characters per result.
 
