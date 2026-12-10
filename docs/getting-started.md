@@ -1,6 +1,6 @@
 # Getting started
 
-For a pinned prebuilt Linux x64 server and standalone client packages, follow the [release install guide](releases/v0.0.1.md).
+For a pinned prebuilt Linux x64 server and standalone client packages, follow the [release install guide](releases/v0.0.2.md).
 
 ## Personal bot
 

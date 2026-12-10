@@ -1,6 +1,6 @@
 # Build a conversation in a standalone Node application
 
-Use Node.js 24. Install the two [release archives](releases/v0.0.1.md) for `@hyperbot/sdk` and `@hyperbot/contracts` in your project using the [pnpm example](../examples/trusted-host/README.md). Start a Hyperbot server with the personal or application profile. Set `HYPERBOT_API_URL` to its address and `HYPERBOT_APP_TOKEN` to a server-side application credential with the `bots` scope. The [credential setup](getting-started.md#browser-applications) shows how to issue one.
+Use Node.js 24. Install the two [release archives](releases/v0.0.2.md) for `@hyperbot/sdk` and `@hyperbot/contracts` in your project using the [pnpm example](../examples/trusted-host/README.md). Start a Hyperbot server with the personal or application profile. Set `HYPERBOT_API_URL` to its address and `HYPERBOT_APP_TOKEN` to a server-side application credential with the `bots` scope. The [credential setup](getting-started.md#browser-applications) shows how to issue one.
 
 Save the following as `first-chat.mjs` and run `node first-chat.mjs`. It creates a Bot, writes an owner-authorized preference, sends a message and confirms that the finished reply belongs to the original conversation.
 

@@ -28,7 +28,7 @@ The execution plugin opens its own ephemeral loopback listener for Agent Core ca
 
 ## Installed headless server
 
-Use the [versioned release guide](releases/v0.0.1.md) to download and verify the checksums. Extract the archive with Node 24 and Python 3.12 available. Set `HYPERBOT_HOME` to the absolute extraction path and install the Worker requirements into the archive's virtual environment.
+Use the [versioned release guide](releases/v0.0.2.md) to download and verify the checksums. Extract the archive with Node 24 and Python 3.12 available. Set `HYPERBOT_HOME` to the absolute extraction path and install the Worker requirements into the archive's virtual environment.
 
 ```sh
 python3.12 -m venv "$HYPERBOT_HOME/.venv"

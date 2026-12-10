@@ -1,6 +1,6 @@
 # Run your first Bot
 
-This tutorial starts a single-user Bot from the v0.0.1 source on macOS or Linux. You will send a message, continue the same conversation and locate the next integration point. For the prebuilt Linux x64 server, follow the [release installation procedure](releases/v0.0.1.md).
+This tutorial starts a single-user Bot from the v0.0.2 source on macOS or Linux. You will send a message, continue the same conversation and locate the next integration point. For the prebuilt Linux x64 server, follow the [release installation procedure](releases/v0.0.2.md).
 
 ## Prerequisites
 
@@ -9,7 +9,7 @@ Install Git, Node.js 24, pnpm 11.25.0 and Python 3.12. Obtain a credential for a
 ## Start the personal service
 
 ```sh
-git clone --branch v0.0.1 https://github.com/Birfy/hyperbot.git
+git clone --branch v0.0.2 https://github.com/Birfy/hyperbot.git
 cd hyperbot
 pnpm install --frozen-lockfile
 pnpm build
