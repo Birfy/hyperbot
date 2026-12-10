@@ -23,7 +23,7 @@ console.log(final.output);
 
 For a standalone task, use `createRun(botId, input, key)`. Add `{ conversationId, artifactIds }` to link a conversation or files. Use `runs({ state, before, limit })` to page through runs, `runSummary` to inspect the current attempt, and `runContext` to inspect context for a specific attempt.
 
-From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives from the [versioned distribution](releases/v0.0.1.md). The SDK imports `@hyperbot/contracts` from its own package dependency.
+From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives from the [versioned distribution](releases/v0.0.2.md). The SDK imports `@hyperbot/contracts` from its own package dependency.
 
 For the HTTP error contract, run diagnostics, and recovery guidance, see [Errors and recovery](errors.md).
 
