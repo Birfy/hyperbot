@@ -23,7 +23,7 @@ console.log(final.output);
 
 For a standalone task, use `createRun(botId, input, key)`. Add `{ conversationId, artifactIds }` to link a conversation or files. Use `runs({ state, before, limit })` to page through runs, `runSummary` to inspect the current attempt, and `runContext` to inspect context for a specific attempt.
 
-From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives from the [versioned distribution](releases/v0.0.1.md). The SDK imports `@hyperbot/contracts` from its own package dependency. The client preserves a reverse proxy path on its base URL. Its optional `requestTimeoutMs` bounds regular requests and SSE connection setup. Pass an `AbortSignal` to stop an open stream or cancel an in-flight SDK call. The optional `fetch` uses the caller's Fetch implementation.
+From a checkout, import from `./packages/sdk/dist/index.js` after building. In a downstream application, install the SDK and contracts archives from the [versioned distribution](releases/v0.0.2.md). The SDK imports `@hyperbot/contracts` from its own package dependency. The client preserves a reverse proxy path on its base URL. Its optional `requestTimeoutMs` bounds regular requests and SSE connection setup. Pass an `AbortSignal` to stop an open stream or cancel an in-flight SDK call. The optional `fetch` uses the caller's Fetch implementation.
 
 For the HTTP error contract, run diagnostics, and recovery guidance, see [Errors and recovery](errors.md).
 

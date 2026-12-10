@@ -9,7 +9,7 @@ Hyperbot is a headless platform for applications that need persistent Bots. A Ty
 | Trying Hyperbot locally | [Run your first Bot](quickstart.md) → [configure Chat](getting-started.md#browser-applications) | A reply in your private conversation |
 | Building an application | [First SDK application](sdk-first-app.md) → [SDK guide](sdk-guide.md) → [method reference](sdk-reference.md) | A saved reply that your application can retrieve after reconnecting |
 | Adding a capability | [Architecture and package ownership](architecture.md) → [extension guide](extensions.md) | A tool or replacement provider active in a selected profile |
-| Operating a deployment | [Install v0.0.1](releases/v0.0.1.md) → [deployment and recovery](operations.md) | A verified archive, a healthy Worker and a recoverable database |
+| Operating a deployment | [Install v0.0.2](releases/v0.0.2.md) → [deployment and recovery](operations.md) | A verified archive, a healthy Worker and a recoverable database |
 | Contributing a change | [Development conventions](../AGENTS.md) → [acceptance tests](browser-acceptance.md) | A change exercised through its public entry point |
 
 ## Understand the runtime
@@ -31,4 +31,4 @@ Read [Core concepts](concepts.md) for the relationship between a Bot, a conversa
 
 Use [Errors and recovery](errors.md) for a failed request, run or delivery. Use [Operations](operations.md) for backup, restore, upgrades and release evidence. [Browser and SDK acceptance](browser-acceptance.md) describes the available suites, commands and recordings. The [advanced scenario catalog](advanced-browser-benchmark.md) defines product acceptance criteria. The [official GAIA evaluation](benchmarks/gaia-2023/README.md) documents a separate 165-question benchmark and its scoring method.
 
-Release-specific installation commands and compatibility notes live in the [v0.0.1 release guide](releases/v0.0.1.md). When deploying a tagged release, read the documentation at that tag.
+Release-specific installation commands and compatibility notes live in the [v0.0.2 release guide](releases/v0.0.2.md). When deploying a tagged release, read the documentation at that tag.

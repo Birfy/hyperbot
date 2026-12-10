@@ -7,18 +7,18 @@ Use `@hyperbot/sdk` to connect a trusted application process to the Hyperbot HTT
 In a Node.js 24 project, download the SDK and its matching contracts package:
 
 ```sh
-gh release download v0.0.1 --repo Birfy/hyperbot --pattern 'hyperbot-sdk-*.tgz' --pattern 'hyperbot-contracts-*.tgz'
+gh release download v0.0.2 --repo Birfy/hyperbot --pattern 'hyperbot-sdk-*.tgz' --pattern 'hyperbot-contracts-*.tgz'
 ```
 
 Add the local dependency override to your project's `pnpm-workspace.yaml`. Merge it with existing overrides in an established workspace.
 
 ```yaml
 overrides:
-  "@hyperbot/contracts": "file:./hyperbot-contracts-0.0.1.tgz"
+  "@hyperbot/contracts": "file:./hyperbot-contracts-0.0.2.tgz"
 ```
 
 ```sh
-pnpm add ./hyperbot-sdk-0.0.1.tgz ./hyperbot-contracts-0.0.1.tgz
+pnpm add ./hyperbot-sdk-0.0.2.tgz ./hyperbot-contracts-0.0.2.tgz
 ```
 
 ## Authenticate and inspect the deployment

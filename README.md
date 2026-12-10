@@ -23,7 +23,7 @@ Each Bot has its own instructions, memory, tools, and Computer. In chat it can s
   <a href="docs/assets/demo.mp4?raw=true">Watch the Chat demo</a>
 </p>
 
-[Run your first Bot](docs/quickstart.md) · [Build your first SDK app](docs/sdk-first-app.md) · [Install v0.0.1](docs/releases/v0.0.1.md)
+[Run your first Bot](docs/quickstart.md) · [Build your first SDK app](docs/sdk-first-app.md) · [Install v0.0.2](docs/releases/v0.0.2.md)
 
 ## Quickstart
 
