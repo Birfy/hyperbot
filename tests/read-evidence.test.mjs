@@ -81,11 +81,13 @@ test("deferred reads distinguish empty and failed receipts and suggest another s
   const lastReceipt = index => requests[index].messages.findLast(message => message.role === "tool").content;
   const reminders = index => requests[index].messages.filter(message => message.role === "user"
     && message.content.includes("Hyperbot read progress:"));
-  assert.match(lastReceipt(2), /summary.*null.*Source unavailable/);
-  assert.match(lastReceipt(2), /read failed/);
+  const failed = JSON.parse(lastReceipt(2));
+  assert.deepEqual(failed.result, { title: "Record", summary: null, error: "Source unavailable" });
+  assert.match(failed.hyperbot_read_receipt, /read failed/);
   assert.equal(reminders(2).length, 0);
-  assert.match(lastReceipt(3), /total_count.*0/);
-  assert.match(lastReceipt(3), /empty result/);
+  const empty = JSON.parse(lastReceipt(3));
+  assert.equal(empty.result.total_count, 0);
+  assert.match(empty.hyperbot_read_receipt, /empty result/);
   assert.equal(reminders(3).length, 1);
   assert.match(reminders(3)[0].content, /switch to a different tool or source/);
   assert.deepEqual(JSON.parse(lastReceipt(4)), { result: { results: [{ title: "Reference answer" }] } });

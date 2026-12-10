@@ -57,9 +57,18 @@ def classify_receipt(ok, text):
 def read_receipt_message(run_id, tool, call_id, ok, text):
     status, fingerprint = classify_receipt(ok, text)
     notice = {"empty": EMPTY_MESSAGE, "read_failed": FAILED_MESSAGE}.get(status)
+    if notice:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            text = f"{text}\n\n{notice}"
+        else:
+            # Keep structured tool results parseable and preserve their fields.
+            if isinstance(payload, dict) and RECEIPT_KEY not in payload:
+                text = json.dumps({**payload, RECEIPT_KEY: notice})
     return ToolMessage(
         tool_call_id=call_id,
-        content=f"{text}\n\n{notice}" if notice else text,
+        content=text,
         metadata={RECEIPT_KEY: {"run": run_id, "tool": tool, "status": status, "fingerprint": fingerprint}},
     )
 
