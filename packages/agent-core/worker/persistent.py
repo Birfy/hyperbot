@@ -33,6 +33,7 @@ from conversation_followup import (
 )
 from host_history import HOST_HISTORY, HostHistoryRail
 from persistent_group import HostGroupChat, native_message
+from read_evidence import read_progress_notice, read_receipt_message, read_tool_names
 from reply_pacing import REPLY_PACING, ReplyPacingRail, fast_model_config, needs_deep_reply, supports_thinking_switch
 from run_hooks import RUN_HOOK, build_run_hooks
 from run_steering import RUN_STEERING, build_host_steering
@@ -66,12 +67,20 @@ class PersistentControl:
 class HostToolGate(BaseInterruptRail):
     interrupt_kind = InterruptKind.CONFIRM
 
-    def __init__(self, names, results, window, accepts_images):
+    def __init__(self, names, results, window, accepts_images, read_names):
         super().__init__(tool_names=names)
         self.interrupt_owner = HOST_GATE
         self.results = results
         self.window = window
         self.accepts_images = accepts_images
+        self.read_names = read_names
+
+    async def before_model_call(self, ctx):
+        if self.read_names and ctx.inputs.messages:
+            notice = read_progress_notice(ctx.inputs.messages, self.window.run_id)
+            if notice:
+                # Agent Core rebuilds the provider window from the current context after these rails.
+                await ctx.context.add_messages(notice)
 
     async def before_tool_call(self, ctx):
         if not ctx.extra.get("_skip_tool"):
@@ -96,8 +105,11 @@ class HostToolGate(BaseInterruptRail):
             else:
                 content += " The selected model cannot view images."
                 output = content
-        return RejectResult(tool_result=output, tool_message=ToolMessage(
-            content=content, tool_call_id=tool_call.id))
+        if tool_call.name in self.read_names and not result.imageRef:
+            message = read_receipt_message(self.window.run_id, tool_call.name, tool_call.id, result.ok, content)
+        else:
+            message = ToolMessage(content=content, tool_call_id=tool_call.id)
+        return RejectResult(tool_result=output, tool_message=message)
 
 
 class ResumeWindowRail(DeepAgentRail):
@@ -414,7 +426,7 @@ async def run_persistent(request, spec, query, grant, progress, accepts_images, 
             execution=execution,
             session=create_agent_session(session_id=execution.session_id, card=spec.card, checkpointer=NoopCheckpointer()),
             ports=PersistentPorts(commit=host, budget=host, window_backend=window, group_chat=group),
-            extras={HOST_GATE: (results, window, accepts_images), RUN_STEERING: host,
+            extras={HOST_GATE: (results, window, accepts_images, read_tool_names(request)), RUN_STEERING: host,
                     DISCOVERY_RAIL: (window, f"pa:{spec.card.id}:{execution.session_id}:hyperbot_tool_search:", confirmation is not None),
                     REPLY_PACING: (request, spec.model, host, progress, confirmation is not None),
                     FOLLOWUP_RAIL: (request, query),
