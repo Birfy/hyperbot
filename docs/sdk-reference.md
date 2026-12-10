@@ -5,7 +5,7 @@ These public signatures are generated from the built SDK declarations and preser
 ## Client construction
 
 ```ts
-constructor(baseUrl: string, token: string, options?: { origin?: string; });
+constructor(baseUrl: string, token: string, options?: { origin?: string; fetch?: typeof fetch; requestTimeoutMs?: number; });
 capabilities(): Promise<{ apiVersion: number; execution: string; features: string[]; botTools?: string[]; }>;
 health(): Promise<HyperbotHealth>;
 currentUser(): Promise<LocalUser>;
@@ -103,7 +103,7 @@ listBotShares(id: string): Promise<BotShare[]>;
 revokeBotShare(id: string, shareId: string): Promise<void>;
 updateBot(botId: string, edit: BotEdit): Promise<Bot>;
 botAvatar(botId: string, groupId?: string): Promise<Response>;
-listBotTools(botId: string): Promise<BotTool[]>;
+listBotTools(botId: string, signal?: AbortSignal): Promise<BotTool[]>;
 setBotTool(botId: string, name: string, enabled: boolean): Promise<void>;
 ```
 
@@ -122,10 +122,10 @@ returnComputer(botId: string, leaseToken: string): Promise<void>;
 ## Approvals and clarifications
 
 ```ts
-listActions(runId?: string): Promise<ActionRequest[]>;
+listActions(runId?: string, signal?: AbortSignal): Promise<ActionRequest[]>;
 actionInbox(): Promise<ActionInboxSnapshot>;
 actionEvents(cursor?: number, signal?: AbortSignal): AsyncGenerator<ActionInboxEvent>;
-resolveAction(id: string, resolution: ActionSubmission): Promise<ActionRequest>;
+resolveAction(id: string, resolution: ActionSubmission, signal?: AbortSignal): Promise<ActionRequest>;
 ```
 
 ## Attachments, artifacts and delivery
@@ -204,11 +204,11 @@ executionEvents(runId: string, cursor?: number, signal?: AbortSignal): AsyncGene
 
 ```ts
 submitHostExecution(request: HostExecutionRequest, signal?: AbortSignal): Promise<HostExecution>;
-getHostExecution(externalId: string): Promise<HostExecution>;
-cancelHostExecution(externalId: string, expectedAttempt?: number): Promise<HostExecution>;
-retryHostExecution(externalId: string, expectedAttempt: number): Promise<HostExecution>;
-resolveHostTool(externalId: string, callId: string, result: HostToolResolution): Promise<HostToolWait>;
-claimHostTool(externalId: string, callId: string, claimant: string): Promise<HostToolInvocation>;
+getHostExecution(externalId: string, signal?: AbortSignal): Promise<HostExecution>;
+cancelHostExecution(externalId: string, expectedAttempt?: number, signal?: AbortSignal): Promise<HostExecution>;
+retryHostExecution(externalId: string, expectedAttempt: number, signal?: AbortSignal): Promise<HostExecution>;
+resolveHostTool(externalId: string, callId: string, result: HostToolResolution, signal?: AbortSignal): Promise<HostToolWait>;
+claimHostTool(externalId: string, callId: string, claimant: string, signal?: AbortSignal): Promise<HostToolInvocation>;
 hostExecutionEvents(externalId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<ExecutionEvent>;
 ```
 

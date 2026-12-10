@@ -51,6 +51,34 @@ test("SDK reports safe typed errors for malformed HTTP bodies and event frames",
     (error) => error instanceof HyperbotHttpError && error.status === 502 && error.code === "invalid_response" && !error.message.includes(marker));
 });
 
+test("host SDK honors proxy prefixes, deadlines and caller cancellation", { timeout: 5_000 }, async (t) => {
+  const server = createServer((request, response) => {
+    assert.equal(request.headers.authorization, "Bearer fixture");
+    if (request.url === "/proxy/v1/host-executions/work/events") {
+      assert.equal(request.headers["last-event-id"], "7");
+      assert.equal(request.headers.accept, "text/event-stream");
+      response.writeHead(200, { "content-type": "text/event-stream" }).flushHeaders();
+      const timer = setTimeout(() => {
+        response.end('id: 8\r\ndata: {"id": 8,\r\ndata: "type":"run.state_changed"}\r\n\r\n');
+      }, 400);
+      response.on("close", () => clearTimeout(timer));
+      return;
+    }
+    assert.match(request.url, /^\/proxy\/v1\/host-executions\/work(?:\/cancel)?$/);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const client = new HyperbotClient(`http://127.0.0.1:${server.address().port}/proxy`, "fixture", {
+    fetch: (url, init) => fetch(url, init), requestTimeoutMs: 200,
+  });
+  assert.deepEqual(await Array.fromAsync(client.hostExecutionEvents("work", 7)), [{ id: 8, type: "run.state_changed" }]);
+  await assert.rejects(client.getHostExecution("work"), { name: "TimeoutError" });
+  const controller = new AbortController();
+  const cancellation = client.cancelHostExecution("work", 0, controller.signal);
+  controller.abort(new Error("stop request"));
+  await assert.rejects(cancellation, /stop request/);
+});
+
 test("SDK wait resumes from the last delivered event after a transient disconnect", { timeout: 8_000 }, async (t) => {
   const firstEvent = { id: 11, type: "run.state_changed", runId: "fixture", state: "running" };
   const terminalEvent = { ...firstEvent, id: 12, state: "succeeded" };

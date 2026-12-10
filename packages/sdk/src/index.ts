@@ -35,11 +35,26 @@ function waitToReconnect(delay: number, signal?: AbortSignal): Promise<void> {
 }
 
 export class HyperbotClient {
+  private readonly baseUrl: URL;
   private readonly origin?: string;
+  private readonly fetcher?: typeof fetch;
+  private readonly requestTimeoutMs?: number;
 
-  constructor(private baseUrl: string, private token: string, options?: { origin?: string }) {
+  constructor(baseUrl: string, private readonly token: string, options?: {
+    origin?: string;
+    fetch?: typeof fetch;
+    requestTimeoutMs?: number;
+  }) {
+    this.baseUrl = new URL(baseUrl);
+    this.baseUrl.pathname = this.baseUrl.pathname.replace(/\/*$/, "/");
     this.origin = parseApplicationOrigin(options?.origin);
     if (options?.origin !== undefined && !this.origin) throw new Error("Invalid Hyperbot application origin");
+    const timeout = options?.requestTimeoutMs;
+    if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)) {
+      throw new RangeError("Invalid Hyperbot request timeout");
+    }
+    this.fetcher = options?.fetch;
+    this.requestTimeoutMs = timeout;
   }
 
   async capabilities(): Promise<{ apiVersion: number; execution: string; features: string[]; botTools?: string[] }> {
@@ -350,8 +365,8 @@ export class HyperbotClient {
     return this.fetch(path, { method: "GET" });
   }
 
-  listBotTools(botId: string): Promise<BotTool[]> {
-    return this.request(`/v1/bots/${encodeURIComponent(botId)}/tools`);
+  listBotTools(botId: string, signal?: AbortSignal): Promise<BotTool[]> {
+    return this.request(`/v1/bots/${encodeURIComponent(botId)}/tools`, undefined, undefined, signal);
   }
 
   async setBotTool(botId: string, name: string, enabled: boolean): Promise<void> {
@@ -395,8 +410,8 @@ export class HyperbotClient {
     return `/v1/bots/${encodeURIComponent(botId)}/computer`;
   }
 
-  listActions(runId?: string): Promise<ActionRequest[]> {
-    return this.request(`/v1/actions${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`);
+  listActions(runId?: string, signal?: AbortSignal): Promise<ActionRequest[]> {
+    return this.request(`/v1/actions${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`, undefined, undefined, signal);
   }
 
   actionInbox(): Promise<ActionInboxSnapshot> {
@@ -407,8 +422,8 @@ export class HyperbotClient {
     return this.stream("/v1/actions/events", cursor, signal);
   }
 
-  resolveAction(id: string, resolution: ActionSubmission): Promise<ActionRequest> {
-    return this.request(`/v1/actions/${encodeURIComponent(id)}/resolve`, resolution);
+  resolveAction(id: string, resolution: ActionSubmission, signal?: AbortSignal): Promise<ActionRequest> {
+    return this.request(`/v1/actions/${encodeURIComponent(id)}/resolve`, resolution, undefined, signal);
   }
 
   listArtifacts(runId: string): Promise<Artifact[]> {
@@ -639,28 +654,28 @@ export class HyperbotClient {
     return this.request("/v1/host-executions", request, undefined, signal);
   }
 
-  getHostExecution(externalId: string): Promise<HostExecution> {
-    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}`);
+  getHostExecution(externalId: string, signal?: AbortSignal): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}`, undefined, undefined, signal);
   }
 
-  cancelHostExecution(externalId: string, expectedAttempt?: number): Promise<HostExecution> {
-    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/cancel`, { expectedAttempt });
+  cancelHostExecution(externalId: string, expectedAttempt?: number, signal?: AbortSignal): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/cancel`, { expectedAttempt }, undefined, signal);
   }
 
-  retryHostExecution(externalId: string, expectedAttempt: number): Promise<HostExecution> {
-    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/retry`, { expectedAttempt });
+  retryHostExecution(externalId: string, expectedAttempt: number, signal?: AbortSignal): Promise<HostExecution> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/retry`, { expectedAttempt }, undefined, signal);
   }
 
-  resolveHostTool(externalId: string, callId: string, result: HostToolResolution): Promise<HostToolWait> {
-    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/resolve`, result);
+  resolveHostTool(externalId: string, callId: string, result: HostToolResolution, signal?: AbortSignal): Promise<HostToolWait> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/resolve`, result, undefined, signal);
   }
 
-  claimHostTool(externalId: string, callId: string, claimant: string): Promise<HostToolInvocation> {
-    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/claim`, { claimant });
+  claimHostTool(externalId: string, callId: string, claimant: string, signal?: AbortSignal): Promise<HostToolInvocation> {
+    return this.request(`/v1/host-executions/${encodeURIComponent(externalId)}/tools/${encodeURIComponent(callId)}/claim`, { claimant }, undefined, signal);
   }
 
   hostExecutionEvents(externalId: string, cursor = 0, signal?: AbortSignal): AsyncGenerator<ExecutionEvent> {
-    return this.stream(`/v1/host-executions/${encodeURIComponent(externalId)}/events`, cursor, signal);
+    return this.stream(`/v1/host-executions/${encodeURIComponent(externalId)}/events`, cursor, signal, 64 * 1024);
   }
 
   groupEvents(groupId: string, cursor?: number, signal?: AbortSignal): AsyncGenerator<GroupEvent>;
@@ -681,9 +696,14 @@ export class HyperbotClient {
     return this.stream(`/v1/conversations/${encodeURIComponent(conversationId)}/events`, cursor, signal);
   }
 
-  private async *stream<T extends { id: number }>(path: string, cursor: number, signal?: AbortSignal): AsyncGenerator<T> {
-    const response = await this.fetch(path, { headers: { "Last-Event-ID": String(cursor) }, signal });
-    if (!response.body) throw new HyperbotHttpError(502, "invalid_response");
+  private async *stream<T extends { id: number }>(path: string, cursor: number, signal?: AbortSignal, maxPendingLength?: number): AsyncGenerator<T> {
+    const response = await this.fetch(path, {
+      headers: { accept: "text/event-stream", "Last-Event-ID": String(cursor) }, signal,
+    }, true);
+    if (!response.body || response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream") {
+      await response.body?.cancel().catch(() => {});
+      throw new HyperbotHttpError(502, "invalid_response");
+    }
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     try {
@@ -691,19 +711,19 @@ export class HyperbotClient {
         const { done, value } = await reader.read();
         if (done) return;
         buffer += value;
-        let end = buffer.indexOf("\n\n");
-        while (end !== -1) {
-          const data = buffer.slice(0, end).split("\n").find((line) => line.startsWith("data: "));
-          buffer = buffer.slice(end + 2);
+        for (let boundary = /\r?\n\r?\n/.exec(buffer); boundary; boundary = /\r?\n\r?\n/.exec(buffer)) {
+          const data = buffer.slice(0, boundary.index).split(/\r?\n/)
+            .filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
+          buffer = buffer.slice(boundary.index + boundary[0].length);
           if (data) {
             let event: T;
-            try { event = JSON.parse(data.slice(6)) as T; }
+            try { event = JSON.parse(data) as T; }
             catch { throw new HyperbotHttpError(502, "invalid_response"); }
             if (!Number.isSafeInteger(event?.id)) throw new HyperbotHttpError(502, "invalid_response");
             yield event;
           }
-          end = buffer.indexOf("\n\n");
         }
+        if (maxPendingLength !== undefined && buffer.length > maxPendingLength) throw new HyperbotHttpError(502, "invalid_response");
       }
     } finally {
       await reader.cancel().catch(() => {});
@@ -764,18 +784,28 @@ export class HyperbotClient {
     return result as T;
   }
 
-  private async fetch(path: string, init: RequestInit): Promise<Response> {
+  private async fetch(path: string, init: RequestInit, stream = false): Promise<Response> {
     const headers = new Headers(init.headers);
     if (this.token) headers.set("authorization", `Bearer ${this.token}`);
     if (this.origin) headers.set("origin", this.origin);
-    const response = await fetch(new URL(path, this.baseUrl), { ...init, headers, redirect: "error" });
-    if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: unknown; feature?: unknown } | null;
-      init.signal?.throwIfAborted();
-      const code = typeof body?.error === "string" && /^[a-z][a-z0-9_]{0,95}$/.test(body.error) ? body.error : "request_failed";
-      const feature = typeof body?.feature === "string" && /^[a-z][a-z0-9-]{0,95}$/.test(body.feature) ? body.feature : undefined;
-      throw new HyperbotHttpError(response.status, code, feature);
+    const timeout = this.requestTimeoutMs;
+    const connection = stream && timeout !== undefined ? new AbortController() : undefined;
+    const timer = connection && setTimeout(() => connection.abort(new DOMException("Hyperbot connection timed out", "TimeoutError")), timeout);
+    timer?.unref?.();
+    const deadline = connection?.signal ?? (timeout !== undefined ? AbortSignal.timeout(timeout) : undefined);
+    const signal = deadline && init.signal ? AbortSignal.any([deadline, init.signal]) : deadline ?? init.signal;
+    try {
+      const response = await (this.fetcher ?? fetch)(new URL(path.replace(/^\//, ""), this.baseUrl), { ...init, headers, signal, redirect: "error" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: unknown; feature?: unknown } | null;
+        signal?.throwIfAborted();
+        const code = typeof body?.error === "string" && /^[a-z][a-z0-9_]{0,95}$/.test(body.error) ? body.error : "request_failed";
+        const feature = typeof body?.feature === "string" && /^[a-z][a-z0-9-]{0,95}$/.test(body.feature) ? body.feature : undefined;
+        throw new HyperbotHttpError(response.status, code, feature);
+      }
+      return response;
+    } finally {
+      clearTimeout(timer);
     }
-    return response;
   }
 }
