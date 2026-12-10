@@ -76,6 +76,12 @@ test("native MCP tools enforce grants, approvals, server schema and single write
   assert.match((await wait((await create("Read notes.")).id)).output, /tool definition changed/i);
   assert.deepEqual(fixture.state.resourceReads, [bulletinUri]);
 
+  fixture.state.readDelayMs = 5_200;
+  const slowRead = await wait((await create("Read the slow bulletin.")).id);
+  assert.equal(slowRead.output, "Notes from MCP.");
+  assert.equal(fixture.state.reads, 2, "deliver the slow read with one MCP submission");
+  fixture.state.readDelayMs = 0;
+
   const pending = await pendingWrite();
   assert.equal(fixture.state.writes.length, 0);
   await stop(server.child);

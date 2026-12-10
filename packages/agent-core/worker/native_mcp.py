@@ -20,6 +20,9 @@ from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import St
 from pydantic import AnyUrl
 
 
+MCP_READ_TIMEOUT_SECONDS = 10
+
+
 async def reject_redirect(response):
     if response.has_redirect_location:
         raise httpx.HTTPStatusError("MCP redirects are disabled", request=response.request, response=response)
@@ -92,7 +95,7 @@ class McpOperations:
 
     async def read_once(self, uri):
         expected = AnyUrl(uri)
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(MCP_READ_TIMEOUT_SECONDS):
             result = await self._session.read_resource(expected)
         if any(part.uri != expected for part in result.contents):
             raise ValueError("MCP returned a different resource URI")
@@ -103,7 +106,7 @@ class McpOperations:
 
     async def invoke_once(self, name, arguments):
         # A timeout, broken response or lost session after submission is ambiguous.
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(MCP_READ_TIMEOUT_SECONDS):
             response = await self._session.call_tool(name, arguments=arguments)
         if response.isError:
             raise RuntimeError("MCP tool returned an error")
@@ -118,7 +121,10 @@ class ScopedMcpClient(McpOperations, StreamableHttpClient):
     async def _do_connect(self, *, timeout):
         # Keep the Agent Core lifecycle and bind HTTP requests to the configured server.
         async with asyncio.timeout(timeout):
-            http = await self._exit_stack.enter_async_context(http_client(timeout=timeout, headers=self._auth_headers))
+            # The initialization deadline stays short. Once connected, a request can
+            # use its own deadline even when the server sends no interim HTTP bytes.
+            http_timeout = httpx.Timeout(timeout, read=MCP_READ_TIMEOUT_SECONDS)
+            http = await self._exit_stack.enter_async_context(http_client(timeout=http_timeout, headers=self._auth_headers))
             self._client = streamable_http_client(self._server_path, http_client=http)
             self._read, self._write, _ = await self._exit_stack.enter_async_context(self._client)
             self._session = await self._exit_stack.enter_async_context(ClientSession(self._read, self._write))
