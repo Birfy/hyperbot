@@ -55,11 +55,17 @@ test("previous and installed SDKs and independently built extensions work with t
   });
   const packs = await realpath(process.env.HYPERBOT_SDK_PACKS_DIR);
   const tarballs = await readdir(packs);
-  const [contracts, sdk, core, runtime, eventPack, automation, skills, hooks, mcp, steering, usage] = ["contracts", "sdk", "core", "runtime", "events", "automation", "skills", "hooks", "mcp", "steering", "usage"].map((name) => {
-    const matches = tarballs.filter((file) => file.startsWith(`hyperbot-${name}-`) && file.endsWith(".tgz"));
+  // npm pack names are hyperbot-<slug>-<version>.tgz; require a version digit after the
+  // slug so skills does not also match skills-filesystem (and memory*/computer* alike).
+  const packedTarball = (name) => {
+    const prefix = `hyperbot-${name}-`;
+    const matches = tarballs.filter((file) =>
+      file.startsWith(prefix) && file.endsWith(".tgz") && /^\d/.test(file.slice(prefix.length)));
     assert.equal(matches.length, 1, `Expected one tarball for @hyperbot/${name}`);
     return matches[0];
-  });
+  };
+  const [contracts, sdk, core, runtime, eventPack, automation, skills, hooks, mcp, steering, usage] =
+    ["contracts", "sdk", "core", "runtime", "events", "automation", "skills", "hooks", "mcp", "steering", "usage"].map(packedTarball);
   const consumer = join(directory, "consumer");
   await mkdir(consumer);
   await writeFile(join(consumer, "package.json"), '{"name":"hyperbot-sdk-consumer","private":true}');
