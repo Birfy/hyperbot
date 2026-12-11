@@ -1,7 +1,7 @@
 import { readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { nativeSkillsPlugin, type SkillDocument, type SkillGrant } from "@hyperbot/skills";
+import { nativeSkillsPlugin, skillResourceLimit, type SkillDocument, type SkillGrant } from "@hyperbot/skills";
 
 export interface SkillRoot {
   directory: string;
@@ -24,8 +24,9 @@ export function filesystemSkillsPlugin(roots: readonly SkillRoot[]) {
           const resources: { path: string; file: URL }[] = [];
           function scan(prefix: string) {
             for (const file of readdirSync(join(directory, prefix), { withFileTypes: true })) {
+              if (resources.length === skillResourceLimit) return;
               const path = prefix + file.name;
-              if (path.length > 88 || resources.length > 8) continue;
+              if (path.length > 88) continue;
               if (file.isDirectory() && (prefix || ["references", "scripts", "assets"].includes(path))) scan(path + "/");
               if (prefix && file.isFile()) resources.push({ path, file: pathToFileURL(join(directory, path)) });
             }

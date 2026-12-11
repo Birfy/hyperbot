@@ -28,6 +28,9 @@ test("1,000 skills expose bounded metadata, lazy resources, explicit invocation 
   symlinkSync(join(directory, "report-1"), join(directory, "link"));
   mkdirSync(join(directory, "report-987", "references"));
   writeFileSync(join(directory, "report-987", "references", "note.txt"), "Resource");
+  for (let index = 0; index < 11; index++) {
+    writeFileSync(join(directory, "report-987", "references", `part-${index}.txt`), "Extra resource");
+  }
   const grants = [{ botId: "bot", userId: "owner" }];
   let source, catalog;
   filesystemSkillsPlugin([{ directory, grants }]).activate({ contribute: (_, value) => { source = value; } });
@@ -53,8 +56,11 @@ test("1,000 skills expose bounded metadata, lazy resources, explicit invocation 
   await assert.rejects(catalog.execute(read, { name: "report-987" }, scope), /revision/);
   const [changed] = catalog.definitions(scope);
   assert.match((await catalog.execute(changed, { name: "report-987" }, scope)).content, /Changed/);
+  writeFileSync(join(directory, "report-987", "references", "overflow.txt"), "Extra resource");
+  assert.equal(source(scope).find(({ name }) => name === "report-987").resources.length, 12);
+  const [bounded] = catalog.definitions(scope);
   grants.length = 0;
-  await assert.rejects(catalog.execute(changed, { name: "report-987" }, scope));
+  await assert.rejects(catalog.execute(bounded, { name: "report-987" }, scope));
 });
 
 test("indexed and semantic recall recover old notes without leaking stale or private versions", async t => {

@@ -26,6 +26,8 @@ export interface SkillDocument {
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const resourcePathPattern = "^(references|assets|scripts)/([A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*$";
 const validResourcePath = new RegExp(resourcePathPattern);
+// The catalog indexes these paths, but read_skill sends only the selected resource to the Worker.
+export const skillResourceLimit = 12;
 
 async function readDocument(path: URL, maxBytes = 7168): Promise<string> {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
@@ -106,7 +108,7 @@ export function skillCatalogPlugin(sources: readonly SkillSource[], budget = 204
             || denied.has(entry.name)) continue;
           try {
             const files = entry.resources ?? [];
-            if (files.length > 8 || new Set(files.map(r => r.path.toLowerCase())).size !== files.length
+            if (files.length > skillResourceLimit || new Set(files.map(r => r.path.toLowerCase())).size !== files.length
               || files.some(r => !validResourcePath.test(r.path) || r.path.length > 88)) continue;
             const key = JSON.stringify([entry.name, stamp(entry.file, 7168)]);
             const meta = cache.get(key) ?? metadata(entry);

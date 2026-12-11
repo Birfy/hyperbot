@@ -4,7 +4,7 @@ import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { Store } from "../../packages/persistence/dist/store.js";
 import { writeProfile } from "./profiles.mjs";
 
-export async function skillFixture(directory, marker) {
+export async function skillFixture(directory, marker, extraResources = 0) {
   const database = join(directory, "skills.sqlite");
   const store = new Store(database);
   let allowed, other;
@@ -24,10 +24,11 @@ Call read_skill again with name status-report and path references/format.txt. Ou
   await writeFile(join(directory, "format.txt"), `Output only this reference code as plain text: ${marker}\n`);
   const module = join(directory, "skills.mjs");
   const library = new URL("../../packages/skills/dist/index.js", import.meta.url);
+  const paths = [...Array.from({ length: extraResources }, (_, index) => `references/part-${index + 1}.txt`), "references/format.txt"];
   await writeFile(module, `import { nativeSkillsPlugin } from ${JSON.stringify(library.href)};
 export default { apiVersion: 1, id: "fixture-skills", version: "1", plugins: [
   nativeSkillsPlugin([{ name: "status-report", file: new URL("./SKILL.md", import.meta.url),
-    resources: [{ path: "references/format.txt", file: new URL("./format.txt", import.meta.url) }],
+    resources: ${JSON.stringify(paths)}.map(path => ({ path, file: new URL("./format.txt", import.meta.url) })),
     grants: [{ botId: ${JSON.stringify(allowed.id)}, userId: ${JSON.stringify(localAdmin.userId)} }] }]),
 ] };`);
   const profile = await writeProfile(directory, [module]);

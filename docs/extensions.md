@@ -150,6 +150,8 @@ The shared catalog reads authorized metadata first. A small catalog lists names 
 
 Use a UTF-8 `SKILL.md` of at most 7,168 bytes with single-line `name` and `description` in the first 2,048 bytes. To require an explicit user command, set `disable-model-invocation: true` in the header or `userOnly: true` on the entry. A message beginning with `/status-report` makes that Skill eligible for the turn. Grant checks still apply.
 
+A Skill can declare up to 12 attached resources under `references/`, `assets/`, or `scripts/`. Each has a maximum of 4,096 bytes. The base `read_skill` response lists the paths, and `read_skill` with a `path` loads one resource at a time.
+
 For a directory of bundles, register this plugin in the same extension. Each direct subdirectory must match its Skill name.
 
 ```js

@@ -14,7 +14,7 @@ import { skillFixture } from "./support/skills.mjs";
 test("native Skills reach authorized PersistentAgent runs and stay outside other Bot or group contexts", { timeout: 45_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-skills-"));
   const marker = `FORMAT-${randomBytes(6).toString("hex")}`;
-  const { allowed, other, database, profile } = await skillFixture(directory, marker);
+  const { allowed, other, database, profile } = await skillFixture(directory, marker, 11);
   const token = randomBytes(32).toString("hex");
   const workerToken = randomBytes(32).toString("hex");
   const seen = [];
@@ -78,6 +78,7 @@ test("native Skills reach authorized PersistentAgent runs and stay outside other
   assert(seen[before].skill.function.parameters.properties.path);
   const root = seen.slice(before).find(({ reply }) => reply?.content.includes("Read an attached Skill resource"));
   assert(root?.reply.content.includes("references/format.txt"));
+  assert(root.reply.content.includes("references/part-11.txt"));
   assert(!root.reply.content.includes(marker));
   assert(seen.slice(before).some(({ reply }) => reply?.content.includes(marker)));
 
