@@ -47,9 +47,9 @@ function submittedTools(value: unknown): HostToolSpec[] | undefined {
 }
 
 function parseRequest(value: unknown): HostExecutionRequest | undefined {
-  if (!fields(value, ["version", "externalId", "input", "modelRoute", "model", "toolCatalog", "tools", "context", "budget"]) || value.version !== 1
+  if (!fields(value, ["version", "externalId", "input", "modelRoute", "model", "toolCatalog", "tools", "context", "budget", "toolResultLimits"]) || value.version !== 1
     || !isReference(value.externalId) || !isText(value.input, hostExecutionInputLimit)) return;
-  const { context, budget, modelRoute } = value;
+  const { context, budget, modelRoute, toolResultLimits } = value;
   if (modelRoute !== undefined && !isReference(modelRoute)) return;
   const model = modelSelection(value.model);
   if (value.model !== undefined && !model) return;
@@ -77,6 +77,21 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
       || !Number.isSafeInteger(budget.maxModelCalls) || budget.maxModelCalls < 0 || budget.maxModelCalls > 1024) return;
     maxModelCalls = budget.maxModelCalls;
   }
+  let parsedToolResultLimits: HostExecutionRequest["toolResultLimits"] | undefined;
+  if (toolResultLimits !== undefined) {
+    if (!fields(toolResultLimits, ["inlineLimit", "pageSize"])) return;
+    const { inlineLimit, pageSize } = toolResultLimits;
+    if (inlineLimit !== undefined && (typeof inlineLimit !== "number" || !Number.isSafeInteger(inlineLimit)
+      || inlineLimit < 1_024 || inlineLimit > 28_672)) return;
+    if (pageSize !== undefined && (typeof pageSize !== "number" || !Number.isSafeInteger(pageSize)
+      || pageSize < 512 || pageSize > 24_576)) return;
+    if (inlineLimit !== undefined || pageSize !== undefined) {
+      parsedToolResultLimits = {
+        ...(inlineLimit !== undefined && { inlineLimit }),
+        ...(pageSize !== undefined && { pageSize }),
+      };
+    }
+  }
   const request: HostExecutionRequest = {
     version: 1, externalId: value.externalId, input: value.input,
     ...(modelRoute !== undefined && { modelRoute }),
@@ -85,6 +100,7 @@ function parseRequest(value: unknown): HostExecutionRequest | undefined {
     context: { revision: context.revision, history, ...(protectedInstructions !== undefined && { protectedInstructions }),
       ...(windowTokens !== undefined && { windowTokens }) },
     ...(maxModelCalls !== undefined && { budget: { maxModelCalls } }),
+    ...(parsedToolResultLimits && { toolResultLimits: parsedToolResultLimits }),
   };
   if (Buffer.byteLength(JSON.stringify(request)) > hostExecutionBodyLimit) return;
   if (tools === undefined) return request;
