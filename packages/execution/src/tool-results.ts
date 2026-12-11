@@ -4,8 +4,8 @@ import type { RuntimeStore } from "@hyperbot/persistence";
 import type { ToolCallRecord } from "@hyperbot/persistence/tool-store";
 
 export const maxStoredToolResult = 128_000;
-const pageSize = 3_000;
-const inlineLimit = 8_192;
+const pageSize = 12_000;
+const inlineLimit = 24_576;
 const name = "read_tool_result";
 
 const definition = {
@@ -25,8 +25,8 @@ function endAt(text: string, offset: number) {
 function page(text: string, offset: number) {
   let end = endAt(text, Math.min(text.length, offset + pageSize));
   let value = text.slice(offset, end).toWellFormed();
-  if (JSON.stringify(value).length > 7_500) {
-    end = endAt(text, Math.min(text.length, offset + 1_200));
+  if (JSON.stringify(value).length > 24_000) {
+    end = endAt(text, Math.min(text.length, offset + 6_000));
     value = text.slice(offset, end).toWellFormed();
   }
   return { text: value, next_offset: end < text.length ? end : null };
