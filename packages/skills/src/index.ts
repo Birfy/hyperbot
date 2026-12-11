@@ -164,18 +164,13 @@ export function skillCatalogPlugin(sources: readonly SkillSource[], budget = 204
             if (view(context).binding !== binding) throw new Error("Skill catalog changed");
             return { content: JSON.stringify([...order].map(i => hits[i]).filter(Boolean).slice(0, 5).map(({ name, description }) => ({ name, description }))) };
           }
-          if (!runtime.loadSkill) throw new Error("Skill unavailable");
           const selected = entries.find(e => e.name === args.name);
-          if (!selected) {
-            return { content: JSON.stringify({
-              error: "skill_unavailable",
-              message: "The requested skill is not authorized for this task. Choose from available_skills or use search_skills.",
-              requested_name: args.name ?? null,
-              available_skills: entries.slice(0, 12).map(e => e.name),
-            }) };
-          }
+          if (!selected || !runtime.loadSkill) throw new Error("Skill unavailable");
           const resource = selected.resources?.find(r => r.path === args.path);
           if (args.path !== undefined && !resource) {
+            if (typeof args.path !== "string" || args.path.includes("..") || args.path.startsWith("/")) {
+              throw new Error("Skill resource unavailable");
+            }
             return { content: JSON.stringify({
               error: "skill_resource_unavailable",
               message: "The requested skill resource path was not found. Use one of available_paths.",
