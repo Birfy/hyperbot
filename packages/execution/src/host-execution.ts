@@ -32,14 +32,16 @@ function submittedTools(value: unknown): HostToolSpec[] | undefined {
   const names = new Set(["tool_search", "read_tool_result"]);
   const tools: HostToolSpec[] = [];
   for (const raw of value as unknown[]) {
-    if (!fields(raw, ["name", "description", "parameters", "discover"])) return;
-    const { discover, ...tool } = raw;
+    if (!fields(raw, ["name", "description", "parameters", "discover", "concurrencySafe"])) return;
+    const { discover, concurrencySafe, ...tool } = raw;
     const definition = { ...tool, version: "1", effect: "read" };
-    if (!isWorkerMessage("ToolDefinition", definition) || (discover !== undefined && typeof discover !== "boolean")
+    if (!isWorkerMessage("ToolDefinition", definition)
+      || (discover !== undefined && typeof discover !== "boolean")
+      || (concurrencySafe !== undefined && typeof concurrencySafe !== "boolean")
       || names.has(definition.name) || !isText(definition.description, 5000)) return;
     const { name, description, parameters } = definition;
     names.add(name);
-    tools.push({ name, description, parameters, ...(discover === true && { discover }) });
+    tools.push({ name, description, parameters, ...(discover === true && { discover }), ...(concurrencySafe === true && { concurrencySafe }) });
   }
   return tools;
 }

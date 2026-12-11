@@ -319,6 +319,7 @@ export interface RunOptions { conversationId?: string; artifactIds?: readonly st
 export interface HostToolCatalogReference { id: string; version: string }
 export interface HostToolSpec extends Omit<ToolDefinition, "effect" | "version"> {
   discover?: boolean;
+  concurrencySafe?: boolean;
 }
 export const hostExecutionBodyLimit = 2 * 1024 * 1024;
 export const hostExecutionProtectedInstructionsLimit = 96_000;
@@ -348,6 +349,7 @@ export interface HostExecution {
   toolCatalog?: HostToolCatalogReference;
   run: Run;
   wait?: HostToolWait;
+  waits?: HostToolWait[];
 }
 
 export type HostToolWait = {

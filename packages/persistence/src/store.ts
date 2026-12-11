@@ -696,12 +696,14 @@ export class Store implements MemoryStore {
   }
 
   private hostExecutionView(run: Run, request: HostExecutionRequest): HostExecution {
-    const wait = this.db.get<PersistedHostWait>(`SELECT ${hostWaitColumns} FROM host_tool_waits w
-      WHERE w.run_id = ? AND w.attempt = ? AND w.resolution_hash IS NULL AND w.cancelled = 0`, run.id, run.attempt ?? 0);
+    const waits = this.db.all<PersistedHostWait>(`SELECT ${hostWaitColumns} FROM host_tool_waits w
+      WHERE w.run_id = ? AND w.attempt = ? AND w.resolution_hash IS NULL AND w.cancelled = 0
+      ORDER BY w.rowid`, run.id, run.attempt ?? 0).map((wait) => this.viewHostWait(wait));
     return { run, externalId: request.externalId, contextRevision: request.context.revision,
       ...(request.modelRoute && { modelRoute: request.modelRoute }), ...(request.toolCatalog && { toolCatalog: request.toolCatalog }),
       ...(request.model && { model: request.model }),
-      ...(wait && { wait: this.viewHostWait(wait) }) };
+      ...(waits[0] && { wait: waits[0] }),
+      ...(waits.length > 1 && { waits }) };
   }
 
   private viewHostWait({ callId, kind, reference, expiresAt, requiresClaim }: PersistedHostWait): HostToolWait {

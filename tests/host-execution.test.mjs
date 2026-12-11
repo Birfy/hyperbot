@@ -88,6 +88,21 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
     const result = body.messages.findLast(({ role }) => role === "tool");
     const user = body.messages.findLast(({ role }) => role === "user").content;
     const input = user.startsWith("{") ? JSON.parse(user).current_request : user;
+    if (input === "Run two concurrent host tools." || input === "Run two serial host tools.") {
+      const toolName = input === "Run two concurrent host tools." ? "concurrent_host_tool" : "serial_host_tool";
+      const prefix = input === "Run two concurrent host tools." ? "concurrent" : "serial";
+      if (!result) {
+        modelReply(response, body, { role: "assistant", content: null, tool_calls: [
+          { id: `${prefix}-1`, type: "function", function: { name: toolName, arguments: '{"value":"alpha"}' } },
+          { id: `${prefix}-2`, type: "function", function: { name: toolName, arguments: '{"value":"beta"}' } },
+        ] }, { id: randomUUID(), model: "fixture" });
+        return;
+      }
+      const toolMessages = body.messages.filter(({ role }) => role === "tool").slice(-2);
+      modelReply(response, body, { role: "assistant", content: toolMessages.map(({ content }) => content).join(" | ") },
+        { id: randomUUID(), model: "fixture" });
+      return;
+    }
     if (input === "Call the host-owned tool.") {
       assert(body.messages.some(({ role, content }) => role === "system" && content.includes("End of the protected instructions.")));
       const tools = body.tools.map(({ function: tool }) => tool);
@@ -295,8 +310,8 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
     }
     assert.fail("The tool did not reach approval");
   }
-  async function waiting(client, externalId) {
-    for await (const event of client.hostExecutionEvents(externalId, 0, AbortSignal.timeout(8_000))) {
+  async function waiting(client, externalId, cursor = 0) {
+    for await (const event of client.hostExecutionEvents(externalId, cursor, AbortSignal.timeout(8_000))) {
       if (event.type === "tool.waiting") return event;
     }
     assert.fail("The tool did not reach a durable host wait");
@@ -567,6 +582,48 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
     { status: 409, code: "host_tool_wait_closed" });
   await assert.rejects(client.retryHostExecution(staleCatalog.externalId, 0), { status: 409, code: "host_retry_unavailable" });
   await assert.rejects(client.retryHostExecution(revokedJob.externalId, 0), { status: 409, code: "host_retry_unavailable" });
+
+  const parallelRequest = { ...request, externalId: "concurrent-host-tools", input: "Run two concurrent host tools.",
+    budget: { maxModelCalls: 3 }, toolCatalog: submittedRef, tools: [
+      { name: "concurrent_host_tool", description: "Concurrency-safe host tool.", parameters: submittedSchema, concurrencySafe: true },
+      { name: "serial_host_tool", description: "Serial host tool.", parameters: submittedSchema },
+    ] };
+  await assert.rejects(client.submitHostExecution({ ...parallelRequest, externalId: "bad-concurrency-flag",
+    tools: [{ name: "bad_tool", description: "Bad flag.", parameters: submittedSchema, concurrencySafe: "yes" }] }), { status: 400 });
+  const parallel = await client.submitHostExecution(parallelRequest);
+  const parallelWaits = [];
+  for await (const event of client.hostExecutionEvents(parallel.externalId, 0, AbortSignal.timeout(8_000))) {
+    if (event.type === "tool.waiting") {
+      parallelWaits.push(event.wait);
+      if (parallelWaits.length === 2) break;
+    }
+  }
+  assert.equal(parallelWaits.length, 2);
+  const parallelView = await client.getHostExecution(parallel.externalId);
+  assert.deepEqual(parallelView.wait, parallelWaits[0]);
+  assert.deepEqual(parallelView.waits, parallelWaits);
+  const parallelClaimant = randomUUID();
+  const [invA, invB] = await Promise.all([
+    client.claimHostTool(parallel.externalId, parallelWaits[0].callId, parallelClaimant),
+    client.claimHostTool(parallel.externalId, parallelWaits[1].callId, parallelClaimant),
+  ]);
+  assert.deepEqual([invA.parameters, invB.parameters], [{ value: "alpha" }, { value: "beta" }]);
+  // Resolve out of order: second wait first, then first wait.
+  await client.resolveHostTool(parallel.externalId, parallelWaits[1].callId, { ok: true, content: "Second result", claimant: parallelClaimant });
+  assert.equal((await client.getHostExecution(parallel.externalId)).run.state, "running");
+  await client.resolveHostTool(parallel.externalId, parallelWaits[0].callId, { ok: true, content: "First result", claimant: parallelClaimant });
+  assert.equal((await client.waitForRun(parallel.run.id, undefined, AbortSignal.timeout(8_000))).output, "First result | Second result");
+
+  const serial = await client.submitHostExecution({ ...parallelRequest, externalId: "serial-host-tools", input: "Run two serial host tools." });
+  const firstSerial = await waiting(client, serial.externalId);
+  assert.equal((await client.getHostExecution(serial.externalId)).waits, undefined);
+  const serialClaimant = randomUUID();
+  await client.claimHostTool(serial.externalId, firstSerial.wait.callId, serialClaimant);
+  await client.resolveHostTool(serial.externalId, firstSerial.wait.callId, { ok: true, content: "Serial one", claimant: serialClaimant });
+  const secondSerial = await waiting(client, serial.externalId, firstSerial.id);
+  await client.claimHostTool(serial.externalId, secondSerial.wait.callId, serialClaimant);
+  await client.resolveHostTool(serial.externalId, secondSerial.wait.callId, { ok: true, content: "Serial two", claimant: serialClaimant });
+  assert.equal((await client.waitForRun(serial.run.id, undefined, AbortSignal.timeout(8_000))).output, "Serial one | Serial two");
 
   const safeRequest = { ...request, externalId: "retry-safe", input: "Retry a read-only task.", budget: { maxModelCalls: 1 } };
   const interrupted = await client.submitHostExecution(safeRequest);
