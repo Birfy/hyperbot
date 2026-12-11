@@ -332,9 +332,9 @@ class JiuwenRuntime:
         else:
             system += (
                 "\n\nUse the user's requested deliverable to choose the final format. For research reports give"
-                " supporting sources. When a question asks for a single field or list, send only that field"
-                " in its requested units, spelling, precision and order. Omit labels, calculations and citations"
-                " unless asked. Tool results supply evidence; they do not choose the final format."
+                " supporting sources. When the user explicitly requests a field-only or list-only reply, use the requested units,"
+                " spelling, precision and order, and omit labels, calculations and citations unless asked."
+                " Tool results supply evidence; they do not choose the final format."
                 " A field-only response is pasted verbatim into a form: write the raw value with no Markdown."
                 " Do all checking before the visible reply; never append a separate explanation or sources after the value."
                 " When the user requests reasoning or citations, include them in the requested deliverable."
