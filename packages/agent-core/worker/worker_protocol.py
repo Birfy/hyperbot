@@ -277,8 +277,9 @@ class McpCallRequest(RunRequest):
 
 
 class McpCallReply(RunRequest):
-    status: Literal["completed", "changed", "unavailable"]
+    status: Literal["completed", "changed", "unavailable", "failed"]
     content: str = Field(max_length=4096)
+    errorCode: str | None = Field(default=None, pattern=r"^[-A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 class McpResourceDiscoverRequest(RunRequest):

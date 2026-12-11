@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { AutomationSource } from "@hyperbot/contracts";
-import { agentServices, toolServices, ToolNotDispatched, type BoundTool, type McpCallReply, type McpConnection,
+import { agentServices, toolServices, ToolNotDispatched, ToolReadFailed, type BoundTool, type McpCallReply, type McpConnection,
   type ScopedToolProvider, type ToolScope } from "@hyperbot/core";
 import type { HyperbotPlugin } from "@hyperbot/runtime";
 
@@ -169,6 +169,10 @@ export function mcpPlugin(servers: readonly McpServerProfile[]): HyperbotPlugin 
           const result = await selected.invoke(parameters, context.signal);
           if (result.status === "changed") throw new ToolNotDispatched("The MCP tool definition changed. Refresh the catalog before trying again.");
           if (result.status === "unavailable") throw new ToolNotDispatched("The MCP server could not complete this request.");
+          if (result.status === "failed") {
+            if (tool.definition.effect === "read") throw new ToolReadFailed(result.content, result.errorCode ?? undefined);
+            throw new Error("The MCP tool returned an error.");
+          }
           return { content: result.content };
         },
       };

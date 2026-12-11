@@ -82,8 +82,9 @@ export interface McpCatalogResource {
 }
 
 export interface McpCallReply {
-  status: "completed" | "changed" | "unavailable";
+  status: "completed" | "changed" | "unavailable" | "failed";
   content: string;
+  errorCode?: string | null;
 }
 
 export type SkillResource = { path: string; content: string };
@@ -254,6 +255,13 @@ export const maxDownloadedArtifactBytes = 32 * 1024 * 1024;
 export const desktopHomeArchiveFormat = "desktop-home-tar-v1";
 
 export class ToolNotDispatched extends Error {}
+
+/** A read tool explicitly failed after dispatch and can supply a bounded diagnostic. */
+export class ToolReadFailed extends Error {
+  constructor(readonly upstreamReason: string, readonly upstreamCode?: string) {
+    super("The tool returned an error.");
+  }
+}
 
 export type DeferredHostTool =
   | { kind: "job" | "invocation"; reference: string; timeoutMs?: number }

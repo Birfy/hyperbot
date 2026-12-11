@@ -619,8 +619,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 response = McpDiscoverReply(protocol=1, runId=request.runId, tools=tools)
             elif isinstance(request, McpCallRequest):
                 from native_mcp import call
-                status, content = self.await_worker(call(request), 22)
-                response = McpCallReply(protocol=1, runId=request.runId, status=status, content=content)
+                status, content, error_code = self.await_worker(call(request), 22)
+                response = McpCallReply(protocol=1, runId=request.runId, status=status, content=content, errorCode=error_code)
             elif isinstance(request, McpResourceDiscoverRequest):
                 from native_mcp import discover_resources
                 resources = self.await_worker(discover_resources(request), 12)
@@ -648,7 +648,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
             status, code = self.execution_error(error, request.runId, execution_id)
             self.send_error_reply(status, code)
             return
-        self.send_json(200, response.model_dump(exclude_unset=isinstance(response, (SkillLoadReply, MemoryReviewReply))))
+        self.send_json(200, response.model_dump(exclude_unset=isinstance(response, (SkillLoadReply, MemoryReviewReply)),
+                                                exclude_none=isinstance(response, McpCallReply)))
 
     def await_worker(self, operation, timeout=None):
         self.wait_stage = getattr(operation, "__qualname__", "operation").split(".")[-1]

@@ -4,7 +4,7 @@ import { isArtifactImage, maxUploadBytes, type AgentHostGrant, type ContextStrat
   type Run, type RunFailureStage, type RunHooks, type WorkerToolCall } from "@hyperbot/contracts";
 import type { AgentRuntime, ArtifactStore, BoundToolCatalogEntry, ExecutionTarget, MemoryRetriever, MemoryStore, ResolveRunHooks,
   SteeringPolicy, ToolResult, ToolScope } from "@hyperbot/core";
-import { ContinuationUnavailable, KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched,
+import { ContinuationUnavailable, KeywordMemories, maxDownloadedArtifactBytes, ToolNotDispatched, ToolReadFailed,
   WorkerInterrupted, WorkerUnavailable } from "@hyperbot/core";
 import { withDeadline } from "@hyperbot/runtime";
 import { isContextStrategy, isStandaloneGreeting, type ContextBuilder } from "./context.js";
@@ -869,6 +869,10 @@ export class Queue {
       this.report(error, run.id, "tool_execution_failed", "tool");
       this.store.finishTool(call.id, "failed", JSON.stringify({
         error: "tool_read_failed", message: "The tool could not complete.", next: "Try an alternate granted tool or a more specific query. Explain any remaining blocker.",
+        ...(error instanceof ToolReadFailed && {
+          ...(error.upstreamReason && { upstream_reason: error.upstreamReason }),
+          ...(error.upstreamCode && { upstream_code: error.upstreamCode }),
+        }),
       }));
     }
     return "complete";

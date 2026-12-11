@@ -5,19 +5,31 @@ from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import TextResourceContents
+from mcp.types import TextContent, TextResourceContents
 from openjiuwen.core.foundation.tool import McpServerConfig
 from openjiuwen.core.foundation.tool.mcp.base import extract_mcp_tool_result_content
 from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
 from openjiuwen.core.foundation.tool.mcp.client.stdio_client import StdioClient
 from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import StreamableHttpClient
 from pydantic import AnyUrl
+
+
+MCP_READ_TIMEOUT_SECONDS = 10
+MAX_TOOL_ERROR_CHARS = 512
+ERROR_CODE = re.compile(r"[-A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+ERROR_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+AUTH_VALUE = re.compile(r"\b(?:Bearer|Basic)\s+[^\s,;\"']+", re.IGNORECASE)
+SECRET_FIELD = re.compile(
+    r"\b(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|client[_ -]?secret|authorization)\b"
+    r"[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)", re.IGNORECASE,
+)
 
 
 async def reject_redirect(response):
@@ -35,6 +47,46 @@ def revision(values, *, max_bytes=32_000):
     if len(canonical) > max_bytes:
         raise ValueError("Unsupported MCP descriptor size")
     return sha256(canonical).hexdigest()
+
+
+def redact_tool_error(text, server):
+    if server.transport == "stdio":
+        secrets = server.env.values()
+    else:
+        authorization = server.authorization or ""
+        secrets = (authorization, authorization.partition(" ")[2])
+    for secret in sorted(set(secrets) - {""}, key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    text = ERROR_URL.sub("[url omitted]", AUTH_VALUE.sub("[redacted]", text))
+    return SECRET_FIELD.sub(r"\1=[redacted]", text)
+
+
+def tool_error_receipt(response, server):
+    text = next((part.text for part in response.content if isinstance(part, TextContent) and part.text.strip()), "")
+    details = response.structuredContent
+    if text.lstrip().startswith(("{", "[")):
+        if not details and len(text) <= 16_384:
+            try:
+                details = json.loads(text)
+            except ValueError:
+                pass
+        text = ""
+    code = None
+    if isinstance(details, dict):
+        error = details.get("error", details)
+        if isinstance(error, dict):
+            provided_code = error.get("code")
+            if isinstance(provided_code, str) or type(provided_code) is int:
+                supplied = str(provided_code)
+                if ERROR_CODE.fullmatch(supplied) and redact_tool_error(supplied, server) == supplied:
+                    code = supplied
+            message = error.get("message")
+            if isinstance(message, str) and message.strip():
+                text = message
+        elif isinstance(error, str) and error.strip():
+            text = error
+    reason = " ".join(redact_tool_error(text, server).split())[:MAX_TOOL_ERROR_CHARS]
+    return "failed", reason, code
 
 
 class McpOperations:
@@ -92,7 +144,7 @@ class McpOperations:
 
     async def read_once(self, uri):
         expected = AnyUrl(uri)
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(MCP_READ_TIMEOUT_SECONDS):
             result = await self._session.read_resource(expected)
         if any(part.uri != expected for part in result.contents):
             raise ValueError("MCP returned a different resource URI")
@@ -101,24 +153,27 @@ class McpOperations:
         text = "\n".join(part.text for part in result.contents)
         return (text[:4070] + "\n[Resource truncated]") if len(text) > 4096 else text or "This MCP resource is empty."
 
-    async def invoke_once(self, name, arguments):
+    async def invoke_once(self, name, arguments, server):
         # A timeout, broken response or lost session after submission is ambiguous.
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(MCP_READ_TIMEOUT_SECONDS):
             response = await self._session.call_tool(name, arguments=arguments)
         if response.isError:
-            raise RuntimeError("MCP tool returned an error")
+            return tool_error_receipt(response, server)
         result = response.structuredContent
         if result is None:
             result = extract_mcp_tool_result_content(response, tool_name=name)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-        return text[:4096] or "MCP tool completed."
+        return "completed", text[:4096] or "MCP tool completed.", None
 
 
 class ScopedMcpClient(McpOperations, StreamableHttpClient):
     async def _do_connect(self, *, timeout):
         # Keep the Agent Core lifecycle and bind HTTP requests to the configured server.
         async with asyncio.timeout(timeout):
-            http = await self._exit_stack.enter_async_context(http_client(timeout=timeout, headers=self._auth_headers))
+            # The initialization deadline stays short. Once connected, a request can
+            # use its own deadline even when the server sends no interim HTTP bytes.
+            http_timeout = httpx.Timeout(timeout, read=MCP_READ_TIMEOUT_SECONDS)
+            http = await self._exit_stack.enter_async_context(http_client(timeout=http_timeout, headers=self._auth_headers))
             self._client = streamable_http_client(self._server_path, http_client=http)
             self._read, self._write, _ = await self._exit_stack.enter_async_context(self._client)
             self._session = await self._exit_stack.enter_async_context(ClientSession(self._read, self._write))
@@ -201,13 +256,13 @@ async def call(request):
         async with connect(request.server) as client:
             expected = (await client.catalog({request.name})).get(request.name)
             if not expected or expected["revision"] != request.revision:
-                return "changed", ""
+                return "changed", "", None
             dispatched = True
-            result = await client.invoke_once(request.name, request.arguments)
+            result = await client.invoke_once(request.name, request.arguments, request.server)
     except Exception:
         if result is not None:
-            return "completed", result
+            return result
         if not dispatched:
-            return "unavailable", ""
+            return "unavailable", "", None
         raise
-    return "completed", result
+    return result

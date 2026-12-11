@@ -12,7 +12,7 @@ import { bulletinUri, mcpFixture, resourceToolName } from "./support/mcp.mjs";
 import { modelReply } from "./support/openai.mjs";
 import { start, stop } from "./support/process.mjs";
 
-test("native MCP tools enforce grants, approvals, server schema and single write submission", { timeout: 65_000 }, async (t) => {
+test("native MCP tools enforce grants, approvals, server schema and single write submission", { timeout: 85_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-mcp-test-"));
   const fixture = await mcpFixture(directory, { withResource: true });
   const token = randomBytes(32).toString("hex");
@@ -76,6 +76,45 @@ test("native MCP tools enforce grants, approvals, server schema and single write
   assert.match((await wait((await create("Read notes.")).id)).output, /tool definition changed/i);
   assert.deepEqual(fixture.state.resourceReads, [bulletinUri]);
 
+  fixture.state.readDelayMs = 5_200;
+  const slowRead = await wait((await create("Read the slow bulletin.")).id);
+  assert.equal(slowRead.output, "Notes from MCP.");
+  assert.equal(fixture.state.reads, 2, "deliver the slow read with one MCP submission");
+  fixture.state.readDelayMs = 0;
+
+  fixture.state.readResult = { isError: true, content: [{ type: "text", text: "Read failed." }], structuredContent: {
+    error: { code: "IDENTIFIER_REQUIRED", message: "Use record ID DOC-73. Echo: fixture-mcp, password=private-value. Visit https://example.test/?token=echoed." },
+  } };
+  const failure = JSON.parse((await wait((await create("Read the bulletin by title.")).id)).output);
+  assert.equal(failure.error, "tool_read_failed");
+  assert.equal(failure.upstream_code, "IDENTIFIER_REQUIRED");
+  assert.match(failure.upstream_reason, /^Use record ID DOC-73\./);
+  assert.doesNotMatch(failure.upstream_reason, /fixture-mcp|private-value|echoed/);
+  assert.match(failure.hyperbot_read_receipt, /read failed/);
+  assert.equal(fixture.state.reads, 3, "an explicit failure should have only one submission");
+
+  fixture.state.readResult = { isError: true, structuredContent: { code: 400 },
+    content: [{ type: "text", text: `Use record ID DOC-73. ${"detail ".repeat(100)}` }] };
+  const textFailure = JSON.parse((await wait((await create("Read another bulletin by title.")).id)).output);
+  assert.equal(textFailure.upstream_code, "400");
+  assert.match(textFailure.upstream_reason, /^Use record ID DOC-73\./);
+  assert.equal(textFailure.upstream_reason.length, 512);
+
+  fixture.state.readResult = { content: [{ type: "text", text: '{"count":0,"results":[]}' }] };
+  const empty = JSON.parse((await wait((await create("Read the empty bulletin.")).id)).output);
+  assert.equal(empty.count, 0);
+  assert.match(empty.hyperbot_read_receipt, /empty result/);
+  assert.equal(empty.error, undefined);
+
+  fixture.state.readResult = undefined;
+  fixture.state.readDelayMs = 11_200;
+  const timedOut = JSON.parse((await wait((await create("Read the delayed bulletin.")).id)).output);
+  assert.equal(timedOut.error, "tool_read_failed");
+  assert.equal(timedOut.upstream_reason, undefined);
+  assert.equal(timedOut.upstream_code, undefined);
+  assert.equal(fixture.state.reads, 6, "a timed-out MCP read should have only one submission");
+  fixture.state.readDelayMs = 0;
+
   const pending = await pendingWrite();
   assert.equal(fixture.state.writes.length, 0);
   await stop(server.child);
@@ -99,6 +138,15 @@ test("native MCP tools enforce grants, approvals, server schema and single write
   assert.equal(interrupted.state, "interrupted");
   assert.equal(interrupted.error, "tool_outcome_unknown");
   assert.equal(fixture.state.writes.length, 2, "The ambiguous MCP write must have only one submission");
+
+  fixture.state.dropWrite = false;
+  fixture.state.appendResult = { isError: true, content: [{ type: "text", text: "Write reported an error after submission." }] };
+  const reported = await pendingWrite();
+  await client.resolveAction(reported.action.id, { decision: "approve" });
+  const reportedFailure = await wait(reported.run.id);
+  assert.equal(reportedFailure.state, "interrupted");
+  assert.equal(reportedFailure.error, "tool_outcome_unknown");
+  assert.equal(fixture.state.writes.length, 3, "An explicit write failure must not trigger resubmission");
   assert.equal(fixture.state.deniedRequests, 0);
   assert(fixture.state.pages >= 8, "Agent Core should follow MCP pagination when validating tool schemas");
 });

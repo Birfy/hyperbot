@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Store } from "../../packages/persistence/dist/store.js";
 import { localAdmin } from "../../packages/persistence/dist/access.js";
 import { writeProfile } from "./profiles.mjs";
@@ -84,10 +85,11 @@ export async function mcpFixture(directory, { output = "Notes from MCP.", author
             request.socket.destroy();
             return;
           }
-          result = { content: [{ type: "text", text: "Bulletin updated." }] };
+          result = state.appendResult ?? { content: [{ type: "text", text: "Bulletin updated." }] };
         } else {
           state.reads += 1;
-          result = { content: [{ type: "text", text: output }] };
+          if (state.readDelayMs) await sleep(state.readDelayMs);
+          result = state.readResult ?? { content: [{ type: "text", text: output }] };
         }
         break;
       case "resources/list":
