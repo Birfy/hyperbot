@@ -11,6 +11,7 @@ PROGRESS_SOURCE = "hyperbot_read_progress"
 RESULT_NAVIGATION = frozenset({"read_tool_result", "search_tool_result", "batch_search_tool_result"})
 EMPTY_MESSAGE = "[Hyperbot read receipt: empty result. This lookup returned no evidence.]"
 FAILED_MESSAGE = "[Hyperbot read receipt: read failed. Treat this lookup as unavailable evidence.]"
+NO_NEW_MESSAGE = "[Hyperbot read receipt: no new evidence. This page repeats content already read or has no extractable text.]"
 FINAL_CHECK = (
     "Before giving the final answer, check each explicit question and required field in the user request. "
     "Provide the answer for every item you can support, and identify any item that remains uncertain."
@@ -24,7 +25,7 @@ def read_tool_names(request):
                      if tool.effect == "read" and tool.name not in RESULT_NAVIGATION)
 
 
-def classify_receipt(ok, text):
+def classify_receipt(ok, text, tool=None):
     if not ok:
         return "read_failed", None
     try:
@@ -38,6 +39,14 @@ def classify_receipt(ok, text):
     if isinstance(data, dict):
         error = data.get("error")
         status = data.get("status")
+        if tool == "fetch_webpage":
+            if status in ("unavailable", "invalid_url", "invalid_request"):
+                return "read_failed", None
+            if status == "retrieval_budget_exhausted":
+                return "empty", None
+            evidence = data.get("evidence")
+            if status == "ok" and isinstance(evidence, dict) and evidence.get("new") == 0:
+                return "no_new_evidence", None
         if status in ("error", "failed", "read_failed") or (error and (
                 data.get("exists") is False or data.get("isError") is True
                 or ("summary" in data and data["summary"] is None) or data.keys() == {"error"})):
@@ -55,8 +64,8 @@ def classify_receipt(ok, text):
 
 
 def read_receipt_message(run_id, tool, call_id, ok, text):
-    status, fingerprint = classify_receipt(ok, text)
-    notice = {"empty": EMPTY_MESSAGE, "read_failed": FAILED_MESSAGE}.get(status)
+    status, fingerprint = classify_receipt(ok, text, tool)
+    notice = {"empty": EMPTY_MESSAGE, "read_failed": FAILED_MESSAGE, "no_new_evidence": NO_NEW_MESSAGE}.get(status)
     if notice:
         try:
             payload = json.loads(text)

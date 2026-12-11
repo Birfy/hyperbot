@@ -42,6 +42,7 @@ test("deferred reads distinguish empty and failed receipts and suggest another s
   `);
   const requests = [];
   const steps = [
+    ["tool_search", { query: "list:all" }],
     ["tool_search", { query: `select:${lookup},${reference}` }],
     [lookup, { query: "broken" }],
     [lookup, { query: "missing" }],
@@ -75,23 +76,27 @@ test("deferred reads distinguish empty and failed receipts and suggest another s
   const run = await client.createRun(bot.id, "Find the record and its coordinates.", "read-evidence");
   const result = await client.waitForRun(run.id, undefined, AbortSignal.timeout(15_000));
   assert.equal(result.output, "Record: Reference answer. Coordinates: unresolved.", worker.diagnostics());
-  assert.equal(requests.length, 8);
+  assert.equal(requests.length, 9);
   assert(!requests[0].tools.some(({ function: tool }) => tool.name === lookup));
   assert(requests[0].messages.some(message => message.role === "system" && message.content.includes("check each explicit question")));
   const lastReceipt = index => requests[index].messages.findLast(message => message.role === "tool").content;
   const reminders = index => requests[index].messages.filter(message => message.role === "user"
     && message.content.includes("Hyperbot read progress:"));
-  const failed = JSON.parse(lastReceipt(2));
+  assert.match(lastReceipt(1), /mcp_fixture_lookup/);
+  assert.match(lastReceipt(1), /mcp_fixture_reference/);
+  assert(!requests[1].tools.some(({ function: tool }) => tool.name === lookup), "listing names does not load their schemas");
+  assert(requests[2].tools.some(({ function: tool }) => tool.name === lookup), "selection adds the schema on the next turn");
+  const failed = JSON.parse(lastReceipt(3));
   assert.deepEqual(failed.result, { title: "Record", summary: null, error: "Source unavailable" });
   assert.match(failed.hyperbot_read_receipt, /read failed/);
-  assert.equal(reminders(2).length, 0);
-  const empty = JSON.parse(lastReceipt(3));
+  assert.equal(reminders(3).length, 0);
+  const empty = JSON.parse(lastReceipt(4));
   assert.equal(empty.result.total_count, 0);
   assert.match(empty.hyperbot_read_receipt, /empty result/);
-  assert.equal(reminders(3).length, 1);
-  assert.match(reminders(3)[0].content, /switch to a different tool or source/);
-  assert.deepEqual(JSON.parse(lastReceipt(4)), { result: { results: [{ title: "Reference answer" }] } });
-  assert.equal(reminders(4).length, 1, "new evidence should reset the chain");
-  assert.equal(reminders(6).length, 1, "one repeated result is below the reminder threshold");
-  assert.equal(reminders(7).length, 2, "query echoes should not disguise identical result rows");
+  assert.equal(reminders(4).length, 1);
+  assert.match(reminders(4)[0].content, /switch to a different tool or source/);
+  assert.deepEqual(JSON.parse(lastReceipt(5)), { result: { results: [{ title: "Reference answer" }] } });
+  assert.equal(reminders(5).length, 1, "new evidence should reset the chain");
+  assert.equal(reminders(7).length, 1, "one repeated result is below the reminder threshold");
+  assert.equal(reminders(8).length, 2, "query echoes should not disguise identical result rows");
 });
