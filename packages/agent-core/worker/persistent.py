@@ -50,6 +50,7 @@ RESUME_WINDOW = "hyperbot_resume_window"
 EVIDENCE_FINALIZATION = "hyperbot_evidence_finalization"
 TURN_BUDGET = "hyperbot_turn_budget"
 TURN_BUDGET_SOURCE = "hyperbot_turn_budget_notice"
+TURN_BUDGET_FINAL_SOURCE = "hyperbot_turn_budget_final_notice"
 IMAGE_REFERENCE = re.compile(r"hyperbot-tool-image:([a-zA-Z0-9_-]+):([0-9a-f]{64})")
 
 
@@ -162,16 +163,31 @@ class TurnBudgetRail(DeepAgentRail):
         remaining = limit - iteration + 1
         if remaining > warn_at:
             return
-        if any(isinstance(m, UserMessage) and m.metadata.get(OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA) == TURN_BUDGET_SOURCE
-               for m in ctx.inputs.messages):
-            return
-        notice = (
-            f"Hyperbot turn budget: {remaining} tool iterations remain before the limit ({limit}). "
-            "Stop starting new searches or broad exploration, finish only essential reads, "
-            "and synthesize your final answer from the evidence already collected."
-        )
+        seen = {
+            m.metadata.get(OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA)
+            for m in ctx.inputs.messages
+            if isinstance(m, UserMessage)
+        }
+        if remaining == 1:
+            if TURN_BUDGET_FINAL_SOURCE in seen:
+                return
+            source = TURN_BUDGET_FINAL_SOURCE
+            notice = (
+                f"Hyperbot turn budget: this is your FINAL iteration before the limit ({limit}). "
+                "Do not call any more tools. Synthesize and output your complete final answer now "
+                "from the evidence already collected."
+            )
+        else:
+            if TURN_BUDGET_SOURCE in seen:
+                return
+            source = TURN_BUDGET_SOURCE
+            notice = (
+                f"Hyperbot turn budget: {remaining} tool iterations remain before the limit ({limit}). "
+                "Stop starting new searches or broad exploration, finish only essential reads, "
+                "and synthesize your final answer from the evidence already collected."
+            )
         await ctx.context.add_messages(
-            UserMessage(content=notice, metadata={OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA: TURN_BUDGET_SOURCE})
+            UserMessage(content=notice, metadata={OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA: source})
         )
 
 

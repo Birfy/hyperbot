@@ -44,7 +44,10 @@ async function verifyLimit(t, finalize, gaia = false, converge = false) {
             { id, model: "run-limit-fixture" });
         }
       }
-      if (calls >= 12) assert.equal(budgetNotices.length, 1);
+      if (calls >= 12) {
+        assert.equal(budgetNotices.length, 2);
+        assert.match(budgetNotices[1].content, /FINAL iteration before the limit \(12\)/);
+      }
     }
     if (gaia && calls === 66) {
       return modelReply(res, body, { role: "assistant", content: "Research crossed the previous limit." },
