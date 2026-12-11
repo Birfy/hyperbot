@@ -722,14 +722,22 @@ export class Queue {
     return this.continueTools(run, pause, control, target, enterExecution);
   }
 
+  private isConcurrencySafeHostTool(run: Run, call: ToolCallRecord): boolean {
+    if (call.hostApproval) return false;
+    return this.store.hostSubmittedTools?.(run.id)?.some((tool) => tool.name === call.name && tool.concurrencySafe === true) ?? false;
+  }
+
   private async continueTools(run: ClaimedRun, pause: ToolPause, control: AbortSignal, target: ExecutionTarget,
                              enterExecution: () => void): Promise<ExecutionResult | undefined> {
     if (!this.runtime.resume) throw new ContinuationUnavailable();
     this.requirePreparedContext(run);
+    let waiting = false;
     for (const call of this.store.tools.calls(pause)) {
       control.throwIfAborted();
       if (call.hostWait && !this.matchingTool(run, call)) throw new ContinuationUnavailable();
       if (call.status === "ready") {
+        // Do not start a non-concurrency-safe call while concurrency-safe host waits are open.
+        if (waiting && !this.isConcurrencySafeHostTool(run, call)) return undefined;
         if (this.runtime.validateContinuation) {
           await withDeadline(this.runtime.validateContinuation(run.id, pause.continuation, target.workerId,
             target.nativeResume ? target : undefined), control);
@@ -737,13 +745,18 @@ export class Queue {
         control.throwIfAborted();
         this.requirePreparedContext(run);
         const disposition = await this.executeTool(run, call, control);
-        if (disposition === "waiting") return undefined;
+        if (disposition === "waiting") {
+          if (!this.isConcurrencySafeHostTool(run, call)) return undefined;
+          waiting = true;
+          continue;
+        }
         if (disposition === "delegated") {
           await this.discard(run.id, pause.continuation, target.workerId);
           return undefined;
         }
       }
     }
+    if (waiting) return undefined;
     const prepared = this.offered.get(run.id);
     const canPage = !!prepared?.tools.has("read_tool_result") && !prepared.hooks?.deniedTools.includes("read_tool_result");
     const replies = this.store.tools.calls(pause).map(call => ({
