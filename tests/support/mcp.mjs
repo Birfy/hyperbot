@@ -85,11 +85,11 @@ export async function mcpFixture(directory, { output = "Notes from MCP.", author
             request.socket.destroy();
             return;
           }
-          result = { content: [{ type: "text", text: "Bulletin updated." }] };
+          result = state.appendResult ?? { content: [{ type: "text", text: "Bulletin updated." }] };
         } else {
           state.reads += 1;
           if (state.readDelayMs) await sleep(state.readDelayMs);
-          result = { content: [{ type: "text", text: output }] };
+          result = state.readResult ?? { content: [{ type: "text", text: output }] };
         }
         break;
       case "resources/list":

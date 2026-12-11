@@ -2417,7 +2417,8 @@
           "enum": [
             "completed",
             "changed",
-            "unavailable"
+            "unavailable",
+            "failed"
           ],
           "title": "Status",
           "type": "string"
@@ -2426,6 +2427,19 @@
           "maxLength": 4096,
           "title": "Content",
           "type": "string"
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "pattern": "^[-A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Errorcode"
         }
       },
       "required": [

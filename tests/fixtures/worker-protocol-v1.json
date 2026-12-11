@@ -1606,6 +1606,30 @@
     "valid": true
   },
   {
+    "name": "MCP reply preserves explicit tool failure details",
+    "schema": "McpCallReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "status": "failed",
+      "content": "Use record ID DOC-73.",
+      "errorCode": "IDENTIFIER_REQUIRED"
+    },
+    "valid": true
+  },
+  {
+    "name": "MCP reply rejects free text in the error code",
+    "schema": "McpCallReply",
+    "value": {
+      "protocol": 1,
+      "runId": "mcp-fixture",
+      "status": "failed",
+      "content": "Use record ID DOC-73.",
+      "errorCode": "Use ID"
+    },
+    "valid": false
+  },
+  {
     "name": "MCP reply rejects a retry instruction",
     "schema": "McpCallReply",
     "value": {

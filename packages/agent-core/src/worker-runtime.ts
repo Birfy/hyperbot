@@ -221,7 +221,7 @@ export class WorkerRuntime implements AgentCoreRuntime {
     await this.check(response);
     const result: unknown = await response.json();
     if (!isWorkerMessage("McpCallReply", result) || result.runId !== runId) throw new Error("Invalid Agent Core MCP response");
-    return { status: result.status, content: result.content };
+    return { status: result.status, content: result.content, ...(result.errorCode && { errorCode: result.errorCode }) };
   }
 
   async discoverMcpResources(server: McpConnection, uris: readonly string[], signal: AbortSignal): Promise<McpCatalogResource[]> {
