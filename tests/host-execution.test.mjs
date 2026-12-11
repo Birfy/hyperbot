@@ -85,8 +85,23 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
       return;
     }
     calls.push(body);
+    if (body.messages.some(({ role, content }) => role === "user" && typeof content === "string"
+      && content.includes("Finalize when host budget ends."))) {
+      if (!body.tools?.length) {
+        assert(body.messages.some(({ content }) => typeof content === "string" && content.includes("tool iteration limit has been reached")));
+        modelReply(response, body, { role: "assistant", content: "Finalized within host budget." }, { id: randomUUID(), model: "fixture" });
+        return;
+      }
+      const turn = body.messages.filter(({ role }) => role === "assistant").length + 1;
+      modelReply(response, body, { role: "assistant", content: null, tool_calls: [{
+        id: `budget-call-${turn}`, type: "function", function: { name: "concurrent_host_tool", arguments: `{"value":"t${turn}"}` },
+      }] }, { id: randomUUID(), model: "fixture" });
+      return;
+    }
     const result = body.messages.findLast(({ role }) => role === "tool");
-    const user = body.messages.findLast(({ role }) => role === "user").content;
+    const user = body.messages.findLast(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.startsWith("{"))?.content
+      ?? body.messages.findLast(({ role }) => role === "user").content;
     const input = user.startsWith("{") ? JSON.parse(user).current_request : user;
     if (input === "Run two concurrent host tools." || input === "Run two serial host tools.") {
       const toolName = input === "Run two concurrent host tools." ? "concurrent_host_tool" : "serial_host_tool";
@@ -105,6 +120,10 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
     }
     if (input === "Call the host-owned tool.") {
       assert(body.messages.some(({ role, content }) => role === "system" && content.includes("End of the protected instructions.")));
+      if (!body.tools?.length && result && result.tool_call_id !== "submitted-search") {
+        modelReply(response, body, { role: "assistant", content: result.content }, { id: randomUUID(), model: "fixture" });
+        return;
+      }
       const tools = body.tools.map(({ function: tool }) => tool);
       assert.equal(tools.filter(({ name }) => name.startsWith("host_eager_")).length, 40);
       const deferred = tools.find(({ name }) => name === "submitted_deferred");
@@ -624,6 +643,22 @@ test("HTTP and embedded hosts share an idempotent execution with versioned conte
   await client.claimHostTool(serial.externalId, secondSerial.wait.callId, serialClaimant);
   await client.resolveHostTool(serial.externalId, secondSerial.wait.callId, { ok: true, content: "Serial two", claimant: serialClaimant });
   assert.equal((await client.waitForRun(serial.run.id, undefined, AbortSignal.timeout(8_000))).output, "Serial one | Serial two");
+
+  const finalized = await client.submitHostExecution({
+    ...parallelRequest, externalId: "host-budget-finalization", input: "Finalize when host budget ends.",
+    budget: { maxModelCalls: 5 },
+  });
+  let finalizeCursor = 0;
+  for (let step = 0; step < 4; step += 1) {
+    const waited = await waiting(client, finalized.externalId, finalizeCursor);
+    finalizeCursor = waited.id;
+    const claimant = randomUUID();
+    await client.claimHostTool(finalized.externalId, waited.wait.callId, claimant);
+    await client.resolveHostTool(finalized.externalId, waited.wait.callId, { ok: true, content: `obs-${step + 1}`, claimant });
+  }
+  const finalizedRun = await client.waitForRun(finalized.run.id, undefined, AbortSignal.timeout(8_000));
+  assert.equal(finalizedRun.state, "succeeded");
+  assert.equal(finalizedRun.output, "Finalized within host budget.");
 
   const safeRequest = { ...request, externalId: "retry-safe", input: "Retry a read-only task.", budget: { maxModelCalls: 1 } };
   const interrupted = await client.submitHostExecution(safeRequest);

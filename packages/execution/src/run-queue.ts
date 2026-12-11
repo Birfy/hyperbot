@@ -502,6 +502,12 @@ export class Queue {
     this.offered.set(run.id, { tools: new Map(offers.map((tool) => [tool.definition.name, tool])),
       catalog, memoryTexts, memoryIds: [...notes.values()],
       inputArtifactIds: context.inputArtifacts?.map(({ id }) => id) ?? [], hooks, steeringRevision: runSteeringRevision });
+    const hostBudget = hosted?.budget?.maxModelCalls;
+    const hostIterations = hostBudget !== undefined && hostBudget >= 2 ? hostBudget - 1 : undefined;
+    const toolIterations = hostIterations === undefined
+      ? this.nativeToolIterations
+      : this.nativeToolIterations === undefined ? hostIterations : Math.min(this.nativeToolIterations, hostIterations);
+    const finalization = this.nativeFinalization ?? (hostBudget !== undefined && hostBudget >= 2 ? "final_answer" : undefined);
     const request: ExecutionRequest = {
       protocol: 1, runId: run.id, bot, input, ...(model && { model }), ...(hooks && { runHooks: hooks }),
       ...(runSteeringRevision && { steeringRevision: runSteeringRevision }),
@@ -509,8 +515,8 @@ export class Queue {
       ...(hosted?.context.protectedInstructions && { protectedInstructions: hosted.context.protectedInstructions }),
       ...((hostWindow ?? this.nativeWindowTokens) !== undefined && { nativeWindowTokens: hostWindow ?? this.nativeWindowTokens }),
       ...(hosted && hostWindow && { hostHistory: hosted.context.history.map(({ input, output }) => ({ input, output })) }),
-      ...(this.nativeFinalization && { nativeFinalization: this.nativeFinalization }),
-      ...(this.nativeToolIterations !== undefined && { nativeToolIterations: this.nativeToolIterations }),
+      ...(finalization && { nativeFinalization: finalization }),
+      ...(toolIterations !== undefined && { nativeToolIterations: toolIterations }),
       ...(run.botProfileVersion ? { botProfileVersion: run.botProfileVersion } : {}),
       ...(run.triggerSource ? { triggerSource: run.triggerSource } : {}),
       ...modelHistory,
