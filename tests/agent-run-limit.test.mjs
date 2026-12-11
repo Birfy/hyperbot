@@ -19,7 +19,10 @@ for (const finalize of [false, true]) {
 test("the official GAIA profile can answer after 65 native tool rounds", { timeout: 120_000 },
   (t) => verifyLimit(t, false, true));
 
-async function verifyLimit(t, finalize, gaia = false) {
+test("the turn-budget notice lets a run converge before hitting the iteration limit", { timeout: 35_000 },
+  (t) => verifyLimit(t, false, false, true));
+
+async function verifyLimit(t, finalize, gaia = false, converge = false) {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-agent-run-limit-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let artifactId;
@@ -29,6 +32,20 @@ async function verifyLimit(t, finalize, gaia = false) {
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
     seen ||= body.messages.some(({ role, content }) => role === "tool" && content.includes("known-evidence"));
     const id = `evidence-call-${++calls}`;
+    const budgetNotices = body.messages.filter(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.includes("Hyperbot turn budget:"));
+    if (!gaia) {
+      if (calls <= 10) assert.equal(budgetNotices.length, 0);
+      if (calls === 11) {
+        assert.equal(budgetNotices.length, 1);
+        assert.match(budgetNotices[0].content, /2 tool iterations remain before the limit \(12\)/);
+        if (converge) {
+          return modelReply(res, body, { role: "assistant", content: "Converged on turn-budget warning." },
+            { id, model: "run-limit-fixture" });
+        }
+      }
+      if (calls >= 12) assert.equal(budgetNotices.length, 1);
+    }
     if (gaia && calls === 66) {
       return modelReply(res, body, { role: "assistant", content: "Research crossed the previous limit." },
         { id, model: "run-limit-fixture" });
@@ -67,6 +84,10 @@ async function verifyLimit(t, finalize, gaia = false) {
   if (gaia) {
     assert.equal(result.output, "Research crossed the previous limit.", worker.diagnostics());
     assert.equal(calls, 66);
+  } else if (converge) {
+    assert.equal(result.output, "Converged on turn-budget warning.", worker.diagnostics());
+    assert.equal(result.state, "succeeded");
+    assert.equal(calls, 11);
   } else if (finalize) {
     assert.equal(result.output, "Known evidence collected. Further checks are incomplete.", worker.diagnostics());
     assert.equal(result.state, "succeeded");

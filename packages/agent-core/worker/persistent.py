@@ -10,7 +10,9 @@ import re
 from urllib.parse import urlparse
 
 import httpx
-from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig, ToolMessage
+from openjiuwen.core.foundation.llm import (
+    OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA, ModelClientConfig, ModelRequestConfig, ToolMessage, UserMessage,
+)
 from openjiuwen.core.foundation.store.base_kv_store import BaseKVStore, BasedKVStorePipeline
 from openjiuwen.core.foundation.tool import ToolCard, ToolOutput
 from openjiuwen.core.session.agent import create_agent_session
@@ -46,6 +48,8 @@ from worker_protocol import HOST_REPLIES, HostRequest
 HOST_GATE = "hyperbot_host_tools"
 RESUME_WINDOW = "hyperbot_resume_window"
 EVIDENCE_FINALIZATION = "hyperbot_evidence_finalization"
+TURN_BUDGET = "hyperbot_turn_budget"
+TURN_BUDGET_SOURCE = "hyperbot_turn_budget_notice"
 IMAGE_REFERENCE = re.compile(r"hyperbot-tool-image:([a-zA-Z0-9_-]+):([0-9a-f]{64})")
 
 
@@ -140,6 +144,37 @@ class EvidenceFinalizationRail(DeepAgentRail):
             agent.react_agent.config.on_max_iterations = "final_answer"
 
 
+class TurnBudgetRail(DeepAgentRail):
+    """Emit a single convergence reminder once a run nears its tool-iteration ceiling."""
+
+    def __init__(self, max_iterations):
+        super().__init__()
+        self.max_iterations = max_iterations
+
+    async def before_model_call(self, ctx):
+        if ctx.extra.get("_finalizing_max_iterations") or not ctx.inputs.messages:
+            return
+        iteration = ctx.extra.get("_react_iteration")
+        limit = ctx.extra.get("_iteration_limit") or self.max_iterations
+        if not (isinstance(iteration, int) and isinstance(limit, int) and limit >= 4 and 1 <= iteration <= limit):
+            return
+        warn_at = min(5, max(2, limit // 5))
+        remaining = limit - iteration + 1
+        if remaining > warn_at:
+            return
+        if any(isinstance(m, UserMessage) and m.metadata.get(OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA) == TURN_BUDGET_SOURCE
+               for m in ctx.inputs.messages):
+            return
+        notice = (
+            f"Hyperbot turn budget: {remaining} tool iterations remain before the limit ({limit}). "
+            "Stop starting new searches or broad exploration, finish only essential reads, "
+            "and synthesize your final answer from the evidence already collected."
+        )
+        await ctx.context.add_messages(
+            UserMessage(content=notice, metadata={OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA: TURN_BUDGET_SOURCE})
+        )
+
+
 def build_host_gate(params, context):
     return HostToolGate(params["names"], *context.extras[HOST_GATE])
 
@@ -147,6 +182,7 @@ def build_host_gate(params, context):
 register_rail_provider(HOST_GATE, build_host_gate)
 register_rail_provider(FOLLOWUP_RAIL, lambda _params, context: ConversationFollowupRail(*context.extras[FOLLOWUP_RAIL]))
 register_rail_provider(EVIDENCE_FINALIZATION, lambda _params, _context: EvidenceFinalizationRail())
+register_rail_provider(TURN_BUDGET, lambda params, _context: TurnBudgetRail(params["max_iterations"]))
 register_rail_provider(DISCOVERY_RAIL, lambda params, context: HostToolDiscoveryRail(
     **params, checkpoint=context.extras[DISCOVERY_RAIL], host=context.ports.commit))
 register_rail_provider(HOST_HISTORY, lambda _params, context: HostHistoryRail(context))
@@ -345,6 +381,8 @@ def persistent_spec(request, system, model_name, api_base, api_key, native_group
             "enabled_features": {"construction", "window_management"},
             "context_engine_config": {"context_window_tokens": request.nativeWindowTokens},
         }
+    if tools and request.nativeToolIterations:
+        rails.append(RailSpec(type=TURN_BUDGET, params={"max_iterations": request.nativeToolIterations}))
     if tools and request.nativeFinalization == "final_answer":
         rails.append(RailSpec(type=EVIDENCE_FINALIZATION, params={}))
     return PersistentAgentSpec(card=card, model=model, system_prompt=system, enable_task_loop=False,
