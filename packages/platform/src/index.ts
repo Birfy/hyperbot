@@ -78,6 +78,7 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
     const provides = (service: PluginService<unknown>) =>
       [...plugins.values()].some((plugin) => plugin.provides?.some(({ id }) => id === service.id));
+    // local_bash is opt-in: a profile extension registers localBashToolsPlugin itself.
     if (features.enabled("local-tools") && !external.has("task-sandbox-tools") && hasSandboxPackage()) {
       const { dockerPythonSandboxPlugin, hasDefaultSandboxImage, sandboxRunnerService, sandboxToolsPlugin } =
         await import("@hyperbot/sandbox");

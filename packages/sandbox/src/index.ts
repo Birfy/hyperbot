@@ -178,3 +178,6 @@ export function sandboxToolsPlugin({ defaultReadTools = false } = {}): HyperbotP
     },
   };
 }
+
+export { localBashToolsPlugin, localBashToolDefinition } from "./local-tools.js";
+export { runLocalBash, defaultLocalWorkspace, type LocalBashMode, type LocalBashResult } from "./local.js";
