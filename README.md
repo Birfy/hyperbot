@@ -41,7 +41,7 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 
 ## Local host commands
 
-When the Docker sandbox image is not installed, Hyperbot still offers `local_bash` whenever local tools are enabled. It reuses DeepSeek Harness local process confinement (`@deepseek-ai/dsh-sandbox-local`): Linux bubblewrap or Landlock, macOS Seatbelt, or a Windows restricted token. Default mode is `workspace-write`. If no OS sandbox is usable, the tool fails closed and does not run unconfined. Set `HYPERBOT_LOCAL_WORKSPACE` to the writable root (defaults to the process working directory). Docker `sandbox_python` / `sandbox_bash` remain available when the image is present.
+When the Docker sandbox image is not installed, a profile can still offer `local_bash` by registering `localBashToolsPlugin` from `@hyperbot/sandbox` in a profile extension. Default profiles do not offer it. It reuses DeepSeek Harness local process confinement (`@deepseek-ai/dsh-sandbox-local`): Linux bubblewrap or Landlock, macOS Seatbelt, or a Windows restricted token. Default mode is `workspace-write`. If no OS sandbox is usable, the tool fails closed and does not run unconfined. Set `HYPERBOT_LOCAL_WORKSPACE` to the writable root (defaults to the process working directory). Docker `sandbox_python` / `sandbox_bash` remain available when the image is present.
 
 ## Plugins
 
