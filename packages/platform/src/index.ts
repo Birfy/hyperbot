@@ -78,13 +78,20 @@ async function assemble({ database, profile, env = {}, plugins: additional = [] 
       maxActive: Number(env.HYPERBOT_DESKTOP_LIMIT || 2), idleMs: Number(env.HYPERBOT_DESKTOP_IDLE_MS || 600_000) }));
     const provides = (service: PluginService<unknown>) =>
       [...plugins.values()].some((plugin) => plugin.provides?.some(({ id }) => id === service.id));
-    if (features.enabled("local-tools") && !external.has("task-sandbox-tools") && hasSandboxPackage()) {
-      const { dockerPythonSandboxPlugin, hasDefaultSandboxImage, sandboxRunnerService, sandboxToolsPlugin } =
-        await import("@hyperbot/sandbox");
-      if (provides(sandboxRunnerService)) replaceable.push(sandboxToolsPlugin({ defaultReadTools: true }));
-      else if (await hasDefaultSandboxImage(env.HYPERBOT_DOCKER_COMMAND)) {
-        replaceable.push(dockerPythonSandboxPlugin({ cli: env.HYPERBOT_DOCKER_COMMAND }),
-          sandboxToolsPlugin({ defaultReadTools: true }));
+    if (features.enabled("local-tools") && hasSandboxPackage()) {
+      const {
+        dockerPythonSandboxPlugin, hasDefaultSandboxImage, localBashToolsPlugin,
+        sandboxRunnerService, sandboxToolsPlugin,
+      } = await import("@hyperbot/sandbox");
+      if (!external.has("local-bash-tools")) {
+        replaceable.push(localBashToolsPlugin({ env }));
+      }
+      if (!external.has("task-sandbox-tools")) {
+        if (provides(sandboxRunnerService)) replaceable.push(sandboxToolsPlugin({ defaultReadTools: true }));
+        else if (await hasDefaultSandboxImage(env.HYPERBOT_DOCKER_COMMAND)) {
+          replaceable.push(dockerPythonSandboxPlugin({ cli: env.HYPERBOT_DOCKER_COMMAND }),
+            sandboxToolsPlugin({ defaultReadTools: true }));
+        }
       }
     }
     if (features.enabled("app-connections") && !provides(connectorGateway)

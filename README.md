@@ -39,6 +39,10 @@ cp -n .env.example .env
 
 Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults to `deepseek-flash` on the official DeepSeek API. From a second terminal, try `pnpm bot "Help me prioritize today's tasks."` [Run the browser apps](docs/getting-started.md)
 
+## Local host commands
+
+When the Docker sandbox image is not installed, Hyperbot still offers `local_bash` whenever local tools are enabled. It reuses DeepSeek Harness local process confinement (`@deepseek-ai/dsh-sandbox-local`): Linux bubblewrap or Landlock, macOS Seatbelt, or a Windows restricted token. Default mode is `workspace-write`. If no OS sandbox is usable, the tool fails closed and does not run unconfined. Set `HYPERBOT_LOCAL_WORKSPACE` to the writable root (defaults to the process working directory). Docker `sandbox_python` / `sandbox_bash` remain available when the image is present.
+
 ## Plugins
 
 `@hyperbot/runtime` manages plugin lifecycle. `@hyperbot/platform` assembles a profile and embeds the runtime in TypeScript apps. [Architecture and embedding](docs/architecture.md)
@@ -50,7 +54,7 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 | `@hyperbot/memory` · `@hyperbot/memory-sqlite` | Candidate ranking, Bot notes, version history and Chinese-aware full-text search |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
-| `@hyperbot/sandbox` | Default offline Python and Bash calculations when the sandbox image is available |
+| `@hyperbot/sandbox` | Docker sandbox tools when `hyperbot-sandbox:python3.12` is installed, plus host `local_bash` under DSH OS confinement (no Docker required) |
 | `@hyperbot/computer` | Per-Bot desktop, screen viewing, browser and desktop input, and file transfer |
 | `@hyperbot/composio` | App catalog, account authorization, app tools, and triggers |
 | `@hyperbot/automation` | Scheduled runs, inbound webhooks, and opt-in schedule creation from chat |
