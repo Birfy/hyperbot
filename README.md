@@ -39,6 +39,20 @@ cp -n .env.example .env
 
 Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults to `deepseek-flash` on the official DeepSeek API. From a second terminal, try `pnpm bot "Help me prioritize today's tasks."` [Run the browser apps](docs/getting-started.md)
 
+## Full local app
+
+One command starts the API, Worker, and Chat UI with web search, webpage fetch, and PowerPoint. The platform turns on the offline sandbox when the Docker image is present, and Computer Shell when a desktop image is configured.
+
+```sh
+pnpm build && pnpm build:chat
+cp -n .env.example .env   # set DEEPSEEK_API_KEY
+pnpm full
+```
+
+Open the printed Chat URL and sign in with the printed access key. The launcher Bot already has `web_search` and the other bundled tools enabled. Write and desktop actions still ask for approval.
+
+Optional: `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image` for `sandbox_python` / `sandbox_bash`. Set `HYPERBOT_DESKTOP_IMAGE` for persistent Bot computers, and `HYPERBOT_COMPOSIO_API_KEY` for connected apps.
+
 ## Plugins
 
 `@hyperbot/runtime` manages plugin lifecycle. `@hyperbot/platform` assembles a profile and embeds the runtime in TypeScript apps. [Architecture and embedding](docs/architecture.md)
