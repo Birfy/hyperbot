@@ -2,3 +2,7 @@ packages:
   - apps/*
   - packages/*
   - examples/task-app
+
+# koffi (via the dsh sandbox) ships prebuilt binaries; its install script is not needed.
+allowBuilds:
+  koffi: false

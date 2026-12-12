@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -57,7 +58,34 @@ test("local_bash confines workspace-write and fails closed when no runner", asyn
   assert.match(denied.stderr, /SANDBOX_UNAVAILABLE|no sandbox backend|refusing/i);
 });
 
-test("local_bash is registered without replacing the Docker sandbox tools", async (t) => {
+async function writeLocalBashProfile(directory) {
+  const extension = join(directory, "local-bash-extension.mjs");
+  await writeFile(extension, `
+    import { localBashToolsPlugin } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "packages/sandbox/dist/index.js")).href)};
+    export default { apiVersion: 1, id: "local-bash-example", version: "1", plugins: [localBashToolsPlugin()] };
+  `);
+  const profile = join(directory, "profile.json");
+  await writeFile(profile, JSON.stringify({ base: "application", extensions: [extension] }));
+  return profile;
+}
+
+test("local_bash is not offered by default profiles", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-local-default-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const profile of ["application", "personal", "minimal"]) {
+    const { host } = await activateHyperbotProfile({
+      database: ":memory:",
+      profile,
+      worker: { url: "http://127.0.0.1:1", token: "fixture" },
+      env: { HYPERBOT_DOCKER_COMMAND: join(directory, "missing-docker"), HYPERBOT_LOCAL_WORKSPACE: directory },
+    });
+    t.after(() => host.close());
+    const scopedLocal = host.collect(toolServices.scoped).find(({ owner }) => owner.id === "local-bash-tools");
+    assert.equal(scopedLocal, undefined, `${profile} should not offer local_bash unless a profile extension opts in`);
+  }
+});
+
+test("a profile extension registers local_bash without replacing the Docker sandbox tools", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "hyperbot-local-compose-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const docker = join(directory, "docker");
@@ -68,7 +96,7 @@ printf '%s\n' 'sha256:${"a".repeat(64)}'
 
   const options = {
     database: ":memory:",
-    profile: "application",
+    profile: await writeLocalBashProfile(directory),
     worker: { url: "http://127.0.0.1:1", token: "fixture" },
     env: {
       HYPERBOT_DOCKER_COMMAND: docker,
