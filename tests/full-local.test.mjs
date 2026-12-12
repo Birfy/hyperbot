@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
 import test from "node:test";
 import { toolServices } from "../packages/core/dist/index.js";
 import { activateHyperbotProfile } from "../packages/platform/dist/index.js";
@@ -127,6 +130,11 @@ test("pnpm full starts API, Worker, and Chat with the full-local profile", { tim
     DEEPSEEK_API_KEY: "fixture-search-key",
     HYPERBOT_PYTHON: process.env.HYPERBOT_TEST_PYTHON ?? ".venv/bin/python",
   };
+  // The headless CI job runs `pnpm build` but not `pnpm build:chat`; build Chat here when it is missing.
+  if (!existsSync("apps/chat/dist/main.js")) {
+    // --force: a stale tsbuildinfo must not make tsc skip emitting the missing dist.
+    await promisify(execFile)("pnpm", ["--filter", "@hyperbot/chat", "exec", "tsc", "-b", "--force"], { timeout: 120_000 });
+  }
   const launcher = await start(t, process.execPath, "examples/full-local-server.mjs", env,
     "Hyperbot full local ready at ");
   assert.match(launcher.address, /^http:\/\/127\.0\.0\.1:[1-9]\d*$/);
