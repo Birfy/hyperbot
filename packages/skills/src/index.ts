@@ -167,7 +167,18 @@ export function skillCatalogPlugin(sources: readonly SkillSource[], budget = 204
           const selected = entries.find(e => e.name === args.name);
           if (!selected || !runtime.loadSkill) throw new Error("Skill unavailable");
           const resource = selected.resources?.find(r => r.path === args.path);
-          if (args.path !== undefined && !resource) throw new Error("Skill resource unavailable");
+          if (args.path !== undefined && !resource) {
+            if (typeof args.path !== "string" || args.path.includes("..") || args.path.startsWith("/")) {
+              throw new Error("Skill resource unavailable");
+            }
+            return { content: JSON.stringify({
+              error: "skill_resource_unavailable",
+              message: "The requested skill resource path was not found. Use one of available_paths.",
+              skill: selected.name,
+              requested_path: args.path,
+              available_paths: (selected.resources ?? []).map(r => r.path),
+            }) };
+          }
           const markdown = await readDocument(selected.file);
           const resources = resource ? [{ path: resource.path, content: await readDocument(resource.file, 4096) }] : [];
           const loaded = await runtime.loadSkill(selected.name, markdown, context.signal, resources);
