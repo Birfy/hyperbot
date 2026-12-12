@@ -142,7 +142,7 @@ async function serve() {
     }
     console.log(`Bot tools enabled: ${tools.join(", ") || "(none)"}`);
     console.log("Plugins: web search + webpage fetch, PowerPoint; Computer Shell when a desktop is configured.");
-    console.log("Sandbox: auto when Docker image hyperbot-sandbox:python3.12 is present.");
+    console.log("Sandbox: local_bash (OS-confined host commands) is on; Docker sandbox tools also load when image hyperbot-sandbox:python3.12 is present.");
     console.log("Desktop: set HYPERBOT_DESKTOP_IMAGE for persistent Bot computers (enables computer_shell).");
     console.log("Connected apps: set HYPERBOT_COMPOSIO_API_KEY for Composio.");
 

@@ -368,7 +368,7 @@ class Continuation(RunRequest):
 class ToolReply(ProtocolModel):
     interruptId: str = Field(min_length=1, max_length=128)
     ok: bool
-    content: str = Field(max_length=8192)
+    content: str = Field(max_length=32_768)
     imageRef: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 

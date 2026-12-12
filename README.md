@@ -41,7 +41,7 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 
 ## Full local app
 
-One command starts the API, Worker, and Chat UI with web search, webpage fetch, and PowerPoint. The platform turns on the offline sandbox when the Docker image is present, and Computer Shell when a desktop image is configured.
+One command starts the API, Worker, and Chat UI with web search, webpage fetch, PowerPoint, and a usable sandbox. Without Docker, Hyperbot offers `local_bash` under DeepSeek Harness OS process confinement (bubblewrap/Landlock/Seatbelt). With image `hyperbot-sandbox:python3.12`, Docker `sandbox_python` / `sandbox_bash` are also available. Computer Shell turns on when a desktop image is configured.
 
 ```sh
 pnpm build && pnpm build:chat
@@ -49,9 +49,10 @@ cp -n .env.example .env   # set DEEPSEEK_API_KEY
 pnpm full
 ```
 
-Open the printed Chat URL and sign in with the printed access key. The launcher Bot already has `web_search` and the other bundled tools enabled. Write and desktop actions still ask for approval.
+Open the printed Chat URL and sign in with the printed access key. The launcher Bot already has `web_search` and the other bundled tools enabled. `local_bash` is offered automatically with local tools (no extra Bot grant). Write and desktop actions still ask for approval. Set `HYPERBOT_LOCAL_WORKSPACE` to choose the writable root for `local_bash` (default: process cwd). If no OS sandbox is usable, `local_bash` fails closed and does not run unconfined.
 
-Optional: `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image` for `sandbox_python` / `sandbox_bash`. Set `HYPERBOT_DESKTOP_IMAGE` for persistent Bot computers, and `HYPERBOT_COMPOSIO_API_KEY` for connected apps.
+Optional: `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image` for Docker sandbox tools. Set `HYPERBOT_DESKTOP_IMAGE` for persistent Bot computers, and `HYPERBOT_COMPOSIO_API_KEY` for connected apps.
+
 
 ## Plugins
 
@@ -64,7 +65,7 @@ Optional: `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image` f
 | `@hyperbot/memory` · `@hyperbot/memory-sqlite` | Candidate ranking, Bot notes, version history and Chinese-aware full-text search |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
-| `@hyperbot/sandbox` | Default offline Python and Bash calculations when the sandbox image is available |
+| `@hyperbot/sandbox` | Docker sandbox tools when `hyperbot-sandbox:python3.12` is installed, plus host `local_bash` under DSH OS confinement (no Docker required) |
 | `@hyperbot/computer` | Per-Bot desktop, screen viewing, browser and desktop input, and file transfer |
 | `@hyperbot/composio` | App catalog, account authorization, app tools, and triggers |
 | `@hyperbot/automation` | Scheduled runs, inbound webhooks, and opt-in schedule creation from chat |

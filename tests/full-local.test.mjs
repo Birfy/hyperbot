@@ -5,6 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { toolServices } from "../packages/core/dist/index.js";
+import { activateHyperbotProfile } from "../packages/platform/dist/index.js";
 import { loadProfile } from "../packages/platform/dist/profile.js";
 import { HyperbotClient } from "../packages/sdk/dist/index.js";
 import { fullLocalTools, openFullLocalBot } from "../examples/full-local-profile.mjs";
@@ -12,6 +14,26 @@ import { modelReply } from "./support/openai.mjs";
 import { start } from "./support/process.mjs";
 
 const fullProfile = resolve("examples/full-local.profile.json");
+
+
+test("full-local profile offers local_bash without a Docker sandbox image", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "hyperbot-full-local-bash-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { host } = await activateHyperbotProfile({
+    database: ":memory:",
+    profile: fullProfile,
+    worker: { url: "http://127.0.0.1:1", token: "fixture" },
+    env: {
+      HYPERBOT_DOCKER_COMMAND: join(directory, "missing-docker"),
+      HYPERBOT_LOCAL_WORKSPACE: directory,
+      DEEPSEEK_API_KEY: "fixture-search-key",
+    },
+  });
+  t.after(() => host.close());
+  const local = host.collect(toolServices.scoped).find(({ owner }) => owner.id === "local-bash-tools");
+  assert.ok(local, "local_bash plugin should load without Docker");
+  assert.deepEqual(local.value.definitions({}).map(({ definition }) => definition.name), ["local_bash"]);
+});
 
 test("the full-local profile loads the bundled extension module", async () => {
   const profile = await loadProfile({ HYPERBOT_PROFILE: fullProfile });

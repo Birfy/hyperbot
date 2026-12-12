@@ -765,8 +765,9 @@ export class Queue {
     if (waiting) return undefined;
     const prepared = this.offered.get(run.id);
     const canPage = !!prepared?.tools.has("read_tool_result") && !prepared.hooks?.deniedTools.includes("read_tool_result");
+    const toolResultLimits = this.store.hostExecutionRequest?.(run.id)?.toolResultLimits;
     const replies = this.store.tools.calls(pause).map(call => ({
-      interruptId: call.interruptId, ok: call.status === "complete", content: toolReply(call, canPage),
+      interruptId: call.interruptId, ok: call.status === "complete", content: toolReply(call, canPage, toolResultLimits),
       ...(call.imageRef ? { imageRef: call.imageRef } : {}),
     }));
     control.throwIfAborted();
