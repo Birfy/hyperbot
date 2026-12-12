@@ -133,7 +133,8 @@ test("pnpm full starts API, Worker, and Chat with the full-local profile", { tim
   // The headless CI job runs `pnpm build` but not `pnpm build:chat`; build Chat here when it is missing.
   if (!existsSync("apps/chat/dist/main.js")) {
     // --force: a stale tsbuildinfo must not make tsc skip emitting the missing dist.
-    await promisify(execFile)("pnpm", ["--filter", "@hyperbot/chat", "exec", "tsc", "-b", "--force"], { timeout: 120_000 });
+    // Call tsc directly: under CI=true, pnpm may reinstall in production mode and drop dev dependencies.
+    await promisify(execFile)(process.execPath, ["node_modules/typescript/bin/tsc", "-b", "apps/chat", "--force"], { timeout: 120_000 });
   }
   const launcher = await start(t, process.execPath, "examples/full-local-server.mjs", env,
     "Hyperbot full local ready at ");

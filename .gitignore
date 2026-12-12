@@ -10,3 +10,4 @@ data/
 logs/
 test-results/
 .DS_Store
+.hyperbot-local-outside-*/

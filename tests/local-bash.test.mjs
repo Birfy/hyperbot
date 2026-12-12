@@ -15,7 +15,10 @@ test("local_bash confines workspace-write and fails closed when no runner", asyn
   const workspace = await mkdtemp(join(tmpdir(), "hyperbot-local-bash-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   await writeFile(join(workspace, "note.txt"), "from-workspace");
-  const outside = join(tmpdir(), `hyperbot-local-outside-${Date.now()}.txt`);
+  // Not under tmpdir(): the bwrap runner mounts a tmpfs on /tmp, which would hide a leak written there.
+  const outsideDir = await mkdtemp(join(process.cwd(), ".hyperbot-local-outside-"));
+  t.after(() => rm(outsideDir, { recursive: true, force: true }));
+  const outside = join(outsideDir, "leak.txt");
 
   const ok = await runLocalBash({
     command: "cat note.txt && echo ok",
