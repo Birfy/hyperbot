@@ -1,0 +1,4 @@
+{
+  "base": "application",
+  "extensions": ["./full-local-plugin.mjs"]
+}

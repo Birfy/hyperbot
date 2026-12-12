@@ -28,7 +28,8 @@
     "bot:serve": "node examples/personal-server.mjs",
     "test:deepseek": "node --test tests/live/deepseek.test.mjs",
     "test:composio": "node --test tests/live/composio.test.mjs",
-    "test:desktops": "node --test tests/live/desktops.test.mjs"
+    "test:desktops": "node --test tests/live/desktops.test.mjs",
+    "full": "node examples/full-local-server.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

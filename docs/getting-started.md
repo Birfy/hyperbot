@@ -2,6 +2,10 @@
 
 For a pinned prebuilt Linux x64 server and standalone client packages, follow the [release install guide](releases/v0.0.2.md).
 
+## Full local app
+
+After the [quickstart](../README.md#quickstart) build and `pnpm build:chat`, run `pnpm full` to start the API, Worker, and Chat with web search and the other bundled plugins. `local_bash` is available without Docker; build `hyperbot-sandbox:python3.12` only if you also want the Docker sandbox tools. Details are in the [README](../README.md#full-local-app).
+
 ## Personal bot
 
 Complete the [quickstart](../README.md#quickstart) and keep `pnpm bot:serve` running. Each `pnpm bot` command uses the same private conversation. The launcher generates local credentials and starts the API and worker on loopback. Set `HYPERBOT_PERSONAL_DIR` to choose a data directory, or `HYPERBOT_PYTHON` to select a different Python 3.12 executable.

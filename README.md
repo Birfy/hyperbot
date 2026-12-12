@@ -39,6 +39,22 @@ cp -n .env.example .env
 
 Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults to `deepseek-flash` on the official DeepSeek API. From a second terminal, try `pnpm bot "Help me prioritize today's tasks."` [Run the browser apps](docs/getting-started.md)
 
+## Full local app
+
+One command starts the API, Worker, and Chat UI with web search, webpage fetch, PowerPoint, and a usable sandbox. Without Docker, Hyperbot offers `local_bash` under DeepSeek Harness OS process confinement (bubblewrap/Landlock/Seatbelt). With image `hyperbot-sandbox:python3.12`, Docker `sandbox_python` / `sandbox_bash` are also available. Computer Shell turns on when a desktop image is configured.
+
+```sh
+pnpm build && pnpm build:chat
+cp -n .env.example .env   # set DEEPSEEK_API_KEY
+pnpm full
+```
+
+Open the printed Chat URL and sign in with the printed access key. The launcher Bot already has `web_search` and the other bundled tools enabled. The full-local profile offers `local_bash` automatically (no extra Bot grant). Write and desktop actions still ask for approval. Set `HYPERBOT_LOCAL_WORKSPACE` to choose the writable root for `local_bash` (default: process cwd). If no OS sandbox is usable, `local_bash` fails closed and does not run unconfined.
+
+Optional: `docker build -t hyperbot-sandbox:python3.12 packages/sandbox/image` for Docker sandbox tools. Set `HYPERBOT_DESKTOP_IMAGE` for persistent Bot computers, and `HYPERBOT_COMPOSIO_API_KEY` for connected apps.
+
+The full-local profile registers `localBashToolsPlugin` from `@hyperbot/sandbox`, so `pnpm full` offers `local_bash`. Other profiles do not offer it unless one of their extensions registers that plugin. It reuses DeepSeek Harness local process confinement (`@deepseek-ai/dsh-sandbox-local`): Linux bubblewrap or Landlock, macOS Seatbelt, or a Windows restricted token. Default mode is `workspace-write`. If no OS sandbox is usable, the tool fails closed and does not run unconfined. Set `HYPERBOT_LOCAL_WORKSPACE` to the writable root (defaults to the process working directory). Docker `sandbox_python` / `sandbox_bash` remain available when the image is present.
+
 ## Plugins
 
 `@hyperbot/runtime` manages plugin lifecycle. `@hyperbot/platform` assembles a profile and embeds the runtime in TypeScript apps. [Architecture and embedding](docs/architecture.md)
@@ -50,7 +66,7 @@ Set `DEEPSEEK_API_KEY` in `.env`, then run `pnpm bot:serve`. The Worker defaults
 | `@hyperbot/memory` · `@hyperbot/memory-sqlite` | Candidate ranking, Bot notes, version history and Chinese-aware full-text search |
 | `@hyperbot/persistence` | SQLite conversations, approvals, and checkpoints, plus Bot memory, artifact storage, and group routing policies |
 | `@hyperbot/events` | Run and conversation notifications after durable state changes |
-| `@hyperbot/sandbox` | Default offline Python and Bash calculations when the sandbox image is available |
+| `@hyperbot/sandbox` | Docker sandbox tools when `hyperbot-sandbox:python3.12` is installed, plus host `local_bash` under DSH OS confinement (no Docker required) |
 | `@hyperbot/computer` | Per-Bot desktop, screen viewing, browser and desktop input, and file transfer |
 | `@hyperbot/composio` | App catalog, account authorization, app tools, and triggers |
 | `@hyperbot/automation` | Scheduled runs, inbound webhooks, and opt-in schedule creation from chat |

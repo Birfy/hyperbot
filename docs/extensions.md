@@ -242,6 +242,8 @@ The host stores accepted instructions in order and Agent Core reads them at mode
 
 ## Web search
 
+For a source checkout, `pnpm full` loads [`examples/full-local.profile.json`](../examples/full-local.profile.json) and enables web research tools on the launcher Bot. To load search alone, use the profile below.
+
 Load both plugins to offer `web_search` in a profile. From a source checkout, start the API with `HYPERBOT_PROFILE=examples/web-search.profile.json` after building the workspace. In an installed application, add the plugins to your own extension module.
 
 ```ts
